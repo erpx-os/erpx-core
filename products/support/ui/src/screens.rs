@@ -12,7 +12,8 @@ use crate::port::{
     IncidentDetail, IncidentEvent, IncidentPage, IncidentTicketSource, IncidentWorkspace,
     OrderSource,
     CustomerPortalItem, CustomerPortalWorkspace, PortalAcknowledge,
-    PortalBinding, PortalDecisionInput, PortalRespond, PortalWorkspace, RevokeEvidence,
+    PortalBinding, PortalDecisionInput, PortalRespond, PortalTicket, PortalWorkspace,
+    RevokeEvidence,
     ServiceTeam, ServiceTeamInput, ServiceTeamOptions, ServiceTeamRevision, SessionChangeInput,
     SessionDetail,
     SessionCapability, SessionCapabilityEvent, SessionContext, SessionContextEvidence,
@@ -56,6 +57,15 @@ pub fn route_matches(route: &(String, String), slug: &str, id: &str) -> bool {
     route.0 == slug && route.1 == id
 }
 
+pub fn record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn portal_binding_id_ok(id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && id.chars().count() <= 200
+}
+
 pub fn error_line(error: &SupportError) -> String {
     match error {
         SupportError::Unauthorized => SIGN_IN_TEXT.to_owned(),
@@ -79,12 +89,18 @@ pub fn accept(port_same: bool, scope_same: bool) -> bool {
     port_same && scope_same
 }
 
-async fn fresh<T>(live: bool, done: Result<T, SupportError>) -> Result<T, SupportError> {
+const STALE: &str = "This request finished outside the current session or company, so its outcome is unknown. Reload the record, then try again.";
+
+pub fn fresh_result<T>(live: bool, done: Result<T, SupportError>) -> Result<T, SupportError> {
     if live {
         done
     } else {
-        std::future::pending::<Result<T, SupportError>>().await
+        Err(SupportError::Unavailable(STALE.to_owned()))
     }
+}
+
+async fn fresh<T>(live: bool, done: Result<T, SupportError>) -> Result<T, SupportError> {
+    fresh_result(live, done)
 }
 
 const ENTROPY_ERROR: &str =
@@ -887,6 +903,38 @@ pub const CASE_DENIED_TEXT: &str = "This record is unavailable in your current w
 
 pub fn case_denied_text(error: &SupportError) -> Option<&'static str> {
     case_record_denied(error).then_some(CASE_DENIED_TEXT)
+}
+
+pub fn incident_record_denied(error: &SupportError) -> bool {
+    case_record_denied(error)
+}
+
+pub fn incident_denied_text(error: &SupportError) -> Option<&'static str> {
+    incident_record_denied(error).then_some(CASE_DENIED_TEXT)
+}
+
+pub fn session_record_denied(error: &SupportError) -> bool {
+    case_record_denied(error)
+}
+
+pub fn session_denied_text(error: &SupportError) -> Option<&'static str> {
+    session_record_denied(error).then_some(CASE_DENIED_TEXT)
+}
+
+pub fn desk_record_denied(error: &SupportError) -> bool {
+    case_record_denied(error)
+}
+
+pub fn desk_denied_text(error: &SupportError) -> Option<&'static str> {
+    desk_record_denied(error).then_some(CASE_DENIED_TEXT)
+}
+
+pub fn portal_record_denied(error: &SupportError) -> bool {
+    case_record_denied(error)
+}
+
+pub fn portal_denied_text(error: &SupportError) -> Option<&'static str> {
+    portal_record_denied(error).then_some(CASE_DENIED_TEXT)
 }
 
 pub fn case_pick_after_detail(
@@ -2915,6 +2963,21 @@ pub fn mutation_in_flight(intent_held: bool, result_held: bool) -> bool {
     intent_held && !result_held
 }
 
+pub fn held_retry_ok(uncertain: bool, port_same: bool) -> bool {
+    uncertain && port_same
+}
+
+pub fn uncertain_port_changed(uncertain: bool, port_same: bool) -> bool {
+    uncertain && !port_same
+}
+
+pub fn held_port_same(
+    held: &Option<Arc<dyn SupportPort>>,
+    live: &Arc<dyn SupportPort>,
+) -> bool {
+    held.as_ref().is_some_and(|held| Arc::ptr_eq(live, held))
+}
+
 pub fn evidence_stage_message(outcome: &EvidenceStageOutcome) -> String {
     if staged_scan_ready(&outcome.scan_state) {
         format!(
@@ -2993,6 +3056,25 @@ pub fn customer_portal_href(holding_slug: &str, binding: &PortalBinding) -> Opti
         "/customer-portal/{}/tickets#support-ticket-{}",
         erpx_client::wire::escape(holding_slug),
         erpx_client::wire::escape(&binding.id)
+    ))
+}
+
+pub fn portal_record_ticket(workspace: &PortalWorkspace) -> Option<&PortalTicket> {
+    if workspace.schema_available && workspace.available {
+        workspace.ticket.as_ref()
+    } else {
+        None
+    }
+}
+
+pub fn portal_case_href(holding_slug: &str, ticket: &PortalTicket) -> Option<String> {
+    if ticket.id.trim().is_empty() {
+        return None;
+    }
+    let base = service_href(holding_slug, "cases")?;
+    Some(format!(
+        "{base}/{}",
+        erpx_client::wire::escape(ticket.id.trim())
     ))
 }
 
@@ -3878,6 +3960,7 @@ fn ticket_action_panel(
     let mut issue = use_signal(move || issue_start);
     let mut note = use_signal(String::new);
     let mut intent = use_signal(|| None::<TicketChangeInput>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut live_port = use_signal(|| port.clone());
     if !Arc::ptr_eq(&live_port.peek(), &port) {
@@ -3887,11 +3970,14 @@ fn ticket_action_panel(
     let submit = use_resource(move || {
         let ticket_id = ticket_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let ticket_id = ticket_id.clone();
-            let held_change = intent.read().clone();
+            let held_change = intent.peek().clone();
             match held_change {
-                Some(change) => p.change_ticket(&ticket_id, &change).await.map(Some),
+                Some(change) => {
+                    let done = p.change_ticket(&ticket_id, &change).await.map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
+                }
                 None => Ok(None),
             }
         }
@@ -3903,7 +3989,10 @@ fn ticket_action_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
     let actions = ticket_actions(&detail);
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let picked_now = picked.read().clone();
     let owner_now = owner.read().clone();
     let due_now = due.read().clone();
@@ -3917,11 +4006,12 @@ fn ticket_action_panel(
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             let mut s = submit;
             s.restart();
             refresh_for_retry.call(());
@@ -4067,6 +4157,9 @@ fn ticket_action_panel(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             let action_now = picked.read().clone();
                             match build_ticket_change(
                                 &detail_for_submit,
@@ -4084,12 +4177,23 @@ fn ticket_action_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && same_ticket_change(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !same_ticket_change(&change, &prev) =>
                                         {
                                             validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
@@ -4097,6 +4201,7 @@ fn ticket_action_panel(
                                         }
                                         _ => intent.set(Some(change)),
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -4144,6 +4249,7 @@ fn incident_extra(detail: &IncidentDetail) -> Element {
             }
         }
         p { class: "sup-empty-title", "Linked customer cases" }
+        p { class: "sup-muted", "Confirming this incident does not close these cases or stop their clocks." }
         if detail.links.is_empty() {
             p { class: "sup-muted", "No linked cases are recorded." }
         } else {
@@ -4210,6 +4316,7 @@ fn incident_action_panel(
     let mut mitigation = use_signal(String::new);
     let mut ticket = use_signal(String::new);
     let mut intent = use_signal(|| None::<IncidentChangeInput>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut live_port = use_signal(|| port.clone());
     if !Arc::ptr_eq(&live_port.peek(), &port) {
@@ -4219,11 +4326,14 @@ fn incident_action_panel(
     let submit = use_resource(move || {
         let incident_id = incident_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let incident_id = incident_id.clone();
-            let held_change = intent.read().clone();
+            let held_change = intent.peek().clone();
             match held_change {
-                Some(change) => p.change_incident(&incident_id, &change).await.map(Some),
+                Some(change) => {
+                    let done = p.change_incident(&incident_id, &change).await.map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
+                }
                 None => Ok(None),
             }
         }
@@ -4235,6 +4345,9 @@ fn incident_action_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let actions = incident_actions(&detail);
     let picked_now = picked.read().clone();
     let owner_now = owner.read().clone();
@@ -4249,11 +4362,12 @@ fn incident_action_panel(
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             let mut s = submit;
             s.restart();
             refresh_for_retry.call(());
@@ -4410,6 +4524,9 @@ fn incident_action_panel(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             let action_now = picked.read().clone();
                             match build_incident_change(
                                 &detail_for_submit,
@@ -4427,12 +4544,23 @@ fn incident_action_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && same_incident_change(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !same_incident_change(&change, &prev) =>
                                         {
                                             validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
@@ -4440,6 +4568,7 @@ fn incident_action_panel(
                                         }
                                         _ => intent.set(Some(change)),
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -4742,6 +4871,7 @@ fn session_action_panel(
     let mut code = use_signal(|| "customer_order_context".to_owned());
     let mut capability = use_signal(String::new);
     let mut intent = use_signal(|| None::<SessionChangeInput>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
@@ -4753,15 +4883,17 @@ fn session_action_panel(
     let submit = use_resource(move || {
         let session_id = session_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let session_id = session_id.clone();
-            let held_change = intent.read().clone();
+            let held_change = intent.peek().clone();
             match held_change {
                 Some(change) => {
-                    let held = key.read().clone();
-                    p.change_session_with_key(&session_id, &change, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .change_session_with_key(&session_id, &change, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -4774,6 +4906,9 @@ fn session_action_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let actions = session_actions(&detail);
     let picked_now = picked.read().clone();
     let code_now = code.read().clone();
@@ -4785,11 +4920,12 @@ fn session_action_panel(
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             let mut s = submit;
             s.restart();
@@ -4912,6 +5048,9 @@ fn session_action_panel(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             let action_now = picked.read().clone();
                             match build_session_change(
                                 &detail_for_submit,
@@ -4926,13 +5065,24 @@ fn session_action_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && same_session_change(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) && !key.read().is_empty() =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && !same_session_change(&change, &prev) =>
                                         {
@@ -4956,6 +5106,7 @@ fn session_action_panel(
                                             intent.set(Some(change));
                                         }
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -4987,6 +5138,7 @@ fn sla_attach_panel(
     let mut policy = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<SlaAttach>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
@@ -4998,15 +5150,17 @@ fn sla_attach_panel(
     let submit = use_resource(move || {
         let ticket_id = ticket_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let ticket_id = ticket_id.clone();
-            let held_change = intent.read().clone();
+            let held_change = intent.peek().clone();
             match held_change {
                 Some(change) => {
-                    let held = key.read().clone();
-                    p.attach_sla_with_key(&ticket_id, &change, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .attach_sla_with_key(&ticket_id, &change, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -5019,6 +5173,9 @@ fn sla_attach_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let ready = sla_attach_ready(&detail);
     let has_clock = detail.has_sla_clock;
     let no_policies = detail.sla_policies.is_empty();
@@ -5030,11 +5187,12 @@ fn sla_attach_panel(
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             let mut s = submit;
             s.restart();
@@ -5115,6 +5273,9 @@ fn sla_attach_panel(
                         type: "button",
                         disabled: submitting || no_policies,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             match build_sla_attach(
                                 &detail_for_submit,
                                 &policy.read(),
@@ -5126,13 +5287,24 @@ fn sla_attach_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && same_sla_attach(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) && !key.read().is_empty() =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && !same_sla_attach(&change, &prev) =>
                                         {
@@ -5156,6 +5328,7 @@ fn sla_attach_panel(
                                             intent.set(Some(change));
                                         }
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -5248,6 +5421,7 @@ fn portal_decision_panel(
     let mut picked = use_signal(move || first);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<PortalDecisionInput>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
@@ -5259,15 +5433,17 @@ fn portal_decision_panel(
     let submit = use_resource(move || {
         let binding_id = binding_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let binding_id = binding_id.clone();
-            let held_change = intent.read().clone();
+            let held_change = intent.peek().clone();
             match held_change {
                 Some(change) => {
-                    let held = key.read().clone();
-                    p.decide_portal_with_key(&binding_id, &change, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .decide_portal_with_key(&binding_id, &change, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -5280,6 +5456,9 @@ fn portal_decision_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let picked_now = picked.read().clone().unwrap_or_default();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
@@ -5288,11 +5467,12 @@ fn portal_decision_panel(
     let refresh_for_retry = on_refresh.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             let mut s = submit;
             s.restart();
@@ -5362,6 +5542,9 @@ fn portal_decision_panel(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             let action = picked.read().clone().unwrap_or_default();
                             match build_portal_decision(
                                 &binding_for_submit,
@@ -5374,13 +5557,24 @@ fn portal_decision_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && same_portal_decision(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) && !key.read().is_empty() =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && !same_portal_decision(&change, &prev) =>
                                         {
@@ -5404,6 +5598,7 @@ fn portal_decision_panel(
                                             intent.set(Some(change));
                                         }
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -5435,6 +5630,7 @@ fn portal_respond_panel(
     let mut message = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<PortalRespond>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
@@ -5446,15 +5642,17 @@ fn portal_respond_panel(
     let submit = use_resource(move || {
         let binding_id = binding_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let binding_id = binding_id.clone();
-            let held_change = intent.read().clone();
+            let held_change = intent.peek().clone();
             match held_change {
                 Some(change) => {
-                    let held = key.read().clone();
-                    p.respond_portal_with_key(&binding_id, &change, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .respond_portal_with_key(&binding_id, &change, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -5467,6 +5665,9 @@ fn portal_respond_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let message_now = message.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
@@ -5475,11 +5676,12 @@ fn portal_respond_panel(
     let refresh_for_retry = on_refresh.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             let mut s = submit;
             s.restart();
@@ -5549,6 +5751,9 @@ fn portal_respond_panel(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             match build_portal_respond(
                                 &binding_for_submit,
                                 &message.read(),
@@ -5560,13 +5765,24 @@ fn portal_respond_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && same_portal_respond(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) && !key.read().is_empty() =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && !same_portal_respond(&change, &prev) =>
                                         {
@@ -5590,6 +5806,7 @@ fn portal_respond_panel(
                                             intent.set(Some(change));
                                         }
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -5645,18 +5862,20 @@ fn portal_panel(
     let mut expires_local = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreatePortalBinding>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut kept_key = use_signal(String::new);
     let mut kept_intent = use_signal(|| None::<CreatePortalBinding>);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
     let submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_change = intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_change = intent.peek().clone();
         match held_change {
             Some(change) => {
-                let held = key.read().clone();
-                p.prepare_portal_with_key(&change, &held).await.map(Some)
+                let held = key.peek().clone();
+                let done = p.prepare_portal_with_key(&change, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -5675,6 +5894,9 @@ fn portal_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let customer_now = customer_name.read().clone();
     let email_now = email.read().clone();
     let subject_now = subject.read().clone();
@@ -5687,11 +5909,12 @@ fn portal_panel(
     let refresh_for_retry = on_refresh.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             kept_key.set(String::new());
             kept_intent.set(None);
@@ -5830,6 +6053,9 @@ fn portal_panel(
                                     type: "button",
                                     disabled: submitting,
                                     onclick: move |_| {
+                                        if pending_now {
+                                            return;
+                                        }
                                         let expires_at =
                                             expiry_ms(&expires_local.read()).unwrap_or(0);
                                         match build_portal_prepare(
@@ -5847,16 +6073,26 @@ fn portal_panel(
                                                 let live_intent = intent.read().clone();
                                                 let held_key = kept_key.read().clone();
                                                 let held_intent = kept_intent.read().clone();
-                                                match key_plan(
+                                                let plan = if held_same_port {
+                                                    key_plan(
+                                                        held_uncertain,
+                                                        &live_key,
+                                                        live_intent.as_ref(),
+                                                        &held_key,
+                                                        held_intent.as_ref(),
+                                                        &change,
+                                                        same_portal_prepare,
+                                                        false,
+                                                    )
+                                                } else if uncertain_port_changed(
                                                     held_uncertain,
-                                                    &live_key,
-                                                    live_intent.as_ref(),
-                                                    &held_key,
-                                                    held_intent.as_ref(),
-                                                    &change,
-                                                    same_portal_prepare,
-                                                    false,
+                                                    held_same_port,
                                                 ) {
+                                                    KeyPlan::BlockEdit
+                                                } else {
+                                                    KeyPlan::Mint
+                                                };
+                                                match plan {
                                                     KeyPlan::BlockEdit => {
                                                         validation.set(Some(
                                                             EDIT_AFTER_UNCERTAIN.to_owned(),
@@ -5886,6 +6122,7 @@ fn portal_panel(
                                                         }
                                                     }
                                                 }
+                                                held_port.set(Some(live_port.read().clone()));
                                                 intent.set(Some(change));
                                                 let mut s = submit;
                                                 s.restart();
@@ -5934,6 +6171,7 @@ fn customer_portal_panel(
 ) -> Element {
     let mut note = use_signal(String::new);
     let mut intent = use_signal(|| None::<PortalAcknowledge>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
@@ -5945,15 +6183,17 @@ fn customer_portal_panel(
     let submit = use_resource(move || {
         let binding_id = binding_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let binding_id = binding_id.clone();
-            let held_input = intent.read().clone();
+            let held_input = intent.peek().clone();
             match held_input {
                 Some(input) => {
-                    let held = key.read().clone();
-                    p.acknowledge_customer_portal_with_key(&binding_id, &input, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .acknowledge_customer_portal_with_key(&binding_id, &input, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -5966,6 +6206,9 @@ fn customer_portal_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let note_now = note.read().clone();
     let validation_now = validation.read().clone();
     let receipt_done = receipt.clone();
@@ -5973,11 +6216,12 @@ fn customer_portal_panel(
     let refresh_for_retry = on_refresh.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             let mut s = submit;
             s.restart();
@@ -6054,6 +6298,9 @@ fn customer_portal_panel(
                     type: "button",
                     disabled: submitting,
                     onclick: move |_| {
+                        if pending_now {
+                            return;
+                        }
                         match build_portal_acknowledge(&item_for_submit, &note.read()) {
                             Ok(input) => {
                                 validation.set(None);
@@ -6061,13 +6308,24 @@ fn customer_portal_panel(
                                 match held {
                                     Some(prev)
                                         if held_uncertain
+                                            && held_same_port
                                             && !key.read().is_empty()
                                             && same_portal_acknowledge(&input, &prev) =>
                                     {
                                         intent.set(Some(prev));
                                     }
+                                    Some(_)
+                                        if uncertain_port_changed(
+                                            held_uncertain,
+                                            held_same_port,
+                                        ) && !key.read().is_empty() =>
+                                    {
+                                        validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                        return;
+                                    }
                                     Some(prev)
                                         if held_uncertain
+                                            && held_same_port
                                             && !key.read().is_empty()
                                             && !same_portal_acknowledge(&input, &prev) =>
                                     {
@@ -6089,6 +6347,7 @@ fn customer_portal_panel(
                                         intent.set(Some(input));
                                     }
                                 }
+                                held_port.set(Some(live_port.read().clone()));
                                 let mut s = submit;
                                 s.restart();
                             }
@@ -6142,15 +6401,17 @@ fn evidence_panel(
     let mut bind_seq = use_signal(|| 0u64);
     let mut bind_validation = use_signal(|| None::<String>);
     let bind_submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let bind_ticket = scope.read().0.clone();
-        let bind_change = bind_intent.read().clone();
+        let p = live_port.peek().clone();
+        let bind_ticket = scope.peek().0.clone();
+        let bind_change = bind_intent.peek().clone();
         match bind_change {
             Some(change) => {
-                let held = bind_key.read().clone();
-                p.bind_evidence_with_key(&bind_ticket, &change, &held)
+                let held = bind_key.peek().clone();
+                let done = p
+                    .bind_evidence_with_key(&bind_ticket, &change, &held)
                     .await
-                    .map(Some)
+                    .map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -6162,15 +6423,17 @@ fn evidence_panel(
     let mut revoke_seq = use_signal(|| 0u64);
     let mut revoke_validation = use_signal(|| None::<String>);
     let revoke_submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let revoke_ticket = scope.read().0.clone();
-        let revoke_change = revoke_intent.read().clone();
+        let p = live_port.peek().clone();
+        let revoke_ticket = scope.peek().0.clone();
+        let revoke_change = revoke_intent.peek().clone();
         match revoke_change {
             Some(change) => {
-                let held = revoke_key.read().clone();
-                p.revoke_evidence_with_key(&revoke_ticket, &change, &held)
+                let held = revoke_key.peek().clone();
+                let done = p
+                    .revoke_evidence_with_key(&revoke_ticket, &change, &held)
                     .await
-                    .map(Some)
+                    .map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -6242,9 +6505,9 @@ fn evidence_panel(
     });
     let stage_submit = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            let stage_ticket = scope.read().0.clone();
-            let stage_change = stage_intent.read().clone();
+            let p = live_port.peek().clone();
+            let stage_ticket = scope.peek().0.clone();
+            let stage_change = stage_intent.peek().clone();
             match stage_change {
                 Some(intent) => {
                     let outcome = async {
@@ -6286,7 +6549,7 @@ fn evidence_panel(
                         })
                     }
                     .await;
-                    outcome.map(Some)
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), outcome.map(Some)).await
                 }
                 None => Ok(None),
             }
@@ -6936,6 +7199,7 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
     let mut pause = use_signal(|| false);
     let mut weekdays = use_signal(|| vec![false, true, true, true, true, true, false]);
     let mut intent = use_signal(|| None::<CreateSlaPolicy>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut kept_key = use_signal(String::new);
     let mut kept_intent = use_signal(|| None::<CreateSlaPolicy>);
@@ -6946,12 +7210,13 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
         live_port.set(port.clone());
     }
     let submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = key.read().clone();
-                p.create_sla_policy_with_key(&input, &held).await.map(Some)
+                let held = key.peek().clone();
+                let done = p.create_sla_policy_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -6963,6 +7228,9 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let name_now = name.read().clone();
     let reason_now = reason.read().clone();
     let timezone_now = timezone.read().clone();
@@ -6974,19 +7242,22 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
     let weekday_now = weekdays.read().clone();
     let validation_now = validation.read().clone();
     let receipt_done = receipt.clone();
+    let refresh_for_retry = on_refresh.clone();
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             kept_key.set(String::new());
             kept_intent.set(None);
             let mut s = submit;
             s.restart();
+            refresh_for_retry.call(());
         }
     });
     rsx! {
@@ -7125,6 +7396,9 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
                     type: "button",
                     disabled: submitting,
                     onclick: move |_| {
+                        if pending_now {
+                            return;
+                        }
                         let Some(opens_at) = time_minutes(&opens.read()) else {
                             validation.set(Some(
                                 "Choose opening and closing times as HH:MM.".to_owned(),
@@ -7168,16 +7442,26 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
                                 let live_intent = intent.read().clone();
                                 let held_key = kept_key.read().clone();
                                 let held_intent = kept_intent.read().clone();
-                                match key_plan(
+                                let plan = if held_same_port {
+                                    key_plan(
+                                        held_uncertain,
+                                        &live_key,
+                                        live_intent.as_ref(),
+                                        &held_key,
+                                        held_intent.as_ref(),
+                                        &input,
+                                        same_create_sla_policy,
+                                        false,
+                                    )
+                                } else if uncertain_port_changed(
                                     held_uncertain,
-                                    &live_key,
-                                    live_intent.as_ref(),
-                                    &held_key,
-                                    held_intent.as_ref(),
-                                    &input,
-                                    same_create_sla_policy,
-                                    false,
+                                    held_same_port,
                                 ) {
+                                    KeyPlan::BlockEdit
+                                } else {
+                                    KeyPlan::Mint
+                                };
+                                match plan {
                                     KeyPlan::BlockEdit => {
                                         validation
                                             .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
@@ -7203,6 +7487,7 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
                                         }
                                     }
                                 }
+                                held_port.set(Some(live_port.read().clone()));
                                 intent.set(Some(input));
                                 let mut s = submit;
                                 s.restart();
@@ -7305,6 +7590,7 @@ fn sla_policy_decision_panel(
     });
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<SlaPolicyChangeInput>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
@@ -7316,15 +7602,17 @@ fn sla_policy_decision_panel(
     let submit = use_resource(move || {
         let policy_id = policy_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let policy_id = policy_id.clone();
-            let held_change = intent.read().clone();
+            let held_change = intent.peek().clone();
             match held_change {
                 Some(change) => {
-                    let held = key.read().clone();
-                    p.change_sla_policy_with_key(&policy_id, &change, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .change_sla_policy_with_key(&policy_id, &change, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -7337,6 +7625,9 @@ fn sla_policy_decision_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let decision_now = decision.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
@@ -7345,11 +7636,12 @@ fn sla_policy_decision_panel(
     let refresh_for_retry = on_refresh.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             let mut s = submit;
             s.restart();
@@ -7447,6 +7739,9 @@ fn sla_policy_decision_panel(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             match build_sla_policy_change(
                                 &workspace_for_submit,
                                 &policy_for_submit,
@@ -7459,13 +7754,24 @@ fn sla_policy_decision_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && same_sla_policy_change(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) && !key.read().is_empty() =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && !same_sla_policy_change(&change, &prev) =>
                                         {
@@ -7489,6 +7795,7 @@ fn sla_policy_decision_panel(
                                             intent.set(Some(change));
                                         }
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -7521,6 +7828,7 @@ fn sla_alert_panel(
 ) -> Element {
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<SlaAcknowledge>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
@@ -7532,15 +7840,17 @@ fn sla_alert_panel(
     let submit = use_resource(move || {
         let alert_id = alert_id.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let alert_id = alert_id.clone();
-            let held_input = intent.read().clone();
+            let held_input = intent.peek().clone();
             match held_input {
                 Some(input) => {
-                    let held = key.read().clone();
-                    p.acknowledge_sla_with_key(&alert_id, &input, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .acknowledge_sla_with_key(&alert_id, &input, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -7553,6 +7863,9 @@ fn sla_alert_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let receipt_done = receipt.clone();
@@ -7560,11 +7873,12 @@ fn sla_alert_panel(
     let refresh_for_retry = on_refresh.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             let mut s = submit;
             s.restart();
@@ -7652,6 +7966,9 @@ fn sla_alert_panel(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             match build_sla_acknowledge(&alert_for_submit, &reason.read()) {
                                 Ok(input) => {
                                     validation.set(None);
@@ -7659,13 +7976,24 @@ fn sla_alert_panel(
                                     match held {
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && same_sla_acknowledge(&input, &prev) =>
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(_)
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) && !key.read().is_empty() =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         Some(prev)
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && !same_sla_acknowledge(&input, &prev) =>
                                         {
@@ -7689,6 +8017,7 @@ fn sla_alert_panel(
                                             intent.set(Some(input));
                                         }
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -7724,6 +8053,7 @@ fn incident_create_panel(
     let mut owner = use_signal(String::new);
     let mut due = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreateIncident>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
     let mut kept_key = use_signal(String::new);
@@ -7734,12 +8064,13 @@ fn incident_create_panel(
         live_port.set(port.clone());
     }
     let submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = key.read().clone();
-                p.create_incident_with_key(&input, &held).await.map(Some)
+                let held = key.peek().clone();
+                let done = p.create_incident_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -7771,6 +8102,9 @@ fn incident_create_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let got_owners = owners.read();
     let (owner_list, owners_error, owners_waiting) = match (*got_owners).as_ref() {
         None => (Vec::new(), None, true),
@@ -7791,16 +8125,26 @@ fn incident_create_panel(
         ticket_options.push((source.id.clone(), format!("{label} · v{}", source.version)));
     }
     let sources = workspace.tickets.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        let mut s = submit;
-        s.restart();
+        if held_retry_ok(held_uncertain, held_same_port) {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            held_port.set(None);
+            key.set(String::new());
+            kept_key.set(String::new());
+            kept_intent.set(None);
+            let mut s = submit;
+            s.restart();
+        }
     });
     let owners_retry = Callback::new(move |_: ()| {
         let mut r = owners;
         r.restart();
     });
-    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     rsx! {
         section { class: "sup-card", aria_label: "Declare shared incident",
             h2 { class: "sup-h2", "Declare shared incident" }
@@ -7920,6 +8264,9 @@ fn incident_create_panel(
                     type: "button",
                     disabled: submitting,
                     onclick: move |_| {
+                        if pending_now {
+                            return;
+                        }
                         let wanted = ticket_id.read().clone();
                         let Some(source) = sources.iter().find(|src| src.id == wanted).cloned() else {
                             validation.set(Some("Choose a current customer case.".to_owned()));
@@ -7939,16 +8286,26 @@ fn incident_create_panel(
                                 let live_intent = intent.read().clone();
                                 let held_key = kept_key.read().clone();
                                 let held_intent = kept_intent.read().clone();
-                                match key_plan(
+                                let plan = if held_same_port {
+                                    key_plan(
+                                        held_uncertain,
+                                        &live_key,
+                                        live_intent.as_ref(),
+                                        &held_key,
+                                        held_intent.as_ref(),
+                                        &input,
+                                        same_incident_create,
+                                        true,
+                                    )
+                                } else if uncertain_port_changed(
                                     held_uncertain,
-                                    &live_key,
-                                    live_intent.as_ref(),
-                                    &held_key,
-                                    held_intent.as_ref(),
-                                    &input,
-                                    same_incident_create,
-                                    true,
+                                    held_same_port,
                                 ) {
+                                    KeyPlan::BlockEdit
+                                } else {
+                                    KeyPlan::Mint
+                                };
+                                match plan {
                                     KeyPlan::BlockEdit => {
                                         validation
                                             .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
@@ -7976,6 +8333,7 @@ fn incident_create_panel(
                                         }
                                     }
                                 }
+                                held_port.set(Some(live_port.read().clone()));
                                 intent.set(Some(input));
                                 let mut s = submit;
                                 s.restart();
@@ -8008,6 +8366,7 @@ fn session_request_panel(
     let mut expires = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreateSession>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
     let mut kept_key = use_signal(String::new);
@@ -8018,12 +8377,13 @@ fn session_request_panel(
         live_port.set(port.clone());
     }
     let submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = key.read().clone();
-                p.create_session_with_key(&input, &held).await.map(Some)
+                let held = key.peek().clone();
+                let done = p.create_session_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -8035,6 +8395,9 @@ fn session_request_panel(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let ticket_now = ticket_id.read().clone();
     let expires_now = expires.read().clone();
     let reason_now = reason.read().clone();
@@ -8049,12 +8412,22 @@ fn session_request_panel(
     }
     let sources = workspace.tickets.clone();
     let actor_id = workspace.actor_id.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        let mut s = submit;
-        s.restart();
+        if held_retry_ok(held_uncertain, held_same_port) {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            held_port.set(None);
+            key.set(String::new());
+            kept_key.set(String::new());
+            kept_intent.set(None);
+            let mut s = submit;
+            s.restart();
+        }
     });
-    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     rsx! {
         section { class: "sup-card", aria_label: "Request temporary customer context",
             h2 { class: "sup-h2", "Request temporary customer context" }
@@ -8126,6 +8499,9 @@ fn session_request_panel(
                     type: "button",
                     disabled: submitting,
                     onclick: move |_| {
+                        if pending_now {
+                            return;
+                        }
                         let wanted = ticket_id.read().clone();
                         let Some(source) = sources.iter().find(|src| src.id == wanted).cloned() else {
                             validation.set(Some("Choose an active assigned case.".to_owned()));
@@ -8144,16 +8520,26 @@ fn session_request_panel(
                                 let live_intent = intent.read().clone();
                                 let held_key = kept_key.read().clone();
                                 let held_intent = kept_intent.read().clone();
-                                match key_plan(
+                                let plan = if held_same_port {
+                                    key_plan(
+                                        held_uncertain,
+                                        &live_key,
+                                        live_intent.as_ref(),
+                                        &held_key,
+                                        held_intent.as_ref(),
+                                        &input,
+                                        same_session_create,
+                                        false,
+                                    )
+                                } else if uncertain_port_changed(
                                     held_uncertain,
-                                    &live_key,
-                                    live_intent.as_ref(),
-                                    &held_key,
-                                    held_intent.as_ref(),
-                                    &input,
-                                    same_session_create,
-                                    false,
+                                    held_same_port,
                                 ) {
+                                    KeyPlan::BlockEdit
+                                } else {
+                                    KeyPlan::Mint
+                                };
+                                match plan {
                                     KeyPlan::BlockEdit => {
                                         validation
                                             .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
@@ -8181,6 +8567,7 @@ fn session_request_panel(
                                         }
                                     }
                                 }
+                                held_port.set(Some(live_port.read().clone()));
                                 intent.set(Some(input));
                                 let mut s = submit;
                                 s.restart();
@@ -8212,6 +8599,7 @@ fn ticket_create_panel(
     let mut g_title = use_signal(String::new);
     let mut g_issue = use_signal(String::new);
     let mut g_intent = use_signal(|| None::<CreateTicket>);
+    let mut g_held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut g_validation = use_signal(|| None::<String>);
     let mut g_key = use_signal(String::new);
     let mut g_kept_key = use_signal(String::new);
@@ -8223,6 +8611,7 @@ fn ticket_create_panel(
     let mut o_title = use_signal(String::new);
     let mut o_issue = use_signal(String::new);
     let mut o_intent = use_signal(|| None::<CreateTicket>);
+    let mut o_held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut o_validation = use_signal(|| None::<String>);
     let mut o_key = use_signal(String::new);
     let mut o_kept_key = use_signal(String::new);
@@ -8234,6 +8623,7 @@ fn ticket_create_panel(
     let mut s_title = use_signal(String::new);
     let mut s_issue = use_signal(String::new);
     let mut s_intent = use_signal(|| None::<CreateTicket>);
+    let mut s_held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut s_validation = use_signal(|| None::<String>);
     let mut s_key = use_signal(String::new);
     let mut s_kept_key = use_signal(String::new);
@@ -8244,34 +8634,37 @@ fn ticket_create_panel(
         live_port.set(port.clone());
     }
     let g_submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = g_intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = g_intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = g_key.read().clone();
-                p.create_ticket_with_key(&input, &held).await.map(Some)
+                let held = g_key.peek().clone();
+                let done = p.create_ticket_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
     });
     let o_submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = o_intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = o_intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = o_key.read().clone();
-                p.create_ticket_with_key(&input, &held).await.map(Some)
+                let held = o_key.peek().clone();
+                let done = p.create_ticket_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
     });
     let s_submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = s_intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = s_intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = s_key.read().clone();
-                p.create_ticket_with_key(&input, &held).await.map(Some)
+                let held = s_key.peek().clone();
+                let done = p.create_ticket_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -8299,6 +8692,9 @@ fn ticket_create_panel(
         _ => (None, None),
     };
     let g_submitting = g_intent.read().is_some() && (*got_g).is_none();
+    let g_pending_now =
+        mutation_in_flight(g_intent.read().is_some(), g_receipt.is_some() || g_error.is_some());
+    let g_held_same_port = held_port_same(&g_held_port.read().clone(), &live_port.peek());
     let got_o = o_submit.read();
     let (o_receipt, o_error) = match ((*got_o).as_ref(), o_intent.read().clone()) {
         (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
@@ -8306,6 +8702,9 @@ fn ticket_create_panel(
         _ => (None, None),
     };
     let o_submitting = o_intent.read().is_some() && (*got_o).is_none();
+    let o_pending_now =
+        mutation_in_flight(o_intent.read().is_some(), o_receipt.is_some() || o_error.is_some());
+    let o_held_same_port = held_port_same(&o_held_port.read().clone(), &live_port.peek());
     let got_s = s_submit.read();
     let (s_receipt, s_error) = match ((*got_s).as_ref(), s_intent.read().clone()) {
         (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
@@ -8313,6 +8712,9 @@ fn ticket_create_panel(
         _ => (None, None),
     };
     let s_submitting = s_intent.read().is_some() && (*got_s).is_none();
+    let s_pending_now =
+        mutation_in_flight(s_intent.read().is_some(), s_receipt.is_some() || s_error.is_some());
+    let s_held_same_port = held_port_same(&s_held_port.read().clone(), &live_port.peek());
     let got_recips = recips.read();
     let (order_recipients, recips_error, recips_waiting) = match (*got_recips).as_ref() {
         None => (Vec::new(), None, true),
@@ -8345,28 +8747,58 @@ fn ticket_create_panel(
     }
     let order_sources = workspace.sources.clone();
     let created_for_general = on_created.clone();
+    let g_held_uncertain = matches!(&g_error, Some(SupportError::Unavailable(_)));
+    let o_held_uncertain = matches!(&o_error, Some(SupportError::Unavailable(_)));
+    let s_held_uncertain = matches!(&s_error, Some(SupportError::Unavailable(_)));
     let g_retry = Callback::new(move |_: ()| {
         g_validation.set(None);
-        let mut s = g_submit;
-        s.restart();
+        if held_retry_ok(g_held_uncertain, g_held_same_port) {
+            let mut s = g_submit;
+            s.restart();
+        } else {
+            g_intent.set(None);
+            g_held_port.set(None);
+            g_key.set(String::new());
+            g_kept_key.set(String::new());
+            g_kept_intent.set(None);
+            let mut s = g_submit;
+            s.restart();
+        }
     });
     let o_retry = Callback::new(move |_: ()| {
         o_validation.set(None);
-        let mut s = o_submit;
-        s.restart();
+        if held_retry_ok(o_held_uncertain, o_held_same_port) {
+            let mut s = o_submit;
+            s.restart();
+        } else {
+            o_intent.set(None);
+            o_held_port.set(None);
+            o_key.set(String::new());
+            o_kept_key.set(String::new());
+            o_kept_intent.set(None);
+            let mut s = o_submit;
+            s.restart();
+        }
     });
     let s_retry = Callback::new(move |_: ()| {
         s_validation.set(None);
-        let mut s = s_submit;
-        s.restart();
+        if held_retry_ok(s_held_uncertain, s_held_same_port) {
+            let mut s = s_submit;
+            s.restart();
+        } else {
+            s_intent.set(None);
+            s_held_port.set(None);
+            s_key.set(String::new());
+            s_kept_key.set(String::new());
+            s_kept_intent.set(None);
+            let mut s = s_submit;
+            s.restart();
+        }
     });
     let recips_retry = Callback::new(move |_: ()| {
         let mut r = recips;
         r.restart();
     });
-    let g_held_uncertain = matches!(&g_error, Some(SupportError::Unavailable(_)));
-    let o_held_uncertain = matches!(&o_error, Some(SupportError::Unavailable(_)));
-    let s_held_uncertain = matches!(&s_error, Some(SupportError::Unavailable(_)));
     rsx! {
         div {
             if workspace.can_create {
@@ -8426,6 +8858,9 @@ fn ticket_create_panel(
                             type: "button",
                             disabled: g_submitting,
                             onclick: move |_| {
+                                if g_pending_now {
+                                    return;
+                                }
                                 match build_create_general(&g_title.read(), &g_issue.read()) {
                                     Ok(input) => {
                                         g_validation.set(None);
@@ -8433,14 +8868,24 @@ fn ticket_create_panel(
                                         let live_intent = g_intent.read().clone();
                                         let kept_key = g_kept_key.read().clone();
                                         let kept_intent = g_kept_intent.read().clone();
-                                        match ticket_key_plan(
+                                        let plan = if g_held_same_port {
+                                            ticket_key_plan(
+                                                g_held_uncertain,
+                                                &live_key,
+                                                live_intent.as_ref(),
+                                                &kept_key,
+                                                kept_intent.as_ref(),
+                                                &input,
+                                            )
+                                        } else if uncertain_port_changed(
                                             g_held_uncertain,
-                                            &live_key,
-                                            live_intent.as_ref(),
-                                            &kept_key,
-                                            kept_intent.as_ref(),
-                                            &input,
+                                            g_held_same_port,
                                         ) {
+                                            TicketKeyPlan::BlockEdit
+                                        } else {
+                                            TicketKeyPlan::Mint
+                                        };
+                                        match plan {
                                             TicketKeyPlan::BlockEdit => {
                                                 g_validation.set(Some(
                                                     EDIT_AFTER_UNCERTAIN.to_owned(),
@@ -8470,6 +8915,7 @@ fn ticket_create_panel(
                                                 }
                                             }
                                         }
+                                        g_held_port.set(Some(live_port.read().clone()));
                                         g_intent.set(Some(input));
                                         let mut s = g_submit;
                                         s.restart();
@@ -8588,6 +9034,9 @@ fn ticket_create_panel(
                             type: "button",
                             disabled: o_submitting,
                             onclick: move |_| {
+                                if o_pending_now {
+                                    return;
+                                }
                                 let wanted = o_source.read().clone();
                                 let Some(source) = order_sources.iter().find(|src| src.id == wanted).cloned() else {
                                     o_validation.set(Some("Choose a current order source.".to_owned()));
@@ -8604,9 +9053,11 @@ fn ticket_create_panel(
                                         o_validation.set(None);
                                         let held = o_intent.read().clone();
                                         if o_key.read().is_empty()
+                                            || !o_held_same_port
                                             || held.as_ref() != Some(&input)
                                         {
                                             if !o_held_uncertain
+                                                && o_held_same_port
                                                 && !o_kept_key.read().is_empty()
                                                 && o_kept_intent.read().as_ref() == Some(&input)
                                             {
@@ -8616,13 +9067,24 @@ fn ticket_create_panel(
                                             match held {
                                                 Some(prev)
                                                     if o_held_uncertain
+                                                        && o_held_same_port
                                                         && !o_key.read().is_empty()
                                                         && same_order_ticket(&input, &prev) =>
                                                 {
                                                     o_intent.set(Some(prev));
                                                 }
+                                                Some(_)
+                                                    if uncertain_port_changed(
+                                                        o_held_uncertain,
+                                                        o_held_same_port,
+                                                    ) && !o_key.read().is_empty() =>
+                                                {
+                                                    o_validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                                    return;
+                                                }
                                                 Some(prev)
                                                     if o_held_uncertain
+                                                        && o_held_same_port
                                                         && !o_key.read().is_empty()
                                                         && !same_order_ticket(&input, &prev) =>
                                                 {
@@ -8654,6 +9116,7 @@ fn ticket_create_panel(
                                         } else {
                                             o_intent.set(Some(input));
                                         }
+                                        o_held_port.set(Some(live_port.read().clone()));
                                         let mut s = o_submit;
                                         s.restart();
                                     }
@@ -8755,6 +9218,9 @@ fn ticket_create_panel(
                             type: "button",
                             disabled: s_submitting,
                             onclick: move |_| {
+                                if s_pending_now {
+                                    return;
+                                }
                                 match build_create_source(
                                     &s_kind.read(),
                                     &s_id.read(),
@@ -8768,14 +9234,24 @@ fn ticket_create_panel(
                                         let live_intent = s_intent.read().clone();
                                         let kept_key = s_kept_key.read().clone();
                                         let kept_intent = s_kept_intent.read().clone();
-                                        match ticket_key_plan(
+                                        let plan = if s_held_same_port {
+                                            ticket_key_plan(
+                                                s_held_uncertain,
+                                                &live_key,
+                                                live_intent.as_ref(),
+                                                &kept_key,
+                                                kept_intent.as_ref(),
+                                                &input,
+                                            )
+                                        } else if uncertain_port_changed(
                                             s_held_uncertain,
-                                            &live_key,
-                                            live_intent.as_ref(),
-                                            &kept_key,
-                                            kept_intent.as_ref(),
-                                            &input,
+                                            s_held_same_port,
                                         ) {
+                                            TicketKeyPlan::BlockEdit
+                                        } else {
+                                            TicketKeyPlan::Mint
+                                        };
+                                        match plan {
                                             TicketKeyPlan::BlockEdit => {
                                                 s_validation.set(Some(
                                                     EDIT_AFTER_UNCERTAIN.to_owned(),
@@ -8805,6 +9281,7 @@ fn ticket_create_panel(
                                                 }
                                             }
                                         }
+                                        s_held_port.set(Some(live_port.read().clone()));
                                         s_intent.set(Some(input));
                                         let mut s = s_submit;
                                         s.restart();
@@ -8833,6 +9310,7 @@ pub fn TicketNewFromSource(
     let mut title = use_signal(String::new);
     let mut issue = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreateTicket>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
@@ -8841,12 +9319,13 @@ pub fn TicketNewFromSource(
         live_port.set(port.clone());
     }
     let submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = key.read().clone();
-                p.create_ticket_with_key(&input, &held).await.map(Some)
+                let held = key.peek().clone();
+                let done = p.create_ticket_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -8873,6 +9352,9 @@ pub fn TicketNewFromSource(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let got_ws = workspace.read();
     let (ws_error, ws_can_create, ws_waiting) = match (*got_ws).as_ref() {
         None => (None, false, true),
@@ -8898,8 +9380,16 @@ pub fn TicketNewFromSource(
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        let mut s = submit;
-        s.restart();
+        if held_retry_ok(held_uncertain, held_same_port) {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            held_port.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+        }
     });
     let retry_ws = Callback::new(move |_: ()| {
         let mut r = workspace;
@@ -8992,6 +9482,9 @@ pub fn TicketNewFromSource(
                             type: "button",
                             disabled: submitting,
                             onclick: move |_| {
+                                if pending_now {
+                                    return;
+                                }
                                 let Ok(source) = link_for_submit.clone() else {
                                     return;
                                 };
@@ -9003,9 +9496,22 @@ pub fn TicketNewFromSource(
                                     Ok(input) => {
                                         validation.set(None);
                                         if key.read().is_empty()
+                                            || !held_same_port
                                             || intent.read().as_ref() != Some(&input)
                                         {
+                                            if uncertain_port_changed(
+                                                held_uncertain,
+                                                held_same_port,
+                                            ) && !key.read().is_empty()
+                                                && intent.read().is_some()
+                                            {
+                                                validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
                                             if held_uncertain
+                                                && held_same_port
                                                 && !key.read().is_empty()
                                                 && intent
                                                     .read()
@@ -9031,6 +9537,7 @@ pub fn TicketNewFromSource(
                                                 }
                                             }
                                         }
+                                        held_port.set(Some(live_port.read().clone()));
                                         intent.set(Some(input));
                                         let mut s = submit;
                                         s.restart();
@@ -9188,6 +9695,7 @@ pub fn DeskNew(
     let mut currency = use_signal(String::new);
     let mut items_sig = use_signal(|| vec![empty_desk_item()]);
     let mut intent = use_signal(|| None::<CreateDeskRequest>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
     let mut kept_key = use_signal(String::new);
@@ -9234,12 +9742,13 @@ pub fn DeskNew(
         }
     });
     let submit = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let held_input = intent.read().clone();
+        let p = live_port.peek().clone();
+        let held_input = intent.peek().clone();
         match held_input {
             Some(input) => {
-                let held = key.read().clone();
-                p.create_desk_request_with_key(&input, &held).await.map(Some)
+                let held = key.peek().clone();
+                let done = p.create_desk_request_with_key(&input, &held).await.map(Some);
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
             None => Ok(None),
         }
@@ -9251,6 +9760,9 @@ pub fn DeskNew(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let got_parent = parent_res.read();
     let parent_now = (*got_parent).clone();
     let got_options = options_res.read();
@@ -9348,8 +9860,18 @@ pub fn DeskNew(
     });
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        let mut s = submit;
-        s.restart();
+        if held_retry_ok(held_uncertain, held_same_port) {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            held_port.set(None);
+            key.set(String::new());
+            kept_key.set(String::new());
+            kept_intent.set(None);
+            let mut s = submit;
+            s.restart();
+        }
     });
     let receipt_done = receipt.clone();
     let validation_now = validation.read().clone();
@@ -9686,6 +10208,9 @@ pub fn DeskNew(
                             type: "button",
                             disabled: submitting,
                             onclick: move |_| {
+                                if pending_now {
+                                    return;
+                                }
                                 match build_create_desk_request(
                                     &kind_for_submit,
                                     &category.read(),
@@ -9706,16 +10231,26 @@ pub fn DeskNew(
                                         let live_intent = intent.read().clone();
                                         let held_key = kept_key.read().clone();
                                         let held_intent = kept_intent.read().clone();
-                                        match key_plan(
+                                        let plan = if held_same_port {
+                                            key_plan(
+                                                held_uncertain,
+                                                &live_key,
+                                                live_intent.as_ref(),
+                                                &held_key,
+                                                held_intent.as_ref(),
+                                                &input,
+                                                same_create_desk_request,
+                                                true,
+                                            )
+                                        } else if uncertain_port_changed(
                                             held_uncertain,
-                                            &live_key,
-                                            live_intent.as_ref(),
-                                            &held_key,
-                                            held_intent.as_ref(),
-                                            &input,
-                                            same_create_desk_request,
-                                            true,
+                                            held_same_port,
                                         ) {
+                                            KeyPlan::BlockEdit
+                                        } else {
+                                            KeyPlan::Mint
+                                        };
+                                        match plan {
                                             KeyPlan::BlockEdit => {
                                                 validation.set(Some(
                                                     EDIT_AFTER_UNCERTAIN.to_owned(),
@@ -9745,6 +10280,7 @@ pub fn DeskNew(
                                                 }
                                             }
                                         }
+                                        held_port.set(Some(live_port.read().clone()));
                                         intent.set(Some(input));
                                         let mut s = submit;
                                         s.restart();
@@ -10057,12 +10593,40 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+fn section_not_found(title: &str, slug: &str, label: &str, text: &str) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head(title, slug)}
+            section { class: "sup-card", aria_label: "{label}",
+                {not_found(text)}
+            }
+        }
+    }
+}
+
 fn case_denied_block() -> Element {
     rsx! {
         div { class: "sup-load-error",
             p { class: "sup-error", role: "alert", "{CASE_DENIED_TEXT}" }
         }
     }
+}
+
+fn incident_denied_block() -> Element {
+    case_denied_block()
+}
+
+fn session_denied_block() -> Element {
+    case_denied_block()
+}
+
+fn desk_denied_block() -> Element {
+    case_denied_block()
+}
+
+fn portal_denied_block() -> Element {
+    case_denied_block()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -10086,6 +10650,14 @@ impl Kind {
             Self::All => items.to_vec(),
             Self::Desk => desk_tickets(items),
             Self::Case => case_tickets(items),
+        }
+    }
+
+    fn not_found(self) -> &'static str {
+        match self {
+            Self::Desk => "Desk ticket not found",
+            Self::Case => "Case not found",
+            Self::All => "Ticket not found",
         }
     }
 }
@@ -10221,6 +10793,11 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
         picked.set(None);
     }
     let want = if case_denied { None } else { want };
+    let list_denied = list_error.as_ref().is_some_and(|error| match kind {
+        Kind::Case => case_denied_text(error).is_some(),
+        Kind::Desk => desk_denied_text(error).is_some(),
+        Kind::All => false,
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -10324,8 +10901,18 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
                 if waiting {
                     p { class: "sup-muted", "Loading…" }
                 }
-                if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                if list_denied {
+                    if matches!(kind, Kind::Desk) {
+                        {desk_denied_block()}
+                    }
+                    if !matches!(kind, Kind::Desk) {
+                        {case_denied_block()}
+                    }
+                }
+                if !list_denied {
+                    if let Some(error) = &list_error {
+                        {fail_block(error, retry_list)}
+                    }
                 }
                 if !waiting && list_error.is_none() && returned == 0 {
                     div { class: "sup-empty",
@@ -10413,6 +11000,11 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
                     h2 { class: "sup-h2", "Ticket {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error)
+                            if kind == Kind::Desk && desk_denied_text(error).is_some() =>
+                        {
+                            desk_denied_block()
+                        }
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail))
                             if detail.ticket.id == *id
@@ -10439,6 +11031,7 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
                             })
                         }
                         View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Ready(None) if kind == Kind::Desk => desk_denied_block(),
                         View::Ready(None) => not_found("Ticket not found"),
                     }
                 }
@@ -10457,6 +11050,24 @@ pub fn TicketRecord(
 }
 
 #[allow(non_snake_case)]
+pub fn TicketRecordSection(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !record_section_ok(&section) {
+        return section_not_found(
+            "Ticket",
+            &holding_slug,
+            "Ticket record",
+            Kind::All.not_found(),
+        );
+    }
+    ticket_record_screen(port, holding_slug, id, Kind::All)
+}
+
+#[allow(non_snake_case)]
 pub fn DeskRecord(
     port: Arc<dyn SupportPort>,
     holding_slug: String,
@@ -10466,11 +11077,47 @@ pub fn DeskRecord(
 }
 
 #[allow(non_snake_case)]
+pub fn DeskRecordSection(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !record_section_ok(&section) {
+        return section_not_found(
+            "Service desk",
+            &holding_slug,
+            "Ticket record",
+            Kind::Desk.not_found(),
+        );
+    }
+    ticket_record_screen(port, holding_slug, id, Kind::Desk)
+}
+
+#[allow(non_snake_case)]
 pub fn CaseRecord(
     port: Arc<dyn SupportPort>,
     holding_slug: String,
     id: String,
 ) -> Element {
+    ticket_record_screen(port, holding_slug, id, Kind::Case)
+}
+
+#[allow(non_snake_case)]
+pub fn CaseRecordSection(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !record_section_ok(&section) {
+        return section_not_found(
+            "Service cases",
+            &holding_slug,
+            "Ticket record",
+            Kind::Case.not_found(),
+        );
+    }
     ticket_record_screen(port, holding_slug, id, Kind::Case)
 }
 
@@ -10520,6 +11167,11 @@ fn ticket_record_screen(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error)
+                        if kind == Kind::Desk && desk_denied_text(error).is_some() =>
+                    {
+                        desk_denied_block()
+                    }
+                    View::Fail(error)
                         if kind == Kind::Case && case_denied_text(error).is_some() =>
                     {
                         case_denied_block()
@@ -10556,6 +11208,7 @@ fn ticket_record_screen(
                         Kind::All => "Ticket not found",
                     }),
                     View::Ready(None) if kind == Kind::Case => case_denied_block(),
+                    View::Ready(None) if kind == Kind::Desk => desk_denied_block(),
                     View::Ready(None) => not_found(match kind {
                         Kind::Desk => "Desk ticket not found",
                         Kind::Case => "Case not found",
@@ -10854,6 +11507,9 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
                     h2 { class: "sup-h2", "Incident {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error) if incident_denied_text(error).is_some() => {
+                            incident_denied_block()
+                        }
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) if detail.incident.id == *id => rsx! {
                             IncidentDetailBlock {
@@ -10864,7 +11520,7 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
                             }
                         },
                         View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
-                        View::Ready(None) => not_found("Incident not found"),
+                        View::Ready(None) => incident_denied_block(),
                     }
                 }
             }
@@ -10874,6 +11530,32 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
 
 #[allow(non_snake_case)]
 pub fn IncidentRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    incident_record_screen(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn IncidentRecordSection(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !record_section_ok(&section) {
+        return section_not_found(
+            "Incident",
+            &holding_slug,
+            "Incident record",
+            "Incident not found",
+        );
+    }
+    incident_record_screen(port, holding_slug, id)
+}
+
+fn incident_record_screen(
     port: Arc<dyn SupportPort>,
     holding_slug: String,
     id: String,
@@ -10913,6 +11595,9 @@ pub fn IncidentRecord(
             section { class: "sup-card", aria_label: "Incident record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) if incident_denied_text(error).is_some() => {
+                        incident_denied_block()
+                    }
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) if detail.incident.id == id => rsx! {
                         IncidentDetailBlock {
@@ -10923,7 +11608,7 @@ pub fn IncidentRecord(
                         }
                     },
                     View::Ready(Some(_)) => not_found("Incident not found"),
-                    View::Ready(None) => not_found("Incident not found"),
+                    View::Ready(None) => incident_denied_block(),
                 }
             }
         }
@@ -11168,6 +11853,9 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                     h2 { class: "sup-h2", "Session {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error) if session_denied_text(error).is_some() => {
+                            session_denied_block()
+                        }
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) if detail.session.id == *id => rsx! {
                             SessionDetailBlock {
@@ -11178,7 +11866,7 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                             }
                         },
                         View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
-                        View::Ready(None) => not_found("Support session not found"),
+                        View::Ready(None) => session_denied_block(),
                     }
                 }
             }
@@ -11188,6 +11876,32 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn SessionRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    session_record_screen(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn SessionRecordSection(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !record_section_ok(&section) {
+        return section_not_found(
+            "Support session",
+            &holding_slug,
+            "Support session record",
+            "Support session not found",
+        );
+    }
+    session_record_screen(port, holding_slug, id)
+}
+
+fn session_record_screen(
     port: Arc<dyn SupportPort>,
     holding_slug: String,
     id: String,
@@ -11227,6 +11941,9 @@ pub fn SessionRecord(
             section { class: "sup-card", aria_label: "Support session record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) if session_denied_text(error).is_some() => {
+                        session_denied_block()
+                    }
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) if detail.session.id == id => rsx! {
                         SessionDetailBlock {
@@ -11237,7 +11954,7 @@ pub fn SessionRecord(
                         }
                     },
                     View::Ready(Some(_)) => not_found("Support session not found"),
-                    View::Ready(None) => not_found("Support session not found"),
+                    View::Ready(None) => session_denied_block(),
                 }
             }
         }
@@ -11788,6 +12505,28 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SlaRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
+    sla_record_screen(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn SlaRecordSection(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !record_section_ok(&section) {
+        return section_not_found(
+            "Resolution-time policy",
+            &holding_slug,
+            "Resolution-time policy",
+            "Policy not found",
+        );
+    }
+    sla_record_screen(port, holding_slug, id)
+}
+
+fn sla_record_screen(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
     let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
     if !route_matches(&route.peek(), &holding_slug, &id) {
         route.set((holding_slug.clone(), id.clone()));
@@ -12098,15 +12837,18 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                     h2 { class: "sup-h2", "Customer access {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error) if portal_denied_text(error).is_some() => {
+                            portal_denied_block()
+                        }
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(page))
-                            if page.bindings.first().is_none_or(|binding| binding.id == *id) =>
+                            if page.bindings.first().is_some_and(|binding| binding.id == *id) =>
                         {
                             rsx! {
                                 {portal_record_body(page, port.clone(), &holding_slug, refresh.clone())}
                             }
                         }
-                        View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Ready(Some(_)) => not_found("Customer access not found"),
                         View::Ready(None) => not_found("Customer access not found"),
                     }
                 }
@@ -12122,21 +12864,41 @@ fn portal_record_body(
     on_refresh: Callback<()>,
 ) -> Element {
     let binding = workspace.bindings.first();
+    let ticket = portal_record_ticket(workspace).filter(|_| binding.is_some());
+    let cases_href = service_href(holding_slug, "cases");
     rsx! {
+        if let Some(href) = cases_href.as_ref() {
+            p {
+                a { href: "{href}", "Choose a Helpdesk case" }
+            }
+        }
         if !workspace.schema_available {
             p { class: "sup-muted", role: "status", "Customer ticket access is not ready. Contact your administrator to finish setup." }
         } else if !workspace.available {
             p { class: "sup-muted", role: "status", "Ask an authorized Helpdesk colleague to prepare and review customer access." }
-        } else if let Some(binding) = binding {
-            PortalBindingPanels {
-                key: "record-{binding.id}-v{binding.version}",
-                port: TicketPort(port.clone()),
-                binding: binding.clone(),
-                holding_slug: holding_slug.to_owned(),
-                on_refresh: on_refresh,
-            }
         } else {
-            {not_found("Customer access not found")}
+            if let Some(ticket) = ticket {
+                div { class: "sup-actions", aria_label: "Selected Helpdesk case",
+                    p { class: "sup-empty-title", "Selected Helpdesk case" }
+                    p { class: "sup-muted", "{ticket.title} · {ticket.status} · revision {ticket.version}" }
+                    if let Some(href) = portal_case_href(holding_slug, ticket) {
+                        p {
+                            a { href: "{href}", "Return to the original case" }
+                        }
+                    }
+                }
+            }
+            if let Some(binding) = binding {
+                PortalBindingPanels {
+                    key: "record-{binding.id}-v{binding.version}",
+                    port: TicketPort(port.clone()),
+                    binding: binding.clone(),
+                    holding_slug: holding_slug.to_owned(),
+                    on_refresh: on_refresh,
+                }
+            } else {
+                {not_found("Customer access not found")}
+            }
         }
     }
 }
@@ -12147,6 +12909,7 @@ pub fn PortalRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let id = id.trim().to_owned();
     let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
     if !route_matches(&route.peek(), &holding_slug, &id) {
         route.set((holding_slug.clone(), id.clone()));
@@ -12159,6 +12922,9 @@ pub fn PortalRecord(
         let p = live_port.read().clone();
         let held = route.read().clone();
         let want = held.1.clone();
+        if !portal_binding_id_ok(&want) {
+            return Ok(None);
+        }
         let done = p.get_portal_binding(&want).await;
         fresh(
             accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
@@ -12182,9 +12948,12 @@ pub fn PortalRecord(
             section { class: "sup-card", aria_label: "Customer access record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) if portal_denied_text(error).is_some() => {
+                        portal_denied_block()
+                    }
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(page))
-                        if page.bindings.first().is_none_or(|binding| binding.id == id) =>
+                        if page.bindings.first().is_some_and(|binding| binding.id == id) =>
                     {
                         rsx! {
                             {portal_record_body(page, port.clone(), &holding_slug, refresh.clone())}
@@ -12474,6 +13243,7 @@ fn service_team_editor(
     let mut new_category = use_signal(String::new);
     let mut new_node = use_signal(String::new);
     let mut intent = use_signal(|| None::<ServiceTeamInput>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut preview_intent = use_signal(|| None::<ServiceTeamInput>);
     let mut key = use_signal(String::new);
     let mut kept_key = use_signal(String::new);
@@ -12488,15 +13258,17 @@ fn service_team_editor(
     let submit = use_resource(move || {
         let edit_for_submit = edit_for_submit.clone();
         async move {
-            let p = live_port.read().clone();
+            let p = live_port.peek().clone();
             let edit = edit_for_submit.clone();
-            let held_input = intent.read().clone();
+            let held_input = intent.peek().clone();
             match held_input {
                 Some(input) => {
-                    let held = key.read().clone();
-                    p.save_service_team_with_key(edit.as_deref(), &input, &held)
+                    let held = key.peek().clone();
+                    let done = p
+                        .save_service_team_with_key(edit.as_deref(), &input, &held)
                         .await
-                        .map(Some)
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
                 }
                 None => Ok(None),
             }
@@ -12533,6 +13305,9 @@ fn service_team_editor(
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let got_preview = preview.read();
     let (preview_done, preview_error) = match ((*got_preview).as_ref(), preview_intent.read().clone())
     {
@@ -12550,19 +13325,22 @@ fn service_team_editor(
     let validation_now = validation.read().clone();
     let receipt_done = receipt.clone();
     let preview_shown = preview_done.clone();
+    let refresh_for_retry = on_refresh.clone();
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
-        if held_uncertain {
+        if held_retry_ok(held_uncertain, held_same_port) {
             let mut s = submit;
             s.restart();
         } else {
             intent.set(None);
+            held_port.set(None);
             key.set(String::new());
             kept_key.set(String::new());
             kept_intent.set(None);
             let mut s = submit;
             s.restart();
+            refresh_for_retry.call(());
         }
     });
     let opts_preview = options.clone();
@@ -12790,6 +13568,9 @@ fn service_team_editor(
                         type: "button",
                         disabled: previewing,
                         onclick: move |_| {
+                            if previewing {
+                                return;
+                            }
                             match current_team_input(
                                 &opts_preview,
                                 &name.read(),
@@ -12814,6 +13595,9 @@ fn service_team_editor(
                         type: "button",
                         disabled: submitting,
                         onclick: move |_| {
+                            if pending_now {
+                                return;
+                            }
                             match current_team_input(
                                 &opts_save,
                                 &name.read(),
@@ -12828,16 +13612,26 @@ fn service_team_editor(
                                     let live_intent = intent.read().clone();
                                     let held_key = kept_key.read().clone();
                                     let held_intent = kept_intent.read().clone();
-                                    match key_plan(
+                                    let plan = if held_same_port {
+                                        key_plan(
+                                            held_uncertain,
+                                            &live_key,
+                                            live_intent.as_ref(),
+                                            &held_key,
+                                            held_intent.as_ref(),
+                                            &input,
+                                            same_service_team_input,
+                                            false,
+                                        )
+                                    } else if uncertain_port_changed(
                                         held_uncertain,
-                                        &live_key,
-                                        live_intent.as_ref(),
-                                        &held_key,
-                                        held_intent.as_ref(),
-                                        &input,
-                                        same_service_team_input,
-                                        false,
+                                        held_same_port,
                                     ) {
+                                        KeyPlan::BlockEdit
+                                    } else {
+                                        KeyPlan::Mint
+                                    };
+                                    match plan {
                                         KeyPlan::BlockEdit => {
                                             validation.set(Some(
                                                 EDIT_AFTER_UNCERTAIN.to_owned(),
@@ -12866,6 +13660,7 @@ fn service_team_editor(
                                             }
                                         }
                                     }
+                                    held_port.set(Some(live_port.read().clone()));
                                     intent.set(Some(input));
                                     let mut s = submit;
                                     s.restart();
@@ -13262,6 +14057,32 @@ fn service_team_revisions_panel(port: Arc<dyn SupportPort>, team_id: String) -> 
 
 #[allow(non_snake_case)]
 pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
+    service_team_record_screen(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn ServiceTeamRecordSection(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !record_section_ok(&section) {
+        return section_not_found(
+            "Service team",
+            &holding_slug,
+            "Service team",
+            "Service team not found",
+        );
+    }
+    service_team_record_screen(port, holding_slug, id)
+}
+
+fn service_team_record_screen(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
     let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
     if !route_matches(&route.peek(), &holding_slug, &id) {
         route.set((holding_slug.clone(), id.clone()));
@@ -13365,11 +14186,91 @@ mod tests {
     }
 
     #[test]
+    fn stale_completion_is_uncertain_and_never_a_safe_resend() {
+        let stale_ok: Result<i64, SupportError> = fresh_result(false, Ok(7));
+        assert!(matches!(stale_ok, Err(SupportError::Unavailable(_))));
+        let stale_err: Result<i64, SupportError> =
+            fresh_result(false, Err(SupportError::Conflict("old".to_owned())));
+        assert!(matches!(stale_err, Err(SupportError::Unavailable(_))));
+        assert!(matches!(fresh_result(true, Ok(7)), Ok(7)));
+        assert!(matches!(
+            fresh_result::<i64>(true, Err(SupportError::Denied("no".to_owned()))),
+            Err(SupportError::Denied(_))
+        ));
+        let uncertain = matches!(stale_ok, Err(SupportError::Unavailable(_)));
+        assert!(held_retry_ok(uncertain, true));
+        assert!(!held_retry_ok(uncertain, false));
+    }
+
+    #[test]
     fn mutation_in_flight_only_while_intent_awaits_result() {
         assert!(mutation_in_flight(true, false));
         assert!(!mutation_in_flight(true, true));
         assert!(!mutation_in_flight(false, false));
         assert!(!mutation_in_flight(false, true));
+    }
+
+    #[test]
+    fn uncertain_port_change_blocks_direct_resend_only() {
+        assert!(uncertain_port_changed(true, false));
+        assert!(!uncertain_port_changed(true, true));
+        assert!(!uncertain_port_changed(false, false));
+        assert!(!uncertain_port_changed(false, true));
+        assert!(!held_retry_ok(true, false));
+    }
+
+    #[test]
+    fn resolve_and_reply_second_activation_blocked_while_pending() {
+        assert!(mutation_in_flight(true, false || false));
+        assert!(!mutation_in_flight(true, true || false));
+        assert!(!mutation_in_flight(true, false || true));
+    }
+
+    struct HeldStub;
+
+    impl SupportPort for HeldStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+    }
+
+    #[test]
+    fn held_retry_requires_uncertain_outcome_and_originating_port() {
+        assert!(held_retry_ok(true, true));
+        assert!(!held_retry_ok(true, false));
+        assert!(!held_retry_ok(false, true));
+        assert!(!held_retry_ok(false, false));
+    }
+
+    #[test]
+    fn held_port_same_tracks_originating_port() {
+        let first: Arc<dyn SupportPort> = Arc::new(HeldStub);
+        let again = first.clone();
+        let other: Arc<dyn SupportPort> = Arc::new(HeldStub);
+        assert!(held_port_same(&Some(first.clone()), &first));
+        assert!(held_port_same(&Some(again), &first));
+        assert!(!held_port_same(&Some(other), &first));
+        assert!(!held_port_same(&None, &first));
     }
 
     fn inc(id: &str, severity: &str, status: &str, owner_id: &str) -> Incident {
@@ -14199,6 +15100,41 @@ mod tests {
     }
 
     #[test]
+    fn portal_record_ticket_handoff_uses_typed_case_and_stays_denied() {
+        let ticket = PortalTicket {
+            id: "t1".to_owned(),
+            version: 2,
+            title: "Cannot print".to_owned(),
+            status: "in_progress".to_owned(),
+            source_kind: "general".to_owned(),
+        };
+        let workspace = |schema_available: bool, available: bool| PortalWorkspace {
+            schema_available,
+            available,
+            can_prepare: false,
+            ticket: Some(ticket.clone()),
+            bindings: vec![pb("p1", "approved", "Acme Co", "ops@acme.example")],
+        };
+        assert_eq!(
+            portal_record_ticket(&workspace(true, true)).map(|found| found.id.as_str()),
+            Some("t1")
+        );
+        assert_eq!(
+            portal_case_href("acme", &ticket).as_deref(),
+            Some("/holdings/acme/customers-sales/customers/service/cases/t1")
+        );
+        assert!(portal_record_ticket(&workspace(true, false)).is_none());
+        assert!(portal_record_ticket(&workspace(false, true)).is_none());
+        assert!(portal_record_ticket(&workspace(false, false)).is_none());
+        for bad in ["..", ".", "Acme", "a/b", "", &"a".repeat(129)] {
+            assert_eq!(portal_case_href(bad, &ticket), None, "{bad}");
+        }
+        let mut untitled = ticket.clone();
+        untitled.id = "  ".to_owned();
+        assert_eq!(portal_case_href("acme", &untitled), None);
+    }
+
+    #[test]
     fn service_links_only_authorized_children_cases_first() {
         assert_eq!(
             service_href("acme", "cases").as_deref(),
@@ -14430,6 +15366,75 @@ mod tests {
         assert_eq!(case_denied_text(&SupportError::Unavailable("down".into())), None);
         assert_eq!(case_denied_text(&SupportError::Invalid("bad".into())), None);
         assert_eq!(case_denied_text(&SupportError::Conflict("stale".into())), None);
+    }
+
+    #[test]
+    fn incident_denied_text_covers_scoped_record_errors_only() {
+        let text = "This record is unavailable in your current work scope.";
+        assert_eq!(CASE_DENIED_TEXT, text);
+        assert_eq!(
+            incident_denied_text(&SupportError::Denied("no scope".into())),
+            Some(text)
+        );
+        assert!(incident_record_denied(&SupportError::Denied("no scope".into())));
+        assert_eq!(incident_denied_text(&SupportError::NotFound), Some(text));
+        assert!(incident_record_denied(&SupportError::NotFound));
+        assert_eq!(incident_denied_text(&SupportError::Unauthorized), None);
+        assert!(!incident_record_denied(&SupportError::Unauthorized));
+        assert_eq!(incident_denied_text(&SupportError::Unavailable("down".into())), None);
+        assert_eq!(incident_denied_text(&SupportError::Invalid("bad".into())), None);
+        assert_eq!(incident_denied_text(&SupportError::Conflict("stale".into())), None);
+    }
+
+    #[test]
+    fn session_denied_text_covers_scoped_record_errors_only() {
+        let text = "This record is unavailable in your current work scope.";
+        assert_eq!(
+            session_denied_text(&SupportError::Denied("no scope".into())),
+            Some(text)
+        );
+        assert!(session_record_denied(&SupportError::Denied("no scope".into())));
+        assert_eq!(session_denied_text(&SupportError::NotFound), Some(text));
+        assert!(session_record_denied(&SupportError::NotFound));
+        assert_eq!(session_denied_text(&SupportError::Unauthorized), None);
+        assert!(!session_record_denied(&SupportError::Unauthorized));
+        assert_eq!(session_denied_text(&SupportError::Unavailable("down".into())), None);
+        assert_eq!(session_denied_text(&SupportError::Invalid("bad".into())), None);
+        assert_eq!(session_denied_text(&SupportError::Conflict("stale".into())), None);
+    }
+
+    #[test]
+    fn desk_denied_text_covers_scoped_record_errors_only() {
+        let text = "This record is unavailable in your current work scope.";
+        assert_eq!(
+            desk_denied_text(&SupportError::Denied("no scope".into())),
+            Some(text)
+        );
+        assert!(desk_record_denied(&SupportError::Denied("no scope".into())));
+        assert_eq!(desk_denied_text(&SupportError::NotFound), Some(text));
+        assert!(desk_record_denied(&SupportError::NotFound));
+        assert_eq!(desk_denied_text(&SupportError::Unauthorized), None);
+        assert!(!desk_record_denied(&SupportError::Unauthorized));
+        assert_eq!(desk_denied_text(&SupportError::Unavailable("down".into())), None);
+        assert_eq!(desk_denied_text(&SupportError::Invalid("bad".into())), None);
+        assert_eq!(desk_denied_text(&SupportError::Conflict("stale".into())), None);
+    }
+
+    #[test]
+    fn portal_denied_text_covers_scoped_record_errors_only() {
+        let text = "This record is unavailable in your current work scope.";
+        assert_eq!(
+            portal_denied_text(&SupportError::Denied("no scope".into())),
+            Some(text)
+        );
+        assert!(portal_record_denied(&SupportError::Denied("no scope".into())));
+        assert_eq!(portal_denied_text(&SupportError::NotFound), Some(text));
+        assert!(portal_record_denied(&SupportError::NotFound));
+        assert_eq!(portal_denied_text(&SupportError::Unauthorized), None);
+        assert!(!portal_record_denied(&SupportError::Unauthorized));
+        assert_eq!(portal_denied_text(&SupportError::Unavailable("down".into())), None);
+        assert_eq!(portal_denied_text(&SupportError::Invalid("bad".into())), None);
+        assert_eq!(portal_denied_text(&SupportError::Conflict("stale".into())), None);
     }
 
     #[test]
@@ -15913,6 +16918,15 @@ mod tests {
         text
     }
 
+    fn review_settle_full(dom: &mut dioxus::prelude::VirtualDom) -> String {
+        let mut text = review_text(&dom.rebuild_to_vec());
+        for _ in 0..16 {
+            dom.process_events();
+            text.push_str(&review_text(&dom.render_immediate_to_vec()));
+        }
+        text
+    }
+
     #[test]
     fn session_record_renders_review_provenance() {
         use dioxus::prelude::VirtualDom;
@@ -16091,6 +17105,916 @@ mod tests {
         assert!(text.contains("Session history"), "{text}");
         assert!(!text.contains("Session context"), "{text}");
         assert!(!text.contains("photo.png"), "{text}");
+    }
+
+    struct DeniedStub {
+        reply: Option<SupportError>,
+    }
+
+    impl SupportPort for DeniedStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_session_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+            match &self.reply {
+                Some(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            }
+        }
+    }
+
+    #[test]
+    fn session_record_denied_hides_server_detail_and_record() {
+        use dioxus::prelude::VirtualDom;
+        for stub in [
+            DeniedStub {
+                reply: Some(SupportError::Denied("other-holding-secret-scope".into())),
+            },
+            DeniedStub {
+                reply: Some(SupportError::NotFound),
+            },
+            DeniedStub { reply: None },
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(stub);
+            let mut dom = VirtualDom::new_with_props(session_record_root, ReviewProps { port });
+            let text = review_settle(&mut dom);
+            assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+            assert!(!text.contains("other-holding-secret-scope"), "{text}");
+            assert!(!text.contains("Support session not found"), "{text}");
+            assert!(!text.contains("Acme Co"), "{text}");
+            assert!(!text.contains("Session history"), "{text}");
+            assert!(!text.contains("Try again"), "{text}");
+        }
+    }
+
+    fn desk_record_root(props: ReviewProps) -> Element {
+        DeskRecord(props.port, "acme".to_owned(), "t1".to_owned())
+    }
+
+    struct DeskDeniedStub {
+        reply: Option<SupportError>,
+    }
+
+    impl SupportPort for DeskDeniedStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+            match &self.reply {
+                Some(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            }
+        }
+    }
+
+    #[test]
+    fn desk_record_denied_hides_server_detail_and_record() {
+        use dioxus::prelude::VirtualDom;
+        for stub in [
+            DeskDeniedStub {
+                reply: Some(SupportError::Denied("other-holding-secret-scope".into())),
+            },
+            DeskDeniedStub {
+                reply: Some(SupportError::NotFound),
+            },
+            DeskDeniedStub { reply: None },
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(stub);
+            let mut dom = VirtualDom::new_with_props(desk_record_root, ReviewProps { port });
+            let text = review_settle_full(&mut dom);
+            assert!(text.contains("Service desk"), "{text}");
+            assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+            assert!(!text.contains("other-holding-secret-scope"), "{text}");
+            assert!(!text.contains("Desk ticket not found"), "{text}");
+            assert!(!text.contains("Try again"), "{text}");
+        }
+        let port: Arc<dyn SupportPort> = Arc::new(DeskDeniedStub {
+            reply: Some(SupportError::Unauthorized),
+        });
+        let mut dom = VirtualDom::new_with_props(desk_record_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        assert!(text.contains("Sign-in required"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+    }
+
+    #[test]
+    fn record_section_only_overview_matches_default_slot_routes() {
+        assert!(record_section_ok("overview"));
+        for bad in ["", "history", "tasks", "Overview", " overview", "overview "] {
+            assert!(!record_section_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn portal_binding_id_matches_legacy_selection_schema() {
+        assert!(portal_binding_id_ok("b1"));
+        assert!(portal_binding_id_ok(" b1 "));
+        assert!(portal_binding_id_ok(&"a".repeat(200)));
+        assert!(!portal_binding_id_ok(""));
+        assert!(!portal_binding_id_ok("   "));
+        assert!(!portal_binding_id_ok(&"a".repeat(201)));
+    }
+
+    fn desk_section_root(props: ReviewProps) -> Element {
+        DeskRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "history".to_owned(),
+        )
+    }
+
+    fn incident_section_root(props: ReviewProps) -> Element {
+        IncidentRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "i1".to_owned(),
+            "history".to_owned(),
+        )
+    }
+
+    fn session_section_root(props: ReviewProps) -> Element {
+        SessionRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "s1".to_owned(),
+            "history".to_owned(),
+        )
+    }
+
+    fn ticket_section_root(props: ReviewProps) -> Element {
+        TicketRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "history".to_owned(),
+        )
+    }
+
+    fn case_section_root(props: ReviewProps) -> Element {
+        CaseRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "history".to_owned(),
+        )
+    }
+
+    fn sla_section_root(props: ReviewProps) -> Element {
+        SlaRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "sla1".to_owned(),
+            "history".to_owned(),
+        )
+    }
+
+    fn service_team_section_root(props: ReviewProps) -> Element {
+        ServiceTeamRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "team1".to_owned(),
+            "history".to_owned(),
+        )
+    }
+
+    fn portal_long_id_root(props: ReviewProps) -> Element {
+        PortalRecord(props.port, "acme".to_owned(), "a".repeat(201))
+    }
+
+    fn desk_overview_root(props: ReviewProps) -> Element {
+        DeskRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    fn case_overview_root(props: ReviewProps) -> Element {
+        CaseRecordSection(
+            props.port,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    fn portal_padded_id_root(props: ReviewProps) -> Element {
+        PortalRecord(props.port, "acme".to_owned(), " p1 ".to_owned())
+    }
+
+    struct CountingStub {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        seen: Arc<std::sync::Mutex<String>>,
+    }
+
+    impl CountingStub {
+        fn hit(&self, id: &str) {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.seen.lock().unwrap() = id.to_owned();
+        }
+    }
+
+    impl SupportPort for CountingStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+            self.hit(id);
+            Box::pin(async move {
+                Err(SupportError::Denied("other-holding-secret-scope".into()))
+            })
+        }
+
+        fn get_incident_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IncidentDetail>> {
+            self.hit(id);
+            Box::pin(async move {
+                Err(SupportError::Denied("other-holding-secret-scope".into()))
+            })
+        }
+
+        fn get_session_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+            self.hit(id);
+            Box::pin(async move {
+                Err(SupportError::Denied("other-holding-secret-scope".into()))
+            })
+        }
+
+        fn get_portal_binding<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
+            self.hit(id);
+            Box::pin(async move {
+                Err(SupportError::Denied("other-holding-secret-scope".into()))
+            })
+        }
+
+        fn get_sla_policy<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SlaPolicyDetail>> {
+            self.hit(id);
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".into()))
+            })
+        }
+
+        fn sla_workspace<'a>(&'a self) -> Fut<'a, SlaWorkspace> {
+            self.hit("sla");
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
+            self.hit("team");
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+    }
+
+    #[test]
+    fn bad_record_section_is_not_found_before_detail_fetch() {
+        use dioxus::prelude::VirtualDom;
+        let port: Arc<dyn SupportPort> = Arc::new(DeskDeniedStub {
+            reply: Some(SupportError::Denied("other-holding-secret-scope".into())),
+        });
+        let mut dom = VirtualDom::new_with_props(desk_section_root, ReviewProps { port });
+        let text = review_settle_full(&mut dom);
+        assert!(text.contains("Desk ticket not found"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+        assert!(!text.contains("other-holding-secret-scope"), "{text}");
+        assert!(!text.contains("Try again"), "{text}");
+
+        let port: Arc<dyn SupportPort> = Arc::new(DeniedStub { reply: None });
+        let mut dom = VirtualDom::new_with_props(incident_section_root, ReviewProps { port });
+        let text = review_settle_full(&mut dom);
+        assert!(text.contains("Incident not found"), "{text}");
+        assert!(!text.contains("Try again"), "{text}");
+
+        let port: Arc<dyn SupportPort> = Arc::new(DeniedStub {
+            reply: Some(SupportError::Denied("other-holding-secret-scope".into())),
+        });
+        let mut dom = VirtualDom::new_with_props(session_section_root, ReviewProps { port });
+        let text = review_settle_full(&mut dom);
+        assert!(text.contains("Support session not found"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+        assert!(!text.contains("other-holding-secret-scope"), "{text}");
+        assert!(!text.contains("Try again"), "{text}");
+    }
+
+    #[test]
+    fn overlong_portal_binding_id_is_not_found_without_fetch() {
+        use dioxus::prelude::VirtualDom;
+        let port: Arc<dyn SupportPort> = Arc::new(DeniedStub { reply: None });
+        let mut dom = VirtualDom::new_with_props(portal_long_id_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        assert!(text.contains("Customer access not found"), "{text}");
+        assert!(!text.contains("Try again"), "{text}");
+    }
+
+    fn counting_port() -> (
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::Mutex<String>>,
+        Arc<dyn SupportPort>,
+    ) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let port: Arc<dyn SupportPort> = Arc::new(CountingStub {
+            calls: calls.clone(),
+            seen: seen.clone(),
+        });
+        (calls, seen, port)
+    }
+
+    #[test]
+    fn bad_record_section_never_fetches_detail() {
+        use dioxus::prelude::VirtualDom;
+        use std::sync::atomic::Ordering;
+        let cases: [(fn(ReviewProps) -> Element, &str); 8] = [
+            (desk_section_root, "Desk ticket not found"),
+            (incident_section_root, "Incident not found"),
+            (session_section_root, "Support session not found"),
+            (ticket_section_root, "Ticket not found"),
+            (case_section_root, "Case not found"),
+            (sla_section_root, "Policy not found"),
+            (service_team_section_root, "Service team not found"),
+            (portal_long_id_root, "Customer access not found"),
+        ];
+        for (root, miss) in cases {
+            let (calls, _seen, port) = counting_port();
+            let mut dom = VirtualDom::new_with_props(root, ReviewProps { port });
+            let text = review_settle_full(&mut dom);
+            assert!(text.contains(miss), "{text}");
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "{text}");
+        }
+        let (calls, seen, port) = counting_port();
+        let mut dom = VirtualDom::new_with_props(desk_overview_root, ReviewProps { port });
+        let _text = review_settle(&mut dom);
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(seen.lock().unwrap().as_str(), "t1");
+        let (calls, seen, port) = counting_port();
+        let mut dom = VirtualDom::new_with_props(case_overview_root, ReviewProps { port });
+        let _text = review_settle(&mut dom);
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(seen.lock().unwrap().as_str(), "t1");
+    }
+
+    struct PortalTrimStub {
+        seen: Arc<std::sync::Mutex<String>>,
+    }
+
+    impl SupportPort for PortalTrimStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_portal_binding<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
+            *self.seen.lock().unwrap() = id.to_owned();
+            Box::pin(async move {
+                Ok(Some(PortalWorkspace {
+                    schema_available: true,
+                    available: true,
+                    can_prepare: false,
+                    ticket: Some(PortalTicket {
+                        id: "t1".to_owned(),
+                        version: 2,
+                        title: "Cannot print".to_owned(),
+                        status: "in_progress".to_owned(),
+                        source_kind: "general".to_owned(),
+                    }),
+                    bindings: vec![pb("p1", "approved", "Acme Co", "ops@acme.example")],
+                }))
+            })
+        }
+    }
+
+    #[test]
+    fn portal_record_trims_binding_id_before_fetch_and_match() {
+        use dioxus::prelude::VirtualDom;
+        install_evidence_converter();
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let port: Arc<dyn SupportPort> = Arc::new(PortalTrimStub {
+            seen: seen.clone(),
+        });
+        let mut dom = VirtualDom::new_with_props(portal_padded_id_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        assert_eq!(seen.lock().unwrap().as_str(), "p1");
+        assert!(text.contains("Cannot print"), "{text}");
+    }
+
+    struct CaseListDeniedStub {
+        reply: SupportError,
+    }
+
+    impl SupportPort for CaseListDeniedStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn ticket_workspace<'a>(&'a self) -> Fut<'a, TicketWorkspace> {
+            let reply = self.reply.clone();
+            Box::pin(async move { Err(reply) })
+        }
+    }
+
+    fn case_list_root(props: ReviewProps) -> Element {
+        CaseList(props.port, "acme".to_owned())
+    }
+
+    #[test]
+    fn case_list_denied_hides_server_detail_and_cases() {
+        use dioxus::prelude::VirtualDom;
+        for stub in [
+            CaseListDeniedStub {
+                reply: SupportError::Denied("other-holding-secret-scope".into()),
+            },
+            CaseListDeniedStub {
+                reply: SupportError::NotFound,
+            },
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(stub);
+            let mut dom = VirtualDom::new_with_props(case_list_root, ReviewProps { port });
+            let text = review_settle_full(&mut dom);
+            assert!(text.contains("Service cases"), "{text}");
+            assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+            assert!(!text.contains("other-holding-secret-scope"), "{text}");
+            assert!(!text.contains("No cases yet"), "{text}");
+            assert!(!text.contains("Cases returned"), "{text}");
+            assert!(!text.contains("Try again"), "{text}");
+        }
+        let port: Arc<dyn SupportPort> = Arc::new(CaseListDeniedStub {
+            reply: SupportError::Unauthorized,
+        });
+        let mut dom = VirtualDom::new_with_props(case_list_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        assert!(text.contains("Sign-in required"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+    }
+
+    struct DeskListDeniedStub {
+        reply: SupportError,
+    }
+
+    impl SupportPort for DeskListDeniedStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn ticket_workspace<'a>(&'a self) -> Fut<'a, TicketWorkspace> {
+            let reply = self.reply.clone();
+            Box::pin(async move { Err(reply) })
+        }
+    }
+
+    fn desk_list_root(props: ReviewProps) -> Element {
+        DeskList(props.port, "acme".to_owned())
+    }
+
+    #[test]
+    fn desk_list_denied_hides_server_detail_and_tickets() {
+        use dioxus::prelude::VirtualDom;
+        for stub in [
+            DeskListDeniedStub {
+                reply: SupportError::Denied("other-holding-secret-scope".into()),
+            },
+            DeskListDeniedStub {
+                reply: SupportError::NotFound,
+            },
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(stub);
+            let mut dom = VirtualDom::new_with_props(desk_list_root, ReviewProps { port });
+            let text = review_settle_full(&mut dom);
+            assert!(text.contains("Service desk"), "{text}");
+            assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+            assert!(!text.contains("other-holding-secret-scope"), "{text}");
+            assert!(!text.contains("No desk tickets yet"), "{text}");
+            assert!(!text.contains("Desk tickets returned"), "{text}");
+            assert!(!text.contains("Try again"), "{text}");
+        }
+        let port: Arc<dyn SupportPort> = Arc::new(DeskListDeniedStub {
+            reply: SupportError::Unauthorized,
+        });
+        let mut dom = VirtualDom::new_with_props(desk_list_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        assert!(text.contains("Sign-in required"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+    }
+
+    struct DeskPickStub {
+        reply: Option<SupportError>,
+    }
+
+    impl SupportPort for DeskPickStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn ticket_workspace<'a>(&'a self) -> Fut<'a, TicketWorkspace> {
+            Box::pin(async move {
+                Ok(TicketWorkspace {
+                    items: vec![stage_ticket("open", false)],
+                    can_create: false,
+                    can_create_order: false,
+                    own_reports_only: false,
+                    sources: Vec::new(),
+                })
+            })
+        }
+
+        fn get_ticket_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+            match &self.reply {
+                Some(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            }
+        }
+    }
+
+    #[test]
+    fn desk_list_record_denied_hides_server_detail() {
+        use dioxus::prelude::VirtualDom;
+        install_evidence_converter();
+        for stub in [
+            DeskPickStub {
+                reply: Some(SupportError::Denied("other-holding-secret-scope".into())),
+            },
+            DeskPickStub {
+                reply: Some(SupportError::NotFound),
+            },
+            DeskPickStub { reply: None },
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(stub);
+            let mut dom = VirtualDom::new_with_props(desk_list_root, ReviewProps { port });
+            let mut tree = EvTree::new();
+            let mutations = dom.rebuild_to_vec();
+            tree.apply(mutations);
+            let first = evidence_settle(&mut dom, &mut tree);
+            assert!(first.contains("Printer down"), "{first}");
+            evidence_click(&mut dom, &tree, "Printer down");
+            let text = evidence_settle(&mut dom, &mut tree);
+            assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+            assert!(!text.contains("other-holding-secret-scope"), "{text}");
+            assert!(!text.contains("Ticket not found"), "{text}");
+            assert!(!text.contains("Desk ticket not found"), "{text}");
+            assert!(!text.contains("Try again"), "{text}");
+        }
+        let port: Arc<dyn SupportPort> = Arc::new(DeskPickStub {
+            reply: Some(SupportError::Unauthorized),
+        });
+        let mut dom = VirtualDom::new_with_props(desk_list_root, ReviewProps { port });
+        let mut tree = EvTree::new();
+        let mutations = dom.rebuild_to_vec();
+        tree.apply(mutations);
+        let _first = evidence_settle(&mut dom, &mut tree);
+        evidence_click(&mut dom, &tree, "Printer down");
+        let text = evidence_settle(&mut dom, &mut tree);
+        assert!(text.contains("Sign-in required"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+    }
+
+    struct IncidentPickStub {
+        reply: Option<SupportError>,
+    }
+
+    impl SupportPort for IncidentPickStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn incident_workspace<'a>(&'a self) -> Fut<'a, IncidentWorkspace> {
+            Box::pin(async move {
+                Ok(IncidentWorkspace {
+                    items: vec![inc("i1", "high", "investigating", "u2")],
+                    tickets: Vec::new(),
+                    can_manage: false,
+                })
+            })
+        }
+
+        fn get_incident_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<IncidentDetail>> {
+            match &self.reply {
+                Some(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            }
+        }
+    }
+
+    fn incident_list_root(props: ReviewProps) -> Element {
+        IncidentList(props.port, "acme".to_owned())
+    }
+
+    #[test]
+    fn incident_list_record_denied_hides_server_detail_and_keeps_rows() {
+        use dioxus::prelude::VirtualDom;
+        install_evidence_converter();
+        for stub in [
+            IncidentPickStub {
+                reply: Some(SupportError::Denied("other-holding-secret-scope".into())),
+            },
+            IncidentPickStub {
+                reply: Some(SupportError::NotFound),
+            },
+            IncidentPickStub { reply: None },
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(stub);
+            let mut dom = VirtualDom::new_with_props(incident_list_root, ReviewProps { port });
+            let mut tree = EvTree::new();
+            let mutations = dom.rebuild_to_vec();
+            tree.apply(mutations);
+            let first = evidence_settle(&mut dom, &mut tree);
+            assert!(first.contains("Incident i1"), "{first}");
+            evidence_click(&mut dom, &tree, "Incident i1");
+            let text = evidence_settle(&mut dom, &mut tree);
+            assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+            assert!(text.contains("Incident i1"), "{text}");
+            assert!(!text.contains("other-holding-secret-scope"), "{text}");
+            assert!(!text.contains("Incident not found"), "{text}");
+            assert!(!text.contains("Try again"), "{text}");
+        }
+        let port: Arc<dyn SupportPort> = Arc::new(IncidentPickStub {
+            reply: Some(SupportError::Unauthorized),
+        });
+        let mut dom = VirtualDom::new_with_props(incident_list_root, ReviewProps { port });
+        let mut tree = EvTree::new();
+        let mutations = dom.rebuild_to_vec();
+        tree.apply(mutations);
+        let _first = evidence_settle(&mut dom, &mut tree);
+        evidence_click(&mut dom, &tree, "Incident i1");
+        let text = evidence_settle(&mut dom, &mut tree);
+        assert!(text.contains("Sign-in required"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+    }
+
+    struct SessionPickStub {
+        reply: Option<SupportError>,
+    }
+
+    impl SupportPort for SessionPickStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn session_workspace<'a>(&'a self) -> Fut<'a, SessionWorkspace> {
+            Box::pin(async move {
+                Ok(SessionWorkspace {
+                    actor_id: "u1".to_owned(),
+                    items: vec![sess("s1", "pending", "Acme Co")],
+                    tickets: Vec::new(),
+                })
+            })
+        }
+
+        fn get_session_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+            match &self.reply {
+                Some(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            }
+        }
+    }
+
+    fn session_list_root(props: ReviewProps) -> Element {
+        SessionList(props.port, "acme".to_owned())
+    }
+
+    #[test]
+    fn session_list_record_denied_hides_server_detail_and_keeps_rows() {
+        use dioxus::prelude::VirtualDom;
+        install_evidence_converter();
+        for stub in [
+            SessionPickStub {
+                reply: Some(SupportError::Denied("other-holding-secret-scope".into())),
+            },
+            SessionPickStub {
+                reply: Some(SupportError::NotFound),
+            },
+            SessionPickStub { reply: None },
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(stub);
+            let mut dom = VirtualDom::new_with_props(session_list_root, ReviewProps { port });
+            let mut tree = EvTree::new();
+            let mutations = dom.rebuild_to_vec();
+            tree.apply(mutations);
+            let first = evidence_settle(&mut dom, &mut tree);
+            assert!(first.contains("Printer help"), "{first}");
+            evidence_click(&mut dom, &tree, "Printer help");
+            let text = evidence_settle(&mut dom, &mut tree);
+            assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+            assert!(text.contains("Session s1"), "{text}");
+            assert!(text.contains("sup-row-active"), "{text}");
+            assert!(!text.contains("other-holding-secret-scope"), "{text}");
+            assert!(!text.contains("Support session not found"), "{text}");
+            assert!(!text.contains("Try again"), "{text}");
+        }
+        let port: Arc<dyn SupportPort> = Arc::new(SessionPickStub {
+            reply: Some(SupportError::Unauthorized),
+        });
+        let mut dom = VirtualDom::new_with_props(session_list_root, ReviewProps { port });
+        let mut tree = EvTree::new();
+        let mutations = dom.rebuild_to_vec();
+        tree.apply(mutations);
+        let _first = evidence_settle(&mut dom, &mut tree);
+        evidence_click(&mut dom, &tree, "Printer help");
+        let text = evidence_settle(&mut dom, &mut tree);
+        assert!(text.contains("Sign-in required"), "{text}");
+        assert!(!text.contains(CASE_DENIED_TEXT), "{text}");
+    }
+
+    struct PortalPickStub {
+        bindings: Vec<PortalBinding>,
+    }
+
+    impl SupportPort for PortalPickStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn portal_workspace<'a>(&'a self, _ticket_id: Option<&'a str>) -> Fut<'a, PortalWorkspace> {
+            Box::pin(async move {
+                Ok(PortalWorkspace {
+                    schema_available: true,
+                    available: true,
+                    can_prepare: false,
+                    ticket: None,
+                    bindings: vec![pb("p1", "pending_review", "Acme Co", "ops@acme.example")],
+                })
+            })
+        }
+
+        fn get_portal_binding<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
+            let workspace = PortalWorkspace {
+                schema_available: true,
+                available: true,
+                can_prepare: false,
+                ticket: Some(PortalTicket {
+                    id: "t1".to_owned(),
+                    version: 2,
+                    title: "Cannot print".to_owned(),
+                    status: "in_progress".to_owned(),
+                    source_kind: "general".to_owned(),
+                }),
+                bindings: self.bindings.clone(),
+            };
+            Box::pin(async move { Ok(Some(workspace)) })
+        }
+    }
+
+    fn portal_list_root(props: ReviewProps) -> Element {
+        PortalList(props.port, "acme".to_owned())
+    }
+
+    #[test]
+    fn portal_list_pick_empty_or_mismatched_record_shows_not_found() {
+        use dioxus::prelude::VirtualDom;
+        install_evidence_converter();
+        for bindings in [
+            Vec::new(),
+            vec![pb("p2", "approved", "Beta Ltd", "help@beta.example")],
+        ] {
+            let port: Arc<dyn SupportPort> = Arc::new(PortalPickStub { bindings });
+            let mut dom = VirtualDom::new_with_props(portal_list_root, ReviewProps { port });
+            let mut tree = EvTree::new();
+            let mutations = dom.rebuild_to_vec();
+            tree.apply(mutations);
+            let first = evidence_settle(&mut dom, &mut tree);
+            assert!(first.contains("Printer updates"), "{first}");
+            evidence_click(&mut dom, &tree, "Printer updates");
+            let text = evidence_settle(&mut dom, &mut tree);
+            assert!(text.contains("Customer access not found"), "{text}");
+            assert!(!text.contains("Cannot print"), "{text}");
+            assert!(!text.contains("Return to the original case"), "{text}");
+        }
     }
 
     struct VersionStub {

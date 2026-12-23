@@ -2018,6 +2018,14 @@ impl<T: Transport> HttpSupportPort<T> {
         )
     }
 
+    fn intake_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/work/intake?kind=service_request",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
     fn customer_url(&self, suffix: &str) -> String {
         format!(
             "{}/api/customer-portal/{}{}",
@@ -2302,6 +2310,12 @@ fn ticket_of(row: &Value) -> Result<Ticket, SupportError> {
         return Err(malformed("ticket"));
     }
     let source_kind = req_text(row, "source_kind", "ticket")?;
+    if !matches!(
+        source_kind.as_str(),
+        "general" | "sales_order" | "pos_sale" | "pms_record" | "asset" | "field_service"
+    ) {
+        return Err(malformed("ticket"));
+    }
     Ok(Ticket {
         id,
         title: req_text(row, "title", "ticket")?,
@@ -2354,6 +2368,14 @@ fn row_of<'a>(data: &'a Value, kind: &str) -> Result<&'a Value, SupportError> {
         })
 }
 
+fn rows_of<'a>(data: &'a Value, key: &str, kind: &str) -> Result<&'a [Value], SupportError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::Array(rows)) => Ok(rows),
+        Some(_) => Err(malformed(kind)),
+    }
+}
+
 fn by_id(id: &str) -> String {
     format!("?id={}", escape(id))
 }
@@ -2399,10 +2421,7 @@ fn note_of(row: &Value) -> Result<ContactNote, SupportError> {
         id,
         version: req_num(row, "version", "contact note")?,
         channel: opt_text(row, "channel", "contact note")?,
-        occurred_at: row
-            .get("occurred_at")
-            .and_then(Value::as_i64)
-            .unwrap_or_default(),
+        occurred_at: opt_num(row, "occurred_at", "contact note")?.unwrap_or_default(),
         body: opt_text(row, "body", "contact note")?,
     })
 }
@@ -2872,12 +2891,54 @@ fn desk_request_result_of(data: &Value) -> Result<DeskRequestResult, SupportErro
     })
 }
 
-fn desk_request_parent_of(data: &Value) -> Result<Option<DeskRequestParent>, SupportError> {
+fn desk_request_options_of(data: &Value) -> Result<DeskRequestOptions, SupportError> {
+    let options = data
+        .get("options")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| malformed("desk request options"))?;
+    let mut nodes = Vec::new();
+    match options.get("nodes") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                let id = req_text(row, "id", "desk request node")?;
+                if id.is_empty() {
+                    return Err(malformed("desk request node"));
+                }
+                let branch_id = opt_text(row, "branch_id", "desk request node")?;
+                nodes.push(DeskRequestNode {
+                    id,
+                    kind: req_text(row, "kind", "desk request node")?,
+                    display_name: req_text(row, "display_name", "desk request node")?,
+                    branch_id: if branch_id.is_empty() {
+                        None
+                    } else {
+                        Some(branch_id)
+                    },
+                });
+            }
+        }
+        Some(_) => return Err(malformed("desk request options")),
+    }
+    Ok(DeskRequestOptions {
+        nodes,
+        branch_id: opt_field(options, "branchId", "desk request options")?
+            .filter(|value| !value.is_empty()),
+        department_id: opt_field(options, "departmentId", "desk request options")?
+            .filter(|value| !value.is_empty()),
+        currency: opt_text(options, "currency", "desk request options")?,
+    })
+}
+
+fn desk_request_parent_of(
+    data: &Value,
+    want_id: &str,
+) -> Result<Option<DeskRequestParent>, SupportError> {
     let Some(row) = data.get("request").filter(|value| value.is_object()) else {
         return Ok(None);
     };
     let id = req_text(row, "id", "desk request parent")?;
-    if id.is_empty() {
+    if id.is_empty() || id != want_id {
         return Err(malformed("desk request parent"));
     }
     Ok(Some(DeskRequestParent {
@@ -2929,12 +2990,17 @@ fn workspace_of(data: &Value) -> Result<TicketWorkspace, SupportError> {
     for row in rows {
         items.push(ticket_of(row)?);
     }
-    let mut sources = Vec::new();
-    if let Some(rows) = data.get("sources").and_then(Value::as_array) {
-        for row in rows {
-            sources.push(order_source_of(row)?);
+    let sources = match data.get("sources") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => {
+            let mut sources = Vec::with_capacity(rows.len());
+            for row in rows {
+                sources.push(order_source_of(row)?);
+            }
+            sources
         }
-    }
+        Some(_) => return Err(malformed("ticket workspace")),
+    };
     Ok(TicketWorkspace {
         items,
         can_create: bool_of(data, "canCreate", "ticket workspace")?,
@@ -2953,24 +3019,23 @@ fn detail_of(data: &Value, want_id: &str) -> Result<TicketDetail, SupportError> 
         .get("managedInFieldService")
         .and_then(Value::as_bool)
         .ok_or_else(|| malformed("ticket"))?;
-    let mut recipients = Vec::new();
-    if let Some(rows) = data.get("recipients").and_then(Value::as_array) {
-        for row in rows {
-            recipients.push(recipient_of(row)?);
-        }
-    }
-    let mut notes = Vec::new();
-    if let Some(rows) = data.get("notes").and_then(Value::as_array) {
-        for row in rows {
-            notes.push(note_of(row)?);
-        }
-    }
-    let mut sla_policies = Vec::new();
-    if let Some(rows) = data.get("slaPolicies").and_then(Value::as_array) {
-        for row in rows {
-            sla_policies.push(sla_policy_of(row)?);
-        }
-    }
+    let recipients = rows_of(data, "recipients", "ticket")?
+        .iter()
+        .map(recipient_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let notes = rows_of(data, "notes", "ticket")?
+        .iter()
+        .map(note_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let sla_policies = rows_of(data, "slaPolicies", "ticket")?
+        .iter()
+        .map(sla_policy_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let has_sla_clock = match data.get("slaClock") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(_)) => true,
+        Some(_) => return Err(malformed("ticket")),
+    };
     Ok(TicketDetail {
         ticket,
         can_work: bool_of(data, "canWork", "ticket")?,
@@ -2978,7 +3043,7 @@ fn detail_of(data: &Value, want_id: &str) -> Result<TicketDetail, SupportError> 
         can_report: bool_of(data, "canReport", "ticket")?,
         can_confirm: bool_of(data, "canConfirm", "ticket")?,
         can_reopen: bool_of(data, "canReopen", "ticket")?,
-        has_sla_clock: matches!(data.get("slaClock"), Some(value) if !value.is_null()),
+        has_sla_clock,
         sla_policies,
         recipients,
         notes,
@@ -3036,14 +3101,10 @@ fn ticket_clock_of(row: &Value) -> Result<TicketClock, SupportError> {
 }
 
 fn ticket_context_of(data: &Value, want_id: &str) -> Result<TicketContext, SupportError> {
-    if let Some(row) = data.get("row").and_then(Value::as_object) {
-        let id = row
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| malformed("ticket context"))?;
-        if id != want_id {
-            return Err(malformed("ticket context"));
-        }
+    let row = row_of(data, "ticket context")?;
+    let id = req_text(row, "id", "ticket context")?;
+    if id.is_empty() || id != want_id {
+        return Err(malformed("ticket context"));
     }
     let now = req_num(data, "now", "ticket context")?;
     let mut incidents = Vec::new();
@@ -3366,12 +3427,10 @@ fn incident_workspace_of(data: &Value) -> Result<IncidentWorkspace, SupportError
     for row in rows {
         items.push(incident_of(row)?);
     }
-    let mut tickets = Vec::new();
-    if let Some(rows) = data.get("tickets").and_then(Value::as_array) {
-        for row in rows {
-            tickets.push(incident_source_of(row)?);
-        }
-    }
+    let tickets = rows_of(data, "tickets", "incident workspace")?
+        .iter()
+        .map(incident_source_of)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(IncidentWorkspace {
         items,
         tickets,
@@ -3385,24 +3444,18 @@ fn incident_detail_of(data: &Value, want_id: &str) -> Result<IncidentDetail, Sup
     if incident.id != want_id {
         return Err(malformed("incident"));
     }
-    let mut links = Vec::new();
-    if let Some(rows) = data.get("links").and_then(Value::as_array) {
-        for item in rows {
-            links.push(incident_link_of(item)?);
-        }
-    }
-    let mut recipients = Vec::new();
-    if let Some(rows) = data.get("recipients").and_then(Value::as_array) {
-        for item in rows {
-            recipients.push(recipient_of(item)?);
-        }
-    }
-    let mut candidates = Vec::new();
-    if let Some(rows) = data.get("candidates").and_then(Value::as_array) {
-        for item in rows {
-            candidates.push(incident_candidate_of(item)?);
-        }
-    }
+    let links = rows_of(data, "links", "incident")?
+        .iter()
+        .map(incident_link_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let recipients = rows_of(data, "recipients", "incident")?
+        .iter()
+        .map(recipient_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let candidates = rows_of(data, "candidates", "incident")?
+        .iter()
+        .map(incident_candidate_of)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(IncidentDetail {
         incident,
         root_cause: opt_text(row, "root_cause", "incident")?,
@@ -3590,12 +3643,17 @@ fn session_workspace_of(data: &Value) -> Result<SessionWorkspace, SupportError> 
     for row in rows {
         items.push(session_of(row)?);
     }
-    let mut tickets = Vec::new();
-    if let Some(rows) = data.get("tickets").and_then(Value::as_array) {
-        for row in rows {
-            tickets.push(session_ticket_of(row)?);
+    let tickets = match data.get("tickets") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => {
+            let mut tickets = Vec::with_capacity(rows.len());
+            for row in rows {
+                tickets.push(session_ticket_of(row)?);
+            }
+            tickets
         }
-    }
+        Some(_) => return Err(malformed("session workspace")),
+    };
     Ok(SessionWorkspace {
         actor_id,
         items,
@@ -3608,21 +3666,22 @@ fn session_detail_of(data: &Value, want_id: &str) -> Result<SessionDetail, Suppo
     if session.id != want_id {
         return Err(malformed("support session"));
     }
-    let mut capabilities = Vec::new();
-    if let Some(rows) = data.get("capabilities").and_then(Value::as_array) {
-        for row in rows {
-            capabilities.push(capability_of(row)?);
-        }
-    }
-    let history = data
-        .get("history")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| session_history_of(row).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let capabilities = match data.get("capabilities") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .map(capability_of)
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(malformed("support session")),
+    };
+    let history = match data.get("history") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .filter_map(|row| session_history_of(row).ok())
+            .collect(),
+        Some(_) => return Err(malformed("support session")),
+    };
     Ok(SessionDetail {
         session,
         capabilities,
@@ -4687,14 +4746,19 @@ fn sla_spec_of(row: &Value) -> Result<SlaPolicySpec, SupportError> {
         days.push(day.as_i64().ok_or_else(|| malformed("SLA policy"))?);
     }
     let mut holidays = Vec::new();
-    if let Some(rows) = cal.get("holidays").and_then(Value::as_array) {
-        for day in rows {
-            holidays.push(
-                day.as_str()
-                    .ok_or_else(|| malformed("SLA policy"))?
-                    .to_owned(),
-            );
+    match cal.get("holidays") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            holidays.reserve(rows.len());
+            for day in rows {
+                holidays.push(
+                    day.as_str()
+                        .ok_or_else(|| malformed("SLA policy"))?
+                        .to_owned(),
+                );
+            }
         }
+        Some(_) => return Err(malformed("SLA policy")),
     }
     Ok(SlaPolicySpec {
         target_minutes: req_num(row, "targetMinutes", "SLA policy")?,
@@ -4740,6 +4804,12 @@ fn sla_alert_of(row: &Value) -> Result<SlaAlert, SupportError> {
         Some(Value::Number(value)) => value.as_i64().is_some_and(|count| count != 0),
         Some(_) => return Err(malformed("SLA alert")),
     };
+    let recipients = match row.get("recipients") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value
+            .as_i64()
+            .ok_or_else(|| malformed("SLA alert"))?,
+    };
     Ok(SlaAlert {
         id,
         ticket_id: req_text(row, "ticket_id", "SLA alert")?,
@@ -4748,64 +4818,88 @@ fn sla_alert_of(row: &Value) -> Result<SlaAlert, SupportError> {
         version: req_num(row, "version", "SLA alert")?,
         acknowledged_by: opt_text(row, "acknowledged_by", "SLA alert")?,
         reason: opt_text(row, "reason", "SLA alert")?,
-        recipients: row
-            .get("recipients")
-            .and_then(Value::as_i64)
-            .unwrap_or_default(),
+        recipients,
         can_ack,
     })
 }
 
 fn sla_clock_item_of(row: &Value) -> Result<SlaClockItem, SupportError> {
-    let clock = row.get("clock").filter(|value| value.is_object());
+    let clock = match row.get("clock") {
+        None | Some(Value::Null) => None,
+        Some(value @ Value::Object(_)) => Some(value),
+        Some(_) => return Err(malformed("SLA case")),
+    };
+    let clock_num = |key: &str| -> Result<Option<i64>, SupportError> {
+        match clock.and_then(|value| value.get(key)) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value
+                .as_i64()
+                .map(Some)
+                .ok_or_else(|| malformed("SLA case")),
+        }
+    };
     Ok(SlaClockItem {
         id: opt_text(row, "id", "SLA case")?,
         title: opt_text(row, "title", "SLA case")?,
         status: opt_text(row, "status", "SLA case")?,
         owner_id: opt_text(row, "ownerId", "SLA case")?,
         policy_id: opt_text(row, "policyId", "SLA case")?,
-        policy_version: row
-            .get("policyVersion")
-            .and_then(Value::as_i64)
-            .unwrap_or_default(),
-        clock_state: clock
-            .and_then(|value| value.get("state"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        due_at: clock.and_then(|value| value.get("dueAt")).and_then(Value::as_i64),
-        breached_at: clock
-            .and_then(|value| value.get("breachedAt"))
-            .and_then(Value::as_i64),
+        policy_version: match row.get("policyVersion") {
+            None | Some(Value::Null) => 0,
+            Some(value) => value.as_i64().ok_or_else(|| malformed("SLA case"))?,
+        },
+        clock_state: match clock.and_then(|value| value.get("state")) {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(value)) => value.clone(),
+            Some(_) => return Err(malformed("SLA case")),
+        },
+        due_at: clock_num("dueAt")?,
+        breached_at: clock_num("breachedAt")?,
     })
 }
 
 fn sla_workspace_of(data: &Value) -> Result<SlaWorkspace, SupportError> {
-    let mut policies = Vec::new();
-    if let Some(rows) = data.get("policies").and_then(Value::as_array) {
-        for row in rows {
-            policies.push(sla_policy_record_of(row)?);
+    let policies = match data.get("policies") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => {
+            let mut policies = Vec::with_capacity(rows.len());
+            for row in rows {
+                policies.push(sla_policy_record_of(row)?);
+            }
+            policies
         }
-    }
-    let mut alerts = Vec::new();
-    if let Some(rows) = data.get("alerts").and_then(Value::as_array) {
-        for row in rows {
-            alerts.push(sla_alert_of(row)?);
+        Some(_) => return Err(malformed("SLA workspace")),
+    };
+    let alerts = match data.get("alerts") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => {
+            let mut alerts = Vec::with_capacity(rows.len());
+            for row in rows {
+                alerts.push(sla_alert_of(row)?);
+            }
+            alerts
         }
-    }
-    let items = data
-        .get("items")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| sla_clock_item_of(row).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+        Some(_) => return Err(malformed("SLA workspace")),
+    };
+    let items = match data.get("items") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .map(sla_clock_item_of)
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(malformed("SLA workspace")),
+    };
+    let now = match data.get("now") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(value)) => {
+            value.as_i64().ok_or_else(|| malformed("SLA workspace"))?
+        }
+        Some(_) => return Err(malformed("SLA workspace")),
+    };
     Ok(SlaWorkspace {
         can_manage: bool_of(data, "canManage", "SLA workspace")?,
         can_create: bool_of(data, "canCreate", "SLA workspace")?,
-        now: data.get("now").and_then(Value::as_i64).unwrap_or_default(),
+        now,
         policies,
         alerts,
         items,
@@ -5261,6 +5355,9 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             };
             let data = data_of(&reply.body)?;
             let mut ticket = ticket_of(row_of(&data, "ticket")?)?;
+            if ticket.id != id {
+                return Err(malformed("ticket"));
+            }
             ticket.managed = data
                 .get("managedInFieldService")
                 .and_then(Value::as_bool)
@@ -5292,7 +5389,11 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(incident_of(row_of(&data, "incident")?)?))
+            let incident = incident_of(row_of(&data, "incident")?)?;
+            if incident.id != id {
+                return Err(malformed("incident"));
+            }
+            Ok(Some(incident))
         })
     }
 
@@ -5350,7 +5451,11 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            source_link_of(row_of(&data, "ticket")?)
+            let row = row_of(&data, "ticket")?;
+            if req_text(row, "id", "ticket")? != id {
+                return Err(malformed("ticket"));
+            }
+            source_link_of(row)
         })
     }
 
@@ -5416,7 +5521,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let body = create_body(input)?;
             let reply = self.post("", &body, key)?;
             let data = data_of(&reply.body)?;
-            result_bound(&data, None, 1)
+            result_bound(&data, Some(&format!("ticket-{key}")), 1)
         })
     }
 
@@ -5437,7 +5542,11 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let key = command_key("support", &[&body]);
             let reply = self.post("", &body, &key)?;
             let data = data_of(&reply.body)?;
-            result_bound(&data, Some(id), want)
+            let result = result_bound(&data, Some(id), want)?;
+            if matches!(change, TicketChangeInput::Resolve { .. }) && result.status != "resolved" {
+                return Err(malformed("ticket result"));
+            }
+            Ok(result)
         })
     }
 
@@ -5495,7 +5604,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let body = create_incident_body(input)?;
             let reply = self.post("/incidents", &body, key)?;
             let data = data_of(&reply.body)?;
-            result_bound(&data, None, 1)
+            result_bound(&data, Some(&format!("incident-{key}")), 1)
         })
     }
 
@@ -5577,7 +5686,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let body = create_session_body(input)?;
             let reply = self.post("/sessions", &body, key)?;
             let data = data_of(&reply.body)?;
-            result_bound(&data, None, 1)
+            result_bound(&data, Some(&format!("support-session-{key}")), 1)
         })
     }
 
@@ -5799,7 +5908,17 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             };
             let reply = self.get(&format!("/ticket-portal{suffix}"))?;
             let data = data_of(&reply.body)?;
-            portal_workspace_of(&data)
+            let workspace = portal_workspace_of(&data)?;
+            if let Some(want) = ticket_id.map(str::trim) {
+                if workspace
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|ticket| ticket.id != want)
+                {
+                    return Err(malformed("portal ticket"));
+                }
+            }
+            Ok(workspace)
         })
     }
 
@@ -5813,7 +5932,11 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(portal_workspace_of(&data)?))
+            let workspace = portal_workspace_of(&data)?;
+            if !workspace.bindings.iter().any(|binding| binding.id == id.trim()) {
+                return Err(malformed("portal binding"));
+            }
+            Ok(Some(workspace))
         })
     }
 
@@ -5886,7 +6009,15 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             if bound_to != id.trim() {
                 return Err(malformed("portal result"));
             }
-            portal_result_bound(&data, None, want)
+            let result = portal_result_bound(
+                &data,
+                Some(&format!("support-portal-response-{key}")),
+                want,
+            )?;
+            if result.status != "published" {
+                return Err(malformed("portal result"));
+            }
+            Ok(result)
         })
     }
 
@@ -6126,36 +6257,9 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
 
     fn desk_request_options<'a>(&'a self) -> Fut<'a, DeskRequestOptions> {
         Box::pin(async move {
-            let branch_id = self
-                .context
-                .as_ref()
-                .and_then(|context| context.branch().map(str::to_owned));
-            let department_id = self
-                .context
-                .as_ref()
-                .and_then(|context| context.department().map(str::to_owned));
-            let reply = self.get_at(&self.teams_url(""))?;
+            let reply = self.get_at(&self.intake_url())?;
             let data = data_of(&reply.body)?;
-            let teams = service_team_options_of(&data)?;
-            Ok(DeskRequestOptions {
-                nodes: teams
-                    .nodes
-                    .into_iter()
-                    .map(|node| DeskRequestNode {
-                        id: node.id,
-                        kind: node.kind,
-                        display_name: node.display_name,
-                        branch_id: if node.branch_id.is_empty() {
-                            None
-                        } else {
-                            Some(node.branch_id)
-                        },
-                    })
-                    .collect(),
-                branch_id,
-                department_id,
-                currency: String::new(),
-            })
+            desk_request_options_of(&data)
         })
     }
 
@@ -6170,7 +6274,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            desk_request_parent_of(&data)
+            desk_request_parent_of(&data, id)
         })
     }
 
@@ -6873,7 +6977,10 @@ mod tests {
         assert_eq!(count(&sent, "x-erpx-context-user"), 1);
         assert_eq!(header(&sent, "x-erpx-context-user"), Some("u-1"));
         assert_eq!(header(&sent, "authorization"), Some("Bearer current"));
-        let rec = Rec::new(201, r#"{"data":{"id":"t1","status":"open","version":1}}"#);
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"ticket-support-record-post-001","status":"open","version":1}}"#,
+        );
         let port = HttpSupportPort::new("http://127.0.0.1:4100", "acme", base(), rec.clone())
             .with_context(ctx())
             .with_context_user("u-1");
@@ -6980,6 +7087,116 @@ mod tests {
         let err = run(port.create_ticket_with_key(&input, "support-ticket-create-001"))
             .expect_err("mismatched create success must fail");
         assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_create_with_key_binds_ack_to_held_key_support_create_ack_key_bind_01() {
+        let ticket = CreateTicket::General {
+            title: "Printer unavailable".to_owned(),
+            issue: "Printer down in branch".to_owned(),
+        };
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"ticket-support-ticket-create-001","status":"open","version":1}}"#,
+        ));
+        let done = run(port.create_ticket_with_key(&ticket, "support-ticket-create-001"))
+            .expect("bound ticket ack");
+        assert_eq!(done.id, "ticket-support-ticket-create-001");
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"t1","status":"open","version":1}}"#,
+        ));
+        let err = run(port.create_ticket_with_key(&ticket, "support-ticket-create-001"))
+            .expect_err("foreign ticket ack must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let incident = CreateIncident {
+            ticket_id: "t1".to_owned(),
+            ticket_version: 2,
+            title: "Branch outage".to_owned(),
+            impact: "Branch offline during trading".to_owned(),
+            severity: "high".to_owned(),
+            owner_id: "u2".to_owned(),
+            due_date: "2026-12-21".to_owned(),
+        };
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"incident-support-incident-create-001","status":"investigating","version":1}}"#,
+        ));
+        let done = run(port.create_incident_with_key(&incident, "support-incident-create-001"))
+            .expect("bound incident ack");
+        assert_eq!(done.id, "incident-support-incident-create-001");
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"i1","status":"investigating","version":1}}"#,
+        ));
+        let err = run(port.create_incident_with_key(&incident, "support-incident-create-001"))
+            .expect_err("foreign incident ack must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let session = CreateSession {
+            ticket_id: "t1".to_owned(),
+            ticket_version: 2,
+            requested_for: "u9".to_owned(),
+            expires_at: 1_800_000_000_000,
+            reason: "Guide the customer by phone".to_owned(),
+        };
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"support-session-support-session-create-001","status":"pending","version":1}}"#,
+        ));
+        let done = run(port.create_session_with_key(&session, "support-session-create-001"))
+            .expect("bound session ack");
+        assert_eq!(done.id, "support-session-support-session-create-001");
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"s1","status":"pending","version":1}}"#,
+        ));
+        let err = run(port.create_session_with_key(&session, "support-session-create-001"))
+            .expect_err("foreign session ack must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_resolve_and_reply_reject_mismatched_success() {
+        let resolve = TicketChangeInput::Resolve {
+            expected_version: 2,
+            reason: "Fixed and verified".to_owned(),
+        };
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"in_progress","version":3}}"#,
+        ));
+        let err = run(port.change_ticket("t1", &resolve))
+            .expect_err("unresolved success must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"resolved","version":3}}"#,
+        ));
+        let done = run(port.change_ticket("t1", &resolve)).expect("bound resolve result");
+        assert_eq!(done.status, "resolved");
+        let reply = PortalRespond {
+            expected_binding_version: 2,
+            expected_response_version: 1,
+            message: "We replaced the fuser.".to_owned(),
+            reason: "Verified fix".to_owned(),
+        };
+        for body in [
+            r#"{"data":{"id":"resp-9","bindingId":"pb1","version":2,"status":"published","message":"We replaced the fuser.","publishedAt":10}}"#,
+            r#"{"data":{"id":"support-portal-response-support-reply-001","bindingId":"pb1","version":2,"status":"draft","message":"We replaced the fuser.","publishedAt":10}}"#,
+        ] {
+            let port = http(Rec::new(201, body));
+            let err = run(port.respond_portal_with_key("pb1", &reply, "support-reply-001"))
+                .expect_err("mismatched reply success must fail");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"support-portal-response-support-reply-001","bindingId":"pb1","version":2,"status":"published","message":"We replaced the fuser.","publishedAt":10}}"#,
+        ));
+        let done = run(port.respond_portal_with_key("pb1", &reply, "support-reply-001"))
+            .expect("bound reply result");
+        assert_eq!(done.id, "support-portal-response-support-reply-001");
+        assert_eq!(done.status, "published");
     }
 
     #[test]
@@ -7367,6 +7584,179 @@ mod tests {
         assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
     }
 
+    #[test]
+    fn http_sla_workspace_request_result_and_missing_collections() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"canManage":true,"canCreate":true,"now":1793757600000,"policies":[],"alerts":[],"items":[]}}"#,
+        );
+        let port = http(rec.clone());
+        let workspace = run(port.sla_workspace()).expect("sla workspace");
+        assert!(workspace.can_manage);
+        assert!(workspace.can_create);
+        assert_eq!(workspace.now, 1_793_757_600_000);
+        assert!(workspace.policies.is_empty());
+        assert!(workspace.alerts.is_empty());
+        assert!(workspace.items.is_empty());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla"
+        );
+        let port = http(Rec::new(200, r#"{"data":{"canManage":true}}"#));
+        let workspace = run(port.sla_workspace()).expect("missing collections");
+        assert!(workspace.policies.is_empty());
+        assert!(workspace.alerts.is_empty());
+        assert!(workspace.items.is_empty());
+        assert_eq!(workspace.now, 0);
+    }
+
+    #[test]
+    fn http_ticket_workspace_rejects_present_malformed_sources() {
+        for body in [
+            r#"{"data":{"items":[],"sources":{},"canCreate":true,"canCreateOrder":true,"ownReportsOnly":false}}"#,
+            r#"{"data":{"items":[],"sources":"none","canCreate":true,"canCreateOrder":true,"ownReportsOnly":false}}"#,
+        ] {
+            let port = http(Rec::new(200, body));
+            let err = run(port.ticket_workspace()).expect_err("malformed ticket workspace");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"items":[],"canCreate":true,"canCreateOrder":false,"ownReportsOnly":true}}"#,
+        ));
+        let workspace = run(port.ticket_workspace()).expect("ticket workspace");
+        assert!(workspace.sources.is_empty());
+        assert!(workspace.can_create);
+        assert!(workspace.own_reports_only);
+    }
+
+    #[test]
+    fn http_ticket_workspace_rejects_non_owner_source_kind() {
+        for kind in ["service_request", "unknown"] {
+            let body = format!(
+                r#"{{"data":{{"items":[{{"id":"t1","title":"Desk","issue":"Help","status":"open","source_kind":"{kind}","version":1}}],"sources":[],"canCreate":true,"canCreateOrder":false,"ownReportsOnly":false}}}}"#
+            );
+            let port = http(Rec::new(200, &body));
+            let err = run(port.ticket_workspace()).expect_err("non-owner source kind");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"items":[{"id":"t1","title":"Desk","issue":"Help","status":"open","source_kind":"general","version":1}],"sources":[],"canCreate":true,"canCreateOrder":false,"ownReportsOnly":false}}"#,
+        ));
+        let ws = run(port.ticket_workspace()).expect("general desk ticket");
+        assert_eq!(ws.items.len(), 1);
+        assert_eq!(ws.items[0].source_kind, "general");
+    }
+
+    #[test]
+    fn http_sla_workspace_rejects_present_malformed_collections() {
+        for body in [
+            r#"{"data":{"canManage":true,"policies":{}}}"#,
+            r#"{"data":{"canManage":true,"alerts":"none"}}"#,
+            r#"{"data":{"canManage":true,"items":{}}}"#,
+            r#"{"data":{"canManage":true,"now":"soon"}}"#,
+            r#"{"data":{"canManage":true,"items":[{"id":7}]}}"#,
+        ] {
+            let port = http(Rec::new(200, body));
+            let err = run(port.sla_workspace()).expect_err("malformed sla workspace");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn http_sla_workspace_parses_populated_rows() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"canManage":true,"canCreate":false,"now":1793757600000,"policies":[{"id":"support-policy-1","name":"Standard support","version":2,"status":"draft","createdBy":"creator","canApprove":true,"policy":{"targetMinutes":60,"pauseWhileWaiting":true,"calendar":{"timezone":"Asia/Bangkok","weekdays":[1,2,3,4,5],"opensAtMinute":540,"closesAtMinute":1020,"holidays":["2026-11-05"]}}}],"alerts":[{"id":"alert-1","ticket_id":"t1","title":"Clock breached","breached_at":1793757000000,"acknowledged_by":null,"reason":null,"recipients":2,"can_ack":1,"version":3}],"items":[{"id":"t1","title":"Printer offline","status":"open","ownerId":"u1","policyId":"support-policy-1","policyVersion":2,"clock":{"state":"running","dueAt":1793758200000,"breachedAt":null}}]}}"#,
+        );
+        let port = http(rec);
+        let workspace = run(port.sla_workspace()).expect("populated sla workspace");
+        assert!(workspace.can_manage);
+        assert!(!workspace.can_create);
+        assert_eq!(workspace.now, 1_793_757_600_000);
+        assert_eq!(workspace.policies.len(), 1);
+        let policy = &workspace.policies[0];
+        assert_eq!(policy.id, "support-policy-1");
+        assert_eq!(policy.name, "Standard support");
+        assert_eq!(policy.version, 2);
+        assert_eq!(policy.status, "draft");
+        assert_eq!(policy.created_by, "creator");
+        assert!(policy.can_approve);
+        assert_eq!(policy.spec.target_minutes, 60);
+        assert!(policy.spec.pause_while_waiting);
+        assert_eq!(policy.spec.calendar.timezone, "Asia/Bangkok");
+        assert_eq!(policy.spec.calendar.weekdays, vec![1, 2, 3, 4, 5]);
+        assert_eq!(policy.spec.calendar.opens_at_minute, 540);
+        assert_eq!(policy.spec.calendar.closes_at_minute, 1020);
+        assert_eq!(policy.spec.calendar.holidays, vec!["2026-11-05"]);
+        assert_eq!(workspace.alerts.len(), 1);
+        let alert = &workspace.alerts[0];
+        assert_eq!(alert.id, "alert-1");
+        assert_eq!(alert.ticket_id, "t1");
+        assert_eq!(alert.title, "Clock breached");
+        assert_eq!(alert.breached_at, 1_793_757_000_000);
+        assert_eq!(alert.acknowledged_by, "");
+        assert_eq!(alert.reason, "");
+        assert_eq!(alert.recipients, 2);
+        assert!(alert.can_ack);
+        assert_eq!(alert.version, 3);
+        assert_eq!(workspace.items.len(), 1);
+        let item = &workspace.items[0];
+        assert_eq!(item.id, "t1");
+        assert_eq!(item.title, "Printer offline");
+        assert_eq!(item.status, "open");
+        assert_eq!(item.owner_id, "u1");
+        assert_eq!(item.policy_id, "support-policy-1");
+        assert_eq!(item.policy_version, 2);
+        assert_eq!(item.clock_state, "running");
+        assert_eq!(item.due_at, Some(1_793_758_200_000));
+        assert_eq!(item.breached_at, None);
+    }
+
+    #[test]
+    fn http_sla_workspace_rejects_malformed_row_fields() {
+        for body in [
+            r#"{"data":{"canManage":true,"policies":[{"id":"p1","name":"N","version":1,"status":"draft","createdBy":"u1","canApprove":false,"policy":{"targetMinutes":60,"pauseWhileWaiting":true,"calendar":{"timezone":"Asia/Bangkok","weekdays":[1],"opensAtMinute":540,"closesAtMinute":1020,"holidays":"2026-11-05"}}}]}}"#,
+            r#"{"data":{"canManage":true,"alerts":[{"id":"a1","ticket_id":"t1","breached_at":1,"version":1,"recipients":"2"}]}}"#,
+            r#"{"data":{"canManage":true,"items":[{"id":"t1","policyVersion":"2"}]}}"#,
+            r#"{"data":{"canManage":true,"items":[{"id":"t1","clock":{"state":"running","dueAt":"soon"}}]}}"#,
+            r#"{"data":{"canManage":true,"items":[{"id":"t1","clock":{"state":7}}]}}"#,
+            r#"{"data":{"canManage":true,"items":[{"id":"t1","clock":"running"}]}}"#,
+        ] {
+            let port = http(Rec::new(200, body));
+            let err = run(port.sla_workspace()).expect_err("malformed sla row field");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn http_session_workspace_rejects_non_array_tickets() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"actorId":"u1","rows":[],"tickets":[]}}"#,
+        );
+        let port = http(rec.clone());
+        let workspace = run(port.session_workspace()).expect("session workspace");
+        assert_eq!(workspace.actor_id, "u1");
+        assert!(workspace.items.is_empty());
+        assert!(workspace.tickets.is_empty());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support/sessions"
+        );
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"actorId":"u1","rows":[],"tickets":{}}}"#,
+        ));
+        let err = run(port.session_workspace()).expect_err("non-array tickets");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
     struct Bare;
 
     impl SupportPort for Bare {
@@ -7573,6 +7963,32 @@ mod tests {
         assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
     }
 
+    #[test]
+    fn http_ticket_detail_not_found_denied_and_invalid_id() {
+        let missing = Rec::new(
+            404,
+            r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
+        );
+        assert_eq!(
+            run(http(missing).get_ticket_detail("t9")).expect("missing ticket"),
+            None
+        );
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
+        );
+        let err = run(http(denied).get_ticket_detail("t1")).expect_err("denied ticket");
+        assert!(
+            matches!(err, SupportError::Denied(ref message) if message.contains("not found in this scope")),
+            "{err:?}"
+        );
+        let rec = Rec::new(200, DETAIL_BODY);
+        let port = http(rec.clone());
+        let err = run(port.get_ticket_detail("")).expect_err("empty ticket id");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        assert!(rec.calls().is_empty());
+    }
+
     const INCIDENT_DETAIL_BODY: &str = r#"{"data":{"row":{"id":"inc 1","title":"Outage","impact":"Branch offline","severity":"high","status":"open","owner_id":"u1","due_date":"2026-01-10","version":4},"links":[],"recipients":[{"id":"u9","name":"Nia"}],"candidates":[],"canManage":true,"canWork":true,"canReview":false,"canReopen":false}}"#;
 
     #[test]
@@ -7602,6 +8018,121 @@ mod tests {
         assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
     }
 
+    #[test]
+    fn http_plain_reads_reject_replies_for_other_records() {
+        let wrong_incident = Rec::new(
+            200,
+            &INCIDENT_DETAIL_BODY.replace(r#""row":{"id":"inc 1""#, r#""row":{"id":"inc 2""#),
+        );
+        let err = run(http(wrong_incident).get_incident("inc 1"))
+            .expect_err("foreign incident must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let wrong_link = Rec::new(
+            200,
+            &SOURCE_LINK_BODY.replace(r#""row":{"id":"t1""#, r#""row":{"id":"t2""#),
+        );
+        let err = run(http(wrong_link).ticket_source_link("t1"))
+            .expect_err("foreign ticket source link must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let wrong_parent = Rec::new(
+            200,
+            r#"{"data":{"request":{"id":"request-8","kind":"service","branch_id":"bkk","department_id":null},"context":{}}}"#,
+        );
+        let err = run(http(wrong_parent).get_desk_request_parent("request-9"))
+            .expect_err("foreign desk parent must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let wrong_ticket = Rec::new(
+            200,
+            r#"{"data":{"schemaAvailable":true,"available":true,"canPrepare":false,"ticket":{"id":"t2","version":2,"title":"Other","status":"open","sourceKind":"general"},"bindings":[]}}"#,
+        );
+        let err = run(http(wrong_ticket).portal_workspace(Some("t1")))
+            .expect_err("foreign portal ticket must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let right_ticket = Rec::new(
+            200,
+            r#"{"data":{"schemaAvailable":true,"available":true,"canPrepare":false,"ticket":{"id":"t1","version":2,"title":"Printer","status":"open","sourceKind":"general"},"bindings":[]}}"#,
+        );
+        let workspace = run(http(right_ticket).portal_workspace(Some("t1")))
+            .expect("requested portal ticket");
+        assert_eq!(workspace.ticket.expect("ticket").id, "t1");
+        let wrong_ticket_read = Rec::new(
+            200,
+            &DETAIL_BODY.replace(r#""row":{"id":"t1""#, r#""row":{"id":"t2""#),
+        );
+        let err = run(http(wrong_ticket_read).get_ticket("t1"))
+            .expect_err("foreign ticket must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let ticket = run(http(Rec::new(200, DETAIL_BODY)).get_ticket("t1"))
+            .expect("requested ticket")
+            .expect("ticket present");
+        assert_eq!(ticket.id, "t1");
+        let portal_body = r#"{"data":{"schemaAvailable":true,"available":true,"canPrepare":true,"ticket":{"id":"t1","version":2,"title":"Cannot print","status":"open","sourceKind":"general"},"bindings":[{"id":"b1","ticketId":"t1","ticketVersion":2,"customerName":"Acme Co","email":"buyer@acme.test","subject":"Printer update","summary":"Reviewing the printer issue.","expiresAt":1800000000000,"status":"draft","version":1,"canApprove":true,"canReject":true,"canRevoke":false,"canRespond":false,"response":null,"acknowledgedAt":null}]}}"#;
+        let err = run(http(Rec::new(200, portal_body)).get_portal_binding("b2"))
+            .expect_err("foreign portal binding must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let binding = run(http(Rec::new(200, portal_body)).get_portal_binding("b1"))
+            .expect("requested binding")
+            .expect("workspace present");
+        assert_eq!(binding.bindings.len(), 1);
+        assert_eq!(binding.bindings[0].id, "b1");
+        let empty = Rec::new(
+            200,
+            r#"{"data":{"schemaAvailable":true,"available":true,"canPrepare":true,"ticket":null,"bindings":[]}}"#,
+        );
+        let err = run(http(empty).get_portal_binding("b1"))
+            .expect_err("workspace without requested binding must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_detail_and_context_reject_present_malformed_collections() {
+        for body in [
+            DETAIL_BODY.replace(r#""recipients":[{"id":"u9","name":"Nia"}]"#, r#""recipients":{"id":"u9"}"#),
+            DETAIL_BODY.replace(r#""notes":[]"#, r#""notes":"none""#),
+            DETAIL_BODY.replace(r#""slaPolicies":[]"#, r#""slaPolicies":{}"#),
+            DETAIL_BODY.replace(
+                r#""notes":[]"#,
+                r#""notes":[{"id":"n1","version":1,"channel":"phone","occurred_at":"soon","body":"Called"}]"#,
+            ),
+            format!(
+                r#"{{"data":{{"row":{{"id":"t1","title":"Printer down","issue":"Branch printer is down","status":"in_progress","source_kind":"general","version":3}},"managedInFieldService":false,"canWork":true,"recipients":[],"notes":[],"slaPolicies":[],"slaClock":"running"}}}}"#
+            ),
+        ] {
+            let err = run(http(Rec::new(200, &body)).get_ticket_detail("t1"))
+                .expect_err("malformed ticket detail must fail");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        for body in [
+            r#"{"data":{"now":42,"incidents":[],"slaClock":null}}"#,
+            r#"{"data":{"row":"t1","now":42,"incidents":[],"slaClock":null}}"#,
+            r#"{"data":{"row":{},"now":42,"incidents":[],"slaClock":null}}"#,
+            r#"{"data":{"row":{"id":"t1"},"now":42,"incidents":{},"slaClock":null}}"#,
+        ] {
+            let err = run(http(Rec::new(200, body)).ticket_context("t1"))
+                .expect_err("malformed ticket context must fail");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        for body in [
+            INCIDENT_DETAIL_BODY.replace(r#""links":[]"#, r#""links":{}"#),
+            INCIDENT_DETAIL_BODY.replace(
+                r#""recipients":[{"id":"u9","name":"Nia"}]"#,
+                r#""recipients":"none""#,
+            ),
+            INCIDENT_DETAIL_BODY.replace(r#""candidates":[]"#, r#""candidates":7"#),
+        ] {
+            let err = run(http(Rec::new(200, &body)).get_incident_detail("inc 1"))
+                .expect_err("malformed incident detail must fail");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        let bad_workspace = Rec::new(
+            200,
+            r#"{"data":{"items":[],"tickets":{},"canManage":true}}"#,
+        );
+        let err = run(http(bad_workspace).incident_workspace())
+            .expect_err("malformed incident workspace must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
     const SESSION_DETAIL_BODY: &str = r#"{"data":{"row":{"id":"ses 1","ticket_id":"t1","ticket_version":3,"title":"Printer down","requested_for":"u9","status":"approved","expires_at":1767312000000,"version":2,"canReview":true,"canManage":true,"canApprove":true,"canIssueCapability":false},"capabilities":[{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u2","version":1}],"history":[{"id":"h1","version":2,"action":"approve","reason":"Confirmed","status":"approved"}]}}"#;
 
     #[test]
@@ -7628,6 +8159,30 @@ mod tests {
             Rec::new(200, &SESSION_DETAIL_BODY.replace(r#""row":{"id":"ses 1""#, r#""row":{"id":"ses 2""#));
         let err = run(http(wrong).get_session_detail("ses 1"))
             .expect_err("foreign session must fail even for its manager");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_session_detail_rejects_non_array_capabilities_and_history() {
+        let bad_caps = Rec::new(
+            200,
+            &SESSION_DETAIL_BODY.replace(
+                r#""capabilities":[{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u2","version":1}]"#,
+                r#""capabilities":{"id":"c1"}"#,
+            ),
+        );
+        let err = run(http(bad_caps).get_session_detail("ses 1"))
+            .expect_err("non-array capabilities must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let bad_history = Rec::new(
+            200,
+            &SESSION_DETAIL_BODY.replace(
+                r#""history":[{"id":"h1","version":2,"action":"approve","reason":"Confirmed","status":"approved"}]"#,
+                r#""history":{"id":"h1"}"#,
+            ),
+        );
+        let err = run(http(bad_history).get_session_detail("ses 1"))
+            .expect_err("non-array history must fail");
         assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
     }
 
@@ -8388,22 +8943,35 @@ mod tests {
     }
 
     #[test]
-    fn http_desk_options_map_nodes_with_context_scope() {
+    fn http_desk_options_read_intake_scope_and_currency() {
         let rec = Rec::new(
             200,
-            r#"{"data":{"owner":false,"categories":[],"nodes":[{"id":"bkk","kind":"branch","display_name":"Bangkok","branch_id":""}],"members":[],"teams":[]},"context":{}}"#,
+            r#"{"data":{"kind":"service_request","options":{"nodes":[{"id":"bkk","kind":"branch","display_name":"Bangkok","branch_id":null},{"id":"chi","kind":"branch","display_name":"Chiang Mai","branch_id":null},{"id":"eng","kind":"department","display_name":"Engineering","branch_id":"chi"}],"branchId":"chi","departmentId":"eng","companyId":"co1","userId":"u1","assignmentId":"asg1","currency":"THB"}},"context":{}}"#,
         );
         let port = http(rec.clone());
         let options = run(port.desk_request_options()).expect("options");
-        assert_eq!(options.nodes.len(), 1);
+        assert_eq!(options.nodes.len(), 3);
         assert_eq!(options.nodes[0].display_name, "Bangkok");
         assert!(options.nodes[0].branch_id.is_none());
-        assert_eq!(options.branch_id.as_deref(), Some("bkk"));
-        assert!(options.department_id.is_none());
+        assert_eq!(options.nodes[2].branch_id.as_deref(), Some("chi"));
+        assert_eq!(options.branch_id.as_deref(), Some("chi"));
+        assert_eq!(options.department_id.as_deref(), Some("eng"));
+        assert_eq!(options.currency, "THB");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
         assert_eq!(
-            rec.calls()[0].1,
-            "http://127.0.0.1:4100/api/v1/holdings/acme/service-teams"
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/work/intake?kind=service_request"
         );
+        let bad = http(Rec::new(
+            200,
+            r#"{"data":{"kind":"service_request"},"context":{}}"#,
+        ));
+        assert!(matches!(
+            run(bad.desk_request_options()),
+            Err(SupportError::Unavailable(_))
+        ));
     }
 
     #[test]

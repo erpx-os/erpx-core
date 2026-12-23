@@ -10,14 +10,17 @@ use erpx_support_product_ui::port::{
     IncidentCandidate, IncidentChangeInput, IncidentDetail, IncidentEvent, IncidentLink,
     IncidentPage, PortalBinding, PortalDecisionInput, PortalRespond, PortalResponse,
     PortalTicket, PortalWorkspace, RevokeEvidence, ServiceTeamCategoryChoice, ServiceTeamInput,
-    ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions, SessionChangeInput,
-    SlaAcknowledge, SlaAttach, SlaCalendar, SlaPolicyChangeInput, SlaPolicySpec, SupportError,
-    SupportPort, TeamCoverageRow, TeamHandler, Ticket, TicketChangeInput, TicketDetail,
-    TicketEvent, TicketPage, TicketWorkspace,
+    ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions, SessionCapability,
+    SessionChangeInput, SessionDetail, SessionHistoryEvent, SlaAcknowledge, SlaAttach,
+    SlaCalendar, SlaPolicyChangeInput, SlaPolicySpec, SupportError, SupportPort, SupportSession,
+    TeamCoverageRow, TeamHandler, Ticket, TicketChangeInput, TicketDetail, TicketEvent,
+    TicketPage, TicketWorkspace,
 };
 use erpx_support_product_ui::screens::{
     build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
     build_create_general, build_revoke_evidence, build_service_team_input, case_tickets,
+    CASE_DENIED_TEXT, CaseRecord, DeskRecord, IncidentRecord, PortalList, PortalRecord,
+    SessionRecord,
     customer_portal_href, desk_tickets, error_line,
     evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
     is_desk_ticket, key_plan, portal_actions, portal_ready, portal_row, retryable,
@@ -594,10 +597,8 @@ fn http_list_incidents_parse_page() {
 
 #[test]
 fn http_get_ticket_parse_row() {
-    let rec = Rec::new(
-        200,
-        r#"{"data":{"row":{"id":"t1","title":"Cannot print","issue":"Printer down","status":"open","due_date":"2026-12-20","owner_id":"u1","owner_name":"Nok","customer_name":"Acme Co","order_number":"SO-9","resolution":"","source_kind":"sales_order","version":4},"managedInFieldService":false,"canWork":true}}"#,
-    );
+    let body = r#"{"data":{"row":{"id":"t/1","title":"Cannot print","issue":"Printer down","status":"open","due_date":"2026-12-20","owner_id":"u1","owner_name":"Nok","customer_name":"Acme Co","order_number":"SO-9","resolution":"","source_kind":"sales_order","version":4},"managedInFieldService":false,"canWork":true}}"#;
+    let rec = Rec::new(200, body);
     let port = http(rec.clone());
     let got = run(port.get_ticket("t/1")).expect("ticket");
     let item = got.expect("some ticket");
@@ -610,6 +611,13 @@ fn http_get_ticket_parse_row() {
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/support?id=t%2F1"
+    );
+    let foreign = body.replace(r#""id":"t/1""#, r#""id":"t2""#);
+    let err = run(http(Rec::new(200, &foreign)).get_ticket("t/1"))
+        .expect_err("reply for another ticket must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "foreign ticket reply: {err:?}"
     );
 }
 
@@ -1251,6 +1259,90 @@ fn http_sla_workspace_error_semantics() {
 }
 
 #[test]
+fn http_desk_request_options_parse_and_scoped_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"kind":"service_request","options":{"nodes":[{"id":"b1","kind":"branch","display_name":"Bangkok","branch_id":null},{"id":"b2","kind":"branch","display_name":"Chiang Mai","branch_id":null},{"id":"d1","kind":"department","display_name":"Engineering","branch_id":"b2"}],"branchId":"b2","departmentId":"d1","companyId":"co1","currency":"THB"}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let options = run(port.desk_request_options()).expect("desk options");
+    assert_eq!(options.nodes.len(), 3);
+    assert_eq!(options.nodes[0].id, "b1");
+    assert_eq!(options.nodes[0].kind, "branch");
+    assert_eq!(options.nodes[0].display_name, "Bangkok");
+    assert!(options.nodes[0].branch_id.is_none());
+    assert!(options.nodes[1].branch_id.is_none());
+    assert_eq!(options.nodes[2].id, "d1");
+    assert_eq!(options.nodes[2].kind, "department");
+    assert_eq!(options.nodes[2].branch_id.as_deref(), Some("b2"));
+    assert_eq!(options.branch_id.as_deref(), Some("b2"));
+    assert_eq!(options.department_id.as_deref(), Some("d1"));
+    assert_eq!(options.currency, "THB");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/work/intake?kind=service_request"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_desk_request_options_error_semantics() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.desk_request_options()).expect_err("denied options must fail");
+    assert_eq!(
+        err,
+        SupportError::Denied(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.desk_request_options()).expect_err("missing intake must fail");
+    assert_eq!(err, SupportError::NotFound);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.desk_request_options()).expect_err("transport options must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    for body in [
+        r#"{"data":{"kind":"service_request","options":{"nodes":{},"branchId":"b2","departmentId":"d1","currency":"THB"}}}"#,
+        r#"{"data":{"kind":"service_request","options":{"nodes":[{"id":"","kind":"branch","display_name":"Bangkok","branch_id":null}],"currency":"THB"}}}"#,
+        r#"{"data":{"kind":"service_request","options":{"nodes":[],"branchId":7,"currency":"THB"}}}"#,
+        r#"{"data":{"kind":"service_request","options":{"nodes":[],"branchId":"b2","currency":7}}}"#,
+        r#"{"data":{"kind":"service_request","options":[]}}"#,
+    ] {
+        let err = run(http(Rec::new(200, body)).desk_request_options())
+            .expect_err("malformed options must fail");
+        assert!(
+            matches!(err, SupportError::Unavailable(_)),
+            "malformed options: {err:?}"
+        );
+    }
+}
+
+#[test]
 fn http_list_order_recipients_parse_and_request() {
     let rec = Rec::new(
         200,
@@ -1860,12 +1952,19 @@ fn http_portal_workspace_unavailable_shapes_parse() {
 
 #[test]
 fn http_portal_binding_detail_request_and_not_found() {
-    let rec = Rec::new(200, PORTAL_WORKSPACE_BODY);
+    let body = PORTAL_WORKSPACE_BODY.replace(r#""id":"b1""#, r#""id":"b/1""#);
+    let rec = Rec::new(200, &body);
     let port = http(rec.clone());
     let got = run(port.get_portal_binding("b/1")).expect("binding workspace");
     let page = got.expect("some workspace");
     assert_eq!(page.bindings.len(), 1);
-    assert_eq!(page.bindings[0].id, "b1");
+    assert_eq!(page.bindings[0].id, "b/1");
+    let err = run(http(Rec::new(200, &body)).get_portal_binding("b9"))
+        .expect_err("reply for another binding must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "foreign binding reply: {err:?}"
+    );
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -1993,6 +2092,15 @@ fn http_portal_respond_request_and_result() {
     let err = run(port.respond_portal_with_key("b1", &input, "support-portal-respond-01"))
         .expect_err("wrong binding must fail");
     assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    for body in [
+        r#"{"data":{"id":"r1","bindingId":"b1","version":2,"status":"published","message":"The printer is repaired.","publishedAt":1}}"#,
+        r#"{"data":{"id":"support-portal-response-support-portal-respond-01","bindingId":"b1","version":2,"status":"draft","message":"The printer is repaired.","publishedAt":1}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.respond_portal_with_key("b1", &input, "support-portal-respond-01"))
+            .expect_err("mismatched reply success must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
 }
 
 #[test]
@@ -2833,6 +2941,8 @@ fn history_rows_follow_event_facts() {
 fn screens_source_has_no_mock_rows() {
     let src = include_str!("../src/screens.rs");
     let port = include_str!("../src/port.rs");
+    let src = src.split("#[cfg(test)]").next().expect("screens source");
+    let port = port.split("#[cfg(test)]").next().expect("port source");
     for banned in ["Mock::", "sample()", "Cannot print", "Branch outage"] {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
@@ -2905,12 +3015,25 @@ fn http_create_ticket_general_request_and_result() {
 
 #[test]
 fn http_create_ticket_order_with_key_request_and_result() {
-    let rec = Rec::new(201, ticket_receipt());
+    let want_id = format!("ticket-{TICKET_CREATE_KEY}");
+    let rec = Rec::new(
+        201,
+        &format!(r#"{{"data":{{"id":{want_id:?},"status":"open","version":1}}}}"#),
+    );
     let port = http(rec.clone());
     let done = run(port.create_ticket_with_key(&order_ticket(), TICKET_CREATE_KEY))
         .expect("order create result");
-    assert_eq!(done.id, "t1");
+    assert_eq!(done.id, want_id);
     assert_eq!(done.version, 1);
+    let err = run(
+        http(Rec::new(201, ticket_receipt()))
+            .create_ticket_with_key(&order_ticket(), TICKET_CREATE_KEY),
+    )
+    .expect_err("foreign ticket ack must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "foreign ticket ack: {err:?}"
+    );
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert!(
@@ -3080,6 +3203,22 @@ fn http_change_ticket_request_and_result() {
     assert!(body.contains(r#""action":"triage""#), "{body}");
     assert!(body.contains(r#""ownerId":"u2""#), "{body}");
     assert!(body.contains(r#""dueDate":"2026-12-21""#), "{body}");
+    let resolve = TicketChangeInput::Resolve {
+        expected_version: 2,
+        reason: "Fixed and verified".to_owned(),
+    };
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"t1","status":"in_progress","version":3}}"#,
+    ));
+    let err = run(port.change_ticket("t1", &resolve)).expect_err("unresolved success must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"t1","status":"resolved","version":3}}"#,
+    ));
+    let done = run(port.change_ticket("t1", &resolve)).expect("bound resolve result");
+    assert_eq!(done.status, "resolved");
 }
 
 #[test]
@@ -3196,13 +3335,28 @@ fn http_create_incident_request_and_result() {
     );
     let key = header(&calls[0].2, "idempotency-key").expect("minted key sent");
     assert!(key.starts_with("support-incident-"), "{key}");
-    let rec = Rec::new(201, incident_receipt());
+    let want_id = format!("incident-{INCIDENT_CREATE_KEY}");
+    let rec = Rec::new(
+        201,
+        &format!(
+            r#"{{"data":{{"id":{want_id:?},"status":"investigating","version":1}}}}"#
+        ),
+    );
     let port = http(rec.clone());
     let done = run(
         port.create_incident_with_key(&incident_create_input(), INCIDENT_CREATE_KEY),
     )
     .expect("incident result with key");
-    assert_eq!(done.id, "i1");
+    assert_eq!(done.id, want_id);
+    let err = run(
+        http(Rec::new(201, incident_receipt()))
+            .create_incident_with_key(&incident_create_input(), INCIDENT_CREATE_KEY),
+    )
+    .expect_err("foreign incident ack must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "foreign incident ack: {err:?}"
+    );
     assert_eq!(
         header(&rec.calls()[0].2, "idempotency-key"),
         Some(INCIDENT_CREATE_KEY)
@@ -3423,16 +3577,29 @@ fn session_create_input() -> CreateSession {
 
 #[test]
 fn http_create_session_request_and_result() {
+    let want_id = format!("support-session-{SESSION_CREATE_KEY}");
     let rec = Rec::new(
         201,
-        r#"{"data":{"id":"s1","status":"pending","version":1}}"#,
+        &format!(r#"{{"data":{{"id":{want_id:?},"status":"pending","version":1}}}}"#),
     );
     let port = http(rec.clone());
     let done = run(port.create_session_with_key(&session_create_input(), SESSION_CREATE_KEY))
         .expect("session result");
-    assert_eq!(done.id, "s1");
+    assert_eq!(done.id, want_id);
     assert_eq!(done.status, "pending");
     assert_eq!(done.version, 1);
+    let err = run(
+        http(Rec::new(
+            201,
+            r#"{"data":{"id":"s1","status":"pending","version":1}}"#,
+        ))
+        .create_session_with_key(&session_create_input(), SESSION_CREATE_KEY),
+    )
+    .expect_err("foreign session ack must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "foreign session ack: {err:?}"
+    );
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].0.contains(r#""ticketId":"t1""#), "{}", calls[0].0);
@@ -4767,4 +4934,1505 @@ fn http_customer_portal_never_sends_scoped_or_stale_authority() {
     assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer current"));
     assert_eq!(header(&calls[0].2, "x-custom"), Some("kept"));
     assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+use dioxus::prelude::*;
+
+fn record_text(mutations: &dioxus::dioxus_vdom::Mutations) -> String {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation};
+    let mut text = String::new();
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value }
+                if value.len() <= 512 =>
+            {
+                text.push_str(value);
+                text.push('\n');
+            }
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } if value.len() <= 512 => {
+                text.push_str(value);
+                text.push('\n');
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+fn settle(dom: &mut VirtualDom) -> String {
+    dom.rebuild_in_place();
+    let mut text = String::new();
+    for _ in 0..16 {
+        text.push_str(&record_text(&dom.render_immediate_to_vec()));
+    }
+    text
+}
+
+fn settle_full(dom: &mut VirtualDom) -> String {
+    let mut text = record_text(&dom.rebuild_to_vec());
+    for _ in 0..16 {
+        dom.process_events();
+        text.push_str(&record_text(&dom.render_immediate_to_vec()));
+    }
+    text
+}
+
+#[derive(Default)]
+struct RecordStub {
+    tickets: Vec<TicketDetail>,
+    incidents: Vec<IncidentDetail>,
+    sessions: Vec<SessionDetail>,
+    portal: Option<PortalWorkspace>,
+    portal_list: Option<Result<PortalWorkspace, SupportError>>,
+    ticket_error: Option<SupportError>,
+    incident_error: Option<SupportError>,
+    session_error: Option<SupportError>,
+    portal_error: Option<SupportError>,
+}
+
+impl SupportPort for RecordStub {
+    fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+        Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+    }
+
+    fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+        Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+    }
+
+    fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+        Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+    }
+
+    fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+        Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+    }
+
+    fn get_ticket_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+        let found = self.tickets.iter().find(|item| item.ticket.id == id).cloned();
+        match &self.ticket_error {
+            Some(error) => {
+                let error = error.clone();
+                Box::pin(async move { Err(error) })
+            }
+            None => Box::pin(async move { Ok(found) }),
+        }
+    }
+
+    fn get_incident_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IncidentDetail>> {
+        let found = self
+            .incidents
+            .iter()
+            .find(|item| item.incident.id == id)
+            .cloned();
+        match &self.incident_error {
+            Some(error) => {
+                let error = error.clone();
+                Box::pin(async move { Err(error) })
+            }
+            None => Box::pin(async move { Ok(found) }),
+        }
+    }
+
+    fn get_session_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+        let found = self
+            .sessions
+            .iter()
+            .find(|item| item.session.id == id)
+            .cloned();
+        match &self.session_error {
+            Some(error) => {
+                let error = error.clone();
+                Box::pin(async move { Err(error) })
+            }
+            None => Box::pin(async move { Ok(found) }),
+        }
+    }
+
+    fn portal_workspace<'a>(&'a self, _ticket_id: Option<&'a str>) -> Fut<'a, PortalWorkspace> {
+        match &self.portal_list {
+            Some(Ok(page)) => {
+                let page = page.clone();
+                Box::pin(async move { Ok(page) })
+            }
+            Some(Err(error)) => {
+                let error = error.clone();
+                Box::pin(async move { Err(error) })
+            }
+            None => {
+                let page = self.portal.clone();
+                Box::pin(async move {
+                    page.ok_or_else(|| SupportError::Unavailable("stub".into()))
+                })
+            }
+        }
+    }
+
+    fn get_portal_binding<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
+        let found = self.portal.clone();
+        match &self.portal_error {
+            Some(error) => {
+                let error = error.clone();
+                Box::pin(async move { Err(error) })
+            }
+            None => Box::pin(async move { Ok(found) }),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RecordProps {
+    port: Arc<dyn SupportPort>,
+}
+
+fn case_root(props: RecordProps) -> Element {
+    CaseRecord(props.port, "acme".to_owned(), "t2".to_owned())
+}
+
+fn desk_root(props: RecordProps) -> Element {
+    DeskRecord(props.port, "acme".to_owned(), "t1".to_owned())
+}
+
+fn incident_root(props: RecordProps) -> Element {
+    IncidentRecord(props.port, "acme".to_owned(), "i1".to_owned())
+}
+
+fn session_root(props: RecordProps) -> Element {
+    SessionRecord(props.port, "acme".to_owned(), "s1".to_owned())
+}
+
+fn portal_record_root(props: RecordProps) -> Element {
+    PortalRecord(props.port, "acme".to_owned(), "b1".to_owned())
+}
+
+fn portal_b9_root(props: RecordProps) -> Element {
+    PortalRecord(props.port, "acme".to_owned(), "b9".to_owned())
+}
+
+fn portal_list_root(props: RecordProps) -> Element {
+    PortalList(props.port, "acme".to_owned())
+}
+
+#[derive(Clone)]
+struct NavProps {
+    port: Arc<dyn SupportPort>,
+    start: String,
+    slot: Arc<Mutex<Option<Signal<String>>>>,
+}
+
+#[component]
+fn nav_case_root(props: NavProps) -> Element {
+    let current = use_signal(|| props.start.clone());
+    if let Ok(mut held) = props.slot.lock() {
+        *held = Some(current);
+    }
+    let id = current.read().clone();
+    CaseRecord(props.port.clone(), "acme".to_owned(), id)
+}
+
+#[component]
+fn nav_incident_root(props: NavProps) -> Element {
+    let current = use_signal(|| props.start.clone());
+    if let Ok(mut held) = props.slot.lock() {
+        *held = Some(current);
+    }
+    let id = current.read().clone();
+    IncidentRecord(props.port.clone(), "acme".to_owned(), id)
+}
+
+#[component]
+fn nav_desk_root(props: NavProps) -> Element {
+    let current = use_signal(|| props.start.clone());
+    if let Ok(mut held) = props.slot.lock() {
+        *held = Some(current);
+    }
+    let id = current.read().clone();
+    DeskRecord(props.port.clone(), "acme".to_owned(), id)
+}
+
+#[component]
+fn nav_session_root(props: NavProps) -> Element {
+    let current = use_signal(|| props.start.clone());
+    if let Ok(mut held) = props.slot.lock() {
+        *held = Some(current);
+    }
+    let id = current.read().clone();
+    SessionRecord(props.port.clone(), "acme".to_owned(), id)
+}
+
+#[component]
+fn nav_portal_root(props: NavProps) -> Element {
+    let current = use_signal(|| props.start.clone());
+    if let Ok(mut held) = props.slot.lock() {
+        *held = Some(current);
+    }
+    let id = current.read().clone();
+    PortalRecord(props.port.clone(), "acme".to_owned(), id)
+}
+
+fn nav_slot() -> Arc<Mutex<Option<Signal<String>>>> {
+    Arc::new(Mutex::new(None))
+}
+
+fn nav_go(dom: &mut VirtualDom, slot: &Arc<Mutex<Option<Signal<String>>>>, id: &str) {
+    let _guard = dioxus::dioxus_vdom::RuntimeGuard::new(dom.runtime());
+    let mut signal = slot
+        .lock()
+        .expect("slot lock")
+        .clone()
+        .expect("nav signal held");
+    signal.set(id.to_owned());
+}
+
+fn case_detail_fixture() -> TicketDetail {
+    let mut detail = ticket_detail("open");
+    detail.ticket = kind_ticket("t2", "Order broken", "sales_order");
+    detail.ticket.issue = "Item damaged".to_owned();
+    detail.ticket.customer_name = "Acme Co".to_owned();
+    detail
+}
+
+fn session_detail_fixture(id: &str, customer: &str) -> SessionDetail {
+    SessionDetail {
+        session: SupportSession {
+            id: id.to_owned(),
+            ticket_id: "t1".to_owned(),
+            ticket_version: 1,
+            title: "Printer help".to_owned(),
+            order_number: "SO-9".to_owned(),
+            customer_name: customer.to_owned(),
+            requested_for: "u9".to_owned(),
+            requested_for_name: "Fern".to_owned(),
+            reason: "Needs remote help".to_owned(),
+            status: "pending".to_owned(),
+            effective_status: "approved".to_owned(),
+            created_by: "u1".to_owned(),
+            reviewed_by: String::new(),
+            expires_at: 1_767_229_200_000,
+            version: 1,
+            can_review: false,
+            can_manage: false,
+            can_approve: false,
+            can_issue_capability: false,
+        },
+        capabilities: vec![SessionCapability {
+            id: "c1".to_owned(),
+            code: "customer_order_context".to_owned(),
+            status: "active".to_owned(),
+            reason: "View order".to_owned(),
+            issued_by: "u2".to_owned(),
+            version: 2,
+        }],
+        history: vec![SessionHistoryEvent {
+            id: "h1".to_owned(),
+            version: 1,
+            action: "request".to_owned(),
+            reason: "Needs remote help".to_owned(),
+            status: "pending".to_owned(),
+        }],
+    }
+}
+
+fn portal_page_fixture() -> PortalWorkspace {
+    let mut page = portal_workspace(true);
+    page.bindings = vec![portal_binding("b1", "draft")];
+    page
+}
+
+#[test]
+fn case_record_renders_matching_customer_case_section() {
+    let stub = RecordStub {
+        tickets: vec![case_detail_fixture()],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(case_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    for needle in ["Service cases", "Order broken", "Item damaged", "sales_order"] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Case not found"), "{text}");
+}
+
+#[test]
+fn case_record_forbidden_falls_back_without_server_detail() {
+    let stub = RecordStub {
+        ticket_error: Some(SupportError::Denied("other-holding-secret-scope".into())),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(case_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "{text}"
+    );
+    assert!(!text.contains("other-holding-secret-scope"), "{text}");
+    assert!(!text.contains("Case not found"), "{text}");
+    assert!(!text.contains("Try again"), "{text}");
+}
+
+#[test]
+fn case_record_shows_no_stale_case_after_navigation() {
+    let general = ticket_detail("open");
+    let stub = RecordStub {
+        tickets: vec![case_detail_fixture(), general],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let slot = nav_slot();
+    let mut dom = VirtualDom::new_with_props(
+        nav_case_root,
+        NavProps {
+            port,
+            start: "t2".to_owned(),
+            slot: slot.clone(),
+        },
+    );
+    let first = settle(&mut dom);
+    assert!(first.contains("Order broken"), "{first}");
+    nav_go(&mut dom, &slot, "t1");
+    let text = settle(&mut dom);
+    assert!(text.contains("Case not found"), "{text}");
+    assert!(!text.contains("Order broken"), "{text}");
+    assert!(!text.contains("Item damaged"), "{text}");
+}
+
+#[test]
+fn incident_record_renders_matching_incident_section() {
+    let stub = RecordStub {
+        incidents: vec![incident_detail("investigating")],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(incident_root, RecordProps { port });
+    let text = settle(&mut dom);
+    for needle in ["Incident", "Branch outage", "Branch offline", "investigating"] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Incident not found"), "{text}");
+}
+
+#[test]
+fn incident_record_forbidden_falls_back_without_server_detail() {
+    let stub = RecordStub {
+        incident_error: Some(SupportError::Denied("other-holding-secret-scope".into())),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(incident_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "{text}"
+    );
+    assert!(!text.contains("other-holding-secret-scope"), "{text}");
+    assert!(!text.contains("Incident not found"), "{text}");
+    assert!(!text.contains("Try again"), "{text}");
+}
+
+#[test]
+fn incident_record_shows_no_stale_incident_after_navigation() {
+    let mut second = incident_detail("open");
+    second.incident = incident("i2", "Card payments delayed");
+    second.incident.impact = "Card payments delayed at tills".to_owned();
+    let stub = RecordStub {
+        incidents: vec![incident_detail("investigating"), second],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let slot = nav_slot();
+    let mut dom = VirtualDom::new_with_props(
+        nav_incident_root,
+        NavProps {
+            port,
+            start: "i1".to_owned(),
+            slot: slot.clone(),
+        },
+    );
+    let first = settle(&mut dom);
+    assert!(first.contains("Branch outage"), "{first}");
+    nav_go(&mut dom, &slot, "i2");
+    let text = settle(&mut dom);
+    assert!(text.contains("Card payments delayed"), "{text}");
+    assert!(!text.contains("Branch outage"), "{text}");
+    assert!(!text.contains("Branch offline"), "{text}");
+}
+
+#[test]
+fn desk_record_renders_matching_general_ticket_section() {
+    let stub = RecordStub {
+        tickets: vec![ticket_detail("open")],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    for needle in ["Service desk", "Cannot print", "Printer down"] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Desk ticket not found"), "{text}");
+}
+
+#[test]
+fn session_record_rejects_prior_record_identity() {
+    let prior = session_detail_fixture("s2", "Other Co");
+    let stub = RecordStub {
+        sessions: vec![prior],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(session_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+    assert!(!text.contains("Support session not found"), "{text}");
+    assert!(!text.contains("Other Co"), "{text}");
+    assert!(!text.contains("Needs remote help"), "{text}");
+}
+
+#[test]
+fn portal_record_renders_matching_binding_and_case_handoff() {
+    let stub = RecordStub {
+        portal: Some(portal_page_fixture()),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_record_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    for needle in [
+        "Customer ticket access",
+        "Selected Helpdesk case",
+        "Cannot print",
+        "Return to the original case",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Customer access not found"), "{text}");
+}
+
+#[test]
+fn portal_record_rejects_prior_binding_and_shows_sign_in_fallback() {
+    let stub = RecordStub {
+        portal: Some(portal_page_fixture()),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_b9_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains("Customer access not found"), "{text}");
+    assert!(!text.contains("Selected Helpdesk case"), "{text}");
+
+    let stub = RecordStub {
+        portal_error: Some(SupportError::Unauthorized),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_record_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains("Sign-in required"), "{text}");
+    assert!(!text.contains("Selected Helpdesk case"), "{text}");
+}
+
+#[test]
+fn portal_record_rejects_empty_bindings_without_case_handoff() {
+    let stub = RecordStub {
+        portal: Some(portal_workspace(true)),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_b9_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains("Customer access not found"), "{text}");
+    assert!(!text.contains("Selected Helpdesk case"), "{text}");
+    assert!(!text.contains("Cannot print"), "{text}");
+    assert!(!text.contains("Return to the original case"), "{text}");
+}
+
+#[test]
+fn portal_list_renders_bindings_and_shows_sign_in_fallback() {
+    let stub = RecordStub {
+        portal_list: Some(Ok(portal_page_fixture())),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_list_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    assert!(text.contains("Customer ticket access"), "{text}");
+    assert!(
+        text.contains("Customer access bindings returned: 1"),
+        "{text}"
+    );
+    assert!(text.contains("Printer update"), "{text}");
+
+    let stub = RecordStub {
+        portal_list: Some(Err(SupportError::Unauthorized)),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_list_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains("Sign-in required"), "{text}");
+    assert!(!text.contains("No customer access yet"), "{text}");
+    assert!(!text.contains("Customer access bindings returned: 1"), "{text}");
+}
+
+fn desk_second_fixture() -> TicketDetail {
+    let mut detail = ticket_detail("open");
+    detail.ticket = kind_ticket("t9", "VPN slow", "general");
+    detail.ticket.issue = "Tunnel down".to_owned();
+    detail
+}
+
+#[test]
+fn desk_record_forbidden_falls_back_without_server_detail() {
+    let stub = RecordStub {
+        ticket_error: Some(SupportError::Denied("other-holding-secret-scope".into())),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "{text}"
+    );
+    assert!(!text.contains("other-holding-secret-scope"), "{text}");
+    assert!(!text.contains("Desk ticket not found"), "{text}");
+    assert!(!text.contains("Try again"), "{text}");
+}
+
+#[test]
+fn desk_record_rejects_prior_ticket_identity() {
+    let stub = RecordStub {
+        tickets: vec![desk_second_fixture()],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+    assert!(!text.contains("Desk ticket not found"), "{text}");
+    assert!(!text.contains("VPN slow"), "{text}");
+    assert!(!text.contains("Cannot print"), "{text}");
+}
+
+#[test]
+fn desk_record_shows_no_stale_ticket_after_navigation() {
+    let stub = RecordStub {
+        tickets: vec![ticket_detail("open"), desk_second_fixture()],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let slot = nav_slot();
+    let mut dom = VirtualDom::new_with_props(
+        nav_desk_root,
+        NavProps {
+            port,
+            start: "t1".to_owned(),
+            slot: slot.clone(),
+        },
+    );
+    let first = settle(&mut dom);
+    assert!(first.contains("Cannot print"), "{first}");
+    nav_go(&mut dom, &slot, "t9");
+    let text = settle(&mut dom);
+    assert!(text.contains("VPN slow"), "{text}");
+    assert!(!text.contains("Cannot print"), "{text}");
+    assert!(!text.contains("Printer down"), "{text}");
+}
+
+#[test]
+fn incident_record_rejects_prior_incident_identity() {
+    let mut other = incident_detail("open");
+    other.incident = incident("i2", "Card payments delayed");
+    let stub = RecordStub {
+        incidents: vec![other],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(incident_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains(CASE_DENIED_TEXT), "{text}");
+    assert!(!text.contains("Incident not found"), "{text}");
+    assert!(!text.contains("Card payments delayed"), "{text}");
+    assert!(!text.contains("Branch outage"), "{text}");
+}
+
+#[test]
+fn session_record_renders_matching_session_section() {
+    let stub = RecordStub {
+        sessions: vec![session_detail_fixture("s1", "Acme Co")],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(session_root, RecordProps { port });
+    let text = settle(&mut dom);
+    for needle in ["Support session", "Printer help", "Acme Co", "Needs remote help", "Fern", "SO-9"] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Support session not found"), "{text}");
+}
+
+#[test]
+fn session_record_forbidden_falls_back_without_server_detail() {
+    let stub = RecordStub {
+        session_error: Some(SupportError::Denied("other-holding-secret-scope".into())),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(session_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "{text}"
+    );
+    assert!(!text.contains("other-holding-secret-scope"), "{text}");
+    assert!(!text.contains("Support session not found"), "{text}");
+    assert!(!text.contains("Try again"), "{text}");
+}
+
+#[test]
+fn session_record_shows_no_stale_session_after_navigation() {
+    let stub = RecordStub {
+        sessions: vec![
+            session_detail_fixture("s1", "Acme Co"),
+            session_detail_fixture("s2", "Other Co"),
+        ],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let slot = nav_slot();
+    let mut dom = VirtualDom::new_with_props(
+        nav_session_root,
+        NavProps {
+            port,
+            start: "s1".to_owned(),
+            slot: slot.clone(),
+        },
+    );
+    let first = settle(&mut dom);
+    assert!(first.contains("Acme Co"), "{first}");
+    nav_go(&mut dom, &slot, "s2");
+    let text = settle(&mut dom);
+    assert!(text.contains("Other Co"), "{text}");
+    assert!(!text.contains("Acme Co"), "{text}");
+}
+
+#[test]
+fn portal_record_forbidden_falls_back_without_binding_detail() {
+    let stub = RecordStub {
+        portal_error: Some(SupportError::Denied(
+            "other-holding-secret-scope".into(),
+        )),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_record_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "{text}"
+    );
+    assert!(!text.contains("other-holding-secret-scope"), "{text}");
+    assert!(!text.contains("Selected Helpdesk case"), "{text}");
+    assert!(!text.contains("Cannot print"), "{text}");
+    assert!(!text.contains("Customer access not found"), "{text}");
+    assert!(!text.contains("Try again"), "{text}");
+}
+
+#[test]
+fn portal_record_shows_no_stale_binding_after_navigation() {
+    let stub = RecordStub {
+        portal: Some(portal_page_fixture()),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let slot = nav_slot();
+    let mut dom = VirtualDom::new_with_props(
+        nav_portal_root,
+        NavProps {
+            port,
+            start: "b1".to_owned(),
+            slot: slot.clone(),
+        },
+    );
+    let first = settle(&mut dom);
+    assert!(first.contains("Selected Helpdesk case"), "{first}");
+    nav_go(&mut dom, &slot, "b9");
+    let text = settle(&mut dom);
+    assert!(text.contains("Customer access not found"), "{text}");
+    assert!(!text.contains("Selected Helpdesk case"), "{text}");
+    assert!(!text.contains("Cannot print"), "{text}");
+}
+
+#[test]
+fn portal_list_forbidden_falls_back_without_bindings() {
+    let stub = RecordStub {
+        portal_list: Some(Err(SupportError::Denied("No access".into()))),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(portal_list_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(text.contains("No access"), "{text}");
+    assert!(!text.contains("No customer access yet"), "{text}");
+    assert!(!text.contains("Customer access bindings returned: 1"), "{text}");
+    assert!(!text.contains("Try again"), "{text}");
+}
+
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
+use erpx_support_product_ui::port::TicketResult;
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct RtEl {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct RtTree {
+    els: Vec<RtEl>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl RtTree {
+    fn new() -> Self {
+        Self {
+            els: vec![RtEl {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = RtEl {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(RtEl {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(RtEl {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut s = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            s.push_str(&self.text_of(kid));
+        }
+        s
+    }
+
+    fn button_id(&self, needle: &str) -> ElementId {
+        fn walk(tree: &RtTree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        let node = live
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle))
+            .expect("button");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("button id")
+    }
+
+    fn button_id_after(&self, anchor: &str, needle: &str) -> ElementId {
+        fn walk(tree: &RtTree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        let anchor_at = live
+            .iter()
+            .position(|idx| {
+                self.els[*idx].tag == "p" && self.text_of(*idx).contains(anchor)
+            })
+            .expect("anchor");
+        let node = live[anchor_at + 1..]
+            .iter()
+            .find(|idx| self.els[**idx].tag == "button" && self.text_of(**idx).contains(needle))
+            .expect("button after anchor");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == *node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("button id")
+    }
+
+    fn field_id(&self, needle: &str) -> ElementId {
+        fn walk(tree: &RtTree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        let node = live
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == needle)
+            })
+            .expect("field");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("field id")
+    }
+
+    fn button_attrs(&self, needle: &str) -> Vec<(String, String)> {
+        fn walk(tree: &RtTree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        let node = live
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle))
+            .expect("button");
+        self.els[node].attrs.clone()
+    }
+
+    fn field_value(&self, needle: &str) -> String {
+        fn walk(tree: &RtTree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        let node = live
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == needle)
+            })
+            .expect("field");
+        self.els[node]
+            .attrs
+            .iter()
+            .find(|(key, _)| key == "value")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default()
+    }
+}
+
+struct RtForm {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for RtForm {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for RtForm {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct RtKey {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+}
+
+impl dioxus::html::ModifiersInteraction for RtKey {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::HasKeyboardData for RtKey {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct RtClick;
+
+impl dioxus::html::InteractionLocation for RtClick {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for RtClick {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for RtClick {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for RtClick {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for RtClick {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct RtConv;
+
+impl dioxus::html::HtmlEventConverter for RtConv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<RtForm>().expect("form text events carry text");
+        dioxus::html::FormData::new(RtForm {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<RtKey>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(RtKey {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<RtClick>().expect("click events carry click data");
+        dioxus::html::MouseData::new(RtClick)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn rt_install() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(RtConv)));
+}
+
+fn rt_pump(dom: &mut VirtualDom, tree: &mut RtTree) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn rt_shown(tree: &RtTree) -> String {
+    tree.text_of(0)
+}
+
+fn rt_click(dom: &mut VirtualDom, tree: &RtTree, needle: &str) {
+    rt_install();
+    let id = tree.button_id(needle);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(RtClick))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn rt_click_after(dom: &mut VirtualDom, tree: &RtTree, anchor: &str, needle: &str) {
+    rt_install();
+    let id = tree.button_id_after(anchor, needle);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(RtClick))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn rt_fill(dom: &mut VirtualDom, tree: &RtTree, html_id: &str, value: &str) {
+    rt_install();
+    let id = tree.field_id(html_id);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(RtForm {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+}
+
+struct RtStub {
+    detail: TicketDetail,
+    calls: Arc<AtomicUsize>,
+    inputs: Arc<Mutex<Vec<TicketChangeInput>>>,
+    fails: usize,
+}
+
+impl SupportPort for RtStub {
+    fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_ticket_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+        let found = (self.detail.ticket.id == id).then(|| self.detail.clone());
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn change_ticket<'a>(
+        &'a self,
+        _id: &'a str,
+        change: &'a TicketChangeInput,
+    ) -> Fut<'a, TicketResult> {
+        self.inputs
+            .lock()
+            .expect("inputs lock")
+            .push(change.clone());
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call <= self.fails {
+            Box::pin(async move {
+                Err(SupportError::Unavailable(
+                    "support store unreachable".into(),
+                ))
+            })
+        } else {
+            Box::pin(std::future::pending::<Result<TicketResult, SupportError>>())
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RtSwitchP {
+    ports: Vec<Arc<dyn SupportPort>>,
+    gate: Arc<Mutex<Option<Signal<usize>>>>,
+}
+
+fn rt_switch_root(p: RtSwitchP) -> Element {
+    let at = use_signal(|| 0usize);
+    {
+        let mut gate = p.gate.lock().expect("gate lock");
+        if gate.is_none() {
+            *gate = Some(at);
+        }
+    }
+    let current = *at.read();
+    DeskRecord(p.ports[current].clone(), "acme".to_owned(), "t1".to_owned())
+}
+
+fn rt_go(dom: &mut VirtualDom, slot: &Arc<Mutex<Option<Signal<usize>>>>, at: usize) {
+    let _guard = dioxus::dioxus_vdom::RuntimeGuard::new(dom.runtime());
+    let mut signal = slot
+        .lock()
+        .expect("slot lock")
+        .clone()
+        .expect("switch signal held");
+    signal.set(at);
+}
+
+fn rt_picked(tree: &RtTree) -> bool {
+    let attrs = tree.button_attrs("Record proposed resolution");
+    attrs
+        .iter()
+        .any(|(key, value)| key == "aria-pressed" && value == "true")
+        && attrs
+            .iter()
+            .any(|(key, value)| key == "class" && value.contains("sup-action-active"))
+}
+
+#[test]
+fn ticket_record_failed_resolve_retry_keeps_selection_across_permissions() {
+    let allowed = ticket_detail("in_progress");
+    let mut revoked = allowed.clone();
+    revoked.can_work = false;
+    let mk = |detail: TicketDetail, fails: usize| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn SupportPort> = Arc::new(RtStub {
+            detail,
+            calls: Arc::clone(&calls),
+            inputs: Arc::clone(&inputs),
+            fails,
+        });
+        (port, calls, inputs)
+    };
+    let (first, first_calls, first_inputs) = mk(allowed.clone(), 1);
+    let (second, second_calls, second_inputs) = mk(revoked, usize::MAX);
+    let (third, third_calls, third_inputs) = mk(allowed, 0);
+    let gate = Arc::new(Mutex::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        rt_switch_root,
+        RtSwitchP {
+            ports: vec![first, second, third],
+            gate: Arc::clone(&gate),
+        },
+    );
+    let mut tree = RtTree::new();
+    tree.apply(dom.rebuild_to_vec());
+    rt_pump(&mut dom, &mut tree);
+    let shown = rt_shown(&tree);
+    assert!(shown.contains("Record proposed resolution"), "{shown}");
+    rt_click(&mut dom, &tree, "Record proposed resolution");
+    rt_pump(&mut dom, &mut tree);
+    rt_fill(
+        &mut dom,
+        &tree,
+        "sup-act-reason",
+        "Printer replaced and verified",
+    );
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Record change");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    let sent = first_inputs.lock().expect("inputs lock").clone();
+    assert_eq!(sent.len(), 1);
+    let shown = rt_shown(&tree);
+    assert!(shown.contains("Outcome unknown"), "{shown}");
+    assert!(rt_picked(&tree), "selection lost after failed submit");
+    assert_eq!(
+        tree.field_value("sup-act-reason"),
+        "Printer replaced and verified"
+    );
+    rt_fill(
+        &mut dom,
+        &tree,
+        "sup-act-reason",
+        "Changed after the failed attempt",
+    );
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Record change");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    let shown = rt_shown(&tree);
+    assert!(
+        shown.contains("The previous attempt may have reached the server."),
+        "{shown}"
+    );
+    rt_fill(
+        &mut dom,
+        &tree,
+        "sup-act-reason",
+        "Printer replaced and verified",
+    );
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 0);
+    assert!(second_inputs.lock().expect("inputs lock").is_empty());
+    rt_go(&mut dom, &gate, 1);
+    rt_pump(&mut dom, &mut tree);
+    let shown = rt_shown(&tree);
+    assert!(
+        shown.contains("This action belongs to the assigned support colleague."),
+        "{shown}"
+    );
+    assert!(rt_picked(&tree), "selection lost across permission change");
+    assert_eq!(
+        tree.field_value("sup-act-reason"),
+        "Printer replaced and verified"
+    );
+    assert_eq!(
+        second_calls.load(Ordering::SeqCst),
+        0,
+        "held intent auto-resubmitted on port switch"
+    );
+    assert!(
+        second_inputs.lock().expect("inputs lock").is_empty(),
+        "revoked port received held intent on switch"
+    );
+    rt_click(&mut dom, &tree, "Record change");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 0);
+    assert!(second_inputs.lock().expect("inputs lock").is_empty());
+    assert_eq!(third_calls.load(Ordering::SeqCst), 0);
+    rt_go(&mut dom, &gate, 2);
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(
+        third_calls.load(Ordering::SeqCst),
+        0,
+        "held intent auto-resubmitted on port switch"
+    );
+    assert!(
+        third_inputs.lock().expect("inputs lock").is_empty(),
+        "held intent auto-resubmitted on port switch"
+    );
+    rt_click_after(&mut dom, &tree, "Outcome unknown", "Try again");
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Record change");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(third_calls.load(Ordering::SeqCst), 1);
+    {
+        let resent = third_inputs.lock().expect("inputs lock").clone();
+        assert_eq!(resent, sent);
+    }
+    assert!(rt_picked(&tree), "selection lost after retry");
+    assert!(!rt_shown(&tree).contains("Change recorded"));
 }
