@@ -2250,6 +2250,8 @@ it('forwards supply procurement, bills and transit without injected context user
     expect((await send(acme, rfqs, 'POST')).status).toBe(200);
     expect((await send(acme, bills, 'GET')).status).toBe(200);
     expect((await send(acme, bills, 'POST')).status).toBe(200);
+    expect((await send(acme, rfqs, 'GET', { 'x-erpx-context-user': 'stale-user' })).status).toBe(200);
+    expect((await send(acme, bills, 'GET', { 'x-erpx-context-user': 'stale-user' })).status).toBe(200);
     expect((await send(acme, transit, 'GET')).status).toBe(200);
     expect((await send(acme, transit + '/bogus-557', 'GET')).status).toBe(200);
     expect((await send(acme, transit + '/transit-1/dispatch', 'POST', { 'Idempotency-Key': 'transit-dispatch-557' })).status).toBe(200);
@@ -2260,6 +2262,8 @@ it('forwards supply procurement, bills and transit without injected context user
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: rfqs, user: undefined },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: rfqs, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: transit, user: undefined },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: transit + '/bogus-557', user: undefined },
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: transit + '/transit-1/dispatch', user: undefined },
@@ -2270,7 +2274,7 @@ it('forwards supply procurement, bills and transit without injected context user
     expect((await send(acme, policy, 'GET')).status).toBe(200);
     expect((await send(acme, policy, 'POST', { 'Idempotency-Key': 'supplier-policy-557' })).status).toBe(200);
     expect((await send(acme, bills + '/bogus-557', 'GET')).status).toBe(200);
-    expect(calls.slice(8)).toEqual([
+    expect(calls.slice(10)).toEqual([
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: leave, user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: policy, user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: 'procurement,supply', revision: '1', transport: 'public', url: policy, user: 'native-user' },
@@ -2278,7 +2282,7 @@ it('forwards supply procurement, bills and transit without injected context user
     ]);
     expect(contextCalls).toBe(4);
     expect((await send(northstar, rfqs, 'GET')).status).toBe(404);
-    expect(calls).toHaveLength(12);
+    expect(calls).toHaveLength(14);
   } finally {
     await gateway?.close();
     owner.closeAllConnections();

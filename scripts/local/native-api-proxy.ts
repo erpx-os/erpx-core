@@ -519,10 +519,10 @@ export function nativeHoldingRouteUnavailable(res: ServerResponse, resource: Dir
   nativeApiError(res, 503, "PEOPLE_PAYROLL_HOLDING_DIRECTORY_UNAVAILABLE", "The native People Payroll directory is unavailable.");
 }
 
-function directReadPreconditions(headers: IncomingHttpHeaders, workspace?: HoldingNativeWorkspace): IncomingHttpHeaders {
+function directReadPreconditions(headers: IncomingHttpHeaders, workspace?: HoldingNativeWorkspace, omitContextUser = false): IncomingHttpHeaders {
   const preconditions = {
     ...workspacePreferencePreconditions(headers),
-    "x-erpx-context-user": headers["x-erpx-context-user"],
+    "x-erpx-context-user": omitContextUser ? undefined : headers["x-erpx-context-user"],
     "x-erpx-requested-company": headers["x-erpx-requested-company"],
     "x-erpx-workspace-branch": workspace?.branch,
     "x-erpx-workspace-department": workspace?.department,
@@ -714,7 +714,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
         ...(platformForecast && req.headers["x-erpx-platform-assignment"] !== undefined
           ? {"x-erpx-platform-assignment": req.headers["x-erpx-platform-assignment"]} : {}),
         ...(options.shellPreference === "workspace" ? workspacePreferencePreconditions(req.headers) : {}),
-        ...((options.directHoldingResource && !signedDirectRoute) || transferDetailDirect ? directReadPreconditions(req.headers, workspace) : {}),
+        ...((options.directHoldingResource && !signedDirectRoute) || transferDetailDirect ? directReadPreconditions(req.headers, workspace, options.directHoldingResource === "procurement-rfqs" || options.directHoldingResource === "supplier-bills") : {}),
         ...(withdrawal || assetCommand || maintenanceCommand || customerAccessCommand || (staffWork && req.method === "POST") ? { "content-type": "application/json" } : {}),
         ...(maintenanceCommand ? { origin: req.headers.origin ?? `https://${req.headers.host}` } : {}),
         ...(withdrawal && renderedSelectionHeaders.every(name => req.headers[name] === context[name])

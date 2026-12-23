@@ -37960,7 +37960,7 @@ mod tests {
             _headers: &[(String, String)],
         ) -> Result<erpx_client::TransportResponse, String> {
             let body = if url.ends_with("/procurement-rfqs/rfq-1") {
-                r#"{"data":{"rfq":{"id":"rfq-1","title":"Frames","status":"collecting","currency":"THB","needed_date":"2026-01-01","version":1},"sourceBlocked":false,"canPrepare":true,"canApprove":false,"lines":[{"id":"line-1","product_id":"prod-1","description":"Widget","unit":"pcs","quantity_milli":1000}],"offers":[],"offerLines":[],"events":[],"current":[]}}"#
+                r#"{"data":{"rfq":{"id":"rfq-1","title":"Frames","status":"collecting","currency":"THB","needed_date":"2026-01-01","version":1},"sourceBlocked":false,"canPrepare":true,"canApprove":false,"lines":[{"id":"line-1","rfq_id":"rfq-1","product_id":"prod-1","description":"Widget","unit":"pcs","quantity_milli":1000}],"offers":[],"offerLines":[],"events":[],"current":[]}}"#
             } else if url.ends_with("/procurement-rfqs") {
                 r#"{"data":{"currency":"THB","suppliers":[]}}"#
             } else {
