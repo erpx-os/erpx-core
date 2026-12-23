@@ -535,6 +535,141 @@ async fn sales_live_price_list_round_trip_and_denied_role() {
         .unwrap();
         assert_eq!(retained, (0, 0, 0));
 
+        sqlx::raw_sql(
+            "INSERT INTO sales_price_lists(id,company_id,name,currency,customer_id,valid_from,valid_until,max_auto_discount_bps,status,version,created_by,prepared_by,approved_by,approval_reason,activated_at,created_at,updated_at) \
+             VALUES('foreign-price-list-1','other-company','Foreign pricing','THB',NULL,'2026-11-01','2026-11-30',500,'draft',1,'foreign-maker','foreign-maker',NULL,NULL,NULL,1,1),\
+             ('price-list-sales-live-foreign-create','other-company','Foreign create pricing','THB',NULL,'2026-11-01','2026-11-30',500,'draft',1,'foreign-maker','foreign-maker',NULL,NULL,NULL,1,1);\
+             INSERT INTO sales_price_list_items(id,price_list_id,product_id,price_minor,tax_bps,ordinal) \
+             VALUES('foreign-price-list-1-item-0','foreign-price-list-1','product-1',9900,700,0),\
+             ('price-list-sales-live-foreign-create-item-0','price-list-sales-live-foreign-create','product-2',8800,700,0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let (status, foreign_create) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/sales/pricing",
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-foreign-create"),
+            Some(pricing("Foreign takeover", "1.00", "2.00", None)),
+        )
+        .await;
+        assert_eq!(status, 409, "{foreign_create}");
+        assert_eq!(
+            foreign_create["error"]["code"], "IDEMPOTENCY_CONFLICT",
+            "{foreign_create}"
+        );
+
+        let (status, foreign_update) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/sales/pricing/foreign-price-list-1/edit",
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-foreign-update"),
+            Some(pricing("Foreign takeover", "1.00", "2.00", Some(1))),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_update}");
+        assert_eq!(
+            foreign_update["error"]["code"], "PRICE_LIST_NOT_FOUND",
+            "{foreign_update}"
+        );
+
+        let (status, foreign_decide) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/sales/pricing/foreign-price-list-1",
+            jhdrs(
+                reviewer,
+                "finance-fixture-b",
+                "3",
+                "sales-live-foreign-activate",
+            ),
+            Some(decide(1)),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_decide}");
+        assert_eq!(
+            foreign_decide["error"]["code"], "PRICE_LIST_NOT_FOUND",
+            "{foreign_decide}"
+        );
+
+        let foreign: (String, String, String, i64, String) = sqlx::query_as(
+            "SELECT company_id,name,status,version,prepared_by \
+             FROM sales_price_lists WHERE id='foreign-price-list-1'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            foreign,
+            (
+                "other-company".into(),
+                "Foreign pricing".into(),
+                "draft".into(),
+                1,
+                "foreign-maker".into(),
+            )
+        );
+        let foreign_items: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+            "SELECT product_id,price_minor,tax_bps,ordinal FROM sales_price_list_items \
+             WHERE price_list_id='foreign-price-list-1' ORDER BY ordinal",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_items, vec![("product-1".into(), 9900, 700, 0)]);
+        let foreign_create_row: (String, String, i64) = sqlx::query_as(
+            "SELECT company_id,name,version \
+             FROM sales_price_lists WHERE id='price-list-sales-live-foreign-create'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            foreign_create_row,
+            ("other-company".into(), "Foreign create pricing".into(), 1)
+        );
+        let foreign_create_items: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+            "SELECT product_id,price_minor,tax_bps,ordinal FROM sales_price_list_items \
+             WHERE price_list_id='price-list-sales-live-foreign-create' ORDER BY ordinal",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            foreign_create_items,
+            vec![("product-2".into(), 8800, 700, 0)]
+        );
+        let retained: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN ('sales-live-foreign-create','sales-live-foreign-update','sales-live-foreign-activate')),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN ('sales-live-foreign-create','sales-live-foreign-update','sales-live-foreign-activate')),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN ('sales-live-foreign-create','sales-live-foreign-update','sales-live-foreign-activate'))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, (0, 0, 0));
+
+        let main: (String, String, i64, String, Option<String>) = sqlx::query_as(
+            "SELECT name,status,version,prepared_by,approved_by \
+             FROM sales_price_lists WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            main,
+            (
+                "Updated live pricing".into(),
+                "active".into(),
+                3,
+                "fixture-a".into(),
+                Some("fixture-b".into()),
+            )
+        );
+
         grant(
             &p,
             3,

@@ -3763,6 +3763,67 @@ fn http_sales_today_malformed_and_denied() {
 }
 
 #[test]
+fn stamped_probes_wrong_holding_deny_no_data() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    let today = HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    assert_eq!(
+        run(today.sales_today(&td_filters())).expect_err("wrong holding today"),
+        SalesError::NotFound
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/sales/today?kind=all&owner=team&status=open&q=north&orderId=o1"
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    let reports = HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    assert_eq!(
+        run(reports.sales_report(&rep_filters())).expect_err("wrong holding reports"),
+        SalesError::NotFound
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/reports/sales-crm?from=2026-01-01&to=2026-01-31&branchId=br1&ownerId=u1"
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    let editor = HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    assert_eq!(
+        run(editor.editor_options()).expect_err("wrong holding editor options"),
+        SalesError::NotFound
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/commerce/editor-options"
+    );
+}
+
+#[test]
 fn today_validation_stays_local() {
     let rec = Rec::new(200, TD_BODY);
     let port = http(rec.clone());
@@ -4751,6 +4812,20 @@ fn http_create_followup_forbidden_and_unknown_lock() {
         SalesError::Unavailable("The follow-up workspace is unavailable.".to_owned())
     );
     assert!(held_retry(&err));
+    let rec = PostRec::new(
+        404,
+        r#"{"error":{"code":"CUSTOMER_FOLLOWUP_SOURCE_NOT_FOUND","message":"Source not found"}}"#,
+    );
+    let port = http_post(rec.clone());
+    let err = run(port.create_followup(&fu_create(), &key)).expect_err("out of scope source");
+    assert_eq!(err, SalesError::NotFound);
+    assert_eq!(error_line(&err), "That record was not found.");
+    assert!(!held_retry(&err));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-followups"
+    );
 }
 
 #[test]
