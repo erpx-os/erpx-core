@@ -19270,6 +19270,106 @@ fn learn_document_add_bind_rereads_live_through_shell_transport() {
     assert_eq!(reread_set.links[0].bytes, Some(cert_bytes.len() as i64));
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires leased loopback Learn gateway backed by an isolated test database"]
+fn learn_course_detail_and_worker_startup_live_through_shell_transport() {
+    use erpx_learn_product_ui::LearnPort as _;
+    let required = |name: &str| -> String {
+        std::env::var(name)
+            .unwrap_or_else(|_| panic!("{name} required for leased Learn course worker test"))
+    };
+    let base = required("ERPX_INBOX_BASE_URL");
+    assert!(
+        base.starts_with("http://127.0.0.1:") || base.starts_with("http://localhost:"),
+        "leased Learn course worker test requires a loopback http base url"
+    );
+    let slug = required("ERPX_HOLDING_SLUG");
+    let course_id = required("ERPX_LEARN_DOC_COURSE_ID");
+    let port = live_learn_port(None);
+    let page = learn_doc_block_on(port.0.list_courses())
+        .expect("workspace course list through leased gateway");
+    let emitted = page
+        .items
+        .iter()
+        .find(|course| course.id == course_id)
+        .map(|course| course.id.clone())
+        .unwrap_or_else(|| {
+            page.items
+                .first()
+                .map(|course| course.id.clone())
+                .expect("workspace emitted a course")
+        });
+    let detail = learn_doc_block_on(port.0.get_course(&emitted))
+        .expect("course detail reread through leased gateway")
+        .expect("workspace-emitted course detail present");
+    assert_eq!(detail.id, emitted);
+    let selection = erpx_learn_product_ui::WorkerSelection::default();
+    let view = learn_doc_block_on(port.0.get_worker_startup(&selection))
+        .expect("entitled worker startup through Shell transport");
+    assert_eq!(view.company_id, "company", "{view:?}");
+    assert!(view.available, "{view:?}");
+    assert_eq!(view.readiness, "selection-required", "{view:?}");
+    let cookie = required("ERPX_INBOX_COOKIE");
+    let context = context_from_env(
+        setting("ERPX_CONTEXT_COMPANY"),
+        setting("ERPX_CONTEXT_ASSIGNMENT"),
+        setting("ERPX_CONTEXT_REVISION"),
+        setting("ERPX_CONTEXT_ASSIGNMENT_VERSION"),
+        setting("ERPX_CONTEXT_BRANCH"),
+        setting("ERPX_CONTEXT_DEPARTMENT"),
+    )
+    .expect("standalone learn context");
+    let standalone = erpx_learn_product_ui::HttpLearnPort::new(
+        base,
+        slug,
+        vec![("cookie".to_owned(), cookie)],
+        live_transport(),
+    )
+    .with_context(context);
+    let view = learn_doc_block_on(standalone.get_worker_startup(&selection))
+        .expect("entitled worker startup through standalone transport");
+    assert_eq!(view.company_id, "company", "{view:?}");
+    assert!(view.available, "{view:?}");
+    assert_eq!(view.readiness, "selection-required", "{view:?}");
+    let denied_cookie = required("ERPX_LEARN_WORKER_DENIED_COOKIE");
+    let denied_assignment = required("ERPX_LEARN_WORKER_DENIED_ASSIGNMENT");
+    let denied_version = required("ERPX_LEARN_WORKER_DENIED_ASSIGNMENT_VERSION");
+    let denied_context = context_from_env(
+        setting("ERPX_CONTEXT_COMPANY"),
+        Some(denied_assignment),
+        setting("ERPX_CONTEXT_REVISION"),
+        Some(denied_version),
+        setting("ERPX_CONTEXT_BRANCH"),
+        setting("ERPX_CONTEXT_DEPARTMENT"),
+    )
+    .expect("denied learn context");
+    let config = live_config().expect("live learn config");
+    let mut headers = vec![("cookie".to_owned(), denied_cookie)];
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(host) = config
+        .anchor
+        .split("://")
+        .nth(1)
+        .filter(|host| !host.is_empty())
+    {
+        headers.push(("host".to_owned(), host.to_owned()));
+    }
+    let headers = with_selector_header(headers, Some(&denied_context), stored_company_selector());
+    let denied_port = erpx_learn_product_ui::HttpLearnPort::new(
+        config.base.clone(),
+        config.slug.clone(),
+        headers,
+        client_transport(config.fingerprint.clone()),
+    )
+    .with_context(denied_context);
+    let denied = learn_doc_block_on(denied_port.get_worker_startup(&selection));
+    assert_eq!(
+        denied.err(),
+        Some(erpx_learn_product_ui::LearnError::Unauthorized)
+    );
+}
+
 fn live_learn_port(held: Option<erpx_client::Context>) -> LearnPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
