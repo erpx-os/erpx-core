@@ -290,9 +290,10 @@ pub enum Plan {
 fn plan(run: &GraphRun, document: &GraphDocument) -> Result<Plan, BusinessError> {
     run.validate().map_err(|_| source_invalid())?;
     let checkpoint = &run.checkpoint;
-    let rehydrated = checkpoint
-        .resume_for(document)
+    checkpoint
+        .verify_document(document)
         .map_err(|_| source_invalid())?;
+    let rehydrated = checkpoint;
     if rehydrated.steps() != checkpoint.steps() {
         return Err(source_invalid());
     }
@@ -3257,7 +3258,7 @@ mod tests {
             .acquire_lease(0, &cscope)
             .unwrap();
         let key = step_key(&scope(), "s", 0);
-        running
+        let done = running
             .complete_step(StepArgs {
                     expected_revision: 1,
                     scope: &cscope,
@@ -3267,6 +3268,10 @@ mod tests {
                     output: "out-s",
                     next_node: Some("t"),
                 })
+            .unwrap();
+        let revision = done.revision();
+        let generation = done.lease_generation();
+        done.release_lease(revision, &cscope, generation)
             .unwrap()
             .resume()
             .unwrap()
@@ -3510,7 +3515,10 @@ mod tests {
         run.lease_token = Some("owner-2-token-0002".into());
         run.lease_until = Some(1_000);
         assert!(!lease_fresh(&run, &config(), 2_000));
-        let rehydrated = stopped.resume_for(&document).unwrap();
+        let released = stopped
+            .release_lease(stopped.revision(), &cscope, stopped.lease_generation())
+            .unwrap();
+        let rehydrated = released.resume_for(&document).unwrap();
         assert_eq!(rehydrated.steps(), stopped.steps());
         assert_eq!(rehydrated.steps().len(), 1);
         assert_eq!(plan(&run, &document).unwrap(), Plan::Execute("t".to_owned()));
@@ -3763,7 +3771,7 @@ mod tests {
         loop {
             let running = state.acquire_lease(state.revision(), &cscope).unwrap();
             let key = step_key(&scope(), done, running.steps().len());
-            state = running
+            let completed = running
                 .complete_step(StepArgs {
                         expected_revision: running.revision(),
                         scope: &cscope,
@@ -3773,6 +3781,11 @@ mod tests {
                         output: "out",
                         next_node: Some(next),
                     })
+                .unwrap();
+            let revision = completed.revision();
+            let generation = completed.lease_generation();
+            state = completed
+                .release_lease(revision, &cscope, generation)
                 .unwrap()
                 .resume()
                 .unwrap();
@@ -4181,7 +4194,7 @@ mod tests {
             CheckpointState::for_document(cscope.clone(), "approve", 1, document, "s").unwrap();
         let running = state.acquire_lease(state.revision(), &cscope).unwrap();
         let key = step_key(&scope(), "s", running.steps().len());
-        let done = running
+        let completed = running
             .complete_step(StepArgs {
                     expected_revision: running.revision(),
                     scope: &cscope,
@@ -4191,6 +4204,11 @@ mod tests {
                     output: "out",
                     next_node: Some("sp"),
                 })
+            .unwrap();
+        let revision = completed.revision();
+        let generation = completed.lease_generation();
+        let done = completed
+            .release_lease(revision, &cscope, generation)
             .unwrap()
             .resume()
             .unwrap();
@@ -4542,6 +4560,11 @@ mod tests {
                     output: "out-s",
                     next_node: Some("sf"),
                 })
+            .unwrap();
+        let revision = done.revision();
+        let generation = done.lease_generation();
+        let done = done
+            .release_lease(revision, &cscope, generation)
             .unwrap()
             .resume()
             .unwrap();
@@ -4762,13 +4785,19 @@ mod tests {
         assert_eq!(invoke.invocation.digest, "b".repeat(64));
         assert_eq!(invoke.invocation.privilege, Privilege::Operator);
         assert!(invoke.validate(1_000).is_ok());
+        let invoked_stack = SubflowStack::parse(&encoded_stack)
+            .unwrap()
+            .invoke(0, &invoke.key, &child, &invoke.invocation, &values)
+            .unwrap()
+            .encode()
+            .unwrap();
         let outputs = BTreeMap::from([("result".to_owned(), serde_json::json!("ok"))]);
         let complete = pg_complete_command(
             &authority(),
             &root,
             &child,
             "owner-1-token-0001",
-            &encoded_stack,
+            &invoked_stack,
             outputs,
             &step,
         )
