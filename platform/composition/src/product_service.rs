@@ -13,6 +13,7 @@ use sqlx::Connection;
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -139,6 +140,59 @@ fn resolve_verified(
     resolved.map_err(str::to_owned)
 }
 
+async fn standalone_admission_pool(
+    manifest: &Manifest,
+    trust: &dyn TrustPort,
+    company: Option<&CompanyId>,
+    database_manifest: Option<&Path>,
+    holding: Option<&str>,
+) -> Result<
+    Option<(
+        erpx_platform_composition::workflow_install::MandatoryWorkflowAdmission,
+        erpx_platform_runtime_server::public::postgres::DatabasePool,
+    )>,
+    String,
+> {
+    let (Some(company), Some(database_manifest), Some(holding)) =
+        (company, database_manifest, holding)
+    else {
+        return Ok(None);
+    };
+    let admission =
+        erpx_platform_composition::workflow_install::MandatoryWorkflowAdmission::from_verified_manifest(
+            trust,
+            manifest,
+            company,
+        )
+        .map_err(|error| error.code.to_owned())?;
+    let raw = tokio::fs::read_to_string(database_manifest)
+        .await
+        .map_err(|_| "PRODUCT_API_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let document_manifest = DatabaseManifest::parse(&raw)
+        .map_err(|_| "PRODUCT_API_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let document: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| "PRODUCT_API_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let configuration = product_database(
+        &document_manifest,
+        &document,
+        holding,
+        company.as_str(),
+        manifest.product_id.as_str(),
+        "PRODUCT_API_PRODUCT_DATABASE_MISMATCH",
+        "PRODUCT_API_HOLDING_DATABASE_UNAVAILABLE",
+    )?;
+    let pool = connect_pool(
+        &configuration,
+        PoolLimits {
+            max_connections: 4,
+            acquire_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+    Ok(Some((admission, pool)))
+}
+
 pub async fn run(arguments: &[String]) -> Result<(), String> {
     let args = parse(arguments)?;
     let (manifest, policy) =
@@ -150,18 +204,32 @@ pub async fn run(arguments: &[String]) -> Result<(), String> {
         )?;
     let binding = verified_binding(&manifest, &policy);
     require_exact_roots(&manifest, binding.as_ref())?;
+    let trust =
+        erpx_platform_composition::workflow_install::SignedManifestTrust::new(policy.into_trust());
+    let admission_pool = standalone_admission_pool(&manifest, &trust, None, None, None).await?;
     let declared: Vec<&str> = manifest
         .depends_on
         .iter()
         .map(|dependency| dependency.module.as_str())
         .collect();
-    let router = match binding.as_ref() {
-        Some(binding) => erpx_platform_composition::module_assembly::assemble_bound_for_product(
-            manifest.product_id.as_str(),
-            &declared,
-            binding,
-        ),
-        None => erpx_platform_composition::module_assembly::assemble_for_product(
+    let router = match (&admission_pool, binding.as_ref()) {
+        (Some((admission, pool)), binding) => {
+            erpx_platform_composition::module_assembly::assemble_product_guarded(
+                manifest.product_id.as_str(),
+                &declared,
+                binding,
+                Arc::new(admission.clone()),
+                pool.clone(),
+            )
+        }
+        (None, Some(binding)) => {
+            erpx_platform_composition::module_assembly::assemble_bound_for_product(
+                manifest.product_id.as_str(),
+                &declared,
+                binding,
+            )
+        }
+        (None, None) => erpx_platform_composition::module_assembly::assemble_for_product(
             manifest.product_id.as_str(),
             &declared,
         ),
@@ -174,10 +242,14 @@ pub async fn run(arguments: &[String]) -> Result<(), String> {
         "signed product {} {} listening on {}; readiness remains unavailable.",
         manifest.product_id, manifest.version, args.listen
     );
-    axum::serve(listener, router)
+    let served = axum::serve(listener, router)
         .with_graceful_shutdown(crate::shutdown())
         .await
-        .map_err(|_| "PRODUCT_API_HTTP_FAILED".to_owned())
+        .map_err(|_| "PRODUCT_API_HTTP_FAILED".to_owned());
+    if let Some((_admission, pool)) = admission_pool {
+        pool.close().await;
+    }
+    served
 }
 
 #[derive(Debug)]
@@ -769,44 +841,63 @@ fn product_db_key(holding: &str, company: &str, product: &str) -> Option<String>
     valid.then_some(key)
 }
 
+fn product_database(
+    manifest: &DatabaseManifest,
+    document: &serde_json::Value,
+    holding: &str,
+    company: &str,
+    product: &str,
+    mismatch: &str,
+    unavailable: &str,
+) -> Result<DatabaseConfig, String> {
+    let holding_database = manifest
+        .database(DatabaseBinding::HoldingWrite(holding.to_owned()))
+        .map_err(|_| unavailable.to_owned())?;
+    let Some(key) = product_db_key(holding, company, product) else {
+        return Ok(holding_database);
+    };
+    let Some(entry) = document
+        .get("databases")
+        .and_then(|databases| databases.get(&key))
+    else {
+        return Ok(holding_database);
+    };
+    let explicit = entry
+        .as_str()
+        .ok_or_else(|| mismatch.to_owned())
+        .and_then(|url| DatabaseConfig::from_url(url).map_err(|_| mismatch.to_owned()))?;
+    let name = explicit
+        .database_name()
+        .ok_or_else(|| mismatch.to_owned())?;
+    if holding_database.database_name() == Some(name) {
+        return Err(mismatch.to_owned());
+    }
+    for binding in [DatabaseBinding::ControlWrite, DatabaseBinding::ControlRead] {
+        let control = manifest
+            .database(binding)
+            .map_err(|_| mismatch.to_owned())?;
+        if control.database_name() == Some(name) {
+            return Err(mismatch.to_owned());
+        }
+    }
+    Ok(explicit)
+}
+
 fn install_db(
     manifest: &DatabaseManifest,
     document: &serde_json::Value,
     args: &InstallArgs,
     product: &str,
 ) -> Result<DatabaseConfig, String> {
-    const MISMATCH: &str = "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH";
-    let holding = manifest
-        .database(DatabaseBinding::HoldingWrite(args.holding.clone()))
-        .map_err(|_| "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE".to_owned())?;
-    let Some(key) = product_db_key(&args.holding, args.company.as_str(), product) else {
-        return Ok(holding);
-    };
-    let Some(entry) = document
-        .get("databases")
-        .and_then(|databases| databases.get(&key))
-    else {
-        return Ok(holding);
-    };
-    let explicit = entry
-        .as_str()
-        .ok_or_else(|| MISMATCH.to_owned())
-        .and_then(|url| DatabaseConfig::from_url(url).map_err(|_| MISMATCH.to_owned()))?;
-    let name = explicit
-        .database_name()
-        .ok_or_else(|| MISMATCH.to_owned())?;
-    if holding.database_name() == Some(name) {
-        return Err(MISMATCH.to_owned());
-    }
-    for binding in [DatabaseBinding::ControlWrite, DatabaseBinding::ControlRead] {
-        let control = manifest
-            .database(binding)
-            .map_err(|_| MISMATCH.to_owned())?;
-        if control.database_name() == Some(name) {
-            return Err(MISMATCH.to_owned());
-        }
-    }
-    Ok(explicit)
+    product_database(
+        manifest,
+        document,
+        &args.holding,
+        args.company.as_str(),
+        product,
+        "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH",
+        "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE",
+    )
 }
 
 pub async fn run_install(arguments: &[String]) -> Result<(), String> {
@@ -935,6 +1026,33 @@ mod tests {
         assert_eq!(parsed.package, PathBuf::from("/absolute/package.bin"));
         assert_eq!(parsed.trust, PathBuf::from("/absolute/trust.json"));
         assert_eq!(parsed.listen.to_string(), "127.0.0.1:43117");
+    }
+
+    #[tokio::test]
+    async fn admission_pool_absent_inputs_stay_none() {
+        let manifest = signed_manifest(Version::new(1, 0, 0));
+        let trust = PublisherTrust;
+        let pool = standalone_admission_pool(&manifest, &trust, None, None, None)
+            .await
+            .expect("absent admission inputs");
+        assert!(pool.is_none());
+    }
+
+    #[tokio::test]
+    async fn admission_pool_missing_database_manifest_fails() {
+        let manifest = signed_manifest(Version::new(1, 0, 0));
+        let trust = PublisherTrust;
+        let company = CompanyId::new("company-1").expect("company");
+        let error = standalone_admission_pool(
+            &manifest,
+            &trust,
+            Some(&company),
+            Some(Path::new("/absolute/missing-databases.json")),
+            Some("h001"),
+        )
+        .await
+        .expect_err("missing database manifest");
+        assert_eq!(error, "PRODUCT_API_DATABASE_MANIFEST_INVALID");
     }
 
     #[test]
