@@ -1,14 +1,18 @@
 //! Build-time outer assembly: descriptors validate before a router is exposed.
 use axum::{
     Json, Router,
-    extract::Request,
+    extract::{Request, State},
     http::{Method, StatusCode, header},
     middleware::{self, Next},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::get,
 };
+use crate::workflow_install::MandatoryWorkflowAdmission;
 use erpx_platform_runtime_server::public::module_contracts::{ModuleCatalog, validate};
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 const MANIFEST: &str = include_str!("../../../contracts/modules/backend-modules.json");
 const CORE: &[&str] = &["erpx-server-shared", "erpx-server-runtime"];
 const LINKED: &[&str] = &["erpx-server-agent", "erpx-planning-server", "erpx-server-workflow"];
@@ -423,6 +427,103 @@ fn assemble_product(
             .route("/api/modules", get(move || async move { Json(info) })),
     ))
 }
+pub fn assemble_product_guarded(
+    product_id: &str,
+    declared: &[&str],
+    binding: Option<&ApprovedBinding>,
+    admission: Arc<MandatoryWorkflowAdmission>,
+    pool: DatabasePool,
+) -> Result<Router, &'static str> {
+    let router = assemble_product(product_id, declared, binding)?;
+    Ok(router.layer(middleware::from_fn_with_state(
+        AdmissionGuard { admission, pool },
+        guard_workflow_admission,
+    )))
+}
+
+#[derive(Clone)]
+struct AdmissionGuard {
+    admission: Arc<MandatoryWorkflowAdmission>,
+    pool: DatabasePool,
+}
+
+async fn guard_workflow_admission(
+    State(guard): State<AdmissionGuard>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if matches!(*request.method(), Method::GET | Method::HEAD) {
+        return next.run(request).await;
+    }
+    let tenant = guard.admission.company().clone();
+    match workflow_admission_probe(&guard, &tenant).await {
+        Ok(()) => next.run(request).await,
+        Err(error) => workflow_admission_response(error),
+    }
+}
+
+fn workflow_admission_unavailable() -> PgTransactionError<BusinessError> {
+    PgTransactionError::Business(BusinessError::new(
+        FailureKind::Unavailable,
+        "PRODUCT_API_DATABASE_UNAVAILABLE",
+        "The product database is unavailable.",
+    ))
+}
+
+async fn workflow_admission_probe(
+    guard: &AdmissionGuard,
+    tenant: &CompanyId,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    use sqlx::Connection as _;
+    let mut connection = guard
+        .pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| workflow_admission_unavailable())?;
+    let mut transaction = connection
+        .begin()
+        .await
+        .map_err(|_| workflow_admission_unavailable())?;
+    let verified = guard
+        .admission
+        .run_authorized(&mut transaction, tenant, move |_connection, _selection| {
+            Box::pin(async move { Ok::<(), PgTransactionError<BusinessError>>(()) })
+        })
+        .await;
+    match verified {
+        Ok(()) => transaction
+            .commit()
+            .await
+            .map_err(|_| workflow_admission_unavailable()),
+        Err(error) => {
+            let _ = transaction.rollback().await;
+            Err(error)
+        }
+    }
+}
+
+fn workflow_admission_response(error: PgTransactionError<BusinessError>) -> Response {
+    match error {
+        PgTransactionError::Business(error) => {
+            let status = match error.kind {
+                FailureKind::Forbidden => StatusCode::FORBIDDEN,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            (
+                status,
+                Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
+            )
+                .into_response()
+        }
+        PgTransactionError::Persistence(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": {"code": "PRODUCT_API_WORKFLOW_ADMISSION_UNAVAILABLE", "message": "The workflow admission check is unavailable."}})),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
