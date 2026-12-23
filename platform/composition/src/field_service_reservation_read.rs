@@ -1982,7 +1982,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
         let clock = self.clock.clone();
         let body = Arc::new(tokio::sync::Mutex::new(Some(body)));
         let cached = Arc::new(tokio::sync::OnceCell::<Option<Vec<u8>>>::new());
-        let result=self.authorizer.execute_with_selected_typed_transport_ingress_deferred(SelectedTypedRequest{host,proof,input,access:WorkAuthorizationRequest{permission:"records.read".into(),module:Some("field_service".into()),destination:"service/orders".into(),api:true},preparation:crate::field_attachment_bind::BindSources},
+        let result=self.authorizer.execute_with_selected_typed_transport_ingress_deferred(SelectedTypedRequest{host,proof,input,access:WorkAuthorizationRequest{permission:"records.read".into(),module:None,destination:"service/orders".into(),api:true},preparation:crate::field_attachment_bind::BindSources},
          move|selected:&erpx_identity_access_server::public::effective_authority::SelectedWorkIngress<'_>| -> erpx_identity_access_server::public::effective_authority::SelectedIngressFuture<i64,BusinessError>{let valid=selected.holding_id()==&ingress_config.holding&&ingress_config.attachment_company_allowed(selected.company_id());let read_only=ingress_config.attachment_bind!=Some(false);let body=body.clone();let cached=cached.clone();Box::pin(async move{if !valid{return Err(denied())}let bytes=cached.get_or_init(||async{let body=body.lock().await.take()?;axum::body::to_bytes(body,2*1024*1024).await.ok().map(|v|v.to_vec())}).await.as_ref().ok_or_else(||BusinessError::invalid("VALIDATION_FAILED","Invalid record document bind."))?;let version=crate::field_attachment_bind::normalize_version(bytes)?;if read_only{return Err(BusinessError::new(FailureKind::Unavailable,"ATTACHMENTS_READ_ONLY","Attachment intake is disabled during rollback. Existing clean bound evidence remains readable."))}Ok(version)})},
          |_version:&i64,error:BusinessError|Err(error),
          move|c,current,expected:i64,fence|{
@@ -2018,6 +2018,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
                  }
                }
                crate::field_attachment_link_routing::BindSetRoute::Field=>{
+                 if !current.modules().iter().any(|module|module=="field_service"){return Err(BusinessError::new(FailureKind::Forbidden,"MODULE_UNAVAILABLE","This module is unavailable for the current role.").into())}
                  let ctx=crate::field_attachment::AttachmentContext{actor:current,holding:&config.holding,company:&company,catalogue:&config.catalogue,clock:clock.as_ref()};
                  let result=crate::field_attachment_bind::bind(c,&ctx,fence,&id,&key,expected).await?;
                  routing.require_current(c).await?;
