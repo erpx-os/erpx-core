@@ -9,10 +9,11 @@ use crate::domain::supplementary_menu::{
 };
 use crate::domain::workspace_collection::CollectionRecord;
 use crate::domain::workspace_relation::{
-    CollectionRelation, RelationDeletionPlan, ResolvedRelation, check_relation_set,
-    check_relation_write, plan_relation_delete, resolve_relation,
+    CollectionRelation, RelationCardinality, RelationDeletionPlan, ResolvedRelation,
+    check_relation_set, check_relation_write_set_with_existing,
+    check_relation_write_with_existing, plan_relation_delete, resolve_relation,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,13 +56,6 @@ fn not_found() -> BusinessError {
         FailureKind::NotFound,
         "WORKSPACE_RELATION_MENU_NOT_FOUND",
         "No published supplementary menu exists for this collection relation.",
-    )
-}
-
-fn unknown_field() -> BusinessError {
-    BusinessError::invalid(
-        "WORKSPACE_RELATION_UNKNOWN_FIELD",
-        "A collection relation names a field that is not in the source or target supplementary menu.",
     )
 }
 
@@ -121,19 +115,27 @@ fn field_of<'a>(definition: &'a MenuDefinition, name: &str) -> Option<&'a MenuFi
     definition.fields.iter().find(|field| field.name == name)
 }
 
-fn relation_fields<'a>(
+fn relation_pair<'a>(
     relation: &CollectionRelation,
     source: &'a MenuDefinition,
     target: &'a MenuDefinition,
 ) -> Result<(&'a MenuField, &'a MenuField), BusinessError> {
-    let source_field = field_of(source, &relation.source_field).ok_or_else(unknown_field)?;
-    let target_field = field_of(target, &relation.target_key_field).ok_or_else(unknown_field)?;
+    match (
+        field_of(source, &relation.source_field),
+        field_of(target, &relation.target_key_field),
+    ) {
+        (Some(source_field), Some(target_field)) => Ok((source_field, target_field)),
+        _ => Err(field_not_permitted()),
+    }
+}
+
+fn relation_type(source_field: &MenuField, target_field: &MenuField) -> Result<(), BusinessError> {
     if source_field.kind != target_field.kind
         || !matches!(source_field.kind, MenuFieldKind::Text | MenuFieldKind::Number)
     {
         return Err(type_mismatch());
     }
-    Ok((source_field, target_field))
+    Ok(())
 }
 
 fn materialized(definition: &MenuDefinition) -> MenuDefinition {
@@ -143,21 +145,37 @@ fn materialized(definition: &MenuDefinition) -> MenuDefinition {
 }
 
 fn visible_target(
+    relation: &CollectionRelation,
     target: &MenuDefinition,
     actor_roles: &BTreeSet<String>,
+    authorized_fields: &BTreeSet<String>,
     resolved: &mut ResolvedRelation,
 ) {
-    let Some(record) = resolved.target.as_mut() else {
-        return;
+    let suppress = {
+        let Some(record) = resolved.target.as_mut() else {
+            return;
+        };
+        let visible: BTreeSet<&str> = target
+            .fields
+            .iter()
+            .filter(|field| {
+                field.kind != MenuFieldKind::Money
+                    && field.read_permitted(actor_roles)
+                    && authorized_fields.contains(&field.name)
+            })
+            .map(|field| field.name.as_str())
+            .collect();
+        record.values.retain(|name, _| visible.contains(name.as_str()));
+        record.preserved.clear();
+        record
+            .values
+            .keys()
+            .all(|name| name == &relation.target_key_field)
     };
-    let visible: BTreeSet<&str> = target
-        .fields
-        .iter()
-        .filter(|field| field.kind != MenuFieldKind::Money && field.read_permitted(actor_roles))
-        .map(|field| field.name.as_str())
-        .collect();
-    record.values.retain(|name, _| visible.contains(name.as_str()));
-    record.preserved.clear();
+    if suppress {
+        resolved.target = None;
+        resolved.target_key = None;
+    }
 }
 
 fn scope_check(
@@ -198,6 +216,44 @@ fn scope_check(
     Ok(ApprovedFields::new(approved_fields.iter().cloned()))
 }
 
+fn write_precheck(
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    target: &MenuDefinition,
+    input: &RelationWriteInput,
+    linked: bool,
+) -> Result<(MenuDefinition, MenuDefinition, ApprovedFields), BusinessError> {
+    let (source, target) = (materialized(source), materialized(target));
+    if !roles_valid(&input.actor_roles) {
+        return Err(invalid("Provide bounded collection relation actor roles."));
+    }
+    if !authorized_valid(&input.authorized_fields) {
+        return Err(invalid(
+            "Provide bounded collection relation authorized fields.",
+        ));
+    }
+    if !input.authorized_fields.contains(&relation.source_field) {
+        return Err(field_not_permitted());
+    }
+    let (source_field, target_field) = relation_pair(relation, &source, &target)?;
+    if !source_field.write_permitted(&input.actor_roles)
+        || (linked
+            && (!source_field.read_permitted(&input.actor_roles)
+                || !target_field.read_permitted(&input.actor_roles)))
+    {
+        return Err(field_not_permitted());
+    }
+    relation_type(source_field, target_field)?;
+    let approved = scope_check(
+        relation,
+        &source,
+        &target,
+        &input.company_id,
+        &input.approved_extension_fields,
+    )?;
+    Ok((source, target, approved))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelationWriteInput {
     pub company_id: String,
@@ -211,6 +267,7 @@ pub struct RelationReadInput {
     pub company_id: String,
     pub approved_extension_fields: BTreeSet<String>,
     pub actor_roles: BTreeSet<String>,
+    pub authorized_fields: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +275,7 @@ pub struct RelationDeleteInput {
     pub company_id: String,
     pub approved_extension_fields: BTreeSet<String>,
     pub actor_roles: BTreeSet<String>,
+    pub authorized_fields: BTreeSet<String>,
     pub actor_id: String,
 }
 
@@ -236,6 +294,30 @@ pub fn stored_record(
     }
 }
 
+fn check_relation_before_write_with_existing(
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    target: &MenuDefinition,
+    input: &RelationWriteInput,
+    existing_record: Option<&CollectionRecord>,
+    source_record: &CollectionRecord,
+    targets: &[CollectionRecord],
+) -> Result<(), BusinessError> {
+    let linked = source_record.values.contains_key(&relation.source_field);
+    let (source, target, approved) = write_precheck(relation, source, target, input, linked)?;
+    check_relation_write_with_existing(
+        relation,
+        &source,
+        &target,
+        &approved,
+        &input.actor_roles,
+        &input.authorized_fields,
+        existing_record,
+        source_record,
+        targets,
+    )
+}
+
 pub fn check_relation_before_write(
     relation: &CollectionRelation,
     source: &MenuDefinition,
@@ -244,41 +326,49 @@ pub fn check_relation_before_write(
     source_record: &CollectionRecord,
     targets: &[CollectionRecord],
 ) -> Result<(), BusinessError> {
-    let (source, target) = (materialized(source), materialized(target));
-    let approved = scope_check(
+    check_relation_before_write_with_existing(
         relation,
-        &source,
-        &target,
-        &input.company_id,
-        &input.approved_extension_fields,
-    )?;
-    if !roles_valid(&input.actor_roles) {
-        return Err(invalid("Provide bounded collection relation actor roles."));
-    }
-    if !authorized_valid(&input.authorized_fields) {
-        return Err(invalid(
-            "Provide bounded collection relation authorized fields.",
-        ));
-    }
-    let (source_field, target_field) = relation_fields(relation, &source, &target)?;
-    if !input.authorized_fields.contains(&relation.source_field)
-        || !source_field.write_permitted(&input.actor_roles)
-        || (source_record.values.contains_key(&relation.source_field)
-            && (!source_field.read_permitted(&input.actor_roles)
-                || !target_field.read_permitted(&input.actor_roles)))
-    {
-        return Err(field_not_permitted());
-    }
-    check_relation_write(
-        relation,
-        &source,
-        &target,
-        &approved,
-        &input.actor_roles,
-        &input.authorized_fields,
+        source,
+        target,
+        input,
+        None,
         source_record,
         targets,
     )
+}
+
+fn check_relation_submission_with_existing(
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    target: &MenuDefinition,
+    input: &RelationWriteInput,
+    existing_record: Option<&CollectionRecord>,
+    submission: &ValidatedMenuSubmission,
+    targets: &[CollectionRecord],
+) -> Result<CollectionRecord, BusinessError> {
+    let (source, target) = (materialized(source), materialized(target));
+    let record = CollectionRecord {
+        company_id: submission.company_id.clone(),
+        menu_id: submission.menu_id.clone(),
+        collection: submission.collection.clone(),
+        version: submission.version,
+        values: submission
+            .values
+            .iter()
+            .map(|(name, value)| (name.clone(), value.as_json()))
+            .collect(),
+        preserved: BTreeMap::new(),
+    };
+    check_relation_before_write_with_existing(
+        relation,
+        &source,
+        &target,
+        input,
+        existing_record,
+        &record,
+        targets,
+    )?;
+    Ok(record)
 }
 
 pub fn check_relation_submission(
@@ -289,17 +379,15 @@ pub fn check_relation_submission(
     submission: &ValidatedMenuSubmission,
     targets: &[CollectionRecord],
 ) -> Result<CollectionRecord, BusinessError> {
-    let (source, target) = (materialized(source), materialized(target));
-    let approved = scope_check(
+    check_relation_submission_with_existing(
         relation,
-        &source,
-        &target,
-        &input.company_id,
-        &input.approved_extension_fields,
-    )?;
-    let record = CollectionRecord::from_validated(submission, &source, &approved)?;
-    check_relation_before_write(relation, &source, &target, input, &record, targets)?;
-    Ok(record)
+        source,
+        target,
+        input,
+        None,
+        submission,
+        targets,
+    )
 }
 
 pub fn check_relation_set_before_write(
@@ -310,35 +398,37 @@ pub fn check_relation_set_before_write(
     sources: &[CollectionRecord],
     targets: &[CollectionRecord],
 ) -> Result<(), BusinessError> {
-    let (source, target) = (materialized(source), materialized(target));
-    let approved = scope_check(
-        relation,
-        &source,
-        &target,
-        &input.company_id,
-        &input.approved_extension_fields,
-    )?;
-    if !roles_valid(&input.actor_roles) {
-        return Err(invalid("Provide bounded collection relation actor roles."));
-    }
-    if !authorized_valid(&input.authorized_fields) {
-        return Err(invalid(
-            "Provide bounded collection relation authorized fields.",
-        ));
-    }
-    let (source_field, target_field) = relation_fields(relation, &source, &target)?;
     let linked = sources
         .iter()
         .any(|record| record.values.contains_key(&relation.source_field));
-    if !input.authorized_fields.contains(&relation.source_field)
-        || !source_field.write_permitted(&input.actor_roles)
-        || (linked
-            && (!source_field.read_permitted(&input.actor_roles)
-                || !target_field.read_permitted(&input.actor_roles)))
-    {
-        return Err(field_not_permitted());
-    }
+    let (source, target, approved) = write_precheck(relation, source, target, input, linked)?;
     check_relation_set(relation, &source, &target, &approved, sources, targets)
+}
+
+fn check_relation_set_before_write_with_existing(
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    target: &MenuDefinition,
+    input: &RelationWriteInput,
+    existing_record: Option<&CollectionRecord>,
+    source_record: &CollectionRecord,
+    sources: &[CollectionRecord],
+    targets: &[CollectionRecord],
+) -> Result<(), BusinessError> {
+    let linked = source_record.values.contains_key(&relation.source_field);
+    let (source, target, approved) = write_precheck(relation, source, target, input, linked)?;
+    check_relation_write_set_with_existing(
+        relation,
+        &source,
+        &target,
+        &approved,
+        &input.actor_roles,
+        &input.authorized_fields,
+        existing_record,
+        source_record,
+        sources,
+        targets,
+    )
 }
 
 pub fn resolve_relation_for_read(
@@ -350,6 +440,26 @@ pub fn resolve_relation_for_read(
     targets: &[CollectionRecord],
 ) -> Result<ResolvedRelation, BusinessError> {
     let (source, target) = (materialized(source), materialized(target));
+    if !roles_valid(&input.actor_roles) {
+        return Err(invalid("Provide bounded collection relation actor roles."));
+    }
+    if !authorized_valid(&input.authorized_fields) {
+        return Err(invalid(
+            "Provide bounded collection relation authorized fields.",
+        ));
+    }
+    if !input.authorized_fields.contains(&relation.source_field)
+        || !input.authorized_fields.contains(&relation.target_key_field)
+    {
+        return Err(field_not_permitted());
+    }
+    let (source_field, target_field) = relation_pair(relation, &source, &target)?;
+    if !source_field.read_permitted(&input.actor_roles)
+        || !target_field.read_permitted(&input.actor_roles)
+    {
+        return Err(field_not_permitted());
+    }
+    relation_type(source_field, target_field)?;
     let approved = scope_check(
         relation,
         &source,
@@ -357,15 +467,6 @@ pub fn resolve_relation_for_read(
         &input.company_id,
         &input.approved_extension_fields,
     )?;
-    if !roles_valid(&input.actor_roles) {
-        return Err(invalid("Provide bounded collection relation actor roles."));
-    }
-    let (source_field, target_field) = relation_fields(relation, &source, &target)?;
-    if !source_field.read_permitted(&input.actor_roles)
-        || !target_field.read_permitted(&input.actor_roles)
-    {
-        return Err(field_not_permitted());
-    }
     let mut resolved = resolve_relation(
         relation,
         &source,
@@ -375,7 +476,13 @@ pub fn resolve_relation_for_read(
         source_record,
         targets,
     )?;
-    visible_target(&target, &input.actor_roles, &mut resolved);
+    visible_target(
+        relation,
+        &target,
+        &input.actor_roles,
+        &input.authorized_fields,
+        &mut resolved,
+    );
     Ok(resolved)
 }
 
@@ -388,6 +495,26 @@ pub fn resolve_relations_for_read(
     targets: &[CollectionRecord],
 ) -> Result<Vec<ResolvedRelation>, BusinessError> {
     let (source, target) = (materialized(source), materialized(target));
+    if !roles_valid(&input.actor_roles) {
+        return Err(invalid("Provide bounded collection relation actor roles."));
+    }
+    if !authorized_valid(&input.authorized_fields) {
+        return Err(invalid(
+            "Provide bounded collection relation authorized fields.",
+        ));
+    }
+    if !input.authorized_fields.contains(&relation.source_field)
+        || !input.authorized_fields.contains(&relation.target_key_field)
+    {
+        return Err(field_not_permitted());
+    }
+    let (source_field, target_field) = relation_pair(relation, &source, &target)?;
+    if !source_field.read_permitted(&input.actor_roles)
+        || !target_field.read_permitted(&input.actor_roles)
+    {
+        return Err(field_not_permitted());
+    }
+    relation_type(source_field, target_field)?;
     let approved = scope_check(
         relation,
         &source,
@@ -395,15 +522,6 @@ pub fn resolve_relations_for_read(
         &input.company_id,
         &input.approved_extension_fields,
     )?;
-    if !roles_valid(&input.actor_roles) {
-        return Err(invalid("Provide bounded collection relation actor roles."));
-    }
-    let (source_field, target_field) = relation_fields(relation, &source, &target)?;
-    if !source_field.read_permitted(&input.actor_roles)
-        || !target_field.read_permitted(&input.actor_roles)
-    {
-        return Err(field_not_permitted());
-    }
     fanout_bounded(sources, targets)?;
     let mut resolved = Vec::with_capacity(sources.len());
     for source_record in sources {
@@ -416,7 +534,13 @@ pub fn resolve_relations_for_read(
             source_record,
             targets,
         )?;
-        visible_target(&target, &input.actor_roles, &mut item);
+        visible_target(
+            relation,
+            &target,
+            &input.actor_roles,
+            &input.authorized_fields,
+            &mut item,
+        );
         resolved.push(item);
     }
     Ok(resolved)
@@ -431,13 +555,6 @@ pub fn plan_relation_delete_for_command(
     sources: &[CollectionRecord],
 ) -> Result<RelationDeletionPlan, BusinessError> {
     let (source, target) = (materialized(source), materialized(target));
-    let approved = scope_check(
-        relation,
-        &source,
-        &target,
-        &input.company_id,
-        &input.approved_extension_fields,
-    )?;
     let actor_id = input.actor_id.trim();
     if actor_id.is_empty() {
         return Err(unauthenticated());
@@ -448,16 +565,35 @@ pub fn plan_relation_delete_for_command(
     if !roles_valid(&input.actor_roles) {
         return Err(invalid("Provide bounded collection relation actor roles."));
     }
-    let (source_field, target_field) = relation_fields(relation, &source, &target)?;
+    if !authorized_valid(&input.authorized_fields) {
+        return Err(invalid(
+            "Provide bounded collection relation authorized fields.",
+        ));
+    }
+    if !input.authorized_fields.contains(&relation.source_field)
+        || !input.authorized_fields.contains(&relation.target_key_field)
+    {
+        return Err(field_not_permitted());
+    }
+    let (source_field, target_field) = relation_pair(relation, &source, &target)?;
     if !source_field.write_permitted(&input.actor_roles)
+        || !source_field.read_permitted(&input.actor_roles)
         || !target_field.read_permitted(&input.actor_roles)
     {
         return Err(field_not_permitted());
     }
+    relation_type(source_field, target_field)?;
+    let approved = scope_check(
+        relation,
+        &source,
+        &target,
+        &input.company_id,
+        &input.approved_extension_fields,
+    )?;
     plan_relation_delete(relation, &source, &target, &approved, target_record, sources)
 }
 
-async fn relation_definitions<P: SupplementaryMenuPorts>(
+async fn relation_definitions<P: SupplementaryMenuPorts + Send>(
     ports: &mut P,
     relation: &CollectionRelation,
     company_id: &str,
@@ -471,6 +607,26 @@ async fn relation_definitions<P: SupplementaryMenuPorts>(
         .await?
         .ok_or_else(not_found)?;
     Ok((source, target))
+}
+
+fn is_self_relation(relation: &CollectionRelation) -> bool {
+    relation.source_menu_id == relation.target_menu_id
+        && relation.source_collection == relation.target_collection
+}
+
+fn substitute(
+    mut fresh: Vec<CollectionRecord>,
+    existing: &CollectionRecord,
+    edited: &CollectionRecord,
+) -> Result<Vec<CollectionRecord>, BusinessError> {
+    let Some(slot) = fresh
+        .iter_mut()
+        .find(|record| record.values == existing.values)
+    else {
+        return Err(stale_authority());
+    };
+    *slot = edited.clone();
+    Ok(fresh)
 }
 
 struct EditPorts<'a, P>(&'a mut P);
@@ -657,6 +813,100 @@ impl<P: SupplementaryMenuPorts + Send> SupplementaryMenuPorts for EditPorts<'_, 
     }
 }
 
+async fn existing_for_edit<P: SupplementaryMenuPorts + Send>(
+    ports: &mut P,
+    definition: &MenuDefinition,
+    edit_input: &MenuSubmissionEditInput,
+    actor_id: &str,
+) -> Result<Option<CollectionRecord>, P::Error> {
+    if edit_input.submission_id < 1 {
+        return Ok(None);
+    }
+    let row = ports
+        .stored_submission_for_edit(
+            &edit_input.menu_id,
+            &edit_input.company_id,
+            edit_input.expected_version,
+            edit_input.submission_id,
+            Some(actor_id.trim()),
+            edit_input.write_all_records,
+            edit_input.branch_id.as_deref(),
+            edit_input.department_id.as_deref(),
+        )
+        .await?;
+    let row = match row {
+        Some(row) => Some(row),
+        None => ports
+            .stored_submissions_scoped(
+                &edit_input.menu_id,
+                &edit_input.company_id,
+                edit_input.expected_version,
+                FRESH_PAGE,
+                Some(actor_id.trim()),
+                edit_input.write_all_records,
+                edit_input.branch_id.as_deref(),
+                edit_input.department_id.as_deref(),
+            )
+            .await?
+            .into_iter()
+            .find(|row| {
+                row.id == edit_input.submission_id && row.version == edit_input.expected_version
+            }),
+    };
+    Ok(row.map(|row| stored_record(definition, row.version, row.values)))
+}
+
+async fn fresh_records<P: SupplementaryMenuPorts + Send>(
+    ports: &mut P,
+    menu_id: &str,
+    definition: &MenuDefinition,
+    company_id: &str,
+    exceeds: &'static str,
+) -> Result<Vec<CollectionRecord>, P::Error> {
+    let rows = ports
+        .stored_submissions(menu_id, company_id, definition.version, FRESH_PAGE)
+        .await?;
+    if rows.len() >= FRESH_PAGE {
+        return Err(invalid(exceeds).into());
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| stored_record(definition, row.version, row.values))
+        .collect())
+}
+
+async fn fresh_targets<P: SupplementaryMenuPorts + Send>(
+    ports: &mut P,
+    relation: &CollectionRelation,
+    target: &MenuDefinition,
+    company_id: &str,
+) -> Result<Vec<CollectionRecord>, P::Error> {
+    fresh_records(
+        ports,
+        &relation.target_menu_id,
+        target,
+        company_id,
+        "A collection relation target collection exceeds the bounded fresh read.",
+    )
+    .await
+}
+
+async fn fresh_sources<P: SupplementaryMenuPorts + Send>(
+    ports: &mut P,
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    company_id: &str,
+) -> Result<Vec<CollectionRecord>, P::Error> {
+    fresh_records(
+        ports,
+        &relation.source_menu_id,
+        source,
+        company_id,
+        "A collection relation source collection exceeds the bounded fresh read.",
+    )
+    .await
+}
+
 fn write_input_matches(
     relation: &CollectionRelation,
     input: &RelationWriteInput,
@@ -679,7 +929,7 @@ fn write_input_matches(
     Ok(())
 }
 
-pub async fn submit_menu_submission_with_relation<P: SupplementaryMenuPorts>(
+pub async fn submit_menu_submission_with_relation<P: SupplementaryMenuPorts + Send>(
     ports: &mut P,
     relation: &CollectionRelation,
     input: &RelationWriteInput,
@@ -690,6 +940,7 @@ pub async fn submit_menu_submission_with_relation<P: SupplementaryMenuPorts>(
     idempotency_key: &str,
     targets: &[CollectionRecord],
 ) -> Result<ValidatedMenuSubmission, P::Error> {
+    let idempotency_key = CommandKey::new(idempotency_key)?;
     write_input_matches(
         relation,
         input,
@@ -700,12 +951,53 @@ pub async fn submit_menu_submission_with_relation<P: SupplementaryMenuPorts>(
         &submission_input.authorized_fields,
     )?;
     let validated = validate_menu_submission(ports, submission_input).await?;
+    let linked = validated.values.contains_key(&relation.source_field);
     let (source, target) = relation_definitions(ports, relation, &input.company_id).await?;
-    check_relation_submission(relation, &source, &target, input, &validated, targets)?;
+    if !linked {
+        check_relation_submission(relation, &source, &target, input, &validated, targets)?;
+    }
+    if linked {
+        write_precheck(relation, &source, &target, input, true)?;
+    }
     let (fresh_source, fresh_target) =
         relation_definitions(ports, relation, &input.company_id).await?;
     if fresh_source != source || fresh_target != target {
         return Err(stale_authority().into());
+    }
+    if linked || is_self_relation(relation) {
+        let fresh = fresh_targets(ports, relation, &fresh_target, &input.company_id).await?;
+        let record = check_relation_submission(
+            relation,
+            &fresh_source,
+            &fresh_target,
+            input,
+            &validated,
+            &fresh,
+        )?;
+        if is_self_relation(relation) {
+            check_relation_set_before_write_with_existing(
+                relation,
+                &fresh_source,
+                &fresh_target,
+                input,
+                None,
+                &record,
+                &fresh,
+                &fresh,
+            )?;
+        } else if relation.cardinality == RelationCardinality::OneToOne {
+            let mut sources =
+                fresh_sources(ports, relation, &fresh_source, &input.company_id).await?;
+            sources.push(record);
+            check_relation_set_before_write(
+                relation,
+                &fresh_source,
+                &fresh_target,
+                input,
+                &sources,
+                &fresh,
+            )?;
+        }
     }
     submit_menu_submission(
         ports,
@@ -713,7 +1005,7 @@ pub async fn submit_menu_submission_with_relation<P: SupplementaryMenuPorts>(
         actor_id,
         branch_id,
         department_id,
-        idempotency_key,
+        idempotency_key.as_str(),
     )
     .await
 }
@@ -749,12 +1041,81 @@ pub async fn edit_menu_submission_with_relation<P: SupplementaryMenuPorts + Send
         },
     )
     .await?;
+    let linked = validated.values.contains_key(&relation.source_field);
     let (source, target) = relation_definitions(ports, relation, &input.company_id).await?;
-    check_relation_submission(relation, &source, &target, input, &validated, targets)?;
+    let self_relation = is_self_relation(relation);
+    let needs_existing = self_relation
+        || (linked && relation.cardinality == RelationCardinality::OneToOne);
+    let existing = if needs_existing {
+        existing_for_edit(ports, &source, edit_input, actor_id).await?
+    } else {
+        None
+    };
+    let new_key = validated
+        .values
+        .get(&relation.target_key_field)
+        .map(|value| value.as_json());
+    let key_changed = self_relation
+        && existing.as_ref().is_none_or(|record| {
+            record.values.get(&relation.target_key_field) != new_key.as_ref()
+        });
+    if !linked && !key_changed {
+        check_relation_submission(relation, &source, &target, input, &validated, targets)?;
+    }
+    if linked || key_changed {
+        write_precheck(relation, &source, &target, input, true)?;
+    }
     let (fresh_source, fresh_target) =
         relation_definitions(ports, relation, &input.company_id).await?;
     if fresh_source != source || fresh_target != target {
         return Err(stale_authority().into());
+    }
+    if needs_existing && existing.is_none() {
+        return Err(stale_authority().into());
+    }
+    if linked || key_changed {
+        let fresh = fresh_targets(ports, relation, &fresh_target, &input.company_id).await?;
+        let edited = check_relation_submission_with_existing(
+            relation,
+            &fresh_source,
+            &fresh_target,
+            input,
+            existing.as_ref(),
+            &validated,
+            &fresh,
+        )?;
+        if key_changed {
+            let Some(existing) = existing.as_ref() else {
+                return Err(stale_authority().into());
+            };
+            let substituted = substitute(fresh, existing, &edited)?;
+            check_relation_set_before_write(
+                relation,
+                &fresh_source,
+                &fresh_target,
+                input,
+                &substituted,
+                &substituted,
+            )?;
+        } else if linked
+            && relation.cardinality == RelationCardinality::OneToOne
+            && !self_relation
+        {
+            let stored_sources =
+                fresh_sources(ports, relation, &fresh_source, &input.company_id).await?;
+            let Some(existing) = existing.as_ref() else {
+                return Err(stale_authority().into());
+            };
+            let sources = substitute(stored_sources, existing, &edited)?;
+            check_relation_set_before_write(
+                relation,
+                &fresh_source,
+                &fresh_target,
+                input,
+                &sources,
+                &fresh,
+            )?;
+        }
     }
     let mut edit_ports = EditPorts(ports);
     edit_menu_submission(&mut edit_ports, edit_input, actor_id).await
@@ -930,6 +1291,12 @@ mod tests {
             company_id: "company".to_owned(),
             approved_extension_fields: approved(),
             actor_roles: roles(tags),
+            authorized_fields: BTreeSet::from([
+                "lead".to_owned(),
+                "code".to_owned(),
+                "display".to_owned(),
+                "level".to_owned(),
+            ]),
         }
     }
 
@@ -938,6 +1305,12 @@ mod tests {
             company_id: "company".to_owned(),
             approved_extension_fields: approved(),
             actor_roles: roles(tags),
+            authorized_fields: BTreeSet::from([
+                "lead".to_owned(),
+                "code".to_owned(),
+                "display".to_owned(),
+                "level".to_owned(),
+            ]),
             actor_id: actor_id.to_owned(),
         }
     }
@@ -1514,6 +1887,152 @@ mod tests {
     }
 
     #[test]
+    fn delete_command_hides_references_from_actor_denied_source_read() {
+        let mut source = source_menu();
+        source.fields[2].read_audience = vec!["supervisors".to_owned()];
+        let denied = plan_relation_delete_for_command(
+            &relation(),
+            &source,
+            &target_menu(),
+            &delete_input(&["managers"], "editor-1"),
+            &target_record("crew-1"),
+            &[source_record(Some("crew-1"))],
+        )
+        .unwrap_err();
+        let denied_unreferenced = plan_relation_delete_for_command(
+            &relation(),
+            &source,
+            &target_menu(),
+            &delete_input(&["managers"], "editor-1"),
+            &target_record("crew-3"),
+            &[source_record(Some("crew-2"))],
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied_unreferenced.code, denied.code);
+        assert_eq!(denied_unreferenced.kind, denied.kind);
+        let mut clearing = relation();
+        clearing.on_delete = RelationOnDelete::Clear;
+        let denied_clear = plan_relation_delete_for_command(
+            &clearing,
+            &source,
+            &target_menu(),
+            &delete_input(&["managers"], "editor-1"),
+            &target_record("crew-1"),
+            &[source_record(Some("crew-1"))],
+        )
+        .unwrap_err();
+        assert_eq!(denied_clear.code, denied.code);
+        assert_eq!(denied_clear.kind, denied.kind);
+        let plan = plan_relation_delete_for_command(
+            &clearing,
+            &source,
+            &target_menu(),
+            &delete_input(&["managers", "supervisors"], "editor-1"),
+            &target_record("crew-1"),
+            &[source_record(Some("crew-1")), source_record(Some("crew-2"))],
+        )
+        .unwrap();
+        assert_eq!(plan.cleared.len(), 1);
+    }
+
+    #[test]
+    fn delete_reverse_navigation_requires_both_record_grants_without_disclosing_references() {
+        let mut no_source = delete_input(&["managers"], "editor-1");
+        no_source.authorized_fields.remove("lead");
+        let mut no_target = delete_input(&["managers"], "editor-1");
+        no_target.authorized_fields.remove("code");
+        let mut stale_target = target_record("crew-1");
+        stale_target.version = 2;
+        let mut stale_source = source_record(Some("crew-1"));
+        stale_source.version = 2;
+        let mut foreign_source = source_record(Some("crew-1"));
+        foreign_source.company_id = "other".to_owned();
+        let denied = [
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &no_source,
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &no_source,
+                &target_record("crew-3"),
+                &[source_record(Some("crew-2"))],
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &no_source,
+                &stale_target,
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &no_target,
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &no_target,
+                &target_record("crew-3"),
+                &[source_record(Some("crew-2"))],
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &no_target,
+                &target_record("crew-1"),
+                &[stale_source],
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &no_target,
+                &target_record("crew-1"),
+                &[foreign_source],
+            )
+            .unwrap_err(),
+        ];
+        assert!(
+            denied.iter().all(|err| {
+                err.code == "WORKSPACE_RELATION_FIELD_NOT_PERMITTED"
+                    && err.kind == FailureKind::Forbidden
+            })
+        );
+        let permitted = plan_relation_delete_for_command(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &delete_input(&["managers"], "editor-1"),
+            &target_record("crew-1"),
+            &[source_record(Some("crew-1"))],
+        )
+        .unwrap_err();
+        assert_eq!(permitted.code, "WORKSPACE_RELATION_DELETE_RESTRICTED");
+    }
+
+    #[test]
     fn stored_record_carries_definition_scope_and_stale_version_fails_closed() {
         let values = BTreeMap::from([
             ("note".to_owned(), json!("hello")),
@@ -1555,6 +2074,11 @@ mod tests {
         edits: Vec<MenuSubmissionEditRecord>,
         target_reads: usize,
         revoke_target: bool,
+        targets_stored: Vec<StoredMenuSubmission>,
+        hide_fresh_target: bool,
+        mutate_fresh_self_row: bool,
+        delete_fresh_self_row: bool,
+        limit_edit_lookup: bool,
     }
 
     impl SupplementaryMenuPorts for Ports {
@@ -1628,11 +2152,30 @@ mod tests {
 
         async fn stored_submissions(
             &mut self,
-            _menu_id: &str,
+            menu_id: &str,
             _company_id: &str,
             version: i64,
             limit: usize,
         ) -> Result<Vec<StoredMenuSubmission>, BusinessError> {
+            if !(1..=1001).contains(&limit) {
+                return Err(BusinessError::invalid(
+                    "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                    "Provide a bounded supplementary menu submission read.",
+                ));
+            }
+            if menu_id == "menu-crew-record" {
+                if self.hide_fresh_target {
+                    return Ok(Vec::new());
+                }
+                let mut rows: Vec<StoredMenuSubmission> = self
+                    .targets_stored
+                    .iter()
+                    .filter(|row| row.version == version)
+                    .cloned()
+                    .collect();
+                rows.truncate(limit);
+                return Ok(rows);
+            }
             let mut rows: Vec<StoredMenuSubmission> = self
                 .stored
                 .iter()
@@ -1640,7 +2183,71 @@ mod tests {
                 .cloned()
                 .collect();
             rows.truncate(limit);
+            if self.mutate_fresh_self_row {
+                self.mutate_fresh_self_row = false;
+                if let Some(row) = self.stored.iter_mut().find(|row| row.id == 7) {
+                    row.values.insert("hours".to_owned(), json!(9));
+                }
+            }
+            if self.delete_fresh_self_row {
+                self.delete_fresh_self_row = false;
+                self.stored.retain(|row| row.id != 7);
+            }
             Ok(rows)
+        }
+
+        async fn stored_submission_for_edit(
+            &mut self,
+            menu_id: &str,
+            _company_id: &str,
+            version: i64,
+            submission_id: i64,
+            actor_id: Option<&str>,
+            write_all_records: bool,
+            branch_id: Option<&str>,
+            department_id: Option<&str>,
+        ) -> Result<Option<StoredMenuSubmission>, BusinessError> {
+            if submission_id < 1 {
+                return Ok(None);
+            }
+            let rows = if menu_id == "menu-crew-record" {
+                &self.targets_stored
+            } else {
+                &self.stored
+            };
+            let mut candidates: Vec<StoredMenuSubmission> = rows
+                .iter()
+                .filter(|row| row.version == version)
+                .cloned()
+                .collect();
+            if self.limit_edit_lookup {
+                candidates.truncate(100);
+            }
+            let actor = actor_id.map(str::trim).filter(|actor| !actor.is_empty());
+            let branch = branch_id.map(str::trim).filter(|value| !value.is_empty());
+            let department = department_id
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let found = candidates.into_iter().find(|row| {
+                row.id == submission_id
+                    && (write_all_records
+                        || actor.is_some_and(|actor| actor == row.actor_id)
+                    || (branch.is_some_and(|branch| Some(branch) == row.branch_id.as_deref())
+                        && department.is_some_and(|department| {
+                            Some(department) == row.department_id.as_deref()
+                        })))
+            });
+            if self.mutate_fresh_self_row {
+                self.mutate_fresh_self_row = false;
+                if let Some(row) = self.stored.iter_mut().find(|row| row.id == 7) {
+                    row.values.insert("hours".to_owned(), json!(9));
+                }
+            }
+            if self.delete_fresh_self_row {
+                self.delete_fresh_self_row = false;
+                self.stored.retain(|row| row.id != submission_id);
+            }
+            Ok(found)
         }
 
         async fn update_submission(
@@ -1671,6 +2278,18 @@ mod tests {
         Ports {
             target_reads: 0,
             revoke_target: false,
+            hide_fresh_target: false,
+            mutate_fresh_self_row: false,
+            delete_fresh_self_row: false,
+            limit_edit_lookup: false,
+            targets_stored: vec![StoredMenuSubmission {
+                id: 11,
+                version: 1,
+                actor_id: "editor-2".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: target_record("crew-1").values,
+            }],
             menus: vec![source_menu(), target_menu()],
             saved: Vec::new(),
             stored: vec![StoredMenuSubmission {
@@ -1910,6 +2529,735 @@ mod tests {
         assert_eq!(ports.stored[0].values.get("lead"), Some(&json!("crew-1")));
     }
 
+    #[tokio::test]
+    async fn async_relation_writes_recheck_fresh_targets_before_save() {
+        let targets = vec![target_record("crew-1")];
+        let input = write_input(&["managers"]);
+        let mut ports = store();
+        ports.hide_fresh_target = true;
+        let dangling = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "crew-1"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-toctou",
+            &targets,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(dangling.code, "WORKSPACE_RELATION_DANGLING_REFERENCE");
+        assert!(ports.saved.is_empty());
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "hello", "hours": 8, "lead": "crew-1"}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.hide_fresh_target = true;
+        let dangling = edit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &edit_input,
+            "editor-1",
+            &targets,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(dangling.code, "WORKSPACE_RELATION_DANGLING_REFERENCE");
+        assert!(ports.edits.is_empty());
+        assert_eq!(ports.stored[0].values.get("lead"), Some(&json!("crew-1")));
+    }
+
+    #[tokio::test]
+    async fn async_relation_write_fails_closed_only_above_fanout_bound() {
+        let input = write_input(&["managers"]);
+        let stored_rows = |count: i64| {
+            (0..count)
+                .map(|index| StoredMenuSubmission {
+                    id: 100 + index,
+                    version: 1,
+                    actor_id: "editor-2".to_owned(),
+                    branch_id: None,
+                    department_id: None,
+                    values: target_record(&format!("crew-{index}")).values,
+                })
+                .collect::<Vec<_>>()
+        };
+        for lead in ["crew-0", "crew-149"] {
+            let mut ports = store();
+            ports.targets_stored = stored_rows(150);
+            let key = format!("relation-submit-fresh-page-{lead}");
+            let validated = submit_menu_submission_with_relation(
+                &mut ports,
+                &relation(),
+                &input,
+                &submission_input(&input, lead),
+                "editor-1",
+                None,
+                None,
+                &key,
+                &[],
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                validated.values.get("lead").map(|value| value.as_json()),
+                Some(json!(lead))
+            );
+            assert_eq!(ports.saved.len(), 1);
+        }
+        let mut ports = store();
+        ports.targets_stored = stored_rows(150);
+        let dangling = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "crew-151"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-fresh-page-dangling",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(dangling.code, "WORKSPACE_RELATION_DANGLING_REFERENCE");
+        assert!(ports.saved.is_empty());
+        let mut ports = store();
+        ports.targets_stored = stored_rows(150);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "hello", "hours": 8, "lead": "crew-149"}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        edit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.edits.len(), 1);
+        let mut ports = store();
+        ports.targets_stored = stored_rows(1000);
+        let validated = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "crew-999"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-fresh-page-exact",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.values.get("lead").map(|value| value.as_json()),
+            Some(json!("crew-999"))
+        );
+        assert_eq!(ports.saved.len(), 1);
+        let mut ports = store();
+        ports.targets_stored = stored_rows(1001);
+        let err = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "crew-0"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-fresh-page",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_INVALID");
+        assert!(ports.saved.is_empty());
+        let mut ports = store();
+        ports.targets_stored = stored_rows(1001);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "hello", "hours": 8, "lead": "crew-0"}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let err = edit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_INVALID");
+        assert!(ports.edits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn async_relation_write_denies_target_read_before_fresh_fanout() {
+        let input = write_input(&["managers"]);
+        let stored_rows = |count: i64| {
+            (0..count)
+                .map(|index| StoredMenuSubmission {
+                    id: 100 + index,
+                    version: 1,
+                    actor_id: "editor-2".to_owned(),
+                    branch_id: None,
+                    department_id: None,
+                    values: target_record(&format!("crew-{index}")).values,
+                })
+                .collect::<Vec<_>>()
+        };
+        let denied_ports = |count: i64| {
+            let mut ports = store();
+            ports.menus[1].fields[0].read_audience = vec!["supervisors".to_owned()];
+            ports.targets_stored = stored_rows(count);
+            ports
+        };
+        let mut ports = denied_ports(1);
+        let small = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "crew-0"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-denied-small",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(small.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(small.kind, FailureKind::Forbidden);
+        assert!(ports.saved.is_empty());
+        let mut ports = denied_ports(1001);
+        let large = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "crew-0"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-denied-large",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(large.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(large.kind, FailureKind::Forbidden);
+        assert!(ports.saved.is_empty());
+        let mut ports = denied_ports(1001);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "hello", "hours": 8, "lead": "crew-0"}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let large_edit = edit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(large_edit.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(large_edit.kind, FailureKind::Forbidden);
+        assert!(ports.edits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_rejects_renaming_a_referenced_target_key() {
+        let mut rel = relation();
+        rel.source_menu_id = "menu-shift-record".to_owned();
+        rel.source_collection = "ext_shift_records".to_owned();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "e9", "hours": 8}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let edited_row = StoredMenuSubmission {
+            id: 7,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: BTreeMap::from([
+                ("note".to_owned(), json!("e1")),
+                ("hours".to_owned(), json!(8)),
+            ]),
+        };
+        let child_row = StoredMenuSubmission {
+            id: 8,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: BTreeMap::from([
+                ("note".to_owned(), json!("e2")),
+                ("hours".to_owned(), json!(8)),
+                ("lead".to_owned(), json!("e1")),
+            ]),
+        };
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.stored = vec![edited_row.clone(), child_row];
+        let orphaned = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(orphaned.code, "WORKSPACE_RELATION_DANGLING_REFERENCE");
+        assert!(ports.edits.is_empty());
+        assert_eq!(ports.stored[0].values.get("note"), Some(&json!("e1")));
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.stored = vec![edited_row];
+        edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.edits.len(), 1);
+        assert_eq!(ports.stored[0].values.get("note"), Some(&json!("e9")));
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_rejects_rename_when_fresh_row_changed_between_reads() {
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "e9", "hours": 8}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.mutate_fresh_self_row = true;
+        ports.stored = vec![
+            StoredMenuSubmission {
+                id: 7,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([
+                    ("note".to_owned(), json!("e1")),
+                    ("hours".to_owned(), json!(8)),
+                ]),
+            },
+            StoredMenuSubmission {
+                id: 8,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([
+                    ("note".to_owned(), json!("e2")),
+                    ("hours".to_owned(), json!(8)),
+                    ("lead".to_owned(), json!("e1")),
+                ]),
+            },
+        ];
+        let stale = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.code, "WORKSPACE_RELATION_STALE_AUTHORITY");
+        assert_eq!(stale.kind, FailureKind::Conflict);
+        assert!(ports.edits.is_empty());
+        assert_eq!(ports.stored[0].values.get("note"), Some(&json!("e1")));
+        assert_eq!(ports.stored[0].values.get("hours"), Some(&json!(9)));
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_unlinked_rename_onto_existing_key_beyond_first_page_is_rejected() {
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let row = |id: i64, note: &str, lead: Option<&str>| {
+            let mut values = BTreeMap::from([
+                ("note".to_owned(), json!(note)),
+                ("hours".to_owned(), json!(8)),
+            ]);
+            if let Some(lead) = lead {
+                values.insert("lead".to_owned(), json!(lead));
+            }
+            StoredMenuSubmission {
+                id,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values,
+            }
+        };
+        let mut stored: Vec<StoredMenuSubmission> = (0..150)
+            .map(|index| row(100 + index, &format!("filler-{index}"), None))
+            .collect();
+        stored.push(row(7, "e1", None));
+        stored.push(row(8, "e2", None));
+        stored.push(row(9, "e3", Some("e1")));
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "e2", "hours": 8}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.stored = stored;
+        let err = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE");
+        assert!(ports.edits.is_empty());
+        let edited = ports.stored.iter().find(|row| row.id == 7).unwrap();
+        assert_eq!(edited.values.get("note"), Some(&json!("e1")));
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_unresolvable_existing_row_fails_closed_stale() {
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 999,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "e9", "hours": 8}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.stored = vec![
+            StoredMenuSubmission {
+                id: 7,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([
+                    ("note".to_owned(), json!("e1")),
+                    ("hours".to_owned(), json!(8)),
+                ]),
+            },
+            StoredMenuSubmission {
+                id: 8,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([
+                    ("note".to_owned(), json!("e2")),
+                    ("hours".to_owned(), json!(8)),
+                    ("lead".to_owned(), json!("e1")),
+                ]),
+            },
+        ];
+        let err = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_STALE_AUTHORITY");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert!(ports.edits.is_empty());
+        assert_eq!(ports.stored[0].values.get("note"), Some(&json!("e1")));
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_keeping_key_and_parent_beyond_first_page_succeeds() {
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let row = |id: i64, note: &str, lead: Option<&str>| {
+            let mut values = BTreeMap::from([
+                ("note".to_owned(), json!(note)),
+                ("hours".to_owned(), json!(8)),
+            ]);
+            if let Some(lead) = lead {
+                values.insert("lead".to_owned(), json!(lead));
+            }
+            StoredMenuSubmission {
+                id,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values,
+            }
+        };
+        let mut stored: Vec<StoredMenuSubmission> = (0..150)
+            .map(|index| row(100 + index, &format!("filler-{index}"), None))
+            .collect();
+        stored.push(row(8, "root", None));
+        stored.push(row(7, "alpha", Some("root")));
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "alpha", "hours": 9, "lead": "root"}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.stored = stored;
+        ports.limit_edit_lookup = true;
+        edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.edits.len(), 1);
+        let edited = ports.stored.iter().find(|row| row.id == 7).unwrap();
+        assert_eq!(edited.values.get("note"), Some(&json!("alpha")));
+        assert_eq!(edited.values.get("hours"), Some(&json!(9)));
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_rejects_rename_when_fresh_row_deleted_between_reads() {
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "e9", "hours": 8}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.delete_fresh_self_row = true;
+        ports.stored = vec![
+            StoredMenuSubmission {
+                id: 7,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([
+                    ("note".to_owned(), json!("e1")),
+                    ("hours".to_owned(), json!(8)),
+                ]),
+            },
+            StoredMenuSubmission {
+                id: 8,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([
+                    ("note".to_owned(), json!("e2")),
+                    ("hours".to_owned(), json!(8)),
+                    ("lead".to_owned(), json!("e1")),
+                ]),
+            },
+        ];
+        let err = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_STALE_AUTHORITY");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert!(ports.edits.is_empty());
+        assert_eq!(ports.stored.len(), 1);
+        assert_eq!(ports.stored[0].id, 8);
+    }
+
+    #[tokio::test]
+    async fn existing_lookup_finds_row_beyond_first_page_through_fallback() {
+        let row = |id: i64, note: &str| StoredMenuSubmission {
+            id,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: BTreeMap::from([
+                ("note".to_owned(), json!(note)),
+                ("hours".to_owned(), json!(8)),
+            ]),
+        };
+        let mut stored: Vec<StoredMenuSubmission> = (0..150)
+            .map(|index| row(100 + index, &format!("filler-{index}")))
+            .collect();
+        stored.push(row(7, "e1"));
+        let mut ports = store();
+        ports.stored = stored;
+        ports.limit_edit_lookup = true;
+        let input = write_input(&["managers"]);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "e1", "hours": 8}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let existing = existing_for_edit(&mut ports, &source_menu(), &edit_input, "editor-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(existing.values.get("note"), Some(&json!("e1")));
+    }
+
     #[test]
     fn relation_guard_rejects_unknown_collection_and_mistyped_target_despite_reused_value() {
         let mut foreign_target = target_menu();
@@ -1988,6 +3336,7 @@ mod tests {
         managers
             .approved_extension_fields
             .insert("crew.bonus".to_owned());
+        managers.authorized_fields.insert("bonus".to_owned());
         let resolved = resolve_relation_for_read(
             &relation(),
             &source_menu(),
@@ -1997,17 +3346,13 @@ mod tests {
             &[linked.clone()],
         )
         .unwrap();
-        assert_eq!(resolved.target_key, Some(json!("crew-1")));
-        let visible = resolved.target.as_ref().unwrap();
-        assert_eq!(
-            visible.values.keys().cloned().collect::<Vec<_>>(),
-            vec!["code".to_owned()]
-        );
-        assert!(visible.preserved.is_empty());
+        assert_eq!(resolved.target_key, None);
+        assert_eq!(resolved.target, None);
         let mut supervisors = read_input(&["managers", "supervisors"]);
         supervisors
             .approved_extension_fields
             .insert("crew.bonus".to_owned());
+        supervisors.authorized_fields.insert("bonus".to_owned());
         let batch = resolve_relations_for_read(
             &relation(),
             &source_menu(),
@@ -2022,6 +3367,114 @@ mod tests {
         assert!(visible.values.contains_key("level"));
         assert!(!visible.values.contains_key("bonus"));
         assert!(visible.preserved.is_empty());
+    }
+
+    #[test]
+    fn read_traversal_withholds_target_fields_outside_caller_authorization() {
+        let targets = vec![target_record("crew-1")];
+        let mut code_only = read_input(&["managers"]);
+        code_only.authorized_fields =
+            BTreeSet::from(["lead".to_owned(), "code".to_owned()]);
+        let resolved = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &code_only,
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap();
+        assert_eq!(resolved.target_key, None);
+        assert_eq!(resolved.target, None);
+        let batch = resolve_relations_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &code_only,
+            &[source_record(Some("crew-1"))],
+            &targets,
+        )
+        .unwrap();
+        assert_eq!(batch[0].target_key, None);
+        assert_eq!(batch[0].target, None);
+        let mut key_unauthorized = read_input(&["managers"]);
+        key_unauthorized.authorized_fields = BTreeSet::from(["display".to_owned()]);
+        let existing = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &key_unauthorized,
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        let missing = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &key_unauthorized,
+            &source_record(Some("missing")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(existing.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(existing.code, missing.code);
+        assert_eq!(existing.kind, missing.kind);
+    }
+
+    #[test]
+    fn read_expansion_denies_source_join_field_without_authorization() {
+        let targets = vec![target_record("crew-1")];
+        let mut source_unauthorized = read_input(&["managers"]);
+        source_unauthorized.authorized_fields = BTreeSet::from([
+            "code".to_owned(),
+            "display".to_owned(),
+            "level".to_owned(),
+        ]);
+        let existing = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &source_unauthorized,
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        let missing = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &source_unauthorized,
+            &source_record(Some("missing")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(existing.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(existing.kind, FailureKind::Forbidden);
+        assert_eq!(existing.code, missing.code);
+        assert_eq!(existing.kind, missing.kind);
+        let batch_existing = resolve_relations_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &source_unauthorized,
+            &[source_record(Some("crew-1"))],
+            &targets,
+        )
+        .unwrap_err();
+        let batch_missing = resolve_relations_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &source_unauthorized,
+            &[source_record(Some("missing"))],
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(batch_existing.code, existing.code);
+        assert_eq!(batch_existing.kind, existing.kind);
+        assert_eq!(batch_missing.code, existing.code);
+        assert_eq!(batch_missing.kind, existing.kind);
     }
 
     #[test]
@@ -2228,6 +3681,320 @@ mod tests {
         assert_eq!(foreign.code, "WORKSPACE_COLLECTION_SCOPE_MISMATCH");
     }
 
+    #[test]
+    fn denied_actor_results_hide_archived_endpoints() {
+        let mut archived = target_menu();
+        archived.state = MenuDefinitionState::Disabled;
+        let targets = vec![target_record("crew-1")];
+        let denied_read = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &archived,
+            &read_input(&["staff"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(denied_read.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(denied_read.kind, FailureKind::Forbidden);
+        let denied_batch = resolve_relations_for_read(
+            &relation(),
+            &source_menu(),
+            &archived,
+            &read_input(&["staff"]),
+            &[source_record(Some("crew-1"))],
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(denied_batch.code, denied_read.code);
+        let denied_write = check_relation_before_write(
+            &relation(),
+            &source_menu(),
+            &archived,
+            &write_input(&["staff"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(denied_write.code, denied_read.code);
+        let denied_delete = plan_relation_delete_for_command(
+            &relation(),
+            &source_menu(),
+            &archived,
+            &delete_input(&["staff"], "editor-1"),
+            &target_record("crew-1"),
+            &[source_record(Some("crew-1"))],
+        )
+        .unwrap_err();
+        assert_eq!(denied_delete.code, denied_read.code);
+        let permitted = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &archived,
+            &read_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(permitted.code, "WORKSPACE_RELATION_MENU_NOT_PUBLISHED");
+        assert_eq!(permitted.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn denied_actor_hides_mistyped_and_removed_relation_fields() {
+        let targets = vec![target_record("crew-1")];
+        let mut mistyped = target_menu();
+        mistyped.fields[0].kind = MenuFieldKind::Number;
+        let mut no_lead = source_menu();
+        no_lead.fields.retain(|field| field.name != "lead");
+        let mut no_code = target_menu();
+        no_code.fields.retain(|field| field.name != "code");
+        let denied = [
+            check_relation_before_write(
+                &relation(),
+                &source_menu(),
+                &mistyped,
+                &write_input(&["staff"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            check_relation_submission(
+                &relation(),
+                &source_menu(),
+                &mistyped,
+                &write_input(&["staff"]),
+                &validated(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            check_relation_set_before_write(
+                &relation(),
+                &source_menu(),
+                &mistyped,
+                &write_input(&["staff"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relation_for_read(
+                &relation(),
+                &source_menu(),
+                &mistyped,
+                &read_input(&["staff"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relations_for_read(
+                &relation(),
+                &source_menu(),
+                &mistyped,
+                &read_input(&["staff"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &mistyped,
+                &delete_input(&["staff"], "editor-1"),
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err(),
+            check_relation_before_write(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &write_input(&["staff"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relation_for_read(
+                &relation(),
+                &source_menu(),
+                &no_code,
+                &read_input(&["staff"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relations_for_read(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &read_input(&["staff"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            check_relation_set_before_write(
+                &relation(),
+                &source_menu(),
+                &no_code,
+                &write_input(&["staff"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &delete_input(&["staff"], "editor-1"),
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err(),
+            check_relation_submission(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &write_input(&["staff"]),
+                &validated(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+        ];
+        assert!(
+            denied
+                .iter()
+                .all(|err| err.code == "WORKSPACE_RELATION_FIELD_NOT_PERMITTED"
+                    && err.kind == FailureKind::Forbidden)
+        );
+        let removed_fields = [
+            check_relation_before_write(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &write_input(&["managers"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            check_relation_before_write(
+                &relation(),
+                &source_menu(),
+                &no_code,
+                &write_input(&["managers"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            check_relation_submission(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &write_input(&["managers"]),
+                &validated(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            check_relation_set_before_write(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &write_input(&["managers"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            check_relation_set_before_write(
+                &relation(),
+                &source_menu(),
+                &no_code,
+                &write_input(&["managers"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relation_for_read(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &read_input(&["managers"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relation_for_read(
+                &relation(),
+                &source_menu(),
+                &no_code,
+                &read_input(&["managers"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relations_for_read(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &read_input(&["managers"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            resolve_relations_for_read(
+                &relation(),
+                &source_menu(),
+                &no_code,
+                &read_input(&["managers"]),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &no_lead,
+                &target_menu(),
+                &delete_input(&["managers"], "editor-1"),
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err(),
+            plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &no_code,
+                &delete_input(&["managers"], "editor-1"),
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err(),
+        ];
+        assert!(
+            removed_fields
+                .iter()
+                .all(|err| err.code == "WORKSPACE_RELATION_FIELD_NOT_PERMITTED"
+                    && err.kind == FailureKind::Forbidden)
+        );
+        let permitted_write = check_relation_before_write(
+            &relation(),
+            &source_menu(),
+            &mistyped,
+            &write_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(permitted_write.code, "WORKSPACE_RELATION_TYPE_MISMATCH");
+        assert_eq!(permitted_write.kind, FailureKind::InvalidInput);
+        let permitted_read = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &mistyped,
+            &read_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(permitted_read.code, "WORKSPACE_RELATION_TYPE_MISMATCH");
+    }
+
     #[tokio::test]
     async fn async_submit_rejects_archived_target_without_saving() {
         let targets = vec![target_record("crew-1")];
@@ -2325,5 +4092,512 @@ mod tests {
         assert_eq!(missing.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
         assert_eq!(foreign.code, missing.code);
         assert_eq!(foreign.kind, missing.kind);
+    }
+
+    #[test]
+    fn visible_source_actor_gets_same_label_for_removed_and_denied_target_field() {
+        let targets = vec![target_record("crew-1")];
+        let mut denied_target = target_menu();
+        denied_target.fields[0].read_audience = vec!["supervisors".to_owned()];
+        let mut removed_target = target_menu();
+        removed_target.fields.retain(|field| field.name != "code");
+        let read_denied = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &denied_target,
+            &read_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        let read_removed = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &removed_target,
+            &read_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(read_removed.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(read_removed.code, read_denied.code);
+        assert_eq!(read_removed.kind, read_denied.kind);
+        let write_denied = check_relation_before_write(
+            &relation(),
+            &source_menu(),
+            &denied_target,
+            &write_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        let write_removed = check_relation_before_write(
+            &relation(),
+            &source_menu(),
+            &removed_target,
+            &write_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(write_removed.code, write_denied.code);
+        assert_eq!(write_removed.kind, write_denied.kind);
+        let batch_removed = resolve_relations_for_read(
+            &relation(),
+            &source_menu(),
+            &removed_target,
+            &read_input(&["managers"]),
+            &[source_record(Some("crew-1"))],
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(batch_removed.code, read_denied.code);
+        assert_eq!(batch_removed.kind, read_denied.kind);
+        let delete_denied = plan_relation_delete_for_command(
+            &relation(),
+            &source_menu(),
+            &denied_target,
+            &delete_input(&["managers"], "editor-1"),
+            &target_record("crew-1"),
+            &[source_record(Some("crew-1"))],
+        )
+        .unwrap_err();
+        let delete_removed = plan_relation_delete_for_command(
+            &relation(),
+            &source_menu(),
+            &removed_target,
+            &delete_input(&["managers"], "editor-1"),
+            &target_record("crew-1"),
+            &[source_record(Some("crew-1"))],
+        )
+        .unwrap_err();
+        assert_eq!(delete_removed.code, delete_denied.code);
+        assert_eq!(delete_removed.kind, delete_denied.kind);
+        let mut denied_source = source_menu();
+        denied_source.fields[2].read_audience = vec!["supervisors".to_owned()];
+        let mut removed_source = source_menu();
+        removed_source.fields.retain(|field| field.name != "lead");
+        let source_denied = resolve_relation_for_read(
+            &relation(),
+            &denied_source,
+            &target_menu(),
+            &read_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        let source_removed = resolve_relation_for_read(
+            &relation(),
+            &removed_source,
+            &target_menu(),
+            &read_input(&["managers"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(source_removed.code, source_denied.code);
+        assert_eq!(source_removed.kind, source_denied.kind);
+    }
+
+    #[tokio::test]
+    async fn async_submit_rejects_missing_key_before_relation_reads_or_save() {
+        let targets = vec![target_record("crew-1")];
+        let input = write_input(&["managers"]);
+        let mut ports = store();
+        let err = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "missing"),
+            "editor-1",
+            None,
+            None,
+            "",
+            &targets,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "COMMAND_KEY_REQUIRED");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
+        assert_eq!(ports.target_reads, 0);
+        assert!(ports.saved.is_empty());
+        let mut ports = store();
+        let err = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &submission_input(&input, "crew-1"),
+            "editor-1",
+            None,
+            None,
+            "short",
+            &targets,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "COMMAND_KEY_REQUIRED");
+        assert_eq!(ports.target_reads, 0);
+        assert!(ports.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn async_submit_rejects_cross_tenant_snapshot_without_saving() {
+        let input = write_input(&["managers"]);
+        let mut foreign = target_record("crew-1");
+        foreign.company_id = "other".to_owned();
+        let unlinked = MenuSubmissionInput {
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "hello", "hours": 8}),
+        };
+        let mut ports = store();
+        let err = submit_menu_submission_with_relation(
+            &mut ports,
+            &relation(),
+            &input,
+            &unlinked,
+            "editor-1",
+            None,
+            None,
+            "relation-submit-foreign",
+            &[foreign],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_COLLECTION_SCOPE_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert!(ports.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_rechecks_when_existing_row_had_no_target_key() {
+        let mut menu = source_menu();
+        menu.fields[0].required = false;
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "e2", "hours": 8}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.menus = vec![menu];
+        ports.stored = vec![
+            StoredMenuSubmission {
+                id: 7,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([("hours".to_owned(), json!(8))]),
+            },
+            StoredMenuSubmission {
+                id: 8,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([
+                    ("note".to_owned(), json!("e2")),
+                    ("hours".to_owned(), json!(8)),
+                    ("lead".to_owned(), json!("e1")),
+                ]),
+            },
+        ];
+        let err = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
+        assert!(ports.edits.is_empty());
+        assert!(!ports.stored[0].values.contains_key("note"));
+    }
+
+    #[tokio::test]
+    async fn edit_with_self_relation_one_to_one_allows_rename_keeping_parent() {
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        rel.cardinality = RelationCardinality::OneToOne;
+        let input = write_input(&["managers"]);
+        let edit_input = |submission_id: i64| MenuSubmissionEditInput {
+            submission_id,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "alpha2", "hours": 8, "lead": "root"}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let row = |id: i64, note: &str, lead: Option<&str>| {
+            let mut values = BTreeMap::from([
+                ("note".to_owned(), json!(note)),
+                ("hours".to_owned(), json!(8)),
+            ]);
+            if let Some(lead) = lead {
+                values.insert("lead".to_owned(), json!(lead));
+            }
+            StoredMenuSubmission {
+                id,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values,
+            }
+        };
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.stored = vec![row(7, "root", None), row(8, "alpha", Some("root"))];
+        edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input(8),
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.edits.len(), 1);
+        assert_eq!(ports.stored[1].values.get("note"), Some(&json!("alpha2")));
+        let mut ports = store();
+        ports.menus = vec![source_menu()];
+        ports.stored = vec![
+            row(7, "root", None),
+            row(8, "alpha", Some("root")),
+            row(9, "beta", Some("root")),
+        ];
+        let err = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input(8),
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_CARDINALITY");
+        assert!(ports.edits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_to_one_non_self_relation_rejects_duplicate_on_submit_and_edit() {
+        let mut rel = relation();
+        rel.cardinality = RelationCardinality::OneToOne;
+        let input = write_input(&["managers"]);
+        let crew_row = |code: &str| StoredMenuSubmission {
+            id: 12,
+            version: 1,
+            actor_id: "editor-2".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: target_record(code).values,
+        };
+        let mut ports = store();
+        ports.targets_stored.push(crew_row("crew-2"));
+        let err = submit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &submission_input(&input, "crew-1"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-one-to-one-dup",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_CARDINALITY");
+        assert!(ports.saved.is_empty());
+        let mut ports = store();
+        ports.targets_stored.push(crew_row("crew-2"));
+        submit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &submission_input(&input, "crew-2"),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-one-to-one-ok",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.saved.len(), 1);
+        let shift_row = |lead: &str| StoredMenuSubmission {
+            id: 8,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: BTreeMap::from([
+                ("note".to_owned(), json!("hello")),
+                ("hours".to_owned(), json!(8)),
+                ("lead".to_owned(), json!(lead)),
+            ]),
+        };
+        let edit_input = |lead: &str| MenuSubmissionEditInput {
+            submission_id: 8,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "hello", "hours": 9, "lead": lead}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        ports.targets_stored.push(crew_row("crew-2"));
+        ports.stored.push(shift_row("crew-2"));
+        let err = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input("crew-1"),
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_RELATION_CARDINALITY");
+        assert!(ports.edits.is_empty());
+        let mut ports = store();
+        ports.targets_stored.push(crew_row("crew-2"));
+        ports.stored.push(shift_row("crew-2"));
+        edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input("crew-2"),
+            "editor-1",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.edits.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn submit_with_self_relation_rejects_duplicate_target_key() {
+        let mut rel = relation();
+        rel.target_menu_id = "menu-shift-record".to_owned();
+        rel.target_collection = "ext_shift_records".to_owned();
+        rel.target_key_field = "note".to_owned();
+        let input = write_input(&["managers"]);
+        let row = |id: i64, note: &str, hours: i64, lead: Option<&str>| {
+            let mut values = BTreeMap::from([
+                ("note".to_owned(), json!(note)),
+                ("hours".to_owned(), json!(hours)),
+            ]);
+            if let Some(lead) = lead {
+                values.insert("lead".to_owned(), json!(lead));
+            }
+            StoredMenuSubmission {
+                id,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values,
+            }
+        };
+        let submit_input = |submission: Value| MenuSubmissionInput {
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission,
+        };
+        let mut ports = store();
+        ports.stored = vec![row(7, "root", 8, None), row(8, "alpha", 8, Some("root"))];
+        submit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &submit_input(json!({"note": "beta", "hours": 8, "lead": "alpha"})),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-self-ok",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.saved.len(), 1);
+        let mut ports = store();
+        ports.stored = vec![row(7, "root", 8, None), row(8, "alpha", 8, Some("root"))];
+        let duplicate = submit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &submit_input(json!({"note": "alpha", "hours": 9, "lead": "root"})),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-self-dup",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(duplicate.code, "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE");
+        assert!(ports.saved.is_empty());
+        let mut ports = store();
+        ports.stored = vec![row(7, "root", 8, None), row(8, "alpha", 8, Some("root"))];
+        let unlinked = submit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &submit_input(json!({"note": "alpha", "hours": 9})),
+            "editor-1",
+            None,
+            None,
+            "relation-submit-self-dup-unlinked",
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unlinked.code, "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE");
+        assert!(ports.saved.is_empty());
     }
 }
