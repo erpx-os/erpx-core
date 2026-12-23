@@ -1051,6 +1051,115 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
         );
         assert_eq!(approved_profiles["profiles"][0]["status"], "approved");
         assert_eq!(approved_profiles["profiles"][0]["version"], 2);
+
+        let mut foreign_actor = actor_with(
+            &["finance.read", "finance.write", "finance.approve"],
+            "foreign-667",
+        );
+        foreign_actor.company_id = "company-foreign-667".to_owned();
+        let foreign_family = foreign_actor.family_actor(NOW);
+        let foreign = alt_backend(&pool, foreign_actor, purchases(true, true, true));
+
+        let foreign_profiles = foreign.profiles(request(&headers)).await.unwrap();
+        assert_eq!(foreign_profiles["companyId"], "company-foreign-667");
+        assert_eq!(foreign_profiles["available"], true);
+        assert_eq!(foreign_profiles["chartId"], Value::Null);
+        assert_eq!(
+            foreign_profiles["unavailableReason"],
+            "posting-mapping-required"
+        );
+        assert_eq!(foreign_profiles["profiles"], json!([]));
+        assert_eq!(foreign_profiles["charts"], json!([]));
+        assert_eq!(foreign_profiles["accounts"], json!([]));
+
+        let foreign_existing = foreign.existing(request(&headers)).await.unwrap();
+        assert_eq!(foreign_existing["companyId"], "company-foreign-667");
+        assert_eq!(foreign_existing["configured"], false);
+        assert_eq!(foreign_existing["confirmed"], false);
+        assert_eq!(foreign_existing["version"], 0);
+        assert_eq!(foreign_existing["configuration"], Value::Null);
+        assert_eq!(foreign_existing["unavailableReason"], "mapping-required");
+        assert_eq!(foreign_existing["previewAccounts"], json!([]));
+
+        let foreign_context = snapshot_key(&pool, foreign_family).await;
+        let foreign_account = foreign
+            .create_account(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": foreign_context,
+                    "input": {
+                        "chartId": chart_id,
+                        "code": "1150",
+                        "name": "Foreign account",
+                        "category": "asset",
+                        "currency": "THB",
+                        "controlKind": "none",
+                    },
+                }),
+                "acct667foreign1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_account.code, "MANUFACTURING_CURRENCY_ADAPTER");
+
+        let foreign_create = foreign
+            .accounting_profile(request(&headers), None, &profile_body, "profile667foreign1")
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_create.code, "MANUFACTURING_CURRENCY_ADAPTER");
+
+        let foreign_review = foreign
+            .accounting_profile(
+                request(&headers),
+                Some(draft_id.as_str()),
+                &review_body,
+                "review667foreign1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_review.code, "MANUFACTURING_ACCOUNTING_NOT_FOUND");
+
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_accounts WHERE company_id='company-667'"
+            )
+            .await,
+            13
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_accounts WHERE company_id='company-foreign-667'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM manufacturing_accounting_profiles WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM manufacturing_accounting_profiles WHERE company_id='company-foreign-667'"
+            )
+            .await,
+            0
+        );
+        let owner_profile_row = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM manufacturing_accounting_profiles WHERE id=$1 AND company_id='company-667' AND status='approved' AND version=2",
+        )
+        .bind(&draft_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(owner_profile_row, 1);
     })
     .await;
 }

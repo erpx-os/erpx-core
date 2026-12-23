@@ -42,6 +42,7 @@ const CAPABILITIES: [&str; 4] = [
 ];
 const EXISTING_OPERATION: &str = "commerce.manufacturing-posting-setup.confirm-existing";
 const EXISTING_MARKER: &str = "_manufacturingExistingPostingSetup";
+const RECEIPT_ROW_SQL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND authority_json::jsonb->>'companyId'=$4 AND record_id=$5";
 const ACCOUNT_RULES: [(&str, &str, &str); 9] = [
     ("receivableAccountId", "asset", "receivable"),
     ("payableAccountId", "liability", "payable"),
@@ -427,12 +428,11 @@ impl<'c> PgExistingConfirm<'c> {
     }
 
     async fn receipt_row(&mut self, key: &str) -> Result<Option<(String, String)>, Error> {
-        sqlx::query_as::<_, (String, String)>(
-            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND authority_json::jsonb->>'companyId'=$4",
-        )
+        sqlx::query_as::<_, (String, String)>(RECEIPT_ROW_SQL)
         .bind(key)
         .bind(EXISTING_OPERATION)
         .bind(&self.actor.user_id)
+        .bind(&self.actor.company_id)
         .bind(&self.actor.company_id)
         .fetch_optional(&mut *self.connection)
         .await
@@ -1194,4 +1194,60 @@ fn effective_sales(parts: &PgPostingStateParts) -> Value {
         "revenueAccountId": service.get("revenue_account_id").cloned().unwrap_or(Value::Null),
         "outputTaxAccountId": service.get("output_tax_account_id").cloned().unwrap_or(Value::Null),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn family_actor() -> FamilyActor {
+        FamilyActor {
+            holding_id: "h1".into(),
+            company_id: "co1".into(),
+            user_id: "u1".into(),
+            assignment_id: "a1".into(),
+            role: "admin".into(),
+            branch_id: None,
+            department_id: None,
+            session_id: "s1".into(),
+            revision: 3,
+            assignment_version: 7,
+            authority: Value::Null,
+            iam_json: "{}".into(),
+            queued_assignment_version: None,
+            identity_version: None,
+            role_revision: None,
+            hr_appointment_version: None,
+            scope_kind: "holding".into(),
+            scope_node_id: "h1".into(),
+            now: 42,
+        }
+    }
+
+    #[test]
+    fn receipt_row_sql_binds_command_tenant_actor_operation_record() {
+        assert!(RECEIPT_ROW_SQL.contains("command_id=$1"));
+        assert!(RECEIPT_ROW_SQL.contains("operation=$2"));
+        assert!(RECEIPT_ROW_SQL.contains("actor_id=$3"));
+        assert!(RECEIPT_ROW_SQL.contains("authority_json::jsonb->>'companyId'=$4"));
+        assert!(RECEIPT_ROW_SQL.contains("record_id=$5"));
+    }
+
+    #[test]
+    fn fingerprint_binds_actor_company_operation_record() {
+        let actor = family_actor();
+        let preimage = fingerprint_preimage(&actor, EXISTING_OPERATION, &actor.company_id, "{}");
+        assert!(preimage.contains("\"actor\":\"u1\""));
+        assert!(preimage.contains("\"company\":\"co1\""));
+        assert!(preimage.contains(
+            "\"operation\":\"commerce.manufacturing-posting-setup.confirm-existing\""
+        ));
+        assert!(preimage.contains("\"recordId\":\"co1\""));
+        let mut other = family_actor();
+        other.company_id = "co2".into();
+        assert_ne!(
+            preimage,
+            fingerprint_preimage(&other, EXISTING_OPERATION, &other.company_id, "{}")
+        );
+    }
 }

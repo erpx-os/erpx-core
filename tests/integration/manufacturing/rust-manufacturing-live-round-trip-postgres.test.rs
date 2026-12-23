@@ -4,6 +4,7 @@ mod review;
 use erpx_manufacturing_server::public::bom_http::{BomHttpTarget, bom_router};
 use erpx_manufacturing_server::public::specification::{SpecificationHttpTarget, specification_router};
 use erpx_platform_composition::field_service_reservation_read_http::FieldServiceReadScopeHeaders;
+use erpx_planning_server::public::planning_command_http::{PlanningCommandHttpTarget, planning_command_router};
 use erpx_platform_composition::manufacturing::{ManufacturingBackend, ManufacturingConfiguration, ManufacturingService};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -854,6 +855,310 @@ async fn manufacturing_live_failed_create_rolls_back_retry_and_denied_leave_stat
             after,
             ("draft".to_owned(), 1, 2, 1, 1, 1, 1, 0, 0, 0)
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn manufacturing_live_foreign_company_specification_denied_and_hidden() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.manufacturing.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+
+        let mut ch = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-foreign-own-1"));
+        ch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            ch,
+            Some(CREATE_BODY.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let own_id = created["data"]["id"].as_str().expect("specification id").to_owned();
+
+        let foreign_id = "mfg-spec-mfg-foreign-1";
+        sqlx::raw_sql(
+            "INSERT INTO manufacturing_specifications(id,company_id,name,mode,output_product_id,batch_quantity_milli,expected_yield_bps,status,created_by,reviewed_by,version,created_at,updated_at) \
+             VALUES('mfg-spec-mfg-foreign-1','foreign','Foreign assembly','bom','output',5000,9000,'draft','foreign-maker',NULL,1,10,20);\
+             INSERT INTO manufacturing_specification_lines(id,specification_id,product_id,quantity_milli,substitution_group,ordinal) \
+             VALUES('foreign-line-1','mfg-spec-mfg-foreign-1','material-a',1000,NULL,0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let mut ah = hdrs(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "3",
+            Some("mfg-foreign-approve-1"),
+        );
+        ah.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{foreign_id}"),
+            ah,
+            Some(
+                r#"{"action":"approve","expectedVersion":1,"reason":"Cross-company approve attempt over live HTTP."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 404, "{denied}");
+        assert_eq!(denied["error"]["code"], "SPECIFICATION_NOT_FOUND", "{denied}");
+
+        let mut rh = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-foreign-retire-1"));
+        rh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_retire) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{foreign_id}"),
+            rh,
+            Some(
+                r#"{"action":"retire","expectedVersion":1,"reason":"Cross-company retire attempt over live HTTP."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 404, "{denied_retire}");
+        assert_eq!(
+            denied_retire["error"]["code"], "SPECIFICATION_NOT_FOUND",
+            "{denied_retire}"
+        );
+
+        let mut kh = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-foreign-1"));
+        kh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_create) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            kh,
+            Some(CREATE_BODY.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 409, "{denied_create}");
+        assert_eq!(
+            denied_create["error"]["code"], "MANUFACTURING_IDEMPOTENCY_CONFLICT",
+            "{denied_create}"
+        );
+
+        let (status, read) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            hdrs(&p.maker_token, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{read}");
+        let specs = read["data"]["specifications"].as_array().expect("specifications");
+        assert_eq!(specs.len(), 1, "{read}");
+        assert_eq!(specs[0]["id"], own_id, "{read}");
+
+        let after: (String, i64, String, i64, Option<String>, i64, i64, i64, i64, i64, i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT (SELECT status FROM manufacturing_specifications WHERE id=$1),\
+                 (SELECT version::bigint FROM manufacturing_specifications WHERE id=$1),\
+                 (SELECT status FROM manufacturing_specifications WHERE id=$2),\
+                 (SELECT version::bigint FROM manufacturing_specifications WHERE id=$2),\
+                 (SELECT reviewed_by FROM manufacturing_specifications WHERE id=$2),\
+                 (SELECT count(*)::bigint FROM manufacturing_specifications WHERE company_id='company'),\
+                 (SELECT count(*)::bigint FROM manufacturing_specifications WHERE company_id='foreign'),\
+                 (SELECT count(*)::bigint FROM manufacturing_specification_lines WHERE specification_id=$2),\
+                 (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+                 (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('mfg-foreign-approve-1','mfg-foreign-retire-1','mfg-foreign-1')),\
+                 (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('mfg-foreign-approve-1','mfg-foreign-retire-1','mfg-foreign-1')),\
+                 (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('mfg-foreign-approve-1','mfg-foreign-retire-1','mfg-foreign-1')),\
+                 (SELECT count(*)::bigint FROM audit_events WHERE record_id=$2 AND record_type='manufacturing_specification'),\
+                 (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$2 AND aggregate_type='manufacturing_specification')",
+            )
+            .bind(&own_id)
+            .bind(foreign_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                after.0, after.1, after.2, after.3, after.4, after.5, after.6, after.7
+            ),
+            (
+                "draft".to_owned(),
+                1,
+                "draft".to_owned(),
+                1,
+                None,
+                1,
+                1,
+                1
+            )
+        );
+        assert_eq!(
+            (after.8, after.9, after.10, after.11, after.12, after.13),
+            (1, 0, 0, 0, 0, 0)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn manufacturing_live_planning_approve_creates_exactly_one_order() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.manufacturing.read",
+                "module.planning.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let pool = p.system.holdings[0].raw();
+        sqlx::query(
+            "UPDATE assignments SET modules_json='[\"finance\",\"manufacturing\",\"planning\"]' WHERE id IN ('finance-fixture-a','finance-fixture-b')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status,version) \
+             VALUES('warehouse-03','company','branch','WH03','Warehouse 03','active',1) ON CONFLICT DO NOTHING;\
+             INSERT INTO manufacturing_specifications(id,company_id,name,mode,output_product_id,batch_quantity_milli,expected_yield_bps,status,created_by,reviewed_by,version,created_at,updated_at) \
+             VALUES('mfg03-spec','company','Planning assembly','bom','output',10000,9800,'approved','planner-03','reviewer-03',2,10,20) ON CONFLICT DO NOTHING;\
+             INSERT INTO planning_scenarios(id,company_id,branch_id,warehouse_id,specification_id,specification_version,demand_quantity_milli,due_date,capacity_minutes,shortages_json,status,created_by,version,created_at,updated_at,context_json) \
+             VALUES('mfg03-scenario','company','branch','warehouse-03','mfg03-spec',2,2000,'2026-10-04',120,'[]','calculated','planner-03',1,100,300,'{\"incomingSupply\":[],\"stock\":[],\"allocations\":[],\"operations\":[]}') ON CONFLICT DO NOTHING;\
+             INSERT INTO planning_recommendations(id,scenario_id,scenario_version,recommended_quantity_milli,required_minutes,feasible_date,status,created_by,reviewed_by,version,created_at,updated_at) \
+             VALUES('mfg03-rec','mfg03-scenario',1,2000,60,'2026-10-04','proposed','planner-03',NULL,1,100,300) ON CONFLICT DO NOTHING",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let service = ManufacturingService::new(
+            p.authorizer.clone(),
+            ManufacturingConfiguration::new(
+                erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+                erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+            ),
+            p.system.scenario.clock.clone(),
+        );
+        let backend = Arc::new(ManufacturingBackend::new(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            Arc::new(service),
+        ));
+        let app = specification_router(vec![SpecificationHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: backend.clone(),
+        }])
+        .unwrap()
+        .merge(
+            bom_router(vec![BomHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: backend.clone(),
+            }])
+            .unwrap(),
+        )
+        .merge(
+            planning_command_router(vec![PlanningCommandHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend,
+            }])
+            .unwrap(),
+        );
+        let addr = serve(app).await;
+
+        let approve_headers = |key: &str| {
+            let mut h = hdrs(&p.reviewer_token, "finance-fixture-b", "3", Some(key));
+            h.push(("content-type".to_owned(), "application/json".to_owned()));
+            h
+        };
+        let body = Some(
+            r#"{"action":"approve","expectedVersion":1,"reason":"Independent planning review over live HTTP."}"#
+                .to_owned(),
+        );
+        let (status, approved) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/planning/recommendations/mfg03-rec",
+            approve_headers("mfg03-approve-1"),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, 200, "{approved}");
+        assert_eq!(approved["data"]["id"], "mfg03-rec", "{approved}");
+        assert_eq!(approved["data"]["status"], "approved", "{approved}");
+        assert_eq!(approved["data"]["version"], 2, "{approved}");
+        assert_eq!(approved["data"]["orderId"], "mfg-order-mfg03-approve-1", "{approved}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/planning/recommendations/mfg03-rec",
+            approve_headers("mfg03-approve-1"),
+            body,
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["orderId"], "mfg-order-mfg03-approve-1", "{replayed}");
+        assert_eq!(replayed["data"]["version"], 2, "{replayed}");
+
+        let after: (i64, i64, String, i64, String, String, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM manufacturing_orders WHERE recommendation_id='mfg03-rec'),\
+             (SELECT count(*)::bigint FROM manufacturing_orders WHERE company_id='company'),\
+             (SELECT status FROM planning_recommendations WHERE id='mfg03-rec'),\
+             (SELECT version::bigint FROM planning_recommendations WHERE id='mfg03-rec'),\
+             (SELECT status FROM planning_scenarios WHERE id='mfg03-scenario'),\
+             (SELECT status FROM manufacturing_orders WHERE recommendation_id='mfg03-rec'),\
+             (SELECT planned_quantity_milli FROM manufacturing_orders WHERE recommendation_id='mfg03-rec')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after,
+            (1, 1, "approved".to_owned(), 2, "released".to_owned(), "planned".to_owned(), 2000)
+        );
+
+        let evidence: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id LIKE '%mfg03-approve-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id LIKE '%mfg03-approve-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id LIKE '%mfg03-approve-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(evidence, (1, 1, 1));
     })
     .await;
 }

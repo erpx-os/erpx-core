@@ -90,6 +90,22 @@ async fn parity(
     assert_eq!(planned.binds, live_values, "{kind}: bind order");
 }
 
+async fn parity_empty(
+    conn: &mut PgConnection,
+    live_sql: &str,
+    live_values: Vec<Option<String>>,
+    kind: &str,
+    scope: &ReadScope<'_>,
+) {
+    let planned = bind(kind, scope).unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+    assert_eq!(planned.sql.trim(), live_sql.trim(), "{kind}: exact SQL");
+    let live = rows(conn, live_sql, &live_values).await;
+    let native = rows(conn, &*planned.sql, &planned.binds).await;
+    assert!(live.is_empty(), "{kind}: cross-company live rows must be empty");
+    assert!(native.is_empty(), "{kind}: cross-company native rows must be empty");
+    assert_eq!(planned.binds, live_values, "{kind}: bind order");
+}
+
 #[tokio::test]
 async fn workspace_reads_match_native_plans_on_one_transaction() {
     if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
@@ -122,6 +138,30 @@ async fn workspace_reads_match_native_plans_on_one_transaction() {
             },
         )
         .await;
+        parity_empty(
+            &mut tx,
+            LIVE_SPECIFICATION,
+            vec![Some("spec-1".into()), Some("company-2".into())],
+            native_command::RD_SPECIFICATION,
+            &ReadScope {
+                id: Some("spec-1"),
+                company_id: Some("company-2"),
+                ..ReadScope::default()
+            },
+        )
+        .await;
+        let after = rows(
+            &mut tx,
+            LIVE_SPECIFICATION,
+            &[Some("spec-1".into()), Some("company-1".into())],
+        )
+        .await;
+        assert_eq!(after.len(), 1, "specification: denied read must not change state");
+        assert_eq!(
+            after[0][1].as_deref(),
+            Some("company-1"),
+            "specification: owner company unchanged"
+        );
         parity(
             &mut tx,
             LIVE_SPECIFICATION_LINES,

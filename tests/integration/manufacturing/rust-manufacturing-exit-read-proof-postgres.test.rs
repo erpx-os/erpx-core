@@ -1,4 +1,6 @@
-use erpx_manufacturing_server::public::bom::{BomActor, BomRegister, PgBomRead, bom_register};
+use erpx_manufacturing_server::public::bom::{
+    BomActor, BomRegister, BomSpecification, PgBomRead, bom_register, bom_specification,
+};
 use erpx_manufacturing_server::public::manufacturing_work::{
     ManufacturingWorkRow, PgManufacturingWork, manufacturing_work,
 };
@@ -30,6 +32,18 @@ fn denied_kind(
         PgTransactionError::Business(error) => {
             assert_eq!(error.code, code);
             assert_eq!(error.kind, kind);
+        }
+        other => panic!("expected a business failure, got {other:?}"),
+    }
+}
+
+fn denied_specification_not_found(
+    result: Result<BomSpecification, PgTransactionError<BusinessError>>,
+) {
+    match result.unwrap_err() {
+        PgTransactionError::Business(error) => {
+            assert_eq!(error.code, "SPECIFICATION_NOT_FOUND");
+            assert_eq!(error.kind, FailureKind::NotFound);
         }
         other => panic!("expected a business failure, got {other:?}"),
     }
@@ -281,6 +295,24 @@ async fn read_bom(
         .await
 }
 
+async fn read_bom_specification(
+    pool: &DatabasePool,
+    actor: BomActor,
+    id: &str,
+) -> Result<BomSpecification, PgTransactionError<BusinessError>> {
+    let id = id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let id = id.clone();
+            Box::pin(async move {
+                let mut repository = PgBomRead::new(connection);
+                bom_specification(&actor, &mut repository, &id, NOW).await
+            })
+        })
+        .await
+}
+
 async fn read_planning(
     pool: &DatabasePool,
     actor: PlanningActor,
@@ -434,6 +466,59 @@ fn bom_read_allowed_denied_missing_and_reread() {
             );
             transaction.rollback().await.unwrap();
             drop(connection);
+            let found = read_bom_specification(
+                &pool,
+                bom_actor("company", Some("branch")),
+                "spec-draft",
+            )
+            .await
+            .unwrap();
+            assert_eq!(found, draft.clone());
+            denied_specification_not_found(
+                read_bom_specification(
+                    &pool,
+                    bom_actor("company", Some("branch")),
+                    "spec-foreign",
+                )
+                .await,
+            );
+            denied_specification_not_found(
+                read_bom_specification(
+                    &pool,
+                    bom_actor("foreign", Some("foreign-branch")),
+                    "spec-draft",
+                )
+                .await,
+            );
+            denied_specification_not_found(
+                read_bom_specification(
+                    &pool,
+                    bom_actor("company", Some("branch")),
+                    "spec-missing",
+                )
+                .await,
+            );
+            let mut by_id_no_permission = bom_actor("company", Some("branch"));
+            by_id_no_permission.permissions.clear();
+            match read_bom_specification(&pool, by_id_no_permission, "spec-draft").await {
+                Err(PgTransactionError::Business(error)) => {
+                    assert_eq!(error.code, "MANUFACTURING_BOM_PERMISSION_REQUIRED");
+                    assert_eq!(error.kind, FailureKind::Forbidden);
+                }
+                other => panic!("expected the permission failure, got {other:?}"),
+            }
+            let unchanged = read_bom(&pool, bom_actor("company", Some("branch")))
+                .await
+                .unwrap();
+            assert_eq!(unchanged, all);
+            let foreign_found = read_bom_specification(
+                &pool,
+                bom_actor("foreign", Some("foreign-branch")),
+                "spec-foreign",
+            )
+            .await
+            .unwrap();
+            assert_eq!(foreign_found, foreign_rows.specifications[0].clone());
             sqlx::query(
                 "UPDATE manufacturing_specifications SET name='Draft assembly renamed',updated_at=400 WHERE id='spec-draft'",
             )

@@ -195,6 +195,39 @@ fn idempotency_conflict() -> BusinessError {
     )
 }
 
+fn receipt_binding_matches(
+    actor: &ResolvedActor,
+    operation: &str,
+    record_id: &str,
+    stored_operation: &str,
+    stored_actor: &str,
+    stored_record: &str,
+    authority_json: Option<&str>,
+) -> bool {
+    if stored_operation != operation
+        || stored_actor != actor.production.user_id
+        || stored_record != record_id
+    {
+        return false;
+    }
+    let Some(text) = authority_json else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let scope_node = match value.get("scopeNodeId") {
+        Some(Value::String(node)) => Some(node.as_str()),
+        Some(Value::Null) | None => None,
+        _ => return false,
+    };
+    value.get("companyId").and_then(Value::as_str) == Some(actor.production.company_id.as_str())
+        && value.get("assignmentId").and_then(Value::as_str) == Some(actor.assignment_id.as_str())
+        && value.get("role").and_then(Value::as_str) == Some(actor.role.as_str())
+        && value.get("scopeKind").and_then(Value::as_str) == Some(actor.scope_kind.as_str())
+        && scope_node == actor.scope_node_id.as_deref()
+}
+
 fn invalid_actor() -> BusinessError {
     BusinessError::invalid(
         "COMMAND_ACTOR_INVALID",
@@ -1017,7 +1050,7 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
                     );
                     authority.authorize(&key_owned, &operation, &order_id, &wire)?;
                     let row = sqlx::query(
-                        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
+                        "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
                     )
                     .bind(&key_owned)
                     .fetch_optional(&mut *connection)
@@ -1030,6 +1063,21 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
                         )
                         .await?;
                         if stored_hash != digest {
+                            return Err(idempotency_conflict().into());
+                        }
+                        let stored_operation: String = row.try_get("operation")?;
+                        let stored_actor: String = row.try_get("actor_id")?;
+                        let stored_record: String = row.try_get("record_id")?;
+                        let stored_authority: Option<String> = row.try_get("authority_json")?;
+                        if !receipt_binding_matches(
+                            &current,
+                            &operation,
+                            &order_id,
+                            &stored_operation,
+                            &stored_actor,
+                            &stored_record,
+                            stored_authority.as_deref(),
+                        ) {
                             return Err(idempotency_conflict().into());
                         }
                         authority
@@ -2193,5 +2241,75 @@ mod tests {
             "PACKAGE_CAPABILITY_CHANGED"
         );
         assert_eq!(package_capability_changed().kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn receipt_binding_requires_tenant_actor_operation_and_record() {
+        let actor = resolved();
+        let operation = "manufacturing.order.reserve";
+        let authority = receipt_authority_json(&actor);
+        assert!(receipt_binding_matches(
+            &actor,
+            operation,
+            "order-1",
+            operation,
+            "actor-1",
+            "order-1",
+            Some(&authority),
+        ));
+        assert!(receipt_binding_matches(
+            &actor,
+            operation,
+            "order-1",
+            operation,
+            "actor-1",
+            "order-1",
+            None,
+        ));
+        for (stored_operation, stored_actor, stored_record, stored_authority) in [
+            (
+                "manufacturing.order.rework",
+                "actor-1",
+                "order-1",
+                Some(authority.as_str()),
+            ),
+            (operation, "actor-2", "order-1", Some(authority.as_str())),
+            (operation, "actor-1", "order-2", Some(authority.as_str())),
+            (operation, "actor-1", "order-1", Some("not-json")),
+        ] {
+            assert!(!receipt_binding_matches(
+                &actor,
+                operation,
+                "order-1",
+                stored_operation,
+                stored_actor,
+                stored_record,
+                stored_authority,
+            ));
+        }
+        let mut foreign = actor.clone();
+        foreign.production.company_id = CompanyId::new("company-2").unwrap();
+        let foreign_authority = receipt_authority_json(&foreign);
+        assert!(!receipt_binding_matches(
+            &actor,
+            operation,
+            "order-1",
+            operation,
+            "actor-1",
+            "order-1",
+            Some(&foreign_authority),
+        ));
+        let mut rescoped = actor.clone();
+        rescoped.scope_node_id = Some("branch-2".into());
+        let rescoped_authority = receipt_authority_json(&rescoped);
+        assert!(!receipt_binding_matches(
+            &actor,
+            operation,
+            "order-1",
+            operation,
+            "actor-1",
+            "order-1",
+            Some(&rescoped_authority),
+        ));
     }
 }

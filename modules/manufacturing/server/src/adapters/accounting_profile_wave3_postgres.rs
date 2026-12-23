@@ -20,6 +20,30 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
+fn receipt_company(authority: Option<&str>, result: Option<&Value>) -> String {
+    fn company(value: &Value) -> String {
+        value
+            .get("companyId")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("company_id").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_owned()
+    }
+    if let Some(text) = authority {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            let found = company(&value);
+            if !found.is_empty() {
+                return found;
+            }
+        }
+    }
+    result.map(company).unwrap_or_default()
+}
+
+fn tenant_ok(expected: &str, authority: Option<&str>, result: Option<&Value>) -> bool {
+    !expected.is_empty() && receipt_company(authority, result) == expected
+}
+
 fn write_error(error: sqlx::Error) -> Error {
     if error
         .as_database_error()
@@ -163,12 +187,13 @@ impl ProfileRepository for PgProfileCommand<'_> {
     fn receipt<'a>(
         &'a mut self,
         key: &'a str,
-        _company_id: &'a str,
+        company_id: &'a str,
     ) -> ProfileFuture<'a, Option<StoredProfileReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT request_hash,result_json,authority_json FROM command_receipts \
+                 WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -179,6 +204,14 @@ impl ProfileRepository for PgProfileCommand<'_> {
             let result = row
                 .try_get::<Option<String>, _>("result_json")?
                 .map(|text| serde_json::from_str(&text).unwrap_or(Value::Null));
+            let authority = row.try_get::<Option<String>, _>("authority_json")?;
+            if !tenant_ok(company_id, authority.as_deref(), result.as_ref()) {
+                return Err(conflict(
+                    "IDEMPOTENCY_CONFLICT",
+                    "This Idempotency-Key was already used for a different profile command.",
+                )
+                .into());
+            }
             Ok(Some(StoredProfileReceipt {
                 request_hash: row.try_get("request_hash")?,
                 result,
@@ -300,5 +333,38 @@ impl ProfileRepository for PgProfileCommand<'_> {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_tenant_accepts_writer_and_legacy_company_keys() {
+        let result = serde_json::json!({"id":"p1","status":"draft","version":1});
+        assert!(tenant_ok(
+            "co-1",
+            Some("{\"company_id\":\"co-1\"}"),
+            Some(&result)
+        ));
+        assert!(tenant_ok(
+            "co-1",
+            Some("{\"companyId\":\"co-1\"}"),
+            Some(&result)
+        ));
+        assert!(tenant_ok(
+            "co-1",
+            None,
+            Some(&serde_json::json!({"companyId":"co-1"}))
+        ));
+    }
+
+    #[test]
+    fn receipt_tenant_rejects_other_or_missing_company() {
+        assert!(!tenant_ok("co-1", Some("{\"company_id\":\"co-2\"}"), None));
+        assert!(!tenant_ok("co-1", Some("{}"), None));
+        assert!(!tenant_ok("co-1", Some("not-json"), None));
+        assert!(!tenant_ok("", Some("{\"company_id\":\"co-1\"}"), None));
     }
 }

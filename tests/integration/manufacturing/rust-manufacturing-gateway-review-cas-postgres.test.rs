@@ -206,6 +206,37 @@ async fn manufacturing_gateway_specification_cas_stale_rejected_fresh_accepted()
         assert_eq!(approved["data"]["status"], "approved", "{approved}");
         assert_eq!(approved["data"]["version"], 2, "{approved}");
 
+        let (status, replayed_approve) = call(
+            addr,
+            request(
+                "POST",
+                &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+                &reviewer,
+                "finance-fixture-b",
+                "3",
+                Some("mfg-gw-cas-approve-1"),
+                Some(r#"{"action":"approve","expectedVersion":1,"reason":"Independent review of live specification."}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_approve}");
+        assert_eq!(replayed_approve["data"]["id"], id, "{replayed_approve}");
+        assert_eq!(replayed_approve["data"]["status"], "approved", "{replayed_approve}");
+        assert_eq!(replayed_approve["data"]["version"], 2, "{replayed_approve}");
+
+        let after_replay: (String, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT status FROM manufacturing_specifications WHERE id=$1 AND company_id='company'),\
+             (SELECT version FROM manufacturing_specifications WHERE id=$1 AND company_id='company'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+             (SELECT count(*)::bigint FROM audit_events WHERE record_id=$1 AND record_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='manufacturing_specification')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(after_replay, ("approved".to_owned(), 2, 2, 2, 2));
+
         let (status, stale_approve) = call(
             addr,
             request(

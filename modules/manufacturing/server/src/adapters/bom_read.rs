@@ -36,7 +36,8 @@ const SPECIFICATION_OPERATIONS_SQL: &str = "SELECT operation.id,operation.specif
  FROM manufacturing_specification_operations operation \
  JOIN manufacturing_specifications specification \
    ON specification.id=operation.specification_id \
- JOIN production_resources resource ON resource.id=operation.resource_id \
+ LEFT JOIN production_resources resource ON resource.id=operation.resource_id \
+   AND resource.company_id=specification.company_id \
  WHERE specification.company_id=$1 \
  ORDER BY operation.specification_id,operation.ordinal,operation.id LIMIT $2";
 
@@ -59,7 +60,8 @@ const SPECIFICATION_OPERATIONS_BY_ID_SQL: &str = "SELECT operation.id,operation.
  FROM manufacturing_specification_operations operation \
  JOIN manufacturing_specifications specification \
    ON specification.id=operation.specification_id \
- JOIN production_resources resource ON resource.id=operation.resource_id \
+ LEFT JOIN production_resources resource ON resource.id=operation.resource_id \
+   AND resource.company_id=specification.company_id \
  WHERE operation.specification_id=$1 AND specification.company_id=$2 \
  ORDER BY operation.ordinal,operation.id LIMIT $3";
 
@@ -75,6 +77,10 @@ async fn serializable(connection: &mut PgConnection) -> Result<(), Error> {
         return Err(PersistenceError::new("MANUFACTURING_BOM_SERIALIZABLE_REQUIRED").into());
     }
     Ok(())
+}
+
+fn required_resource_name(value: Option<String>) -> Result<String, Error> {
+    value.ok_or_else(|| PersistenceError::new("MANUFACTURING_BOM_SOURCE_INVALID").into())
 }
 
 pub struct PgBomRead<'a> {
@@ -123,6 +129,7 @@ impl<'a> PgBomRead<'a> {
         let mut operations: BTreeMap<String, Vec<BomOperation>> = BTreeMap::new();
         for row in operation_rows {
             let specification_id: String = row.try_get("specification_id")?;
+            let resource_name: Option<String> = row.try_get("resource_name")?;
             operations
                 .entry(specification_id)
                 .or_default()
@@ -130,7 +137,7 @@ impl<'a> PgBomRead<'a> {
                     id: row.try_get("id")?,
                     specification_id: row.try_get("specification_id")?,
                     resource_id: row.try_get("resource_id")?,
-                    resource_name: row.try_get("resource_name")?,
+                    resource_name: required_resource_name(resource_name)?,
                     name: row.try_get("name")?,
                     setup_minutes: row.try_get("setup_minutes")?,
                     run_minutes_per_batch: row.try_get("run_minutes_per_batch")?,
@@ -210,21 +217,20 @@ impl<'a> PgBomRead<'a> {
             .bind(MAX_OPERATIONS_PER_SPECIFICATION as i64 + 1)
             .fetch_all(&mut *self.connection)
             .await?;
-        let operations = operation_rows
-            .into_iter()
-            .map(|row| {
-                Ok(BomOperation {
-                    id: row.try_get("id")?,
-                    specification_id: row.try_get("specification_id")?,
-                    resource_id: row.try_get("resource_id")?,
-                    resource_name: row.try_get("resource_name")?,
-                    name: row.try_get("name")?,
-                    setup_minutes: row.try_get("setup_minutes")?,
-                    run_minutes_per_batch: row.try_get("run_minutes_per_batch")?,
-                    ordinal: row.try_get("ordinal")?,
-                })
-            })
-            .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        let mut operations = Vec::new();
+        for row in operation_rows {
+            let resource_name: Option<String> = row.try_get("resource_name")?;
+            operations.push(BomOperation {
+                id: row.try_get("id")?,
+                specification_id: row.try_get("specification_id")?,
+                resource_id: row.try_get("resource_id")?,
+                resource_name: required_resource_name(resource_name)?,
+                name: row.try_get("name")?,
+                setup_minutes: row.try_get("setup_minutes")?,
+                run_minutes_per_batch: row.try_get("run_minutes_per_batch")?,
+                ordinal: row.try_get("ordinal")?,
+            });
+        }
 
         Ok(Some(BomSpecification {
             lines,
@@ -316,7 +322,8 @@ mod tests {
              FROM manufacturing_specification_operations operation \
              JOIN manufacturing_specifications specification \
                ON specification.id=operation.specification_id \
-             JOIN production_resources resource ON resource.id=operation.resource_id \
+             LEFT JOIN production_resources resource ON resource.id=operation.resource_id \
+               AND resource.company_id=specification.company_id \
              WHERE specification.company_id=$1 \
              ORDER BY operation.specification_id,operation.ordinal,operation.id LIMIT $2"
         );
@@ -343,6 +350,14 @@ mod tests {
         assert!(SPECIFICATIONS_SQL.contains("WHERE company_id=$1"));
         assert!(SPECIFICATION_LINES_SQL.contains("WHERE specification.company_id=$1"));
         assert!(SPECIFICATION_OPERATIONS_SQL.contains("WHERE specification.company_id=$1"));
+        assert!(
+            SPECIFICATION_OPERATIONS_SQL
+                .contains("AND resource.company_id=specification.company_id")
+        );
+        assert!(
+            SPECIFICATION_OPERATIONS_SQL
+                .contains("LEFT JOIN production_resources resource ON")
+        );
     }
 
     #[test]
@@ -353,6 +368,14 @@ mod tests {
                 .contains("WHERE line.specification_id=$1 AND specification.company_id=$2")
         );
         assert!(SPECIFICATION_LINES_BY_ID_SQL.contains("LIMIT $3"));
+        assert!(
+            SPECIFICATION_OPERATIONS_BY_ID_SQL
+                .contains("AND resource.company_id=specification.company_id")
+        );
+        assert!(
+            SPECIFICATION_OPERATIONS_BY_ID_SQL
+                .contains("LEFT JOIN production_resources resource ON")
+        );
         assert!(
             SPECIFICATION_OPERATIONS_BY_ID_SQL
                 .contains("WHERE operation.specification_id=$1 AND specification.company_id=$2")
@@ -369,6 +392,21 @@ mod tests {
             for write in ["INSERT", "UPDATE", "DELETE"] {
                 assert!(!sql.contains(write), "{sql}");
             }
+        }
+    }
+
+    #[test]
+    fn bom_read_missing_resource_name_fails_closed() {
+        assert_eq!(
+            required_resource_name(Some("Assembly line".into())).unwrap(),
+            "Assembly line"
+        );
+        let error = required_resource_name(None).unwrap_err();
+        match error {
+            PgTransactionError::Persistence(error) => {
+                assert_eq!(error.code, "MANUFACTURING_BOM_SOURCE_INVALID")
+            }
+            other => panic!("expected a persistence guard, got {other:?}"),
         }
     }
 }

@@ -189,6 +189,15 @@ fn ids(rows: &[ManufacturingWorkRow]) -> Vec<&str> {
     rows.iter().map(|row| row.id.as_str()).collect()
 }
 
+async fn order_snapshot(pool: &DatabasePool) -> String {
+    sqlx::query_scalar(
+        "SELECT string_agg(id || ':' || status || ':' || version::text || ':' || updated_at::text, ',' ORDER BY id) FROM manufacturing_orders",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn scoped_open_orders_present_in_plan_order() {
     fixture::with_database(2, |pool| async move {
@@ -280,6 +289,7 @@ async fn unscoped_and_foreign_company_scope_is_exact() {
 async fn denial_is_empty_and_stale_context_propagates() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
+        let before = order_snapshot(&pool).await;
         let mut denied = actor("company", Some("branch"));
         denied.permissions.clear();
         assert!(read(&pool, denied).await.unwrap().is_empty());
@@ -297,6 +307,16 @@ async fn denial_is_empty_and_stale_context_propagates() {
             }
             other => panic!("expected the stale-context failure, got {other:?}"),
         }
+        assert_eq!(order_snapshot(&pool).await, before);
+
+        let first = read(&pool, actor("company", Some("branch"))).await.unwrap();
+        let replay = read(&pool, actor("company", Some("branch"))).await.unwrap();
+        assert_eq!(replay, first);
+        assert_eq!(
+            ids(&first),
+            vec!["order-planned", "order-running", "order-qc", "order-qcfail"]
+        );
+        assert_eq!(order_snapshot(&pool).await, before);
     })
     .await;
 }
