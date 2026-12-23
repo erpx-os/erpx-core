@@ -1207,7 +1207,14 @@ mod tests {
         Entry, FollowNav, Gate, Link, Screen, clean_id, entry_for, follow, gate, lookup_ready,
         port_key, section_link_ok, section_query, tenant_key,
     };
-    use erpx_legal_product_ui::{HttpLegalPort, LegalError, LegalPort};
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::Element;
+    use erpx_legal_product_ui::{
+        HttpLegalPort, LawCorpus, LawSource, LegalDetail, LegalError, LegalPort, LegalRecord,
+        LegalReports, RecordActivity, RecordPage, ReleaseGate, ReleaseInputs, ReleaseStatus,
+        ReleaseSubmission, RuntimeHealth, RuntimeTask,
+    };
+    use std::sync::Arc;
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -1335,13 +1342,14 @@ mod tests {
         assert_eq!(Screen::Releases.key(), "legal-releases");
         assert_eq!(Screen::Releases.label(), "Releases");
         let source = include_str!("legal.rs");
-        assert!(source.contains("MineList(port.0, slug)"));
-        assert!(source.contains("CitationList(port.0, slug)"));
-        assert!(source.contains("KnowledgeList(port.0, slug)"));
-        assert!(source.contains("LawsList(port.0, slug)"));
-        assert!(source.contains("ThailandList(port.0, slug)"));
-        assert!(source.contains("ReportsList(port.0, slug)"));
-        assert!(source.contains("ReleasesList(port.0, slug)"));
+        let production = &source[..source.find("#[cfg(test)]").expect("tests")];
+        assert!(production.contains("MineList(port.0, slug)"));
+        assert!(production.contains("CitationList(port.0, slug)"));
+        assert!(production.contains("KnowledgeList(port.0, slug)"));
+        assert!(production.contains("LawsList(port.0, slug)"));
+        assert!(production.contains("ThailandList(port.0, slug)"));
+        assert!(production.contains("ReportsList(port.0, slug)"));
+        assert!(production.contains("ReleasesList(port.0, slug)"));
         let start = source.find("pub fn LegalStandalone").expect("mount");
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
@@ -1360,18 +1368,355 @@ mod tests {
             let at = mount.find(view).expect("tab view behind the gate");
             assert!(gate_at < port && port < at, "{view}");
         }
-        for arm in [
-            "Screen::Mine =>",
-            "Screen::Citations =>",
-            "Screen::Knowledge =>",
-            "Screen::Laws =>",
-            "Screen::Thailand =>",
-            "Screen::Reports =>",
-            "Screen::Releases =>",
-        ] {
-            assert!(mount.contains(arm), "{arm}");
+        let tabs = [
+            (
+                "Screen::Mine =>",
+                "MineView { port: view.clone(), slug: slug.clone() }",
+            ),
+            (
+                "Screen::Citations =>",
+                "CitationsView { port: view.clone(), slug: slug.clone() }",
+            ),
+            (
+                "Screen::Knowledge =>",
+                "KnowledgeView { port: view.clone(), slug: slug.clone() }",
+            ),
+            (
+                "Screen::Laws =>",
+                "LawsView { port: view.clone(), slug: slug.clone() }",
+            ),
+            (
+                "Screen::Thailand =>",
+                "ThailandView { port: view.clone(), slug: slug.clone() }",
+            ),
+            (
+                "Screen::Reports =>",
+                "ReportsView { port: view.clone(), slug: slug.clone() }",
+            ),
+            (
+                "Screen::Releases =>",
+                "ReleasesView { port: view.clone(), slug: slug.clone() }",
+            ),
+        ];
+        for (index, (arm, view)) in tabs.iter().enumerate() {
+            let arm_at = mount.find(arm).expect("tab arm");
+            let view_at = mount.find(view).expect("tab view");
+            let next_at = if index + 1 < tabs.len() {
+                mount.find(tabs[index + 1].0).expect("next tab arm")
+            } else {
+                mount.find("Screen::Requests =>").expect("requests arm")
+            };
+            assert!(arm_at < view_at && view_at < next_at, "{arm} -> {view}");
         }
         assert!(mount.contains("Entry::Screen(tab) => *tab"));
+    }
+
+    fn tab_record(id: &str, kind: &str, title: &str) -> LegalRecord {
+        LegalRecord {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            title: title.to_owned(),
+            description: "d".to_owned(),
+            classification: "confidential".to_owned(),
+            jurisdiction: "Thailand".to_owned(),
+            priority: "high".to_owned(),
+            due_date: "2026-01-31".to_owned(),
+            owner_id: "u1".to_owned(),
+            state: "active".to_owned(),
+        }
+    }
+
+    struct TabsFake;
+
+    impl LegalPort for TabsFake {
+        fn list_kind<'a>(
+            &'a self,
+            kind: &'a str,
+            page: i64,
+        ) -> erpx_legal_product_ui::port::Fut<'a, RecordPage> {
+            let items = match kind {
+                "request" => vec![tab_record("r1", "request", "Review NDA")],
+                "rule" => vec![tab_record("rule1", "rule", "Labour protection rule")],
+                _ => Vec::new(),
+            };
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn list_mine<'a>(
+            &'a self,
+            kind: &'a str,
+            page: i64,
+        ) -> erpx_legal_product_ui::port::Fut<'a, RecordPage> {
+            let items = if kind == "request" {
+                vec![tab_record("r1", "request", "Review NDA")]
+            } else {
+                Vec::new()
+            };
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> erpx_legal_product_ui::port::Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> erpx_legal_product_ui::port::Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_laws<'a>(
+            &'a self,
+            _rule_id: &'a str,
+        ) -> erpx_legal_product_ui::port::Fut<'a, LawCorpus> {
+            Box::pin(async move {
+                Ok(LawCorpus {
+                    notice: "Official law corpus".to_owned(),
+                    sources: vec![LawSource {
+                        id: "src1".to_owned(),
+                        rule_id: "rule1".to_owned(),
+                        title: "Labour Act official text".to_owned(),
+                        source_url: "https://www.moi.go.th/law".to_owned(),
+                        state: "pending".to_owned(),
+                        version: 1,
+                        record_title: "Labour protection rule".to_owned(),
+                    }],
+                    revisions: Vec::new(),
+                    applicability: Vec::new(),
+                    checks: Vec::new(),
+                    impacts: Vec::new(),
+                    text_review_count: 0,
+                    chunk_count: 0,
+                })
+            })
+        }
+
+        fn list_reports<'a>(&'a self) -> erpx_legal_product_ui::port::Fut<'a, LegalReports> {
+            Box::pin(async move {
+                Ok(LegalReports {
+                    as_of: 1_770_000_000_000,
+                    registers: Vec::new(),
+                    upcoming: Vec::new(),
+                    workflows: Vec::new(),
+                    costs: Vec::new(),
+                    access: Vec::new(),
+                    jobs: Vec::new(),
+                    invitations: Vec::new(),
+                })
+            })
+        }
+
+        fn release_status<'a>(&'a self) -> erpx_legal_product_ui::port::Fut<'a, ReleaseStatus> {
+            Box::pin(async move {
+                Ok(ReleaseStatus {
+                    state: "pending".to_owned(),
+                    inputs: ReleaseInputs {
+                        scope_version: "scope-2026-01".to_owned(),
+                        software_version: "1.2.3".to_owned(),
+                        configuration_revision: 7,
+                        setup_version: 3,
+                        setup_accepted: true,
+                        establishment_count: 2,
+                        currency_compatible: true,
+                    },
+                    release: Some(ReleaseSubmission {
+                        id: "rel1".to_owned(),
+                        version: 1,
+                        requested_by: "u-admin".to_owned(),
+                        reason: "Initial Company acceptance".to_owned(),
+                        scope_version: "scope-2026-01".to_owned(),
+                        software_version: "1.2.3".to_owned(),
+                        configuration_revision: 7,
+                        setup_version: 3,
+                        evidence_sha256: "abc123".to_owned(),
+                        evidence: Default::default(),
+                        revoked_at: None,
+                        created_at: 1_770_000_000_000,
+                    }),
+                    gates: vec![ReleaseGate {
+                        id: "legal-review".to_owned(),
+                        label: "Legal review".to_owned(),
+                        owner: "Legal lead".to_owned(),
+                        permission: "legal.release.review".to_owned(),
+                        state: "pending".to_owned(),
+                        reviewer_id: None,
+                        reason: None,
+                        reviewed_at: None,
+                    }],
+                    blockers: vec!["Legal evidence review is pending.".to_owned()],
+                })
+            })
+        }
+
+        fn runtime_health<'a>(&'a self) -> erpx_legal_product_ui::port::Fut<'a, RuntimeHealth> {
+            Box::pin(async move {
+                Ok(RuntimeHealth {
+                    company_ready: true,
+                    notice: "Attributed workers reporting.".to_owned(),
+                    tasks: vec![RuntimeTask {
+                        task: "evidence_extract".to_owned(),
+                        stale: false,
+                        failure_count: 0,
+                        last_error: None,
+                    }],
+                })
+            })
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct TabProps {
+        port: super::Port,
+        slug: String,
+    }
+
+    fn mine_tab(props: TabProps) -> Element {
+        super::MineView(super::MineViewProps { port: props.port, slug: props.slug })
+    }
+
+    fn citations_tab(props: TabProps) -> Element {
+        super::CitationsView(super::CitationsViewProps { port: props.port, slug: props.slug })
+    }
+
+    fn knowledge_tab(props: TabProps) -> Element {
+        super::KnowledgeView(super::KnowledgeViewProps { port: props.port, slug: props.slug })
+    }
+
+    fn laws_tab(props: TabProps) -> Element {
+        super::LawsView(super::LawsViewProps { port: props.port, slug: props.slug })
+    }
+
+    fn thailand_tab(props: TabProps) -> Element {
+        super::ThailandView(super::ThailandViewProps { port: props.port, slug: props.slug })
+    }
+
+    fn reports_tab(props: TabProps) -> Element {
+        super::ReportsView(super::ReportsViewProps { port: props.port, slug: props.slug })
+    }
+
+    fn releases_tab(props: TabProps) -> Element {
+        super::ReleasesView(super::ReleasesViewProps { port: props.port, slug: props.slug })
+    }
+
+    fn collect_tab_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_tab(root: fn(TabProps) -> Element) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            TabProps {
+                port: super::Port(Arc::new(TabsFake)),
+                slug: "acme".to_owned(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect_tab_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_tab_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn standalone_tabs_render_their_product_screens() {
+        let tabs: [(fn(TabProps) -> Element, &[&str]); 7] = [
+            (
+                mine_tab,
+                &[
+                    "My legal work",
+                    "Review NDA",
+                    "/holdings/acme/services/legal/request/r1",
+                ],
+            ),
+            (
+                citations_tab,
+                &[
+                    "Citations",
+                    "Open a reviewed passage or a law source by its citation source ID.",
+                    "Citation source",
+                ],
+            ),
+            (
+                knowledge_tab,
+                &["Knowledge", "Search term", "Search documents and laws"],
+            ),
+            (
+                laws_tab,
+                &[
+                    "Official law corpus",
+                    "Labour Act official text",
+                    "Labour protection rule",
+                ],
+            ),
+            (
+                thailand_tab,
+                &[
+                    "Thailand legal resources",
+                    "6 review topics",
+                    "4 contract templates",
+                    "Preview Thailand drafts",
+                ],
+            ),
+            (
+                reports_tab,
+                &["Reports", "Refresh reports", "No matching records"],
+            ),
+            (
+                releases_tab,
+                &["Releases", "1.2.3", "Legal review", "evidence extract"],
+            ),
+        ];
+        for (root, markers) in tabs {
+            let texts = render_tab(root);
+            for marker in markers {
+                assert!(
+                    texts.iter().any(|text| text.contains(marker)),
+                    "missing {marker:?} in {texts:?}"
+                );
+            }
+            assert!(
+                !texts.iter().any(|text| text.contains("Access denied")),
+                "tab rendered a denied placeholder: {texts:?}"
+            );
+        }
     }
 
     #[test]
