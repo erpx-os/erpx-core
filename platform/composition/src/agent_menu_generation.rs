@@ -201,6 +201,16 @@ fn intersect_field_access(
         .collect()
 }
 
+fn effective_field_access(
+    client: BTreeMap<String, FieldAccess>,
+    published: Option<BTreeMap<String, FieldAccess>>,
+) -> BTreeMap<String, FieldAccess> {
+    match published {
+        Some(published) => intersect_field_access(client, published),
+        None => client,
+    }
+}
+
 struct DeferredTx {
     connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
 }
@@ -407,10 +417,7 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 &roles,
                 money_read,
             );
-            let field_access = match published_access {
-                Some(published_access) => intersect_field_access(client_access, published_access),
-                None => BTreeMap::new(),
-            };
+            let field_access = effective_field_access(client_access, published_access);
             let context = MenuGenerationContext {
                 actor_id: Some(verified.actor_id.clone()),
                 approved_extension_fields: approved.clone(),
@@ -457,8 +464,9 @@ pub fn supplementary_menu_generation_router(
 #[cfg(test)]
 mod tests {
     use super::{
-        MenuGenerationHttpBackendImpl, generation_field_access, generation_money_read,
-        intersect_field_access, published_field_access, verified_generation_scope,
+        MenuGenerationHttpBackendImpl, effective_field_access, generation_field_access,
+        generation_money_read, intersect_field_access, published_field_access,
+        verified_generation_scope,
     };
     use crate::agent_supplementary_menu::sanitize;
     use erpx_agent_server::public::supplementary_menu::{ApprovedFields, project_schema};
@@ -699,6 +707,78 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             set(&["cost", "note"])
         );
+    }
+
+    #[test]
+    fn first_draft_without_stored_definition_uses_server_derived_access() {
+        use erpx_agent_server::public::supplementary_menu::parse_menu_definition;
+        let mut with_default = source();
+        with_default["fields"][0]["default"] = json!("live-note-value-918273");
+        let definition = parse_menu_definition(&with_default, &approved()).unwrap();
+        let approved_fields = ApprovedFields::new(approved());
+        let client = generation_field_access(
+            &with_default,
+            &approved(),
+            "co-1",
+            &set(&["managers"]),
+            true,
+        );
+        let effective = effective_field_access(client, None);
+        let projected = project_schema(&definition, &approved_fields, &effective, true).unwrap();
+        let names: Vec<_> = projected
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["note", "cost"]);
+        let payload = serde_json::to_string(&projected).unwrap();
+        for forbidden in ["live-note-value-918273", "audit", "shift.audit", "auditors"] {
+            assert!(!payload.contains(forbidden), "{forbidden} in {payload}");
+        }
+        let auditors = generation_field_access(
+            &with_default,
+            &approved(),
+            "co-1",
+            &set(&["auditors"]),
+            true,
+        );
+        let projected = project_schema(
+            &definition,
+            &approved_fields,
+            &effective_field_access(auditors, None),
+            true,
+        )
+        .unwrap();
+        let names: Vec<_> = projected
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["note", "audit"]);
+    }
+
+    #[test]
+    fn effective_access_fails_closed_for_missing_rights_and_stored_mismatch() {
+        let mut unapproved = source();
+        unapproved["fields"][0]["extensionField"] = json!("shift.unknown");
+        let client =
+            generation_field_access(&unapproved, &approved(), "co-1", &set(&["managers"]), true);
+        assert!(effective_field_access(client, None).is_empty());
+        let client =
+            generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]), true);
+        assert!(effective_field_access(client, Some(BTreeMap::new())).is_empty());
+        let no_money =
+            generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]), false);
+        assert_eq!(
+            effective_field_access(no_money, None)
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            set(&["note"])
+        );
+        let foreign =
+            generation_field_access(&source(), &approved(), "co-2", &set(&["managers"]), true);
+        assert!(effective_field_access(foreign, None).is_empty());
     }
 
     #[test]
