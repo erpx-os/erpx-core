@@ -249,6 +249,9 @@ fn projects_list_read_allowed_denied_missing_and_reread() {
                 .unwrap();
             assert_eq!(project_ids(&foreign), vec!["project-foreign"]);
             assert_eq!(foreign[0].company_id, "foreign");
+            assert!(owned.iter().all(|row| row.company_id == "company"));
+            assert!(member.iter().all(|row| row.company_id == "company"));
+            assert!(foreign.iter().all(|row| row.company_id == "foreign"));
             let ghost = read_visible_projects("ghost", "owner", false, &repository)
                 .await
                 .unwrap();
@@ -257,6 +260,49 @@ fn projects_list_read_allowed_denied_missing_and_reread() {
                 .await
                 .unwrap();
             assert!(stranger.is_empty());
+            let project_count: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_projects")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            let milestone_count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM staff_project_milestones")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            let foreign_updated_at: i64 = sqlx::query_scalar(
+                "SELECT updated_at FROM staff_projects WHERE id='project-foreign'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            let foreign_member =
+                read_visible_projects("foreign", "member-user", false, &repository)
+                    .await
+                    .unwrap();
+            assert!(foreign_member.is_empty());
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM staff_projects")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap(),
+                project_count
+            );
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM staff_project_milestones")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap(),
+                milestone_count
+            );
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT updated_at FROM staff_projects WHERE id='project-foreign'"
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+                foreign_updated_at
+            );
             match read_visible_projects("", "owner", false, &repository).await {
                 Err(error) => {
                     assert_eq!(error.code, "PROJECT_READ_SCOPE_INVALID");

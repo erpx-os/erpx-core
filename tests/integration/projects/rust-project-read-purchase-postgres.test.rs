@@ -37,6 +37,10 @@ const LIST_PATH: &str = "/api/v1/holdings/acme/projects";
 const DETAIL_PATH: &str = "/api/v1/holdings/acme/projects/project-owned";
 const MILESTONES_PATH: &str = "/api/v1/holdings/acme/projects/project-owned/milestones";
 const MEMBERS_PATH: &str = "/api/v1/holdings/acme/projects/project-owned/members";
+const FOREIGN_DETAIL_PATH: &str = "/api/v1/holdings/acme/projects/project-foreign";
+const FOREIGN_MILESTONES_PATH: &str =
+    "/api/v1/holdings/acme/projects/project-foreign/milestones";
+const FOREIGN_MEMBERS_PATH: &str = "/api/v1/holdings/acme/projects/project-foreign/members";
 const COOKIE: &str = "__Host-erpx-product=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn admin_configured() -> bool {
@@ -237,6 +241,51 @@ async fn seed_members(pool: &DatabasePool) {
     .execute(pool.raw())
     .await
     .unwrap();
+}
+
+async fn seed_foreign(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO staff_projects(id,company_id,branch_id,department_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status) VALUES \
+         ('project-foreign','other-company','branch','department','Foreign project','Foreign bounded project source','user',4,10,10,'active');\
+         INSERT INTO staff_project_milestones(id,company_id,project_id,title,description,due_at,owner_user_id,state,version,created_by,completed_at,created_at,updated_at,parent_milestone_id,ordinal_position) VALUES \
+         ('m-foreign','other-company','project-foreign','Foreign milestone','Foreign milestone source',2000,'user','planned',1,'user',NULL,10,10,NULL,0);\
+         INSERT INTO staff_project_members(project_id,user_id,added_by,created_at) VALUES \
+         ('project-foreign','user','user',10);",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn foreign_state(pool: &DatabasePool) -> (String, String, i64, i64, i64) {
+    let title: String =
+        sqlx::query_scalar("SELECT title FROM staff_projects WHERE id='project-foreign'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+    let company: String =
+        sqlx::query_scalar("SELECT company_id FROM staff_projects WHERE id='project-foreign'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+    let version: i64 =
+        sqlx::query_scalar("SELECT version FROM staff_projects WHERE id='project-foreign'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+    let milestones: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM staff_project_milestones WHERE project_id='project-foreign'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let members: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM staff_project_members WHERE project_id='project-foreign'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    (title, company, version, milestones, members)
 }
 
 fn assert_no_payload(body: &serde_json::Value) {
@@ -690,6 +739,78 @@ async fn malformed_and_duplicate_selection_headers_refuse_despite_valid_session(
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
             assert_eq!(body["error"]["code"], "INVALID_REQUEST_HEADER");
             assert_no_payload(&body);
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn foreign_company_project_reads_refuse_without_leak_or_mutation() {
+    if !admin_configured() {
+        return;
+    }
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(3, move |holding| async move {
+            let (authorizer, clock) = authority::setup(&control, &holding).await;
+            setup(&control, &holding).await;
+            seed_foreign(&holding).await;
+            let app = router(
+                &holding,
+                authorizer.clone(),
+                clock.clone(),
+                PackageEnforcementMode::Disabled,
+            );
+            let members = members_router(
+                &holding,
+                authorizer,
+                clock,
+                PackageEnforcementMode::Disabled,
+            );
+            let authorized = authorized_headers();
+            let headers = header_refs(&authorized);
+            let before = foreign_state(&holding).await;
+
+            let (status, body) = call_with(&app, LIST_PATH, &headers).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let wire = body.to_string();
+            assert!(wire.contains("project-owned"), "{body}");
+            assert!(
+                !wire.contains("project-foreign")
+                    && !wire.contains("Foreign project")
+                    && !wire.contains("other-company"),
+                "list must exclude foreign rows: {body}"
+            );
+            assert_eq!(body["data"].as_array().map(|rows| rows.len()), Some(1));
+
+            for path in [FOREIGN_DETAIL_PATH, FOREIGN_MILESTONES_PATH] {
+                let (status, body) = call_with(&app, path, &headers).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+                assert_eq!(body["error"]["code"], "PROJECT_NOT_FOUND", "{path}: {body}");
+                assert_no_payload(&body);
+                let wire = body.to_string();
+                assert!(
+                    !wire.contains("Foreign")
+                        && !wire.contains("project-foreign")
+                        && !wire.contains("other-company"),
+                    "{path} must not leak foreign facts: {body}"
+                );
+            }
+
+            let (status, body) = call_with(&members, FOREIGN_MEMBERS_PATH, &headers).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+            assert_eq!(body["error"]["code"], "PROJECT_NOT_FOUND", "{body}");
+            assert_no_payload(&body);
+            assert!(
+                !body.to_string().contains("\"user_id\":\"user\""),
+                "members must not leak foreign roster: {body}"
+            );
+
+            let (status, body) = call_with(&app, DETAIL_PATH, &headers).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body.to_string().contains("project-owned"), "{body}");
+
+            assert_eq!(foreign_state(&holding).await, before);
         })
         .await;
     })
