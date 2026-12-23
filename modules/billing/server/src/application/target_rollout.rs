@@ -149,3 +149,140 @@ pub async fn read_target_rollout_readiness_for_months<R: TargetRolloutRepository
     )
     .map_err(Into::into)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::target_pricing::month_bounds;
+
+    struct Fake {
+        state: &'static str,
+    }
+
+    impl TargetRolloutRepository for Fake {
+        type Error = BusinessError;
+
+        async fn effective_price(
+            &mut self,
+            _effective_month: &str,
+        ) -> Result<Option<EffectivePriceRow>, Self::Error> {
+            Ok(Some(EffectivePriceRow {
+                id: "price-2026-10".into(),
+                included_original_bytes: "20000000000".into(),
+                seat_terms_status: "defined".into(),
+                rating_enabled: true,
+            }))
+        }
+
+        async fn rated_shadow_period(
+            &mut self,
+            _holding: &HoldingId,
+            month: &str,
+        ) -> Result<Option<RatedShadowPeriodRow>, Self::Error> {
+            Ok(Some(RatedShadowPeriodRow {
+                state: self.state.into(),
+                mode: "shadow".into(),
+                total_satang: Some("1000000".into()),
+                price_id: "price-2026-10".into(),
+                meter_snapshot_id: format!("snap-{month}"),
+                lines_json: r#"[{"kind":"ai","fundingSource":"erpx","amountSatang":22000,"verifiedProviderCostSatang":20000}]"#.into(),
+            }))
+        }
+
+        async fn usage_snapshot(
+            &mut self,
+            _holding: &HoldingId,
+            month: &str,
+        ) -> Result<Option<RolloutUsageSnapshotRow>, Self::Error> {
+            Ok(Some(RolloutUsageSnapshotRow {
+                snapshot_id: format!("snap-{month}"),
+            }))
+        }
+
+        async fn available_operating_costs(
+            &mut self,
+            _holding: &HoldingId,
+            _month: &str,
+        ) -> Result<Vec<AvailableOperatingCostsRow>, Self::Error> {
+            Ok(["infrastructure", "backup", "stripe", "support"]
+                .into_iter()
+                .map(|category| AvailableOperatingCostsRow {
+                    category: category.into(),
+                    amount_satang: "25000".into(),
+                    source_state: "available".into(),
+                })
+                .collect())
+        }
+
+        async fn capacity_review(
+            &mut self,
+            _holding: &HoldingId,
+            _effective_month: &str,
+        ) -> Result<Option<CapacityReviewRow>, Self::Error> {
+            Ok(Some(CapacityReviewRow {
+                projected_original_bytes: "10000000000".into(),
+                primary_available_bytes: "30000000000".into(),
+                backup_available_bytes: "30000000000".into(),
+                reserved_bytes: "1000000000".into(),
+                company_limit_bytes: "25000000000".into(),
+                source_state: "available".into(),
+            }))
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Runtime::new().unwrap().block_on(future)
+    }
+
+    async fn evaluate(state: &'static str) -> TargetRolloutReadiness {
+        let holding = HoldingId::new("h001").unwrap();
+        let (_, september_end) = month_bounds("2026-09").unwrap();
+        read_target_rollout_readiness_for_months(
+            &mut Fake { state },
+            RolloutFacts {
+                holding: &holding,
+                effective_month: "2026-10",
+                shadow_month_1: "2026-08",
+                shadow_month_2: "2026-09",
+                minimum_margin_bps: 5_000,
+                now: TimestampMillis::new(september_end),
+                storage_limit: 20_000_000_000,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[test]
+    fn pending_or_revoked_shadow_never_readies_rollout() {
+        assert!(block_on(evaluate("ready")).ready);
+        for state in ["pending", "revoked", "held"] {
+            let value = block_on(evaluate(state));
+            assert!(!value.ready, "{state}");
+            assert!(
+                value
+                    .blockers
+                    .iter()
+                    .any(|blocker| blocker == "complete_shadow_cycle_missing:2026-08")
+            );
+            assert!(
+                value
+                    .blockers
+                    .iter()
+                    .any(|blocker| blocker == "complete_shadow_cycle_missing:2026-09")
+            );
+        }
+        let holding = HoldingId::new("h001").unwrap();
+        let (_, september_end) = month_bounds("2026-09").unwrap();
+        let wrapped = block_on(read_target_rollout_readiness(
+            &mut Fake { state: "revoked" },
+            &holding,
+            "2026-10",
+            5_000,
+            TimestampMillis::new(september_end),
+            20_000_000_000,
+        ))
+        .unwrap();
+        assert!(!wrapped.ready);
+    }
+}

@@ -489,6 +489,22 @@ where
     if period.invoice.is_some() || repository.approved_rating(target, month).await?.is_some() {
         return Err(already_issued().into());
     }
+    if period
+        .completeness
+        .meter_snapshot_id
+        .as_deref()
+        .is_none_or(|snapshot| snapshot.is_empty())
+    {
+        return Err(source_invalid().into());
+    }
+    if let (Some(assignment), Some(price)) = (period.assignment.as_ref(), period.price.as_ref()) {
+        if assignment.price_id != price.id
+            || assignment.effective_month.as_str() > month
+            || price.effective_month.as_str() > month
+        {
+            return Err(source_invalid().into());
+        }
+    }
     let bounds = month_bounds(month)?;
     let draft = rating_draft(&format!("approve-rating-{}", command.key.as_str()), period)?;
     repository
@@ -559,6 +575,9 @@ where
         .total_satang
         .ok_or_else(|| target_period_incomplete(&period.completeness.missing))?;
     let invoice_id = format!("approve-target-invoice-{}", command.key.as_str());
+    if repository.approved_rating(target, month).await?.is_some() {
+        return Err(already_issued().into());
+    }
     if !repository
         .insert_target_invoice(InvoiceInsert {
             id: &invoice_id,
@@ -687,6 +706,8 @@ mod tests {
         plans: HashMap<String, AdvancePlan>,
         rollout: bool,
         approved_rating: Option<ApprovedRatingRow>,
+        approved_after_retain: Option<ApprovedRatingRow>,
+        retain_calls: usize,
         legacy: bool,
         month_invoiced: bool,
         target_enrollment: Option<String>,
@@ -823,7 +844,14 @@ mod tests {
             _h: &HoldingId,
             _m: &str,
         ) -> impl Future<Output = Result<Option<ApprovedRatingRow>, Self::Error>> + Send {
-            std::future::ready(Ok(self.approved_rating.clone()))
+            let rating = if self.retain_calls > 0 {
+                self.approved_after_retain
+                    .clone()
+                    .or_else(|| self.approved_rating.clone())
+            } else {
+                self.approved_rating.clone()
+            };
+            std::future::ready(Ok(rating))
         }
         fn approved_invoice(
             &mut self,
@@ -974,6 +1002,7 @@ mod tests {
             _d: &'a RateTargetDraft,
             _n: TimestampMillis,
         ) -> BillingFuture<'a, bool, Self::Error> {
+            self.retain_calls += 1;
             Box::pin(async move { Ok(self.retain_rated) })
         }
         fn active_enrollment_for_advance<'a>(
@@ -1820,5 +1849,56 @@ mod tests {
             .iter()
             .any(|call| call == "lock_holding" || call == "lock_target_snapshot"));
         assert!(repo.inserted_invoice.is_none());
+    }
+
+    #[tokio::test]
+    async fn approve_rejects_missing_snapshot_and_foreign_price_version_before_freeze() {
+        let mut missing_snapshot = period_view();
+        missing_snapshot.completeness.meter_snapshot_id = None;
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &actor(), &missing_snapshot, &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "BILLING_SOURCE_INVALID");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+
+        let mut foreign_price = period_view();
+        foreign_price.assignment.as_mut().unwrap().price_id = "price-2".into();
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &actor(), &foreign_price, &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "BILLING_SOURCE_INVALID");
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+
+        let mut newer_price = period_view();
+        newer_price.price.as_mut().unwrap().effective_month = "2026-11".into();
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &actor(), &newer_price, &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "BILLING_SOURCE_INVALID");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+    }
+
+    #[tokio::test]
+    async fn approve_aborts_when_newer_draft_approved_after_retain() {
+        let mut repo = happy_repo();
+        repo.approved_after_retain = Some(ApprovedRatingRow {
+            state: "approved".into(),
+            missing_json: "[]".into(),
+            lines_json: "[]".into(),
+            total_satang: "100".into(),
+            meter_snapshot_id: "snap-2".into(),
+            invoice_id: Some("inv-2".into()),
+        });
+        let err = run_with_actor(&mut repo, &actor(), &period_view(), &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "ALREADY_ISSUED");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(repo.queued_issue.is_none());
     }
 }
