@@ -9,6 +9,8 @@ EXTRA_ENV=""
 LISTEN="127.0.0.1:3320"
 LAN=""
 LAN_DAYS=""
+LAN_TS=0
+LAN_TS_KEY=""
 DBPORT_RAW=""
 READS=0
 JOBS=1
@@ -217,8 +219,10 @@ usage() {
 Usage: install-local-api.sh [options]
   --data-home PATH     Owned data home (default: ~/Library/Application Support/ERPX Local)
   --listen ADDR        Loopback listen address (default: 127.0.0.1:3320)
-  --lan-listen IP:PORT Opt-in LAN sharing listen (private IPv4 only)
+  --lan-listen IP:PORT Opt-in LAN sharing listen (private IPv4 only; with --lan-tailscale a Tailscale 100.64/10 address)
   --lan-days N         LAN sharing expiry in days (requires --lan-listen)
+  --lan-tailscale      Opt-in Tailscale LAN for one confirmed peer only (requires --lan-listen and --lan-tailscale-peer-nodekey)
+  --lan-tailscale-peer-nodekey KEY Confirmed peer device identity: nodekey:<64 lowercase hex> (requires --lan-tailscale)
   --binary PATH        erpx-server binary (default: /usr/local/bin/erpx-server)
   --database-port N    Owned cluster port: 5432 (default) or ephemeral 49152-65535
   --read-databases     Also create separate control/holding read databases (4-DB setup)
@@ -255,6 +259,48 @@ valid_port() {
     return 1
   fi
   return 0
+}
+
+ts_ip_ok() {
+  case "$1" in
+    100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) return 0 ;;
+  esac
+  return 1
+}
+
+ts_key_ok() {
+  case "$1" in
+    nodekey:*)
+      ts_hex="${1#nodekey:}"
+      ;;
+    *) return 1 ;;
+  esac
+  [ "${#ts_hex}" = 64 ] || return 1
+  case "$ts_hex" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  return 0
+}
+
+ts_verified() {
+  local ts_bin="" ts_try
+  if [ -n "${ERPX_TAILSCALE_PATH:-}" ] && [ -x "$ERPX_TAILSCALE_PATH" ]; then
+    ts_bin="$ERPX_TAILSCALE_PATH"
+  else
+    for ts_try in /usr/local/bin/tailscale /opt/homebrew/bin/tailscale "/Applications/Tailscale.app/Contents/MacOS/Tailscale"; do
+      if [ -x "$ts_try" ]; then ts_bin="$ts_try"; break; fi
+    done
+  fi
+  [ -n "$ts_bin" ] || return 1
+  ts_list="$("$ts_bin" ip -4 2>/dev/null)" || return 1
+  while IFS= read -r ts_line; do
+    if [ "$ts_line" = "$LAN_IP" ]; then
+      return 0
+    fi
+  done <<EOF
+$ts_list
+EOF
+  return 1
 }
 
 busy() {
@@ -1257,6 +1303,85 @@ EOF
   if wok "$st_root/linkbundle"; then stf=$((stf + 1)); fi
   st_web_done="$st_web_done 36 37"
   DH="$st_sdh"
+  ts_hex=""
+  ts_n=0
+  while [ "$ts_n" -lt 64 ]; do
+    ts_hex="${ts_hex}a"
+    ts_n=$((ts_n + 1))
+  done
+  ts_stub_key="nodekey:$ts_hex"
+  printf '#!/bin/sh\nif [ "$1" = ip ]; then echo 100.64.0.1; exit 0; fi\nexit 1\n' > "$st_stub/tailscale"
+  chmod 700 "$st_stub/tailscale"
+  export ERPX_TAILSCALE_PATH="$st_stub/tailscale"
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-plain" --lan-listen 100.64.0.1:3443)" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"must be a private IPv4 address"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-rfc" --lan-tailscale --lan-listen 192.168.1.50:3443 --lan-tailscale-peer-nodekey "$ts_stub_key")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"requires a Tailscale IPv4 address"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-nokey" --lan-tailscale --lan-listen 100.64.0.1:3443)" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"requires --lan-tailscale-peer-nodekey"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-nolan" --lan-tailscale --lan-tailscale-peer-nodekey "$ts_stub_key")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"requires --lan-listen"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-keyonly" --lan-listen 192.168.1.50:3443 --lan-tailscale-peer-nodekey "$ts_stub_key")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"requires --lan-tailscale"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-badkey" --lan-tailscale --lan-listen 100.64.0.1:3443 --lan-tailscale-peer-nodekey nodekey:XYZ)" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"must be nodekey:"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-ok" --lan-tailscale --lan-listen 100.64.0.1:3443 --lan-tailscale-peer-nodekey "$ts_stub_key")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"lanTailscaleEnabled=true"*"lanTailscalePeerNodeKey=$ts_stub_key"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"WARN could not verify"*) stf=$((stf + 1)) ;;
+  esac
+  src=0
+  sout="$(st_run --dry-run --data-home "$st_root/ts-disabled" --lan-listen 192.168.1.50:3443)" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *lanTailscale*) stf=$((stf + 1)) ;;
+  esac
+  ts_home="$st_root/ts-home"
+  mkdir -m 700 "$ts_home"
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"100.64.0.1:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanTailscaleEnabled":true,"lanTailscalePeerNodeKey":"%s"}\n' "$ts_home" "$ts_home" "$ts_home" "$ts_stub_key" > "$ts_home/private.json"
+  chmod 600 "$ts_home/private.json"
+  src=0
+  sout="$(st_run --revoke-lan --dry-run --data-home "$ts_home")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"would stamp lanRevokedAt="*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
   if [ "$stf" != 0 ]; then
     printf 'SELFTEST: install-local-api plist-rollback FAIL (%s checks)\n' "$stf" >&2
     exit 1
@@ -1264,6 +1389,7 @@ EOF
   printf 'SELFTEST: install-local-api plist-rollback PASS (cases 1-4)\n'
   printf 'SELFTEST: install-local-api lan-revoke PASS (cases 5-10)\n'
   printf 'SELFTEST: install-local-api web-bundle PASS (cases executed:%s; skipped:%s)\n' "$st_web_done" "${st_web_skip:- none}"
+  printf 'SELFTEST: install-local-api tailscale PASS (cases 38-46)\n'
   exit 0
 fi
 
@@ -1300,6 +1426,8 @@ while [ $# -gt 0 ]; do
     --listen) dup "$1"; val "$1" "${2:-}"; LISTEN="$2"; shift 2 ;;
     --lan-listen) dup "$1"; val "$1" "${2:-}"; LAN="$2"; shift 2 ;;
     --lan-days) dup "$1"; val "$1" "${2:-}"; LAN_DAYS="$2"; shift 2 ;;
+    --lan-tailscale) dup "$1"; LAN_TS=1; shift ;;
+    --lan-tailscale-peer-nodekey) dup "$1"; val "$1" "${2:-}"; LAN_TS_KEY="$2"; shift 2 ;;
     --database-port) dup "$1"; val "$1" "${2:-}"; DBPORT_RAW="$2"; shift 2 ;;
     --read-databases) dup "$1"; READS=1; shift ;;
     --jobs-roles) dup "$1"; JOBS=1; shift ;;
@@ -1332,6 +1460,8 @@ fi
 if [ "$REV" = 1 ]; then
   [ -z "$LAN" ] || die "--revoke-lan cannot be combined with --lan-listen (revoke only stamps an existing LAN config)"
   [ -z "$LAN_DAYS" ] || die "--revoke-lan cannot be combined with --lan-days (revoke only stamps an existing LAN config)"
+  [ "$LAN_TS" = 0 ] || die "--revoke-lan cannot be combined with --lan-tailscale (revoke only stamps an existing LAN config)"
+  [ -z "$LAN_TS_KEY" ] || die "--revoke-lan cannot be combined with --lan-tailscale-peer-nodekey (revoke only stamps an existing LAN config)"
   [ -z "$DBPORT_RAW" ] || die "--revoke-lan cannot be combined with --database-port (revoke changes no listener or database setting)"
   [ -z "$WEB" ] || die "--revoke-lan cannot be combined with --web-bundle-dir (revoke only stamps lanRevokedAt)"
   [ -z "$EXTRA_ENV" ] || die "--revoke-lan cannot be combined with --scanner-env/--preview-env (revoke changes no plist environment)"
@@ -1455,12 +1585,18 @@ if [ -n "$LAN" ]; then
   if ! valid_port "$LAN_PORT"; then
     die "--lan-listen port is reserved or invalid: $LAN"
   fi
-  case "$LAN_IP" in
-    10.*) ;;
-    192.168.*) ;;
-    172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) ;;
-    *) die "--lan-listen must be a private IPv4 address (10/8, 172.16/12, 192.168/16): $LAN" ;;
-  esac
+  if [ "$LAN_TS" = 1 ]; then
+    if ! ts_ip_ok "$LAN_IP"; then
+      die "--lan-tailscale requires a Tailscale IPv4 address (100.64/10) in --lan-listen: $LAN"
+    fi
+  else
+    case "$LAN_IP" in
+      10.*) ;;
+      192.168.*) ;;
+      172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) ;;
+      *) die "--lan-listen must be a private IPv4 address (10/8, 172.16/12, 192.168/16): $LAN" ;;
+    esac
+  fi
   case "$LAN_IP" in
     .*|*.|*..*) die "--lan-listen must be an IPv4 address with four non-empty octets: $LAN" ;;
   esac
@@ -1484,6 +1620,23 @@ if [ -n "$LAN" ]; then
     fi
   done
   [ "$noct" = 4 ] || die "--lan-listen must be an IPv4 address: $LAN"
+fi
+
+if [ "$LAN_TS" = 1 ] || [ -n "$LAN_TS_KEY" ]; then
+  [ -n "$LAN" ] || die "--lan-tailscale requires --lan-listen"
+  [ -n "$LAN_TS_KEY" ] || die "--lan-tailscale requires --lan-tailscale-peer-nodekey (confirm the peer device identity first: tailscale whois --json <peer Tailscale IP>)"
+  [ "$LAN_TS" = 1 ] || die "--lan-tailscale-peer-nodekey requires --lan-tailscale"
+  ts_key_ok "$LAN_TS_KEY" || die "--lan-tailscale-peer-nodekey must be nodekey:<64 lowercase hex>: $LAN_TS_KEY"
+fi
+
+if [ "$LAN_TS" = 1 ] && [ "$VER" != 1 ]; then
+  if ! ts_verified; then
+    if [ "$DRY" = 1 ]; then
+      printf 'DRY-RUN: WARN could not verify %s as a local Tailscale address (tailscale ip -4); a real install requires this check to pass\n' "$LAN_IP"
+    else
+      die "--lan-listen $LAN is not a verified local Tailscale address (tailscale ip -4 did not list $LAN_IP); refusing Tailscale LAN"
+    fi
+  fi
 fi
 
 if [ -n "$LAN_DAYS" ]; then
@@ -1597,6 +1750,8 @@ fi
 cfg_listen=""
 cfg_lan=""
 cfg_web=""
+cfg_ts="false"
+cfg_ts_key=""
 web_mismatch=0
 cfg_mismatch=0
 lan_mismatch=0
@@ -1615,6 +1770,10 @@ if [ "$have_cfg" = 1 ]; then
   cfg_listen="$(sed -n 's/.*"listen": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
   cfg_lan="$(sed -n 's/.*"lanListen": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
   cfg_web="$(sed -n 's/.*"webBundleDir": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
+  cfg_ts_key="$(sed -n 's/.*"lanTailscalePeerNodeKey": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
+  if grep -q '"lanTailscaleEnabled": *true' "$CFG" 2>/dev/null; then
+    cfg_ts="true"
+  fi
   if grep -q '"databasePort"' "$CFG" 2>/dev/null; then
     cfg_has_dbport=1
   fi
@@ -1633,6 +1792,9 @@ if [ "$have_cfg" = 1 ]; then
       lan_mismatch=1
     fi
     if [ "$cfg_lan" != "$LAN" ]; then
+      lan_mismatch=1
+    fi
+    if [ "$LAN_TS" = 1 ] && { [ "$cfg_ts" != "true" ] || [ "$cfg_ts_key" != "$LAN_TS_KEY" ]; }; then
       lan_mismatch=1
     fi
   fi
@@ -1940,6 +2102,7 @@ if [ "$VER" = 1 ]; then
     rev_st="absent"
     rev_val=""
     exp_st="absent"
+    ts_st="absent"
     if [ "$py_state" = "ok" ]; then
       lan_py="$(python3 -c 'import json,sys
 def _hook(pairs):
@@ -1954,12 +2117,30 @@ def _st(k):
     if v is None: return "none"
     if type(v) is int and 0<=v<=18446744073709551615: return "value:"+str(v)
     return "bad"
+def _ts():
+    if "lanTailscaleEnabled" not in d and "lanTailscalePeerNodeKey" not in d: return "absent"
+    en=d.get("lanTailscaleEnabled")
+    kn=d.get("lanTailscalePeerNodeKey")
+    if en is None and kn is None: return "none"
+    if en is False and kn is None: return "none"
+    if en is not True: return "bad"
+    if type(kn) is not str: return "bad"
+    import re
+    if re.fullmatch(r"nodekey:[0-9a-f]{64}",kn) is None: return "bad"
+    ll=d.get("lanListen")
+    if type(ll) is not str: return "bad"
+    try:
+        parts=[int(x) for x in ll.rsplit(":",1)[0].split(".")]
+    except Exception:
+        return "bad"
+    if len(parts)!=4 or parts[0]!=100 or not (64<=parts[1]<=127): return "bad"
+    return "on"
 try:
     d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook)
 except Exception:
     sys.exit(1)
 if type(d) is not dict: sys.exit(1)
-print("on" if d.get("lanSharing") is True else "off",_st("lanRevokedAt"),_st("lanExpiresAt"))' "$CFG" 2>/dev/null || true)"
+print("on" if d.get("lanSharing") is True else "off",_st("lanRevokedAt"),_st("lanExpiresAt"),_ts())' "$CFG" 2>/dev/null || true)"
       if [ -n "$lan_py" ]; then
         lan_parse=1
         case "$lan_py" in
@@ -1972,9 +2153,16 @@ print("on" if d.get("lanSharing") is True else "off",_st("lanRevokedAt"),_st("la
           value:*) rev_st="value"; rev_val="${rev_tok#value:}" ;;
           *) rev_st="$rev_tok" ;;
         esac
-        case "$exp_tok" in
+        exp_first="${exp_tok%% *}"
+        case "$exp_first" in
           value:*) exp_st="value" ;;
-          *) exp_st="$exp_tok" ;;
+          *) exp_st="$exp_first" ;;
+        esac
+        ts_tok="${exp_tok#* }"
+        ts_tok="${ts_tok%% *}"
+        case "$ts_tok" in
+          on) ts_st="on" ;;
+          *) ts_st="$ts_tok" ;;
         esac
       else
         rev_st="bad"
@@ -1999,6 +2187,11 @@ print("on" if d.get("lanSharing") is True else "off",_st("lanRevokedAt"),_st("la
       fi
       if [ "$exp_st" = "bad" ]; then
         vbad "config lanExpiresAt is malformed (expected unsigned Unix seconds); server rejects this config"
+      fi
+      if [ "$ts_st" = "bad" ]; then
+        vbad "config Tailscale LAN fields are malformed or incomplete (lanTailscaleEnabled/lanTailscalePeerNodeKey/lanListen); server rejects this config"
+      elif [ "$ts_st" = "on" ]; then
+        vok "config enables Tailscale LAN for one confirmed peer"
       fi
       if [ -n "$LAN" ]; then
         if [ "$cfg_lan" = "$LAN" ]; then
@@ -2041,6 +2234,9 @@ print("on" if d.get("lanSharing") is True else "off",_st("lanRevokedAt"),_st("la
       fi
       if [ "$exp_st" != "absent" ] && [ "$exp_st" != "none" ]; then
         vbad "config lanExpiresAt is present while LAN sharing is off; server rejects this config"
+      fi
+      if [ "$ts_st" != "absent" ] && [ "$ts_st" != "none" ]; then
+        vbad "config Tailscale LAN fields are present while LAN sharing is off; server rejects this config"
       fi
     fi
   else
@@ -2292,6 +2488,20 @@ def lan_ok(doc):
     if "lanExpiresAt" in doc and doc["lanExpiresAt"] is not None:
         v=doc["lanExpiresAt"]
         if not u64(v): return False
+    en=doc.get("lanTailscaleEnabled")
+    if en is not None and en is not True and en is not False: return False
+    if en is True:
+        kn=doc.get("lanTailscalePeerNodeKey")
+        if type(kn) is not str or re.fullmatch(r"nodekey:[0-9a-f]{64}",kn) is None: return False
+        ll=doc.get("lanListen")
+        if type(ll) is not str: return False
+        try:
+            parts=[int(x) for x in ll.rsplit(":",1)[0].split(".")]
+        except Exception:
+            return False
+        if len(parts)!=4 or parts[0]!=100 or not (64<=parts[1]<=127): return False
+    elif doc.get("lanTailscalePeerNodeKey") is not None:
+        return False
     return True
 mode=sys.argv[1]
 path=sys.argv[2]
@@ -2304,7 +2514,7 @@ if mode=="check":
     if type(doc) is not dict: sys.exit(1)
     if doc.get("dataHome")!=exp_home: sys.exit(1)
     if doc.get("lanSharing") is not True:
-        for k in ["lanListen","lanTlsCert","lanTlsKey","lanExpiresAt","lanRevokedAt"]:
+        for k in ["lanListen","lanTlsCert","lanTlsKey","lanExpiresAt","lanRevokedAt","lanTailscaleEnabled","lanTailscalePeerNodeKey"]:
             if doc.get(k) is not None: sys.exit(1)
         print("off")
         sys.exit(0)
@@ -2714,10 +2924,14 @@ if [ "$DRY" = 1 ]; then
       printf 'DRY-RUN: config holdingReadDatabase postgres://%s:<password>@127.0.0.1:%s/%s\n' "$HLD_READ_ROLE" "$DBPORT" "$HLD_READ_DB"
     fi
     if [ -n "$LAN" ]; then
+      ts_suffix=""
+      if [ "$LAN_TS" = 1 ]; then
+        ts_suffix=", lanTailscaleEnabled=true, lanTailscalePeerNodeKey=$LAN_TS_KEY"
+      fi
       if [ -n "$EXPIRY" ]; then
-        printf 'DRY-RUN: config LAN fields: lanSharing=true, lanListen=%s, lanTlsCert=%s, lanTlsKey=%s, lanExpiresAt=%s\n' "$LAN" "$CRT" "$KEY" "$EXPIRY"
+        printf 'DRY-RUN: config LAN fields: lanSharing=true, lanListen=%s, lanTlsCert=%s, lanTlsKey=%s, lanExpiresAt=%s%s\n' "$LAN" "$CRT" "$KEY" "$EXPIRY" "$ts_suffix"
       else
-        printf 'DRY-RUN: config LAN fields: lanSharing=true, lanListen=%s, lanTlsCert=%s, lanTlsKey=%s (no expiry)\n' "$LAN" "$CRT" "$KEY"
+        printf 'DRY-RUN: config LAN fields: lanSharing=true, lanListen=%s, lanTlsCert=%s, lanTlsKey=%s%s (no expiry)\n' "$LAN" "$CRT" "$KEY" "$ts_suffix"
       fi
     fi
     if [ -n "$WEB" ]; then
@@ -3163,9 +3377,14 @@ else
       printf '  "lanTlsCert": "%s",\n' "$(je "$CRT")"
       if [ -n "$EXPIRY" ]; then
         printf '  "lanTlsKey": "%s",\n' "$(je "$KEY")"
-        printf '  "lanExpiresAt": %s\n' "$EXPIRY"
+        printf '  "lanExpiresAt": %s' "$EXPIRY"
       else
-        printf '  "lanTlsKey": "%s"\n' "$(je "$KEY")"
+        printf '  "lanTlsKey": "%s"' "$(je "$KEY")"
+      fi
+      if [ "$LAN_TS" = 1 ]; then
+        printf ',\n  "lanTailscaleEnabled": true,\n  "lanTailscalePeerNodeKey": "%s"\n' "$(je "$LAN_TS_KEY")"
+      else
+        printf '\n'
       fi
     fi
     printf '}\n'

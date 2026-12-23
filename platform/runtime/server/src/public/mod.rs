@@ -1,4 +1,8 @@
-pub use crate::adapters::cli::{validate_foundation_address, validate_lan_address};
+pub use crate::adapters::cli::{
+    is_tailscale_ipv4, tailscale_local_ipv4s, tailscale_observed_node_key, tailscale_peer_allowed,
+    validate_foundation_address, validate_lan_address, validate_tailscale_lan_address,
+    validate_tailscale_lan_listen, validate_tailscale_node_key,
+};
 pub mod control_plane_read_port;
 pub mod native_command;
 pub mod native_command_http;

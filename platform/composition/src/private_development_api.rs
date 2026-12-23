@@ -100,7 +100,7 @@ use erpx_workflow_server::public::{
 };
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -156,7 +156,9 @@ use erpx_platform_runtime_server::public::{
         attest_worker_database, load_migrations, migrate_database,
         verify_current_migration_inventory,
     },
-    validate_foundation_address, validate_lan_address,
+    is_tailscale_ipv4, tailscale_local_ipv4s, tailscale_observed_node_key,
+    tailscale_peer_allowed, validate_foundation_address, validate_lan_address,
+    validate_tailscale_lan_address, validate_tailscale_lan_listen, validate_tailscale_node_key,
 };
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
@@ -3847,6 +3849,10 @@ struct LocalConfigurationDocument {
     #[serde(default)]
     lan_revoked_at: Option<u64>,
     #[serde(default)]
+    lan_tailscale_enabled: Option<bool>,
+    #[serde(default)]
+    lan_tailscale_peer_node_key: Option<String>,
+    #[serde(default)]
     web_bundle_dir: Option<String>,
     #[serde(default)]
     finance_journal_reads: Option<Vec<FinanceReadDocument>>,
@@ -3865,6 +3871,7 @@ pub struct LocalLanConfiguration {
     tls_key: std::path::PathBuf,
     expires_at: Option<u64>,
     revoked_at: Option<u64>,
+    tailscale_peer: Option<String>,
 }
 
 fn lan_request_allowed(expires_at: Option<u64>, now_unix: u64) -> bool {
@@ -3887,6 +3894,7 @@ fn lan_live_request_allowed(
         && live.listen == startup.listen
         && live.tls_cert == startup.tls_cert
         && live.tls_key == startup.tls_key
+        && live.tailscale_peer == startup.tailscale_peer
         && lan_request_allowed(live.expires_at, now_unix)
 }
 
@@ -3910,6 +3918,82 @@ fn local_unix_now() -> Option<u64> {
 struct LanGateState {
     startup: Arc<LocalLanConfiguration>,
     config_path: std::path::PathBuf,
+    ts_observe: Arc<dyn Fn(std::net::Ipv4Addr) -> Option<String> + Send + Sync>,
+}
+
+fn ts_peer_allowed(
+    lan: &LocalLanConfiguration,
+    peer: Option<SocketAddr>,
+    observed: Option<&str>,
+) -> bool {
+    let Some(confirmed) = lan.tailscale_peer.as_deref() else {
+        return true;
+    };
+    let Some(peer) = peer else {
+        return false;
+    };
+    let std::net::IpAddr::V4(ip) = peer.ip() else {
+        return false;
+    };
+    is_tailscale_ipv4(&ip) && tailscale_peer_allowed(confirmed, observed)
+}
+
+const TS_CLI_CANDIDATES: [&str; 3] = [
+    "/usr/local/bin/tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+];
+
+fn ts_cli_output(bin: &str, args: &[&str]) -> Option<String> {
+    let mut child = std::process::Command::new(bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+fn ts_observe_whois(ip: std::net::Ipv4Addr) -> Option<String> {
+    for bin in TS_CLI_CANDIDATES {
+        if let Some(json) = ts_cli_output(bin, &["whois", "--json", &ip.to_string()]) {
+            return tailscale_observed_node_key(&json, ip);
+        }
+    }
+    None
+}
+
+fn ts_local_ipv4s() -> Option<Vec<std::net::Ipv4Addr>> {
+    for bin in TS_CLI_CANDIDATES {
+        if let Some(out) = ts_cli_output(bin, &["ip", "-4"]) {
+            return Some(tailscale_local_ipv4s(&out));
+        }
+    }
+    None
+}
+
+fn ts_listen_is_local(listen: SocketAddr, locals: &[std::net::Ipv4Addr]) -> bool {
+    validate_tailscale_lan_address(&listen.to_string(), locals).is_ok()
 }
 
 async fn lan_gate(
@@ -3920,10 +4004,27 @@ async fn lan_gate(
     edge_identity::strip_public_identity(&mut request);
     let startup = state.startup.clone();
     let config_path = state.config_path.clone();
-    let live_lan = tokio::task::spawn_blocking(move || live_lan_configuration(&config_path))
-        .await
-        .unwrap_or(None);
-    if lan_live_request_allowed(&startup, live_lan.as_ref(), local_unix_now()) {
+    let ts_observe = state.ts_observe.clone();
+    let peer_addr = request
+        .extensions()
+        .get::<ConnectInfo<LanConnectInfo>>()
+        .map(|ConnectInfo(info)| info.0);
+    let allowed = tokio::task::spawn_blocking(move || {
+        let live_lan = live_lan_configuration(&config_path);
+        if !lan_live_request_allowed(&startup, live_lan.as_ref(), local_unix_now()) {
+            return false;
+        }
+        let observed = match (startup.tailscale_peer.as_deref(), peer_addr) {
+            (Some(_), Some(SocketAddr::V4(peer))) if is_tailscale_ipv4(peer.ip()) => {
+                ts_observe(*peer.ip())
+            }
+            _ => None,
+        };
+        ts_peer_allowed(&startup, peer_addr, observed.as_deref())
+    })
+    .await
+    .unwrap_or(false);
+    if allowed {
         next.run(request).await
     } else {
         (StatusCode::NOT_FOUND, "Not Found").into_response()
@@ -4065,8 +4166,35 @@ impl LocalApiConfiguration {
                 (Some(listen), Some(cert), Some(key)) => (listen, cert, key),
                 _ => return Err("LOCAL_LAN_CONFIGURATION_INVALID"),
             };
-            let listen =
-                validate_lan_address(lan_listen).map_err(|_| "LOCAL_LAN_CONFIGURATION_INVALID")?;
+            let tailscale_peer = match doc.lan_tailscale_enabled {
+                Some(true) => {
+                    let key = doc
+                        .lan_tailscale_peer_node_key
+                        .as_deref()
+                        .ok_or("LOCAL_LAN_CONFIGURATION_INVALID")?;
+                    validate_tailscale_node_key(key)
+                        .map_err(|_| "LOCAL_LAN_CONFIGURATION_INVALID")?;
+                    Some(key.to_owned())
+                }
+                Some(false) => {
+                    if doc.lan_tailscale_peer_node_key.is_some() {
+                        return Err("LOCAL_LAN_CONFIGURATION_INVALID");
+                    }
+                    None
+                }
+                None => {
+                    if doc.lan_tailscale_peer_node_key.is_some() {
+                        return Err("LOCAL_LAN_CONFIGURATION_INVALID");
+                    }
+                    None
+                }
+            };
+            let listen = if tailscale_peer.is_some() {
+                validate_tailscale_lan_listen(lan_listen)
+                    .map_err(|_| "LOCAL_LAN_CONFIGURATION_INVALID")?
+            } else {
+                validate_lan_address(lan_listen).map_err(|_| "LOCAL_LAN_CONFIGURATION_INVALID")?
+            };
             let tls_cert = std::path::PathBuf::from(lan_tls_cert);
             let tls_key = std::path::PathBuf::from(lan_tls_key);
             if !tls_cert.is_absolute()
@@ -4087,12 +4215,15 @@ impl LocalApiConfiguration {
                 tls_key,
                 expires_at: doc.lan_expires_at,
                 revoked_at: doc.lan_revoked_at,
+                tailscale_peer,
             })
         } else if doc.lan_listen.is_some()
             || doc.lan_tls_cert.is_some()
             || doc.lan_tls_key.is_some()
             || doc.lan_expires_at.is_some()
             || doc.lan_revoked_at.is_some()
+            || doc.lan_tailscale_enabled == Some(true)
+            || doc.lan_tailscale_peer_node_key.is_some()
         {
             return Err("LOCAL_LAN_CONFIGURATION_INVALID");
         } else {
@@ -5309,6 +5440,17 @@ impl axum::serve::Listener for LanListener {
     }
 }
 
+#[derive(Clone)]
+pub struct LanConnectInfo(SocketAddr);
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, LanListener>>
+    for LanConnectInfo
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, LanListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
 fn pem_first_der(pem: &str, label: &str) -> Option<Vec<u8>> {
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
@@ -5458,8 +5600,25 @@ pub async fn run_local_api_file(
     if lan_denied {
         eprintln!("Local API LAN sharing denied by expiry or revocation; LAN listener not started.");
     }
+    let lan_ts_unverified = match &lan {
+        Some(lan) if lan.tailscale_peer.is_some() && !lan_denied => {
+            let listen = lan.listen;
+            let locals = tokio::task::spawn_blocking(ts_local_ipv4s)
+                .await
+                .unwrap_or(None);
+            !locals
+                .as_deref()
+                .is_some_and(|locals| ts_listen_is_local(listen, locals))
+        }
+        _ => false,
+    };
+    if lan_ts_unverified {
+        eprintln!(
+            "Local API LAN sharing denied by unverified local Tailscale address; LAN listener not started."
+        );
+    }
     let lan_serve = match &lan {
-        Some(lan) if !lan_denied => match local_lan_listener(lan).await {
+        Some(lan) if !lan_denied && !lan_ts_unverified => match local_lan_listener(lan).await {
             Ok((lan_listener, fingerprint)) => {
                 eprintln!(
                     "Local API LAN listening on {} with certificate fingerprint {fingerprint}.",
@@ -5472,14 +5631,18 @@ pub async fn run_local_api_file(
                     Arc::new(LanGateState {
                         startup: startup_lan,
                         config_path: live_config_path,
+                        ts_observe: Arc::new(ts_observe_whois),
                     }),
                     lan_gate,
                 ));
                 Some(Box::pin(std::future::IntoFuture::into_future(
-                    axum::serve(lan_listener, lan_router)
-                        .with_graceful_shutdown(async move {
-                            let _ = shutdown_rx_lan.wait_for(|value| *value).await;
-                        }),
+                    axum::serve(
+                        lan_listener,
+                        lan_router.into_make_service_with_connect_info::<LanConnectInfo>(),
+                    )
+                    .with_graceful_shutdown(async move {
+                        let _ = shutdown_rx_lan.wait_for(|value| *value).await;
+                    }),
                 )))
             }
             Err(code) => {
@@ -39086,6 +39249,7 @@ mod local_configuration_tests {
             tls_key: std::path::PathBuf::from("/tmp/erpx-local-data/lan.key"),
             expires_at,
             revoked_at: None,
+            tailscale_peer: None,
         }
     }
 
@@ -39156,6 +39320,197 @@ mod local_configuration_tests {
         assert!(!lan_live_request_allowed(
             &startup,
             Some(&other_key),
+            Some(1_700_000_000)
+        ));
+    }
+
+    fn ts_key(byte: u8) -> String {
+        format!("nodekey:{}", (byte as char).to_string().repeat(64))
+    }
+
+    fn ts_lan_document() -> serde_json::Value {
+        let mut doc = document();
+        doc["lanSharing"] = true.into();
+        doc["lanListen"] = "100.64.0.1:3443".into();
+        doc["lanTlsCert"] = "/tmp/erpx-local-data/lan.crt".into();
+        doc["lanTlsKey"] = "/tmp/erpx-local-data/lan.key".into();
+        doc["lanTailscaleEnabled"] = true.into();
+        doc["lanTailscalePeerNodeKey"] = ts_key(b'a').into();
+        doc
+    }
+
+    #[test]
+    fn lan_tailscale_configuration_accepts_only_confirmed_peer_shape() {
+        let parsed = LocalApiConfiguration::parse(&ts_lan_document().to_string())
+            .expect("valid Tailscale LAN");
+        let lan = parsed.lan.expect("LAN configured");
+        assert_eq!(lan.listen.to_string(), "100.64.0.1:3443");
+        assert_eq!(lan.tailscale_peer, Some(ts_key(b'a')));
+
+        let mut plain = document();
+        plain["lanSharing"] = true.into();
+        plain["lanListen"] = "192.168.1.50:3443".into();
+        plain["lanTlsCert"] = "/tmp/erpx-local-data/lan.crt".into();
+        plain["lanTlsKey"] = "/tmp/erpx-local-data/lan.key".into();
+        let parsed = LocalApiConfiguration::parse(&plain.to_string()).expect("valid plain LAN");
+        assert_eq!(parsed.lan.expect("LAN configured").tailscale_peer, None);
+
+        let mut explicit_off = plain.clone();
+        explicit_off["lanTailscaleEnabled"] = false.into();
+        let parsed =
+            LocalApiConfiguration::parse(&explicit_off.to_string()).expect("explicit off LAN");
+        assert_eq!(parsed.lan.expect("LAN configured").tailscale_peer, None);
+
+        let mut sharing_off = document();
+        sharing_off["lanTailscaleEnabled"] = false.into();
+        let parsed =
+            LocalApiConfiguration::parse(&sharing_off.to_string()).expect("sharing off LAN");
+        assert!(parsed.lan.is_none());
+
+        let invalids: Vec<serde_json::Value> = vec![
+            {
+                let mut d = ts_lan_document();
+                d["lanListen"] = "192.168.1.50:3443".into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanListen"] = "100.63.255.255:3443".into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanListen"] = "100.128.0.1:3443".into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanListen"] = "100.64.0.1:3100".into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanListen"] = "100.064.0.1:3443".into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d.as_object_mut()
+                    .expect("document object")
+                    .remove("lanTailscalePeerNodeKey");
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanTailscalePeerNodeKey"] = format!("nodekey:{}", "A".repeat(64)).into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanTailscalePeerNodeKey"] = "nodekey:short".into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanTailscaleEnabled"] = false.into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanSharing"] = false.into();
+                d
+            },
+            {
+                let mut d = ts_lan_document();
+                d["lanSharing"] = false.into();
+                for field in ["lanListen", "lanTlsCert", "lanTlsKey"] {
+                    d.as_object_mut().expect("document object").remove(field);
+                }
+                d
+            },
+        ];
+        for doc in invalids {
+            assert_eq!(
+                LocalApiConfiguration::parse(&doc.to_string()).err(),
+                Some("LOCAL_LAN_CONFIGURATION_INVALID"),
+                "{doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn lan_tailscale_listen_must_be_a_verified_local_address() {
+        let locals: Vec<std::net::Ipv4Addr> = vec!["100.64.0.1".parse().unwrap()];
+        assert!(ts_listen_is_local(
+            "100.64.0.1:3443".parse().unwrap(),
+            &locals
+        ));
+        assert!(!ts_listen_is_local(
+            "100.64.0.9:3443".parse().unwrap(),
+            &locals
+        ));
+        assert!(!ts_listen_is_local(
+            "192.168.1.50:3443".parse().unwrap(),
+            &locals
+        ));
+    }
+
+    #[test]
+    fn lan_tailscale_peer_decision_fails_closed_without_exact_socket_identity() {
+        let key = ts_key(b'a');
+        let mut confirmed = lan_configuration(None);
+        confirmed.tailscale_peer = Some(key.clone());
+        let peer: SocketAddr = "100.64.0.2:3443".parse().unwrap();
+        assert!(ts_peer_allowed(&confirmed, Some(peer), Some(&key)));
+        assert!(!ts_peer_allowed(
+            &confirmed,
+            Some(peer),
+            Some(&ts_key(b'b'))
+        ));
+        assert!(!ts_peer_allowed(&confirmed, Some(peer), None));
+        assert!(!ts_peer_allowed(&confirmed, None, Some(&key)));
+        assert!(!ts_peer_allowed(
+            &confirmed,
+            Some("192.168.1.9:3443".parse().unwrap()),
+            Some(&key)
+        ));
+        assert!(!ts_peer_allowed(
+            &confirmed,
+            Some("[fd7a:115c:a1e0::2]:3443".parse().unwrap()),
+            Some(&key)
+        ));
+        let plain = lan_configuration(None);
+        assert!(ts_peer_allowed(&plain, None, None));
+        assert!(ts_peer_allowed(&plain, Some(peer), None));
+    }
+
+    #[test]
+    fn lan_live_gate_denies_on_tailscale_peer_change() {
+        let mut startup = lan_configuration(None);
+        startup.tailscale_peer = Some(ts_key(b'a'));
+        let mut changed = lan_configuration(None);
+        changed.tailscale_peer = Some(ts_key(b'b'));
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&changed),
+            Some(1_700_000_000)
+        ));
+        let mut same = lan_configuration(None);
+        same.tailscale_peer = Some(ts_key(b'a'));
+        assert!(lan_live_request_allowed(
+            &startup,
+            Some(&same),
+            Some(1_700_000_000)
+        ));
+        let plain = lan_configuration(None);
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&plain),
+            Some(1_700_000_000)
+        ));
+        assert!(!lan_live_request_allowed(
+            &plain,
+            Some(&same),
             Some(1_700_000_000)
         ));
     }
@@ -43922,6 +44277,7 @@ mod local_lan_router_tests {
             Arc::new(LanGateState {
                 startup: Arc::new(startup),
                 config_path: config_path.to_path_buf(),
+                ts_observe: Arc::new(|_| None),
             }),
             lan_gate,
         ))
@@ -44054,13 +44410,108 @@ mod local_lan_router_tests {
         let state = Arc::new(LanGateState {
             startup: Arc::new(startup_lan(&document)),
             config_path: std::path::PathBuf::from(temp_config_path("state-missing")),
+            ts_observe: Arc::new(|_| None),
         });
         assert!(state.config_path.is_absolute());
-        let router = downstream(hits.clone()).layer(middleware::from_fn_with_state(state, lan_gate));
+        let router =
+            downstream(hits.clone()).layer(middleware::from_fn_with_state(state, lan_gate));
 
         let (status, body) = send(&router, true).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body, "Not Found");
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    fn ts_key(byte: u8) -> String {
+        format!("nodekey:{}", (byte as char).to_string().repeat(64))
+    }
+
+    #[tokio::test]
+    async fn lan_gate_tailscale_blocks_missing_socket_peer_before_dispatch() {
+        let now = now_unix();
+        let mut document = lan_document(Some(now + 3600), None);
+        document["lanListen"] = "100.64.0.1:3443".into();
+        document["lanTailscaleEnabled"] = true.into();
+        document["lanTailscalePeerNodeKey"] = ts_key(b'a').into();
+        let path = temp_config_path("ts-missing-peer");
+        write_config(&path, &document.to_string());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let router = lan_router(startup_lan(&document), &path, hits.clone());
+
+        let (status, body) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Not Found");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let mut changed = document.clone();
+        changed["lanTailscalePeerNodeKey"] = ts_key(b'b').into();
+        write_config(&path, &changed.to_string());
+        let (status, _) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_file(&path);
+    }
+
+    async fn send_with_peer(
+        router: &Router,
+        authenticated: bool,
+        peer: Option<SocketAddr>,
+    ) -> (StatusCode, String) {
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(PROBE_URI)
+            .header("cf-connecting-ip", "203.0.113.7")
+            .header("x-erpx-public-ip", "198.51.100.9")
+            .header("x-erpx-edge-proof", "forged-proof");
+        if authenticated {
+            request = request.header(header::AUTHORIZATION, SESSION);
+        }
+        let mut request = request.body(axum::body::Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            request.extensions_mut().insert(ConnectInfo(LanConnectInfo(peer)));
+        }
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn lan_gate_tailscale_dispatches_only_for_confirmed_socket_peer() {
+        let now = now_unix();
+        let mut document = lan_document(Some(now + 3600), None);
+        document["lanListen"] = "100.64.0.1:3443".into();
+        document["lanTailscaleEnabled"] = true.into();
+        document["lanTailscalePeerNodeKey"] = ts_key(b'a').into();
+        let path = temp_config_path("ts-confirmed-peer");
+        write_config(&path, &document.to_string());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let confirmed = ts_key(b'a');
+        let state = Arc::new(LanGateState {
+            startup: Arc::new(startup_lan(&document)),
+            config_path: path.clone(),
+            ts_observe: Arc::new(move |ip| {
+                (ip == "100.64.0.2".parse::<std::net::Ipv4Addr>().unwrap())
+                    .then(|| confirmed.clone())
+            }),
+        });
+        let router =
+            downstream(hits.clone()).layer(middleware::from_fn_with_state(state, lan_gate));
+        let peer: SocketAddr = "100.64.0.2:41641".parse().unwrap();
+        let (status, body) = send_with_peer(&router, true, Some(peer)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.starts_with("ok:"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let wrong: SocketAddr = "100.64.0.9:41641".parse().unwrap();
+        let (status, _) = send_with_peer(&router, true, Some(wrong)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let plain_peer: SocketAddr = "192.168.1.9:41641".parse().unwrap();
+        let (status, _) = send_with_peer(&router, true, Some(plain_peer)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let _ = fs::remove_file(&path);
     }
 }

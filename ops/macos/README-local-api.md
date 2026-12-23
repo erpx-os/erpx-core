@@ -17,7 +17,7 @@ only to loopback PostgreSQL, and validates `private.json` with
   not version 18.
 - `openssl` on `PATH`.
 - `python3` on `PATH` — required for exact LAN verification (the parsed
-  `lanSharing`/`lanRevokedAt`/`lanExpiresAt` checks in `--verify`; see
+  `lanSharing`/`lanRevokedAt`/`lanExpiresAt`/`lanTailscale*` checks in `--verify`; see
   Verification) and for `--revoke-lan` validation. If `python3` is
   missing from `PATH`, exact LAN verification fails: treat the LAN
   state as unverified. There is no grep fallback for that verdict; a
@@ -56,8 +56,13 @@ Verification and Revoking LAN sharing.
 Options: `--data-home PATH` (default
 `$HOME/Library/Application Support/ERPX Local`), `--listen ADDR` (loopback
 only, default `127.0.0.1:3320`), `--lan-listen IP:PORT` (private IPv4
-only, opt-in LAN sharing), `--lan-days N` (sharing expiry; requires
-`--lan-listen`), `--database-port N` (owned cluster port: `5432` by
+only, opt-in LAN sharing; with `--lan-tailscale` a Tailscale `100.64/10`
+address), `--lan-days N` (sharing expiry; requires
+`--lan-listen`), `--lan-tailscale` (opt-in Tailscale LAN for one
+confirmed peer only; requires `--lan-listen` and
+`--lan-tailscale-peer-nodekey`), `--lan-tailscale-peer-nodekey KEY`
+(confirmed peer device identity `nodekey:<64 lowercase hex>`; requires
+`--lan-tailscale`), `--database-port N` (owned cluster port: `5432` by
 default, or ephemeral `49152`–`65535`), `--read-databases` (separate
 control/holding read databases), `--jobs-roles` (jobs roles and
 `databases-jobs.json`; on by default), `--label LABEL` (default
@@ -382,6 +387,49 @@ joining device; an existing certificate pair is never regenerated, so
 an installation created before that SAN needs a new data home to gain
 it.
 
+### Tailscale LAN sharing (opt-in, one confirmed peer)
+
+Off unless `--lan-tailscale` is given together with `--lan-listen` and
+`--lan-tailscale-peer-nodekey`. This is an explicit owner opt-in with
+existing defaults unchanged: plain `--lan-listen` still accepts only
+RFC1918 IPv4 and still rejects the `100.64/10` CGNAT range, and no
+Tailscale field is written unless the opt-in is given. With the opt-in,
+`--lan-listen` must be a Tailscale IPv4 address in `100.64/10` on a
+non-reserved port, the installer verifies that address is assigned to
+this host (`tailscale ip -4` must list it; a real install refuses
+otherwise, while `--dry-run` warns and writes nothing), and the config
+gains `lanTailscaleEnabled=true` and `lanTailscalePeerNodeKey` next to
+the usual LAN fields. The certificate SAN already covers the listen
+address, so TLS pinning is unchanged.
+
+Confirm the peer identity on the host before enabling: run
+`tailscale whois --json <peer Tailscale IP>` and pass that device's
+`NodeKey` (or `PublicKey`) value — `nodekey:` followed by 64 lowercase
+hex characters — as `--lan-tailscale-peer-nodekey`. A node key is a
+public device identity, not a secret, but it is exact: a changed,
+revoked, expired, or simply different peer device does not match. The
+server re-checks the actual connected peer on every LAN request
+against the trusted local Tailscale daemon and denies the request
+(plain 404) on any mismatch or lookup failure; loopback use and the
+RFC1918 LAN path are unaffected. Revocation (`--revoke-lan`), expiry
+(`--lan-days`), and closing LAN sharing deny Tailscale requests the
+same way as plain LAN requests. `--lan-tailscale` cannot be combined
+with `--revoke-lan`. Enabling Tailscale needs a server build whose
+Local configuration accepts the two `lanTailscale*` fields; older
+builds reject such a config outright and start nothing on LAN. An
+existing `private.json` is never rewritten, so a Tailscale change on
+an established install needs a new data home or a manual config edit
+with the server stopped (keeping mode `0600`).
+
+`--verify` judges the Tailscale fields with the same exact JSON parse:
+a valid enabled pair on a `100.64/10` listen verifies with `OK: config
+enables Tailscale LAN for one confirmed peer`; an enabled field with a
+missing or malformed node key, or with a non-Tailscale listen address,
+is a `FAIL` (`config Tailscale LAN fields are malformed or
+incomplete`); Tailscale fields present while LAN sharing is off are a
+`FAIL` (`config Tailscale LAN fields are present while LAN sharing is
+off`), matching the server's rejection of orphan LAN fields.
+
 ### Revoking LAN sharing (`--revoke-lan`)
 
 `--revoke-lan` stamps `lanRevokedAt` (current Unix time in seconds) into
@@ -398,7 +446,8 @@ ops/macos/install-local-api.sh --revoke-lan --data-home "$HOME/Library/Applicati
 
 Compatible options are only `--data-home PATH` (default as above) and
 `--dry-run`, each at most once. Combining `--revoke-lan` with `--load`,
-`--verify`, `--lan-listen`, `--lan-days`, `--listen`, `--binary`,
+`--verify`, `--lan-listen`, `--lan-days`, `--lan-tailscale`,
+`--lan-tailscale-peer-nodekey`, `--listen`, `--binary`,
 `--database-port`, `--read-databases`, `--jobs-roles`,
 `--web-bundle-dir`, `--scanner-env`, `--preview-env`, `--label`, or
 `--plist-dir` aborts before anything is changed, because revocation
