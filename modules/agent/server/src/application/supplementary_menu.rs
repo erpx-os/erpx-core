@@ -435,7 +435,7 @@ pub trait SupplementaryMenuPorts {
                 return Ok(None);
             }
             let rows = self
-                .stored_submissions(menu_id, company_id, version, 100)
+                .stored_submissions(menu_id, company_id, version, 1001)
                 .await?;
             let actor = actor_id.map(str::trim).filter(|actor| !actor.is_empty());
             let reader = scope_reader(actor, branch_id, department_id);
@@ -1321,6 +1321,7 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
     let published = ports
         .published(&draft.id, &draft.company_id)
         .await?
+        .filter(|value| value.id == draft.id && value.company_id == draft.company_id)
         .ok_or_else(|| {
             BusinessError::new(
                 FailureKind::NotFound,
@@ -1372,7 +1373,8 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
             } else if matches!(
                 stored_gate.decision,
                 MenuHumanDecision::PublishApproved | MenuHumanDecision::PublishDenied
-            ) {
+            ) && input.version_in_use == stored_gate.version_in_use
+            {
                 MenuImpactDecision {
                     assessment: stored_assessment,
                     decision: stored_gate.decision,
@@ -1401,6 +1403,37 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
         input.organization_approver,
         input.author_id.as_deref(),
     );
+    let stored_approver = stored_gate
+        .as_ref()
+        .filter(|stored| stored.decision == MenuHumanDecision::PublishApproved)
+        .and_then(|stored| stored.actor_id.as_deref())
+        .map(str::trim)
+        .filter(|actor| !actor.is_empty());
+    let caller = input
+        .actor_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|actor| !actor.is_empty());
+    let redeeming = stored_approver.is_some()
+        && caller == stored_approver
+        && input
+            .author_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|author| !author.is_empty())
+            == stored_approver;
+    let gate = if redeeming
+        && gate.outcome == MenuPublishOutcome::Denied
+        && gate.reason == MenuPublishGateReason::SelfApprovalDenied
+    {
+        MenuPublishGate {
+            outcome: MenuPublishOutcome::Allowed,
+            reason: MenuPublishGateReason::ApprovedToPublish,
+            ..gate
+        }
+    } else {
+        gate
+    };
     let gate = if gate.outcome == MenuPublishOutcome::Allowed
         && assessment.impact.level == MenuImpactLevel::Unknown
         && stored_gate.is_none()
@@ -1413,7 +1446,10 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
     } else {
         gate
     };
-    let gate = if stored_gate.is_some() && gate.outcome == MenuPublishOutcome::Allowed {
+    let gate = if !redeeming
+        && stored_gate.is_some()
+        && gate.outcome == MenuPublishOutcome::Allowed
+    {
         let approver = gate
             .actor_id
             .as_deref()
@@ -1451,6 +1487,47 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
             outcome: MenuPublishOutcome::Denied,
             reason: MenuPublishGateReason::IdentityMismatch,
             ..gate
+        }
+    } else {
+        gate
+    };
+    let gate = if gate.outcome == MenuPublishOutcome::Denied
+        && gate.reason == MenuPublishGateReason::SelfApprovalDenied
+        && stored_approver.is_some()
+        && caller.is_some()
+        && caller != stored_approver
+    {
+        MenuPublishGate {
+            actor_id: caller.map(str::to_owned),
+            ..gate
+        }
+    } else {
+        gate
+    };
+    let gate = if gate.outcome == MenuPublishOutcome::Allowed
+        && stored_gate
+            .as_ref()
+            .is_some_and(|stored| stored.decision == MenuHumanDecision::PublishApproved)
+    {
+        let approver = gate
+            .actor_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty());
+        let caller = input
+            .actor_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty());
+        if caller != approver {
+            MenuPublishGate {
+                outcome: MenuPublishOutcome::Denied,
+                reason: MenuPublishGateReason::ApprovalRouteNotSatisfied,
+                actor_id: caller.map(str::to_owned),
+                ..gate
+            }
+        } else {
+            gate
         }
     } else {
         gate
@@ -1739,6 +1816,7 @@ pub async fn preview_permission_impact<P: SupplementaryMenuPorts>(
     let published = ports
         .published(&draft.id, &draft.company_id)
         .await?
+        .filter(|value| value.id == draft.id && value.company_id == draft.company_id)
         .ok_or_else(|| {
             BusinessError::new(
                 FailureKind::NotFound,
@@ -2956,6 +3034,89 @@ mod tests {
             .unwrap()
     }
 
+    struct ForeignPublishedPorts {
+        published: Option<MenuDefinition>,
+        saved: Option<MenuDefinition>,
+        denied: Vec<MenuPublishGate>,
+    }
+
+    impl SupplementaryMenuPorts for ForeignPublishedPorts {
+        type Error = BusinessError;
+
+        async fn published(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<MenuDefinition>, BusinessError> {
+            Ok(self.published.clone())
+        }
+
+        async fn pending_review(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn save_pending_review(
+            &mut self,
+            _draft: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn save_published(
+            &mut self,
+            definition: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            self.saved = Some(definition.clone());
+            Ok(())
+        }
+
+        async fn record_denied_gate(
+            &mut self,
+            gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            self.denied.push(gate.clone());
+            Ok(())
+        }
+
+        async fn save_draft(&mut self, _draft: &MenuDraftRecord) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn stored_submissions(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+            _version: i64,
+            _limit: usize,
+        ) -> Result<Vec<StoredMenuSubmission>, BusinessError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn foreign_published_ports() -> ForeignPublishedPorts {
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.company_id = "company-two".to_owned();
+        ForeignPublishedPorts {
+            published: Some(published),
+            saved: None,
+            denied: Vec::new(),
+        }
+    }
+
     #[tokio::test]
     async fn preview_permission_impact_counts_records_with_affected_fields() {
         let mut fake = store();
@@ -3027,6 +3188,42 @@ mod tests {
         assert_eq!(error.code, "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION");
         assert!(fake.pending.is_none());
         assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn preview_permission_impact_rejects_published_baseline_from_another_company() {
+        let mut ports = foreign_published_ports();
+        let draft = definition(MenuDefinitionState::Draft, 2);
+        let error = preview_permission_impact(&mut ports, &draft)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION");
+        assert!(ports.saved.is_none());
+        assert!(ports.denied.is_empty());
+    }
+
+    #[tokio::test]
+    async fn publish_rejects_published_baseline_from_another_company() {
+        let mut ports = foreign_published_ports();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.title = "Shift notes".to_owned();
+        let error = publish_menu_definition(
+            &mut ports,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "MENU_PUBLISH_NO_PUBLISHED_VERSION");
+        assert!(ports.saved.is_none());
+        assert!(ports.denied.is_empty());
     }
 
     #[tokio::test]
@@ -3964,6 +4161,362 @@ mod tests {
         }
     }
 
+    async fn land_initial_pending(
+        fake: &mut Fake,
+        draft: &MenuDefinition,
+        actor: &str,
+    ) -> MenuPublishGate {
+        let gate = publish_initial_menu_definition(
+            fake,
+            &publish_input(
+                draft,
+                MenuHumanDecision::Pending,
+                Some(actor.to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        gate
+    }
+
+    #[tokio::test]
+    async fn publish_initial_approval_without_pending_never_seeds_or_publishes() {
+        let mut fake = empty_store();
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        let gate = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                0,
+                &[],
+                true,
+                Some("author-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            gate.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        assert_eq!(gate.actor_id.as_deref(), Some("approver-1"));
+        assert_eq!(gate.version_in_use, 0);
+        assert!(fake
+            .published("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn publish_initial_submission_author_is_immutable() {
+        let mut fake = empty_store();
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        let submitted = land_initial_pending(&mut fake, &draft, "author-1").await;
+        assert_eq!(submitted.actor_id.as_deref(), Some("author-1"));
+        assert_eq!(submitted.version_in_use, 0);
+        let again = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::SentForReview,
+                Some("author-1".to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(again.actor_id.as_deref(), Some("author-1"));
+        let takeover = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::Pending,
+                Some("approver-1".to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(takeover.code, "MENU_PUBLISH_PENDING_AUTHOR_MISMATCH");
+        let mut changed = draft.clone();
+        changed.title = "Shift notes".to_owned();
+        let forged = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &changed,
+                MenuHumanDecision::Pending,
+                Some("author-1".to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(forged.code, "MENU_PUBLISH_STORED_DRAFT_MISMATCH");
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending, draft);
+        assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+        assert_eq!(record, submitted);
+        assert!(fake.denied_gates.is_empty());
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_initial_pending_replay_revalidates_rights_and_rejects_stale_version_and_scope() {
+        let mut fake = empty_store();
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        let submitted = land_initial_pending(&mut fake, &draft, "author-1").await;
+        assert!(submitted.has_publish_permission);
+        let replay = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::Pending,
+                Some("author-1".to_owned()),
+                false,
+                0,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(replay.actor_id.as_deref(), Some("author-1"));
+        assert!(!replay.has_publish_permission);
+        assert_eq!(reread_pending(&mut fake).await.unwrap().1, submitted);
+        let stale = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::Pending,
+                Some("author-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.code, "MENU_PUBLISH_STORED_DRAFT_MISMATCH");
+        assert_eq!(reread_pending(&mut fake).await.unwrap().1, submitted);
+        assert!(fake.denied_gates.is_empty());
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.assessment.company_id = "other-company".to_owned();
+        }
+        let scoped = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::Pending,
+                Some("author-1".to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(scoped.code, "MENU_PUBLISH_STORED_DRAFT_MISMATCH");
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_initial_approval_rejects_stale_version_pin() {
+        let mut fake = empty_store();
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        land_initial_pending(&mut fake, &draft, "author-1").await;
+        let stale = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                1,
+                &[],
+                true,
+                Some("approver-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            stale.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        assert_eq!(fake.denied_gates.len(), 1);
+        assert!(fake.published_gate.is_none());
+        assert!(fake
+            .published("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .is_none());
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending, draft);
+        assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+        let gate = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                0,
+                &[],
+                true,
+                Some("approver-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_initial_requires_fresh_distinct_eligible_approver() {
+        let mut fake = empty_store();
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        land_initial_pending(&mut fake, &draft, "author-1").await;
+        let self_approved = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("author-1".to_owned()),
+                true,
+                0,
+                &[],
+                true,
+                Some("distinct-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(self_approved.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            self_approved.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        let unrouted = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                0,
+                &[],
+                false,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unrouted.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            unrouted.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        let unpermitted = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                false,
+                0,
+                &[],
+                true,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unpermitted.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            unpermitted.reason,
+            MenuPublishGateReason::MissingPermission
+        );
+        let pending = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending.0, draft);
+        assert_eq!(pending.1.actor_id.as_deref(), Some("author-1"));
+        let gate = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                0,
+                &[],
+                true,
+                Some("approver-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(gate.actor_id.as_deref(), Some("approver-1"));
+        assert_eq!(gate.version_in_use, 0);
+        assert_eq!(gate.assessment, MenuImpactAssessment::initial(&draft));
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_initial_approval_with_unbound_pending_denied_pending_unchanged() {
+        let mut fake = empty_store();
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        land_initial_pending(&mut fake, &draft, "author-1").await;
+        let mut changed = draft.clone();
+        changed.title = "Shift notes".to_owned();
+        let gate = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &changed,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                0,
+                &[],
+                true,
+                Some("author-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            gate.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending, draft);
+        assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+        assert!(fake
+            .published("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+    }
+
     #[tokio::test]
     async fn publish_initial_denied_records_denied_only() {
         let mut fake = empty_store();
@@ -4420,7 +4973,7 @@ mod tests {
             &publish_input_routed(
                 &stored,
                 MenuHumanDecision::Pending,
-                Some("editor-1".to_owned()),
+                Some("reviewer-1".to_owned()),
                 true,
                 1,
                 &[],
@@ -4603,6 +5156,351 @@ mod tests {
             saved.fields[0].audience,
             vec!["managers".to_owned(), "auditors".to_owned()]
         );
+    }
+
+    #[tokio::test]
+    async fn publish_stored_approval_requires_same_approver_with_current_role() {
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields[0].audience = vec!["managers".to_owned()];
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut fake = store();
+        fake.published = Some(published);
+        land_pending(&mut fake, &draft).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let revoked = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &[],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(revoked.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            revoked.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_some());
+        assert!(fake.published_gate.is_none());
+        let substituted = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(substituted.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            substituted.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        assert_eq!(substituted.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(fake.denied_gates[1].actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(
+            reread_pending(&mut fake).await.unwrap().1.actor_id.as_deref(),
+            Some("reviewer-1")
+        );
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_some());
+        assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 2);
+        let restored = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+    }
+
+    #[tokio::test]
+    async fn publish_stored_approval_redeems_by_approver_when_author_echoes_stored_actor() {
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields[0].audience = vec!["managers".to_owned()];
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut fake = store();
+        fake.published = Some(published);
+        land_pending(&mut fake, &draft).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let missing_author = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(missing_author.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            missing_author.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        let revoked = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &[],
+                false,
+                Some("reviewer-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(revoked.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            revoked.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        let substituted = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("reviewer-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(substituted.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            substituted.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        assert_eq!(substituted.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert_eq!(
+            reread_pending(&mut fake).await.unwrap().1.actor_id.as_deref(),
+            Some("reviewer-1")
+        );
+        let redeemed = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("reviewer-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(redeemed.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(redeemed.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+        assert!(reread_pending(&mut fake).await.is_none());
+        let mut fake = store();
+        let mut low = definition(MenuDefinitionState::Draft, 2);
+        low.title = "Shift notes".to_owned();
+        land_pending(&mut fake, &low).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let redeemed = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &low,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &[],
+                false,
+                Some("reviewer-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(redeemed.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+        assert_eq!(reread_published(&mut fake).await.title, "Shift notes");
+    }
+
+    #[tokio::test]
+    async fn publish_stored_approval_echo_completion_rechecks_current_org_and_permission() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let org_revoked = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &[],
+                false,
+                Some("reviewer-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(org_revoked.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            org_revoked.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert_eq!(
+            reread_pending(&mut fake).await.unwrap().1.actor_id.as_deref(),
+            Some("reviewer-1")
+        );
+        assert!(fake.published_gate.is_none());
+        let permission_revoked = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                false,
+                1,
+                &[],
+                true,
+                Some("reviewer-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(permission_revoked.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            permission_revoked.reason,
+            MenuPublishGateReason::MissingPermission
+        );
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_some());
+        assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 2);
+        let restored = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &[],
+                true,
+                Some("reviewer-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(restored.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+        assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_stored_approval_replay_rejects_stale_version() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let stale = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                2,
+                &[],
+                true,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(stale.reason, MenuPublishGateReason::IdentityMismatch);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_some());
+        assert!(fake.published_gate.is_none());
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &[],
+                true,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+        assert!(reread_pending(&mut fake).await.is_none());
     }
 
     #[tokio::test]
@@ -6936,5 +7834,35 @@ mod tests {
         );
         assert_eq!(ports.edits.len(), 1);
         assert_eq!(ports.edits[0].editor_id, "colleague-1");
+    }
+
+    #[tokio::test]
+    async fn edit_submission_resolves_owner_row_beyond_first_page() {
+        let mut fake = store();
+        fake.stored = (1..=150)
+            .map(|id| StoredMenuSubmission {
+                id,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: [("note".to_owned(), json!("Morning shift"))]
+                    .into_iter()
+                    .collect(),
+            })
+            .collect();
+        let validated = edit_menu_submission(
+            &mut fake,
+            &edit_input(150, 1, false, json!({"note": "Evening shift"})),
+            "editor-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.values.get("note"),
+            Some(&MenuSubmissionValue::Text("Evening shift".to_owned()))
+        );
+        assert_eq!(fake.edits.len(), 1);
+        assert_eq!(fake.edits[0].submission_id, 150);
     }
 }
