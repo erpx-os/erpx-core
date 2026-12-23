@@ -725,13 +725,13 @@ mod tests {
         assert_eq!(rows[0]["id"], Val::Text("a2".to_owned()));
         let mut limited = actor();
         limited.permissions.clear();
-        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], limited);
+        let (owner, calls) = self::owner(vec![asset("a1", "c1", "A-1")], limited);
         let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
         assert_eq!(code(error), "ASSETS_ACCESS_CHANGED");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let mut limited = actor();
         limited.modules.clear();
-        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], limited);
+        let (owner, calls) = self::owner(vec![asset("a1", "c1", "A-1")], limited);
         let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
         assert_eq!(code(error), "MODULE_FORBIDDEN");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
