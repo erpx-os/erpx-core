@@ -405,9 +405,50 @@ pub fn resolve_relation(
         return Err(type_mismatch());
     }
     let matched = match_target(relation, targets, key)?;
+    if self_relation(relation) {
+        let rendered_key = key_text(key).ok_or_else(type_mismatch)?;
+        let own_key = source_record
+            .values
+            .get(&relation.target_key_field)
+            .and_then(key_text);
+        let mut edges: BTreeMap<String, String> = BTreeMap::new();
+        for record in targets {
+            if let (Some(record_key), Some(next)) = (
+                record
+                    .values
+                    .get(&relation.target_key_field)
+                    .and_then(key_text),
+                record.values.get(&relation.source_field).and_then(key_text),
+            ) {
+                insert_edge(&mut edges, record_key, next)?;
+            }
+        }
+        if let Some(own_key) = &own_key {
+            edges.insert(own_key.clone(), rendered_key.clone());
+        }
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        if let Some(own_key) = &own_key {
+            visited.insert(own_key.clone());
+        }
+        let mut current = rendered_key;
+        loop {
+            if !visited.insert(current.clone()) {
+                return Err(cycle_reference());
+            }
+            match edges.get(&current) {
+                Some(next) => current = next.clone(),
+                None => break,
+            }
+        }
+    }
+    let mut matched = matched.clone();
+    matched.values.retain(|name, _| {
+        field_of(target, name).is_some_and(|field| field.read_permitted(actor_roles))
+    });
+    matched.preserved.clear();
     Ok(ResolvedRelation {
         target_key: Some(key.clone()),
-        target: Some(matched.clone()),
+        target: Some(matched),
         ..empty
     })
 }
@@ -422,18 +463,131 @@ pub fn check_relation_write(
     source_record: &CollectionRecord,
     targets: &[CollectionRecord],
 ) -> Result<(), BusinessError> {
+    check_relation_write_inner(
+        relation,
+        source,
+        target,
+        approved,
+        actor_roles,
+        authorized_fields,
+        None,
+        source_record,
+        targets,
+    )
+}
+
+pub fn check_relation_write_with_existing(
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    target: &MenuDefinition,
+    approved: &ApprovedFields,
+    actor_roles: &BTreeSet<String>,
+    authorized_fields: &BTreeSet<String>,
+    existing_record: Option<&CollectionRecord>,
+    source_record: &CollectionRecord,
+    targets: &[CollectionRecord],
+) -> Result<(), BusinessError> {
+    check_relation_write_inner(
+        relation,
+        source,
+        target,
+        approved,
+        actor_roles,
+        authorized_fields,
+        existing_record,
+        source_record,
+        targets,
+    )
+}
+
+pub fn check_relation_write_set_with_existing(
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    target: &MenuDefinition,
+    approved: &ApprovedFields,
+    actor_roles: &BTreeSet<String>,
+    authorized_fields: &BTreeSet<String>,
+    existing_record: Option<&CollectionRecord>,
+    source_record: &CollectionRecord,
+    sources: &[CollectionRecord],
+    targets: &[CollectionRecord],
+) -> Result<(), BusinessError> {
+    check_relation_write_inner(
+        relation,
+        source,
+        target,
+        approved,
+        actor_roles,
+        authorized_fields,
+        existing_record,
+        source_record,
+        targets,
+    )?;
+    let mut substituted: Vec<CollectionRecord> = sources.to_vec();
+    match existing_record {
+        Some(existing) => {
+            let Some(slot) = substituted.iter_mut().find(|record| *record == existing) else {
+                return Err(invalid(
+                    "The existing collection record is not in the source set.",
+                ));
+            };
+            *slot = source_record.clone();
+        }
+        None => {
+            substituted.push(source_record.clone());
+        }
+    }
+    if self_relation(relation) {
+        check_relation_set(
+            relation,
+            source,
+            target,
+            approved,
+            &substituted,
+            &substituted,
+        )
+    } else {
+        check_relation_set(relation, source, target, approved, &substituted, targets)
+    }
+}
+
+fn check_relation_write_inner(
+    relation: &CollectionRelation,
+    source: &MenuDefinition,
+    target: &MenuDefinition,
+    approved: &ApprovedFields,
+    actor_roles: &BTreeSet<String>,
+    authorized_fields: &BTreeSet<String>,
+    existing_record: Option<&CollectionRecord>,
+    source_record: &CollectionRecord,
+    targets: &[CollectionRecord],
+) -> Result<(), BusinessError> {
     relation.validate(source, target, approved)?;
     if !roles_valid(actor_roles) {
         return Err(invalid("Provide bounded collection relation actor roles."));
     }
     let source_field = field_of(source, &relation.source_field).ok_or_else(unknown_field)?;
+    let target_field = field_of(target, &relation.target_key_field).ok_or_else(unknown_field)?;
     if !authorized_fields.contains(&relation.source_field)
         || !source_field.write_permitted(actor_roles)
+        || (source_record.values.contains_key(&relation.source_field)
+            && (!source_field.read_permitted(actor_roles)
+                || !target_field.read_permitted(actor_roles)))
     {
         return Err(field_not_permitted());
     }
     check_record(source_record, source, approved)?;
     check_records(targets, target, approved)?;
+    if let Some(existing) = existing_record {
+        check_record(existing, source, approved)?;
+    }
+    let existing_key = if self_relation(relation) {
+        existing_record
+            .and_then(|record| record.values.get(&relation.target_key_field))
+            .and_then(key_text)
+    } else {
+        None
+    };
     let Some(key) = source_record.values.get(&relation.source_field) else {
         return Ok(());
     };
@@ -453,8 +607,67 @@ pub fn check_relation_write(
     {
         return Err(cycle_reference());
     }
+    if let Some(own_key) = source_record
+        .values
+        .get(&relation.target_key_field)
+        .and_then(key_text)
+    {
+        for record in targets {
+            if existing_record.is_some_and(|existing| existing == record) {
+                continue;
+            }
+            if record
+                .values
+                .get(&relation.target_key_field)
+                .and_then(key_text)
+                .as_deref()
+                == Some(own_key.as_str())
+            {
+                return Err(ambiguous_reference());
+            }
+        }
+    }
+    if relation.cardinality == RelationCardinality::OneToOne {
+        let own_key = source_record
+            .values
+            .get(&relation.target_key_field)
+            .and_then(key_text);
+        for record in targets {
+            let sibling_key = record
+                .values
+                .get(&relation.target_key_field)
+                .and_then(key_text);
+            if record == source_record || existing_record.is_some_and(|existing| existing == record)
+            {
+                continue;
+            }
+            if existing_record.is_some()
+                && ((own_key.is_some() && own_key == sibling_key)
+                    || (existing_key.is_some() && existing_key == sibling_key))
+            {
+                return Err(ambiguous_reference());
+            }
+            if (own_key.is_some() && own_key == sibling_key)
+                || (existing_key.is_some() && existing_key == sibling_key)
+            {
+                continue;
+            }
+            if record
+                .values
+                .get(&relation.source_field)
+                .and_then(key_text)
+                .as_deref()
+                == Some(rendered_key.as_str())
+            {
+                return Err(cardinality_violated());
+            }
+        }
+    }
     let mut edges: BTreeMap<String, String> = BTreeMap::new();
     for record in targets {
+        if existing_record.is_some_and(|existing| existing == record) {
+            continue;
+        }
         if let (Some(record_key), Some(next)) = (
             record
                 .values
@@ -1017,6 +1230,234 @@ mod tests {
     }
 
     #[test]
+    fn validate_rejects_unpublished_pinned_endpoint_revisions() {
+        let mut draft_source = source_menu();
+        draft_source.state = MenuDefinitionState::Draft;
+        let draft_err = relation()
+            .validate(&draft_source, &target_menu(), &approved())
+            .unwrap_err();
+        assert_eq!(draft_err.code, "WORKSPACE_RELATION_MENU_NOT_PUBLISHED");
+        assert_eq!(draft_err.kind, FailureKind::Conflict);
+        let mut disabled_target = target_menu();
+        disabled_target.state = MenuDefinitionState::Disabled;
+        let disabled_err = relation()
+            .validate(&source_menu(), &disabled_target, &approved())
+            .unwrap_err();
+        assert_eq!(disabled_err.code, "WORKSPACE_RELATION_MENU_NOT_PUBLISHED");
+        assert_eq!(disabled_err.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn authorized_relation_rejects_target_field_removed_in_selected_revision() {
+        let mut revised = target_menu();
+        revised.version = 2;
+        revised.fields.retain(|field| field.name != "code");
+        let targets = vec![target_record("crew-1")];
+        assert_eq!(
+            relation()
+                .validate(&source_menu(), &revised, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_RELATION_UNKNOWN_FIELD"
+        );
+        assert_eq!(
+            resolve_relation(
+                &relation(),
+                &source_menu(),
+                &revised,
+                &approved(),
+                &roles(&["managers"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_UNKNOWN_FIELD"
+        );
+        assert_eq!(
+            check_relation_write(
+                &relation(),
+                &source_menu(),
+                &revised,
+                &approved(),
+                &roles(&["managers"]),
+                &authorized("lead"),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_UNKNOWN_FIELD"
+        );
+        assert_eq!(
+            check_relation_set(
+                &relation(),
+                &source_menu(),
+                &revised,
+                &approved(),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_UNKNOWN_FIELD"
+        );
+        assert_eq!(
+            plan_relation_delete(
+                &relation(),
+                &source_menu(),
+                &revised,
+                &approved(),
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_UNKNOWN_FIELD"
+        );
+    }
+
+    #[test]
+    fn relation_rejects_target_field_outside_approved_fields() {
+        let mut unauthorized = target_menu();
+        named(&mut unauthorized, "code").extension_field = "crew.unknown".to_owned();
+        let targets = vec![target_record("crew-1")];
+        assert_eq!(
+            relation()
+                .validate(&source_menu(), &unauthorized, &approved())
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        assert_eq!(
+            resolve_relation(
+                &relation(),
+                &source_menu(),
+                &unauthorized,
+                &approved(),
+                &roles(&["managers"]),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        assert_eq!(
+            check_relation_write(
+                &relation(),
+                &source_menu(),
+                &unauthorized,
+                &approved(),
+                &roles(&["managers"]),
+                &authorized("lead"),
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        assert_eq!(
+            check_relation_set(
+                &relation(),
+                &source_menu(),
+                &unauthorized,
+                &approved(),
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        assert_eq!(
+            plan_relation_delete(
+                &relation(),
+                &source_menu(),
+                &unauthorized,
+                &approved(),
+                &target_record("crew-1"),
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err()
+            .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_self_relation_across_republished_revisions() {
+        let mut revised = category_menu();
+        revised.version = 2;
+        category_relation()
+            .validate(&revised, &revised, &approved())
+            .unwrap();
+        let targets = vec![category_record("root", None)];
+        let sources = vec![category_record("beta", Some("root"))];
+        let validate_err = category_relation()
+            .validate(&category_menu(), &revised, &approved())
+            .unwrap_err();
+        assert_eq!(validate_err.code, "WORKSPACE_RELATION_VERSION_MISMATCH");
+        assert_eq!(validate_err.kind, FailureKind::Conflict);
+        assert_eq!(
+            resolve_relation(
+                &category_relation(),
+                &category_menu(),
+                &revised,
+                &approved(),
+                &roles(&["staff"]),
+                &sources[0],
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_VERSION_MISMATCH"
+        );
+        assert_eq!(
+            check_relation_write(
+                &category_relation(),
+                &category_menu(),
+                &revised,
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                &sources[0],
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_VERSION_MISMATCH"
+        );
+        assert_eq!(
+            check_relation_set(
+                &category_relation(),
+                &category_menu(),
+                &revised,
+                &approved(),
+                &sources,
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_VERSION_MISMATCH"
+        );
+        assert_eq!(
+            plan_relation_delete(
+                &category_relation(),
+                &category_menu(),
+                &revised,
+                &approved(),
+                &category_record("root", None),
+                &sources,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_VERSION_MISMATCH"
+        );
+    }
+
+    #[test]
     fn resolve_returns_the_unique_target_in_owner_scope() {
         let targets = vec![target_record("crew-1"), target_record("crew-2")];
         let resolved = resolve_relation(
@@ -1322,6 +1763,37 @@ mod tests {
     }
 
     #[test]
+    fn write_guard_rejects_linking_to_a_target_key_the_actor_cannot_read() {
+        let mut target = target_menu();
+        named(&mut target, "code").read_audience = vec!["supervisors".to_owned()];
+        let targets = vec![target_record("crew-1")];
+        let denied = check_relation_write(
+            &relation(),
+            &source_menu(),
+            &target,
+            &approved(),
+            &roles(&["managers"]),
+            &authorized("lead"),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        check_relation_write(
+            &relation(),
+            &source_menu(),
+            &target,
+            &approved(),
+            &roles(&["managers"]),
+            &authorized("lead"),
+            &source_record(None),
+            &targets,
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn set_check_rejects_dangling_ambiguous_and_one_to_one_duplicates() {
         let targets = vec![target_record("crew-1"), target_record("crew-2")];
         let sources = vec![
@@ -1379,6 +1851,303 @@ mod tests {
             .unwrap_err()
             .code,
             "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+        );
+    }
+
+    #[test]
+    fn write_guard_rejects_one_to_one_duplicate_reference_in_self_relation() {
+        let mut one_to_one = category_relation();
+        one_to_one.cardinality = RelationCardinality::OneToOne;
+        let records = vec![
+            category_record("root", None),
+            category_record("alpha", Some("root")),
+            category_record("beta", Some("root")),
+        ];
+        assert_eq!(
+            check_relation_write_with_existing(
+                &one_to_one,
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                Some(&records[2]),
+                &records[2],
+                &records,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        check_relation_write_with_existing(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &authorized("parent"),
+            Some(&records[2]),
+            &records[2],
+            &records,
+        )
+        .unwrap();
+        check_relation_write(
+            &one_to_one,
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &authorized("parent"),
+            &category_record("alpha", Some("root")),
+            &[category_record("root", None)],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn write_guard_with_existing_allows_self_rename_keeping_parent() {
+        let mut one_to_one = category_relation();
+        one_to_one.cardinality = RelationCardinality::OneToOne;
+        let records = vec![
+            category_record("root", None),
+            category_record("alpha", Some("root")),
+        ];
+        check_relation_write_with_existing(
+            &one_to_one,
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &authorized("parent"),
+            Some(&records[1]),
+            &category_record("alpha2", Some("root")),
+            &records,
+        )
+        .unwrap();
+        assert_eq!(
+            check_relation_write(
+                &one_to_one,
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                &category_record("alpha2", Some("root")),
+                &records,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        let with_sibling = vec![
+            category_record("root", None),
+            category_record("alpha", Some("root")),
+            category_record("beta", Some("root")),
+        ];
+        assert_eq!(
+            check_relation_write_with_existing(
+                &one_to_one,
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                Some(&with_sibling[1]),
+                &category_record("alpha2", Some("root")),
+                &with_sibling,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        let substituted = vec![
+            category_record("root", None),
+            category_record("alpha2", Some("root")),
+            category_record("beta", Some("root")),
+        ];
+        assert_eq!(
+            check_relation_set(
+                &one_to_one,
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &substituted,
+                &substituted,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+    }
+
+    #[test]
+    fn write_set_guard_enforces_non_self_one_to_one_on_submit_and_edit() {
+        let mut one_to_one = relation();
+        one_to_one.cardinality = RelationCardinality::OneToOne;
+        let targets = vec![target_record("crew-1"), target_record("crew-2")];
+        let first = source_record(Some("crew-1"));
+        let mut second = source_record(Some("crew-1"));
+        second.values.insert("note".to_owned(), json!("second"));
+        assert_eq!(
+            check_relation_write_set_with_existing(
+                &one_to_one,
+                &source_menu(),
+                &target_menu(),
+                &approved(),
+                &roles(&["managers"]),
+                &authorized("lead"),
+                None,
+                &second,
+                &[first.clone()],
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        assert_eq!(
+            check_relation_write_set_with_existing(
+                &one_to_one,
+                &source_menu(),
+                &target_menu(),
+                &approved(),
+                &roles(&["managers"]),
+                &authorized("lead"),
+                None,
+                &first,
+                &[first.clone()],
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        check_relation_write_set_with_existing(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &approved(),
+            &roles(&["managers"]),
+            &authorized("lead"),
+            None,
+            &second,
+            &[first.clone()],
+            &targets,
+        )
+        .unwrap();
+        let mut edited_first = first.clone();
+        edited_first
+            .values
+            .insert("note".to_owned(), json!("edited"));
+        check_relation_write_set_with_existing(
+            &one_to_one,
+            &source_menu(),
+            &target_menu(),
+            &approved(),
+            &roles(&["managers"]),
+            &authorized("lead"),
+            Some(&first),
+            &edited_first,
+            &[first.clone()],
+            &targets,
+        )
+        .unwrap();
+        let mut other = source_record(Some("crew-2"));
+        other.values.insert("note".to_owned(), json!("other"));
+        let mut stealing = other.clone();
+        stealing.values.insert("lead".to_owned(), json!("crew-1"));
+        let other_ref = other.clone();
+        assert_eq!(
+            check_relation_write_set_with_existing(
+                &one_to_one,
+                &source_menu(),
+                &target_menu(),
+                &approved(),
+                &roles(&["managers"]),
+                &authorized("lead"),
+                Some(&other_ref),
+                &stealing,
+                &[first, other],
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+    }
+
+    #[test]
+    fn write_set_guard_allows_self_rename_and_rejects_duplicate_target_key() {
+        let mut one_to_one = category_relation();
+        one_to_one.cardinality = RelationCardinality::OneToOne;
+        let records = vec![
+            category_record("root", None),
+            category_record("alpha", Some("root")),
+        ];
+        check_relation_write_set_with_existing(
+            &one_to_one,
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &authorized("parent"),
+            Some(&records[1]),
+            &category_record("alpha2", Some("root")),
+            &records,
+            &records,
+        )
+        .unwrap();
+        let duplicated = vec![
+            category_record("root", None),
+            category_record("alpha", Some("root")),
+            category_record("alpha2", None),
+        ];
+        assert_eq!(
+            check_relation_write_with_existing(
+                &one_to_one,
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                Some(&duplicated[1]),
+                &category_record("alpha2", Some("root")),
+                &duplicated,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+        );
+        let cyclic = vec![
+            category_record("alpha", Some("beta")),
+            category_record("beta", Some("alpha")),
+        ];
+        check_relation_write_with_existing(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &authorized("parent"),
+            Some(&cyclic[0]),
+            &category_record("alpha2", Some("beta")),
+            &cyclic,
+        )
+        .unwrap();
+        assert_eq!(
+            check_relation_write(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                &category_record("alpha2", Some("beta")),
+                &cyclic,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CYCLE"
         );
     }
 
