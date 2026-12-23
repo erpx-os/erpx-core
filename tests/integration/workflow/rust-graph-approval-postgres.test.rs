@@ -438,6 +438,48 @@ async fn correct_decision_persists_and_reloads() {
 }
 
 #[tokio::test]
+async fn expired_decision_is_refused_and_row_stays_pending() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, checkpoint) = seed_at_approval(&pool, "company-1", "run-1").await;
+        let state = pending(&checkpoint, "company-1", "run-1", 0);
+        insert(&pool, &scope, &state).await;
+        let prior = load(&pool, &scope, NODE, 0).await.unwrap();
+        let authority = named_authority(
+            "approver-1",
+            prior.approver_user_id(),
+            prior.approver_pool(),
+            prior.requester_user_id(),
+            prior.assignee_user_id(),
+            prior.phase(),
+        );
+        assert!(authority.can_decide);
+        for now in [EXPIRES, EXPIRES + 1] {
+            let refused = prior.decide(ApprovalDecideArgs {
+                expected_revision: prior.revision(),
+                scope: prior.scope(),
+                decider_user_id: "approver-1",
+                authority: &authority,
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "late-1",
+                now,
+            });
+            assert_eq!(refused.unwrap_err().code, "GRAPH_APPROVAL_EXPIRED");
+        }
+        assert_eq!(load(&pool, &scope, NODE, 0).await, Some(state.clone()));
+        assert_eq!(
+            approval_row(&pool, "company-1", "run-1").await,
+            Some((1, 0, "pending".to_owned()))
+        );
+        let done = decided(&prior, "decision-1");
+        record_attempt(&pool, &scope, &prior, &done).await.unwrap();
+        assert_eq!(load(&pool, &scope, NODE, 0).await, Some(done));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn cross_scope_loads_and_writes_stay_in_tenant() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
