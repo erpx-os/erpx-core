@@ -110,6 +110,51 @@ pub const SQL_ACTIVE_STAFF_PERSON: &str = "SELECT p.id FROM hr_people p JOIN hr_
 
 pub const SQL_WORKER_STARTUP_PURCHASE_LOCKS: &str = "LOCK TABLE company_package_grants,company_package_history_rights IN SHARE MODE NOWAIT";
 
+pub const SQL_WORKER_STARTUP_RELEASE_LOCKS: &str = "LOCK TABLE company_feature_rollouts,company_release_acceptances,company_release_gate_reviews,company_release_revisions,company_legal_release_revisions,engineering_verification_contexts,company_business_acceptance,assignments,organization_nodes,finance_charts,commerce_settings,pos_settings,pms_properties,hr_pay_groups IN SHARE MODE NOWAIT";
+
+pub const SQL_WORKER_STARTUP_ENGINEERING: &str = "SELECT EXISTS(SELECT 1 FROM engineering_verification_contexts e WHERE e.company_id=$1 AND e.enabled AND e.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND e.run_id ~ '^[a-f0-9]{12}$' AND e.source_fingerprint ~ '^[a-f0-9]{64}$' AND e.release_manifest_sha256 ~ '^[a-f0-9]{64}$' AND e.software_version='release-'||e.source_fingerprint AND current_database() IN ('erpx_browser_'||e.run_id||'_h001_db','erpx_browser_'||e.run_id||'_h002_db','erpx_browser_'||e.run_id||'_h003_db'))";
+
+pub const SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_BUILT: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version=$3
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version=$3
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND (SELECT NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","currency" FROM pos_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
+
+pub const SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_UNBUILT: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)"#;
+
 /// Renumber registry `?` placeholders to sqlx `$n`, in order (the
 /// leave `preview::numbered` precedent, owner-local copy).
 fn numbered(sql: &str) -> String {
@@ -157,6 +202,161 @@ pub fn require_company_hr(actor: &LearningWorkerStartupActor) -> Result<(), Busi
     } else {
         Err(company_hr_required())
     }
+}
+
+pub fn require_pool_hr(
+    holding_id: &str,
+    actor: &LearningWorkerStartupActor,
+) -> Result<(), BusinessError> {
+    require_pool_hr_beta(holding_id, actor, false)
+}
+
+pub fn require_pool_hr_beta(
+    holding_id: &str,
+    actor: &LearningWorkerStartupActor,
+    beta: bool,
+) -> Result<(), BusinessError> {
+    require_company_hr(actor)?;
+    if actor.authority.is_none() {
+        return Err(company_hr_required());
+    }
+    require_company_hr_scope(
+        &synthetic_identity(holding_id, actor),
+        beta,
+        &actor.assignment_scope_kind,
+    )
+}
+
+fn release_module(module: &str) -> bool {
+    module == "people_payroll"
+}
+
+fn registered_module(module: &str) -> bool {
+    matches!(module, "learning" | "projects" | "people_payroll")
+}
+
+fn release_decision(
+    production: bool,
+    module: &str,
+    engineering: bool,
+    active: bool,
+) -> Result<(), BusinessError> {
+    if !production {
+        return Ok(());
+    }
+    if registered_module(module) && engineering {
+        return Ok(());
+    }
+    if !release_module(module) {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FEATURE_COMING_SOON",
+            "This feature is outside the approved release scopes",
+        ));
+    }
+    if !active {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FEATURE_COMING_SOON",
+            "This company has not activated this workflow for the pilot",
+        ));
+    }
+    Ok(())
+}
+
+fn release_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            serde_json::from_str::<serde_json::Value>(include_str!(
+                "../../../../../../platform/catalogue/src/release-artifact.json"
+            ))
+            .ok()
+            .and_then(|value| value.get("softwareVersion")?.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unbuilt".to_owned())
+        })
+        .as_str()
+}
+
+fn valid_release(version: &str) -> bool {
+    version.strip_prefix("release-").is_some_and(|hex| {
+        hex.len() == 64
+            && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn module_active_sql_for(version: &str) -> (String, Option<String>) {
+    let (predicate, bind) = if version != "unbuilt" && valid_release(version) {
+        (
+            SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_BUILT.to_owned(),
+            Some(version.to_owned()),
+        )
+    } else {
+        (SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_UNBUILT.to_owned(), None)
+    };
+    (
+        format!(
+            "SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=$1 AND f.module_id=$2 AND {predicate} FOR SHARE"
+        ),
+        bind,
+    )
+}
+
+fn module_active_sql() -> (String, Option<String>) {
+    module_active_sql_for(release_version())
+}
+
+fn production_gate(env: Option<&str>) -> bool {
+    !matches!(env, Some("development" | "test"))
+}
+
+pub async fn require_releases_on(
+    connection: &mut PgConnection,
+    company_id: &str,
+    consumer: WsConsumer,
+) -> Result<(), BusinessError> {
+    let production = production_gate(std::env::var("NODE_ENV").ok().as_deref());
+    if !production {
+        return Ok(());
+    }
+    sqlx::query(SQL_WORKER_STARTUP_RELEASE_LOCKS)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    let engineering: bool = sqlx::query_scalar(SQL_WORKER_STARTUP_ENGINEERING)
+        .bind(company_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    for module in ws_releases(consumer) {
+        let bypass = registered_module(module) && engineering;
+        let active = if release_module(module) && !bypass {
+            let (sql, bind) = module_active_sql();
+            let row: Option<i32> = match bind {
+                Some(version) => {
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                        .bind(company_id)
+                        .bind(module)
+                        .bind(version)
+                        .fetch_optional(&mut *connection)
+                        .await
+                }
+                None => {
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                        .bind(company_id)
+                        .bind(module)
+                        .fetch_optional(&mut *connection)
+                        .await
+                }
+            }
+            .map_err(|_| unavailable())?;
+            row.is_some()
+        } else {
+            false
+        };
+        release_decision(production, module, engineering, active)?;
+    }
+    Ok(())
 }
 
 /// Prepare/submit purpose (TS `worker-startup.ts:66`): a prior own
@@ -1989,7 +2189,7 @@ impl WsBackend for PgWsPoolBackend {
         consumer: WsConsumer,
         purpose: WsPurpose,
     ) -> LearningWorkerStartupFuture<'a, WsAccess> {
-        if let Err(error) = require_company_hr(actor) {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
             return Box::pin(async move { Err(error) });
         }
         let catalogue = self.catalogue.clone();
@@ -2007,6 +2207,7 @@ impl WsBackend for PgWsPoolBackend {
                             error,
                         ))
                     })?;
+                require_releases_on(connection, &actor.company_id, consumer).await?;
                 Ok(PgWsBackend
                     .access_on(
                         connection,
@@ -2027,6 +2228,9 @@ impl WsBackend for PgWsPoolBackend {
         consumer: WsConsumer,
         selection: &'a LearningWorkerStartupSelection,
     ) -> LearningWorkerStartupFuture<'a, WsState> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let control_pool = self.control_pool.clone();
         let actor = actor.clone();
         let selection = selection.clone();
@@ -2037,6 +2241,7 @@ impl WsBackend for PgWsPoolBackend {
             Box::pin(async move {
                 let backend = PgWsBackend;
                 backend.owner_source_locks_on(connection, false).await?;
+                require_releases_on(connection, &actor.company_id, consumer).await?;
                 let (account_id, retained) = backend
                     .resolve_account_id_on(connection, &actor.company_id, consumer, &selection)
                     .await?;
@@ -2091,6 +2296,9 @@ impl WsBackend for PgWsPoolBackend {
         actor: &'a LearningWorkerStartupActor,
         account_id: &'a str,
     ) -> LearningWorkerStartupFuture<'a, Option<String>> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let actor = actor.clone();
         let account_id = account_id.to_owned();
         run_holding(self.pool.clone(), move |connection| {
@@ -2110,6 +2318,9 @@ impl WsBackend for PgWsPoolBackend {
         actor: &'a LearningWorkerStartupActor,
         query: &'a str,
     ) -> LearningWorkerStartupFuture<'a, Vec<Value>> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let pool = self.pool.clone();
         let control_pool = self.control_pool.clone();
         let company_id = actor.company_id.clone();
@@ -2158,6 +2369,9 @@ impl WsBackend for PgWsPoolBackend {
         key: &'a str,
         operation: &'a str,
     ) -> LearningWorkerStartupFuture<'a, Option<Value>> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let actor = actor.clone();
         let key = key.to_owned();
         let operation = operation.to_owned();
@@ -2182,6 +2396,9 @@ impl WsBackend for PgWsPoolBackend {
         key: &'a str,
         account_id: &'a str,
     ) -> LearningWorkerStartupFuture<'a, bool> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let company_id = actor.company_id.clone();
         let person_id = person_id.to_owned();
         let key = key.to_owned();
@@ -2193,6 +2410,7 @@ impl WsBackend for PgWsPoolBackend {
             let account_id = account_id.clone();
             Box::pin(async move {
                 PgWsBackend.owner_source_locks_on(connection, false).await?;
+                require_releases_on(connection, &company_id, consumer).await?;
                 Ok(PgWsBackend
                     .source_witness_on(
                         connection,
@@ -2214,6 +2432,9 @@ impl WsBackend for PgWsPoolBackend {
         result_id: &'a str,
         key: &'a str,
     ) -> LearningWorkerStartupFuture<'a, bool> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let company_id = actor.company_id.clone();
         let result_id = result_id.to_owned();
         let key = key.to_owned();
@@ -2223,6 +2444,7 @@ impl WsBackend for PgWsPoolBackend {
             let key = key.clone();
             Box::pin(async move {
                 PgWsBackend.owner_source_locks_on(connection, false).await?;
+                require_releases_on(connection, &company_id, consumer).await?;
                 Ok(PgWsBackend
                     .placement_witness_on(connection, consumer, &company_id, &result_id, &key)
                     .await?)
@@ -2238,6 +2460,9 @@ impl WsBackend for PgWsPoolBackend {
         record_id: &'a str,
         input: &'a Value,
     ) -> LearningWorkerStartupFuture<'a, Option<Value>> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let identity = self.identity(actor);
         let key = key.to_owned();
         let operation = operation.to_owned();
@@ -2315,6 +2540,9 @@ impl WsBackend for PgWsPoolBackend {
         &'a self,
         request: &'a WsDirectoryRequest<'a>,
     ) -> LearningWorkerStartupFuture<'a, Value> {
+        if let Err(error) = require_pool_hr(&self.holding_id, request.actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let actor = request.actor;
         let consumer = request.consumer;
         let key = request.key;
@@ -2337,17 +2565,21 @@ impl WsBackend for PgWsPoolBackend {
         if let Err(error) = registry.set_binding(&identity, binding) {
             return Box::pin(async move { Err(error) });
         }
+        let actor = actor.clone();
         let key = key.to_owned();
         let input = input.clone();
         let person_id = person_id.map(ToOwned::to_owned);
         run_holding(self.pool.clone(), move |connection| {
+            let actor = actor.clone();
             let identity = identity.clone();
             let registry = registry.clone();
             let key = key.clone();
             let input = input.clone();
             let person_id = person_id.clone();
             Box::pin(async move {
+                require_pool_hr(&identity.holding_id, &actor)?;
                 PgWsBackend.owner_source_locks_on(connection, true).await?;
+                require_releases_on(connection, &actor.company_id, consumer).await?;
                 Ok(save_directory_person_on(
                     connection,
                     &identity,
@@ -2367,6 +2599,9 @@ impl WsBackend for PgWsPoolBackend {
         person_id: &'a str,
         engagement_id: &'a str,
     ) -> LearningWorkerStartupFuture<'a, Value> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let company_id = actor.company_id.clone();
         let person_id = person_id.to_owned();
         let engagement_id = engagement_id.to_owned();
@@ -2395,6 +2630,9 @@ impl WsBackend for PgWsPoolBackend {
         actor: &'a LearningWorkerStartupActor,
         input: &'a Value,
     ) -> LearningWorkerStartupFuture<'a, Value> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let identity = self.identity(actor);
         let input = input.clone();
         run_holding(self.pool.clone(), move |connection| {
@@ -2416,6 +2654,9 @@ impl WsBackend for PgWsPoolBackend {
         input: &'a Value,
         token: &'a str,
     ) -> LearningWorkerStartupFuture<'a, Value> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let identity = self.identity(actor);
         let mut registry = match self.registry(&identity, consumer) {
             Ok(registry) => registry,
@@ -2431,17 +2672,21 @@ impl WsBackend for PgWsPoolBackend {
         if let Err(error) = registry.set_binding(&identity, binding) {
             return Box::pin(async move { Err(error) });
         }
+        let actor = actor.clone();
         let key = key.to_owned();
         let input = input.clone();
         let token = token.to_owned();
         run_holding(self.pool.clone(), move |connection| {
+            let actor = actor.clone();
             let identity = identity.clone();
             let registry = registry.clone();
             let key = key.clone();
             let input = input.clone();
             let token = token.clone();
             Box::pin(async move {
+                require_pool_hr(&identity.holding_id, &actor)?;
                 PgWsBackend.owner_source_locks_on(connection, true).await?;
+                require_releases_on(connection, &actor.company_id, consumer).await?;
                 Ok(save_lifecycle_on(
                     connection,
                     &identity,
@@ -2466,16 +2711,22 @@ impl WsBackend for PgWsPoolBackend {
         // native command and writes no proof), so the registry stays
         // unregistered: the writer fingerprint is its own fallback and
         // the committed result needs no marker.
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let identity = self.identity(actor);
         let registry = WsUnitRegistry::new();
+        let actor = actor.clone();
         let case_id = case_id.to_owned();
         let key = key.to_owned();
         run_holding(self.pool.clone(), move |connection| {
+            let actor = actor.clone();
             let identity = identity.clone();
             let registry = registry.clone();
             let case_id = case_id.clone();
             let key = key.clone();
             Box::pin(async move {
+                require_pool_hr(&identity.holding_id, &actor)?;
                 PgWsBackend.owner_source_locks_on(connection, true).await?;
                 Ok(cancel_lifecycle_on(
                     connection,
@@ -2495,6 +2746,9 @@ impl WsBackend for PgWsPoolBackend {
         actor: &'a LearningWorkerStartupActor,
         person_id: &'a str,
     ) -> LearningWorkerStartupFuture<'a, String> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let company_id = actor.company_id.clone();
         let person_id = person_id.to_owned();
         run_holding(self.pool.clone(), move |connection| {
@@ -2514,6 +2768,9 @@ impl WsBackend for PgWsPoolBackend {
         actor: &'a LearningWorkerStartupActor,
         record_id: &'a str,
     ) -> LearningWorkerStartupFuture<'a, String> {
+        if let Err(error) = require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
         let company_id = actor.company_id.clone();
         let record_id = record_id.to_owned();
         run_holding(self.pool.clone(), move |connection| {
@@ -2558,6 +2815,14 @@ mod tests {
         }
     }
 
+    fn holding_actor(permissions: &[&str]) -> LearningWorkerStartupActor {
+        let mut actor = actor(permissions);
+        actor.branch_id = None;
+        actor.assignment_scope_kind = "holding".to_owned();
+        actor.assignment_scope_node_id = None;
+        actor
+    }
+
     #[test]
     fn releases_match_the_ts_source_policy() {
         assert_eq!(
@@ -2581,6 +2846,165 @@ mod tests {
             let error = require_company_hr(&actor(missing)).unwrap_err();
             assert_eq!(error.code, "COMPANY_HR_REQUIRED");
             assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+    }
+
+    #[test]
+    fn pool_gate_requires_permissions_sealed_holding_authority() {
+        let both = &["people.manage", "organization.manage"][..];
+        assert!(require_pool_hr("hold-1", &holding_actor(both)).is_ok());
+        for missing in [&["people.manage"][..], &["organization.manage"][..], &[][..]] {
+            let error = require_pool_hr("hold-1", &holding_actor(missing)).unwrap_err();
+            assert_eq!(error.code, "COMPANY_HR_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+        for mutate in [
+            |actor: &mut LearningWorkerStartupActor| {
+                actor.branch_id = Some("branch-1".to_owned());
+            },
+            |actor: &mut LearningWorkerStartupActor| {
+                actor.department_id = Some("dept-1".to_owned());
+            },
+            |actor: &mut LearningWorkerStartupActor| {
+                actor.assignment_scope_kind = "branch".to_owned();
+            },
+            |actor: &mut LearningWorkerStartupActor| {
+                actor.authority = None;
+            },
+        ] {
+            let mut scoped = holding_actor(both);
+            mutate(&mut scoped);
+            let error = require_pool_hr("hold-1", &scoped).unwrap_err();
+            assert_eq!(error.code, "COMPANY_HR_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+        let beta_error = require_pool_hr_beta("hold-1", &holding_actor(both), true).unwrap_err();
+        assert_eq!(beta_error.code, "COMPANY_HR_REQUIRED");
+        assert_eq!(beta_error.kind, FailureKind::Forbidden);
+        assert!(require_pool_hr_beta("hold-1", &holding_actor(both), false).is_ok());
+    }
+
+    #[test]
+    fn release_decision_matches_the_production_gate() {
+        assert!(release_decision(false, "learning", false, false).is_ok());
+        assert!(release_decision(false, "people_payroll", false, false).is_ok());
+        assert!(release_decision(true, "people_payroll", false, true).is_ok());
+        for module in ["learning", "projects", "people_payroll"] {
+            assert!(release_decision(true, module, true, false).is_ok());
+        }
+        let error = release_decision(true, "nope", true, true).unwrap_err();
+        assert_eq!(error.code, "FEATURE_COMING_SOON");
+        assert!(error.message.contains("outside the approved release scopes"));
+        let error = release_decision(true, "people_payroll", false, false).unwrap_err();
+        assert_eq!(error.code, "FEATURE_COMING_SOON");
+        assert!(error.message.contains("not activated"));
+        for module in ["learning", "projects"] {
+            let error = release_decision(true, module, false, true).unwrap_err();
+            assert_eq!(error.code, "FEATURE_COMING_SOON");
+            assert!(error.message.contains("outside the approved release scopes"));
+        }
+    }
+
+    #[test]
+    fn rollout_active_sql_uses_the_built_or_unbuilt_predicate_under_share() {
+        assert_eq!(
+            SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_BUILT
+                .matches("software_version=$3")
+                .count(),
+            2
+        );
+        assert!(!SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_BUILT.contains("__PP_RELEASE__"));
+        assert!(SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_UNBUILT.contains("available' AND FALSE"));
+        let (sql, bind) = module_active_sql();
+        assert!(sql.starts_with("SELECT 1 FROM company_feature_rollouts f WHERE "));
+        assert!(sql.ends_with(" FOR SHARE"));
+        assert!(!sql.contains("__PP_RELEASE__"));
+        if release_version() == "unbuilt" {
+            assert_eq!(bind, None);
+            assert!(sql.contains(SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_UNBUILT));
+        } else {
+            assert_eq!(bind.as_deref(), Some(release_version()));
+            assert!(sql.contains("company_release_acceptances"));
+        }
+    }
+
+    #[test]
+    fn rollout_sql_binds_only_valid_release_versions() {
+        let valid = format!("release-{}", "a1".repeat(32));
+        let (sql, bind) = module_active_sql_for(&valid);
+        assert_eq!(bind.as_deref(), Some(valid.as_str()));
+        assert!(sql.contains("software_version=$3"));
+        assert!(!sql.contains(&valid));
+        assert!(!sql.contains("__PP_RELEASE__"));
+        let (sql, bind) = module_active_sql_for("unbuilt");
+        assert_eq!(bind, None);
+        assert!(sql.contains(SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_UNBUILT));
+        assert_eq!(module_active_sql_for("").1, None);
+        let upper = format!("release-{}", "A".repeat(64));
+        assert_eq!(module_active_sql_for(&upper).1, None);
+        for invalid in [
+            "a'b",
+            "v1test' OR software_version='anything",
+            "release-xyz",
+            "release-A1",
+        ] {
+            let (sql, bind) = module_active_sql_for(invalid);
+            assert_eq!(bind, None, "{invalid}");
+            assert!(
+                sql.contains(SQL_WORKER_STARTUP_ROLLOUT_ACTIVE_UNBUILT),
+                "{invalid}"
+            );
+            assert!(!sql.contains(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn production_gate_defaults_closed_without_explicit_dev_or_test() {
+        assert!(production_gate(Some("production")));
+        assert!(production_gate(None));
+        assert!(production_gate(Some("")));
+        assert!(production_gate(Some("prod")));
+        assert!(production_gate(Some("staging")));
+        assert!(!production_gate(Some("development")));
+        assert!(!production_gate(Some("test")));
+    }
+
+    #[test]
+    fn engineering_probe_is_per_company_and_release_locks_cover_predicate() {
+        assert!(SQL_WORKER_STARTUP_ENGINEERING.contains("e.company_id=$1"));
+        assert!(SQL_WORKER_STARTUP_ENGINEERING.contains("e.enabled"));
+        assert!(SQL_WORKER_STARTUP_ENGINEERING.contains(
+            "e.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint"
+        ));
+        assert!(SQL_WORKER_STARTUP_ENGINEERING.contains("e.run_id ~ '^[a-f0-9]{12}$'"));
+        assert!(
+            SQL_WORKER_STARTUP_ENGINEERING.contains("e.source_fingerprint ~ '^[a-f0-9]{64}$'")
+        );
+        assert!(SQL_WORKER_STARTUP_ENGINEERING
+            .contains("e.release_manifest_sha256 ~ '^[a-f0-9]{64}$'"));
+        assert!(SQL_WORKER_STARTUP_ENGINEERING
+            .contains("e.software_version='release-'||e.source_fingerprint"));
+        assert!(SQL_WORKER_STARTUP_ENGINEERING
+            .contains("current_database() IN ('erpx_browser_'||e.run_id||'_h001_db'"));
+        assert!(SQL_WORKER_STARTUP_ENGINEERING.contains("'_h003_db'"));
+        assert!(SQL_WORKER_STARTUP_RELEASE_LOCKS.contains("IN SHARE MODE NOWAIT"));
+        for table in [
+            "company_feature_rollouts",
+            "company_release_acceptances",
+            "company_release_gate_reviews",
+            "company_release_revisions",
+            "company_legal_release_revisions",
+            "engineering_verification_contexts",
+            "company_business_acceptance",
+            "assignments",
+            "organization_nodes",
+            "finance_charts",
+            "commerce_settings",
+            "pos_settings",
+            "pms_properties",
+            "hr_pay_groups",
+        ] {
+            assert!(SQL_WORKER_STARTUP_RELEASE_LOCKS.contains(table), "missing {table}");
         }
     }
 

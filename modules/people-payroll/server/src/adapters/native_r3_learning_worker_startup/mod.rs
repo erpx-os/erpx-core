@@ -65,8 +65,9 @@ pub use pg_backend::{
     SQL_WORKER_STARTUP_SUBJECTS, SQL_WORKER_STARTUP_SUBJECT_LINKAGE,
     SQL_WORKER_STARTUP_SUBJECT_MEMBERS, SQL_WORKER_STARTUP_SUBJECT_RETAINED, WsHoldingState,
     WsNativeBinding, WsOwnedSelfDirectory, WsUnitIdentity, WsUnitRegistry, cancel_purpose,
-    history_purpose, require_company_hr, require_company_hr_scope, ws_boundaries, ws_boundary_keys,
-    ws_owned_eligible, ws_purchase_unit_key, ws_releases,
+    history_purpose, require_company_hr, require_company_hr_scope, require_pool_hr,
+    require_releases_on, ws_boundaries, ws_boundary_keys, ws_owned_eligible, ws_purchase_unit_key,
+    ws_releases,
 };
 pub use postgres::{
     ALL_STATEMENTS, PgLearningWorkerStartupStore, SQL_ORACLE_SHA256, SQL_WORKER_PLACEMENT_INSERT,
@@ -76,10 +77,13 @@ pub use postgres::{
 #[cfg(test)]
 mod tests {
     use super::domain::valid_id;
+    use super::{require_pool_hr, require_releases_on};
 
     #[test]
     fn owner_slice_exports_pure_contracts() {
         assert!(valid_id("acme-co"));
         assert!(!valid_id("bad id"));
+        let _ = require_pool_hr;
+        let _ = require_releases_on;
     }
 }

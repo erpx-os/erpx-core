@@ -27,10 +27,10 @@ pub const SQL_WORKER_STARTUP_SCHEMA: &str =
 pub const SQL_WORKER_STARTUP_RECEIPT: &str = "SELECT record_id,result_json,request_hash FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND authority_json::jsonb->>'companyId'=$4";
 /// Starter proof insert, binds `[personId, companyId, accountId,
 /// engagementId, key, proofJson, key, operation, personId]`.
-pub const SQL_WORKER_STARTER_INSERT: &str = "INSERT INTO people_learning_worker_starters(person_id,company_id,account_id,engagement_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,request_hash,$6::jsonb FROM command_receipts WHERE command_id=$7 AND operation=$8 AND record_id=$9";
+pub const SQL_WORKER_STARTER_INSERT: &str = "INSERT INTO people_learning_worker_starters(person_id,company_id,account_id,engagement_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,request_hash,$6::jsonb FROM command_receipts WHERE command_id=$7 AND operation=$8 AND record_id=$9 AND authority_json::jsonb->>'companyId'=$2 ON CONFLICT DO NOTHING";
 /// Placement proof insert, binds `[caseId, companyId, personId,
 /// engagementId, starterCommandId, key, proofJson, key, caseId]`.
-pub const SQL_WORKER_PLACEMENT_INSERT: &str = "INSERT INTO people_learning_worker_placements(case_id,company_id,person_id,engagement_id,starter_command_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,$6,request_hash,$7::jsonb FROM command_receipts WHERE command_id=$8 AND operation='people.lifecycle.submit' AND record_id=$9";
+pub const SQL_WORKER_PLACEMENT_INSERT: &str = "INSERT INTO people_learning_worker_placements(case_id,company_id,person_id,engagement_id,starter_command_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,$6,request_hash,$7::jsonb FROM command_receipts WHERE command_id=$8 AND operation='people.lifecycle.submit' AND record_id=$9 AND authority_json::jsonb->>'companyId'=$2 ON CONFLICT DO NOTHING";
 
 pub const ALL_STATEMENTS: [&str; 4] = [
     SQL_WORKER_STARTUP_SCHEMA,
@@ -43,8 +43,8 @@ pub const ALL_STATEMENTS: [&str; 4] = [
 pub const SQL_ORACLE_SHA256: [&str; 4] = [
     "0195174ef9b15317cd62bc716dc62e5904aae921c25ec422f7ea1def505938b8",
     "0173182213adc52ff5ea9213d0d942bb2b57220a4bd01b3cf5c57f9cbb1ea90a",
-    "06f92b798c61ae1bcd9c3fed36f4b2e8f6b9ac5e0aa7adcc4b85ec3dcff5e112",
-    "172ecd613629ffcbcb02ee564e1127f90db7b744445021c96f0cfca375fc5ff5",
+    "cc360d4fffca932eff8a47d5dd120764e4c5a0b77e6f25162a03b296babb8ad4",
+    "80e4fc285cb8496d2a2e73279b17c4dab6f885a0189bd5cd2ab9157f1c687386",
 ];
 
 fn map_err(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -126,55 +126,49 @@ impl LearningWorkerStartupStorePort for PgLearningWorkerStartupStore {
                             })
                         };
                     }
-                    let result = match kind {
-                        1 => {
-                            sqlx::query(SQL_WORKER_STARTUP_SCHEMA)
-                                .bind(need!(text_at(&binds, 0))?)
-                                .bind(need!(text_at(&binds, 1))?)
-                                .execute(&mut *connection)
-                                .await
-                        }
-                        2 => {
-                            sqlx::query(SQL_WORKER_STARTUP_RECEIPT)
-                                .bind(need!(text_at(&binds, 0))?)
-                                .bind(need!(text_at(&binds, 1))?)
-                                .bind(need!(text_at(&binds, 2))?)
-                                .bind(need!(text_at(&binds, 3))?)
-                                .execute(&mut *connection)
-                                .await
-                        }
-                        3 => {
-                            sqlx::query(SQL_WORKER_STARTER_INSERT)
-                                .bind(need!(text_at(&binds, 0))?)
-                                .bind(need!(text_at(&binds, 1))?)
-                                .bind(need!(text_at(&binds, 2))?)
-                                .bind(need!(text_at(&binds, 3))?)
-                                .bind(need!(text_at(&binds, 4))?)
-                                .bind(need!(text_at(&binds, 5))?)
-                                .bind(need!(text_at(&binds, 6))?)
-                                .bind(need!(text_at(&binds, 7))?)
-                                .bind(need!(text_at(&binds, 8))?)
-                                .execute(&mut *connection)
-                                .await
-                        }
-                        _ => {
-                            sqlx::query(SQL_WORKER_PLACEMENT_INSERT)
-                                .bind(need!(text_at(&binds, 0))?)
-                                .bind(need!(text_at(&binds, 1))?)
-                                .bind(need!(text_at(&binds, 2))?)
-                                .bind(need!(text_at(&binds, 3))?)
-                                .bind(need!(text_at(&binds, 4))?)
-                                .bind(need!(text_at(&binds, 5))?)
-                                .bind(need!(text_at(&binds, 6))?)
-                                .bind(need!(text_at(&binds, 7))?)
-                                .bind(need!(text_at(&binds, 8))?)
-                                .execute(&mut *connection)
-                                .await
-                        }
+                    let result: Result<u64, sqlx::Error> = match kind {
+                        1 => sqlx::query_scalar::<_, bool>(SQL_WORKER_STARTUP_SCHEMA)
+                            .bind(need!(text_at(&binds, 0))?)
+                            .bind(need!(text_at(&binds, 1))?)
+                            .fetch_one(&mut *connection)
+                            .await
+                            .map(u64::from),
+                        2 => sqlx::query(SQL_WORKER_STARTUP_RECEIPT)
+                            .bind(need!(text_at(&binds, 0))?)
+                            .bind(need!(text_at(&binds, 1))?)
+                            .bind(need!(text_at(&binds, 2))?)
+                            .bind(need!(text_at(&binds, 3))?)
+                            .fetch_optional(&mut *connection)
+                            .await
+                            .map(|row| u64::from(row.is_some())),
+                        3 => sqlx::query(SQL_WORKER_STARTER_INSERT)
+                            .bind(need!(text_at(&binds, 0))?)
+                            .bind(need!(text_at(&binds, 1))?)
+                            .bind(need!(text_at(&binds, 2))?)
+                            .bind(need!(text_at(&binds, 3))?)
+                            .bind(need!(text_at(&binds, 4))?)
+                            .bind(need!(text_at(&binds, 5))?)
+                            .bind(need!(text_at(&binds, 6))?)
+                            .bind(need!(text_at(&binds, 7))?)
+                            .bind(need!(text_at(&binds, 8))?)
+                            .execute(&mut *connection)
+                            .await
+                            .map(|done| done.rows_affected()),
+                        _ => sqlx::query(SQL_WORKER_PLACEMENT_INSERT)
+                            .bind(need!(text_at(&binds, 0))?)
+                            .bind(need!(text_at(&binds, 1))?)
+                            .bind(need!(text_at(&binds, 2))?)
+                            .bind(need!(text_at(&binds, 3))?)
+                            .bind(need!(text_at(&binds, 4))?)
+                            .bind(need!(text_at(&binds, 5))?)
+                            .bind(need!(text_at(&binds, 6))?)
+                            .bind(need!(text_at(&binds, 7))?)
+                            .bind(need!(text_at(&binds, 8))?)
+                            .execute(&mut *connection)
+                            .await
+                            .map(|done| done.rows_affected()),
                     };
-                    result
-                        .map(|done| done.rows_affected())
-                        .map_err(|_| PgTransactionError::Business(unavailable()))
+                    result.map_err(|_| PgTransactionError::Business(unavailable()))
                 })
             })
             .await
@@ -198,8 +192,8 @@ mod tests {
             SQL_WORKER_STARTUP_RECEIPT.contains("command_id=$1 AND operation=$2 AND actor_id=$3")
         );
         assert!(SQL_WORKER_STARTUP_RECEIPT.contains("authority_json::jsonb->>'companyId'=$4"));
-        assert!(SQL_WORKER_STARTER_INSERT.contains("INSERT INTO people_learning_worker_starters(person_id,company_id,account_id,engagement_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,request_hash,$6::jsonb FROM command_receipts WHERE command_id=$7 AND operation=$8 AND record_id=$9"));
-        assert!(SQL_WORKER_PLACEMENT_INSERT.contains("INSERT INTO people_learning_worker_placements(case_id,company_id,person_id,engagement_id,starter_command_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,$6,request_hash,$7::jsonb FROM command_receipts WHERE command_id=$8 AND operation='people.lifecycle.submit' AND record_id=$9"));
+        assert!(SQL_WORKER_STARTER_INSERT.contains("INSERT INTO people_learning_worker_starters(person_id,company_id,account_id,engagement_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,request_hash,$6::jsonb FROM command_receipts WHERE command_id=$7 AND operation=$8 AND record_id=$9 AND authority_json::jsonb->>'companyId'=$2 ON CONFLICT DO NOTHING"));
+        assert!(SQL_WORKER_PLACEMENT_INSERT.contains("INSERT INTO people_learning_worker_placements(case_id,company_id,person_id,engagement_id,starter_command_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,$6,request_hash,$7::jsonb FROM command_receipts WHERE command_id=$8 AND operation='people.lifecycle.submit' AND record_id=$9 AND authority_json::jsonb->>'companyId'=$2 ON CONFLICT DO NOTHING"));
         for sql in ALL_STATEMENTS {
             assert!(!sql.contains('?'));
         }
@@ -207,6 +201,17 @@ mod tests {
         assert_eq!(bind_count(SQL_WORKER_STARTUP_RECEIPT), 4);
         assert_eq!(bind_count(SQL_WORKER_STARTER_INSERT), 9);
         assert_eq!(bind_count(SQL_WORKER_PLACEMENT_INSERT), 9);
+    }
+
+    #[test]
+    fn proof_inserts_claim_once_per_tenant_receipt() {
+        for sql in [SQL_WORKER_STARTER_INSERT, SQL_WORKER_PLACEMENT_INSERT] {
+            assert!(sql.contains("authority_json::jsonb->>'companyId'=$2"), "{sql}");
+            assert!(sql.ends_with("ON CONFLICT DO NOTHING"), "{sql}");
+            assert_eq!(bind_count(sql), 9, "{sql}");
+        }
+        assert_eq!(u64::from(true), 1);
+        assert_eq!(u64::from(false), 0);
     }
 
     #[test]

@@ -293,10 +293,12 @@ const SQL_LEVEL_NUMBER: &str = "SELECT level_number FROM staff_levels WHERE comp
 // Organization save-position read (`lifecycle_read_save_position`).
 const SQL_SAVE_POSITION: &str = "SELECT level_id,branch_id,department_id FROM organization_positions WHERE company_id=$1 AND id=$2";
 // Identity cancel effects (`pc_lifecycle_revoke_case_assignments`,
-// `pc_lifecycle_fail_review_case`; same texts as the landed
-// lifecycle-writes slice).
-const SQL_CANCEL_REVOKE: &str = "UPDATE assignments SET revoked_at=$1,version=version+1 WHERE id IN (SELECT assignment_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$2) AND revoked_at IS NULL";
-const SQL_CANCEL_FAIL_REVIEW: &str = "UPDATE iam_reviews SET status='failed',version=version+1 WHERE id IN (SELECT review_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$1) AND status='pending'";
+const SQL_CANCEL_REVOKE: &str = "UPDATE assignments SET revoked_at=$1,version=version+1 WHERE id IN (SELECT assignment_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$2 AND company_id=$3) AND revoked_at IS NULL";
+const SQL_CANCEL_FAIL_REVIEW: &str = "UPDATE iam_reviews SET status='failed',version=version+1 WHERE id IN (SELECT review_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$1 AND company_id=$2) AND status='pending'";
+const SQL_CANCEL_CASE: &str = "UPDATE people_lifecycle_cases SET status='cancelled',version=version+1,updated_at=$1 WHERE id=$2 AND company_id=$3";
+const SQL_CANCEL_CUTOFFS: &str = "UPDATE people_access_cutoffs SET cancelled_at=$1 WHERE case_id=$2 AND company_id=$3";
+const SQL_CANCEL_TASKS: &str = "UPDATE people_preparation_tasks SET status='cancelled',version=version+1 WHERE case_id=$1 AND company_id=$2 AND status='pending'";
+const SQL_CASE_NOT_FOREIGN: &str = "NOT EXISTS(SELECT 1 FROM people_lifecycle_cases WHERE id=$1 AND company_id<>$2)";
 
 /// One staged ledger step: a boolean guard condition (`?` binds,
 /// renumbered at apply) failing with its named error, or a write
@@ -1947,6 +1949,11 @@ async fn prepare_submit(
         "positionBranch": save_position.as_ref().and_then(|row| text_field(row, "branch_id")),
         "positionDepartment": save_position.as_ref().and_then(|row| text_field(row, "department_id")),
     });
+    steps.push(guard_step(
+        SQL_CASE_NOT_FOREIGN,
+        vec![text_bind(&id), text_bind(&identity.company_id)],
+        source_guard_error(),
+    ));
     steps.push(Step::Command {
         kind: "people_lifecycle_stmt_3",
         binds: vec![
@@ -2095,25 +2102,37 @@ async fn prepare_cancel(
                 "This change has taken effect. Request new access to restore it.",
             ),
         )?,
-        Step::Command {
-            kind: "people_lifecycle_stmt_9",
-            binds: vec![Bind::Int(now), text_bind(case_id)],
+        Step::Sql {
+            sql: SQL_CANCEL_CASE,
+            binds: vec![
+                Bind::Int(now),
+                text_bind(case_id),
+                text_bind(&identity.company_id),
+            ],
         },
-        Step::Command {
-            kind: "people_lifecycle_stmt_10",
-            binds: vec![Bind::Int(now), text_bind(case_id)],
+        Step::Sql {
+            sql: SQL_CANCEL_CUTOFFS,
+            binds: vec![
+                Bind::Int(now),
+                text_bind(case_id),
+                text_bind(&identity.company_id),
+            ],
         },
         Step::Sql {
             sql: SQL_CANCEL_REVOKE,
-            binds: vec![Bind::Int(now), text_bind(case_id)],
+            binds: vec![
+                Bind::Int(now),
+                text_bind(case_id),
+                text_bind(&identity.company_id),
+            ],
         },
         Step::Sql {
             sql: SQL_CANCEL_FAIL_REVIEW,
-            binds: vec![text_bind(case_id)],
+            binds: vec![text_bind(case_id), text_bind(&identity.company_id)],
         },
-        Step::Command {
-            kind: "people_lifecycle_stmt_11",
-            binds: vec![text_bind(case_id)],
+        Step::Sql {
+            sql: SQL_CANCEL_TASKS,
+            binds: vec![text_bind(case_id), text_bind(&identity.company_id)],
         },
     ];
     let result = json!({"id": case_id, "status": "cancelled"});
@@ -2621,5 +2640,20 @@ mod tests {
     fn numbered_renumbers_in_order() {
         assert_eq!(numbered("a=? AND b=?"), "a=$1 AND b=$2");
         assert_eq!(numbered("no binds"), "no binds");
+    }
+
+    #[test]
+    fn lifecycle_effect_sql_scoped_to_company() {
+        for sql in [
+            SQL_CANCEL_CASE,
+            SQL_CANCEL_CUTOFFS,
+            SQL_CANCEL_TASKS,
+            SQL_CANCEL_REVOKE,
+            SQL_CANCEL_FAIL_REVIEW,
+        ] {
+            assert!(sql.contains("company_id="), "unscoped cancel effect: {sql}");
+        }
+        assert!(SQL_CASE_NOT_FOREIGN.contains("company_id<>"));
+        assert!(SQL_CASE_NOT_FOREIGN.starts_with("NOT EXISTS"));
     }
 }

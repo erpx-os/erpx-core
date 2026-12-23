@@ -167,14 +167,28 @@ fn finish(targets: Targets) -> Router {
         .route(base, get(workspace_get))
         .route(base, post(post_missing))
         .route(&format!("{base}/accounts"), get(accounts_get))
+        .route(&format!("{base}/accounts"), post(post_missing))
+        .route(&format!("{base}/prepare"), get(get_missing))
         .route(&format!("{base}/prepare"), post(prepare))
+        .route(
+            &format!("{base}/{{person_id}}/placement/preview"),
+            get(get_missing),
+        )
         .route(
             &format!("{base}/{{person_id}}/placement/preview"),
             post(preview),
         )
         .route(
             &format!("{base}/{{person_id}}/placement/submit"),
+            get(get_missing),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placement/submit"),
             post(submit),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placements/{{case_id}}/cancel"),
+            get(get_missing),
         )
         .route(
             &format!("{base}/{{person_id}}/placements/{{case_id}}/cancel"),
@@ -536,10 +550,21 @@ async fn cancel(
     }
 }
 
-// The retired route answers POST on the bare collection with NOT_FOUND;
-// an explicit POST arm keeps that (instead of axum 405) before
-// composition mounts any sibling POST.
-async fn post_missing() -> Response {
+async fn post_missing(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    if let Ok(((target, _, _), _)) = ports_for(&state, &headers, &slug)
+        && let Err(error) = check_origin(&headers, &target.origin)
+    {
+        return error_response(error);
+    }
+    error_response(not_found())
+}
+
+async fn get_missing() -> Response {
     error_response(not_found())
 }
 
@@ -1083,6 +1108,65 @@ mod tests {
             body["error"]["code"],
             json!("PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_UNAVAILABLE")
         );
+    }
+
+    #[tokio::test]
+    async fn method_mismatches_are_not_found_not_405() {
+        let base = "/api/v1/holdings/acme/people/learning-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mismatch = |code: u16, body: &Value| {
+            assert_eq!(code, 404);
+            assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        };
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(&format!("{base}/accounts"), "{}", "Idempotency-Key: k0\r\n"),
+        )
+        .await;
+        mismatch(code, &body);
+        for path in [
+            "/prepare",
+            "/p-1/placement/preview",
+            "/p-1/placement/submit",
+            "/p-1/placements/lifecycle-k2/cancel",
+        ] {
+            let (code, body) =
+                serve(ports_seen(false, seen.clone()), get(&format!("{base}{path}"))).await;
+            mismatch(code, &body);
+        }
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                base,
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                &format!("{base}/accounts"),
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                base,
+                "{}",
+                "Origin: https://acme.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        mismatch(code, &body);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

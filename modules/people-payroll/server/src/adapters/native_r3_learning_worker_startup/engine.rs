@@ -257,21 +257,39 @@ fn int_field(body: &Value, key: &str) -> i64 {
     body.get(key).and_then(Value::as_i64).unwrap_or_default()
 }
 
+fn receipt_proof(receipt: &Option<Value>, marker: &str) -> Option<Value> {
+    let raw = receipt.as_ref()?.get("resultJson")?;
+    let parsed = match raw {
+        Value::String(text) => serde_json::from_str(text).ok()?,
+        other => other.clone(),
+    };
+    parsed
+        .get(marker)
+        .filter(|proof| proof.is_object())
+        .cloned()
+}
+
 /// Shared engine over one backend and the owner proof-insert store.
 /// `learn()` binds the Learning statements/policy; the project twin
 /// builds `projects()` with its store adapted onto the same port.
-pub struct WorkerStartupEngine<B: WsBackend + ?Sized> {
+pub struct WorkerStartupEngine<
+    B: WsBackend + ?Sized,
+    W: LearningWorkerStartupStorePort + ?Sized = dyn LearningWorkerStartupStorePort,
+> {
     backend: Arc<B>,
-    writes: Arc<dyn LearningWorkerStartupStorePort>,
+    writes: Arc<W>,
     consumer: WsConsumer,
     starter_sql: &'static str,
     placement_sql: &'static str,
 }
 
-impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
+impl<B: WsBackend + ?Sized, W: LearningWorkerStartupStorePort + ?Sized> WorkerStartupEngine<
+    B,
+    W,
+> {
     pub fn new(
         backend: Arc<B>,
-        writes: Arc<dyn LearningWorkerStartupStorePort>,
+        writes: Arc<W>,
         consumer: WsConsumer,
         starter_sql: &'static str,
         placement_sql: &'static str,
@@ -285,7 +303,7 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
         }
     }
 
-    pub fn learn(backend: Arc<B>, writes: Arc<dyn LearningWorkerStartupStorePort>) -> Self {
+    pub fn learn(backend: Arc<B>, writes: Arc<W>) -> Self {
         Self::new(
             backend,
             writes,
@@ -295,7 +313,7 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
         )
     }
 
-    pub fn projects(backend: Arc<B>, writes: Arc<dyn LearningWorkerStartupStorePort>) -> Self {
+    pub fn projects(backend: Arc<B>, writes: Arc<W>) -> Self {
         Self::new(
             backend,
             writes,
@@ -321,7 +339,10 @@ struct Captured {
     managers: String,
 }
 
-impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
+impl<B: WsBackend + ?Sized, W: LearningWorkerStartupStorePort + ?Sized> WorkerStartupEngine<
+    B,
+    W,
+> {
     async fn capture(
         &self,
         actor: &LearningWorkerStartupActor,
@@ -376,6 +397,90 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
     ) -> Result<(), BusinessError> {
         let captured = self.capture(actor, state, person_id).await?;
         self.verify(actor, &captured, person_id).await
+    }
+
+    async fn reconcile_starter(
+        &self,
+        actor: &LearningWorkerStartupActor,
+        receipt: &Option<Value>,
+        person_id: &str,
+        account_id: &str,
+        key: &str,
+        operation: &str,
+    ) -> bool {
+        let Some(proof) = receipt_proof(receipt, ws_policy(self.consumer).startup_marker) else {
+            return false;
+        };
+        let account = str_field(&proof, "accountId").filter(|value| !value.is_empty());
+        let engagement = str_field(&proof, "engagementId").filter(|value| !value.is_empty());
+        let (Some(account), Some(engagement)) = (account, engagement) else {
+            return false;
+        };
+        let _ = self
+            .writes
+            .execute(
+                self.starter_sql,
+                &[
+                    json!(person_id),
+                    json!(actor.company_id),
+                    json!(account),
+                    json!(engagement),
+                    json!(key),
+                    json!(proof.to_string()),
+                    json!(key),
+                    json!(operation),
+                    json!(person_id),
+                ],
+            )
+            .await;
+        matches!(
+            self.backend
+                .source_witness(actor, self.consumer, person_id, key, account_id)
+                .await,
+            Ok(true)
+        )
+    }
+
+    async fn reconcile_placement(
+        &self,
+        actor: &LearningWorkerStartupActor,
+        receipt: &Option<Value>,
+        person_id: &str,
+        case_id: &str,
+        result_id: &str,
+        key: &str,
+    ) -> bool {
+        let Some(proof) = receipt_proof(receipt, ws_policy(self.consumer).placement_marker) else {
+            return false;
+        };
+        let engagement = str_field(&proof, "engagementId").filter(|value| !value.is_empty());
+        let starter = str_field(&proof, "starterCommandId").filter(|value| !value.is_empty());
+        let (Some(engagement), Some(starter)) = (engagement, starter) else {
+            return false;
+        };
+        let _ = self
+            .writes
+            .execute(
+                self.placement_sql,
+                &[
+                    json!(case_id),
+                    json!(actor.company_id),
+                    json!(person_id),
+                    json!(engagement),
+                    json!(starter),
+                    json!(key),
+                    json!(proof.to_string()),
+                    json!(key),
+                    json!(case_id),
+                ],
+            )
+            .await;
+        matches!(
+            self.backend
+                .placement_witness(actor, self.consumer, result_id, key)
+                .await,
+            Ok(true)
+        )
     }
 
     /// Retained `ready` (`worker-startup.ts:30`): active account whose
@@ -607,10 +712,15 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
                 .backend
                 .replay(actor, key, operation, &person_id, body)
                 .await?;
-            let witness = self
+            let mut witness = self
                 .backend
                 .source_witness(actor, self.consumer, &person_id, key, &account_id)
                 .await;
+            if result.is_some() && matches!(witness, Ok(false)) {
+                witness = Ok(self
+                    .reconcile_starter(actor, &receipt, &person_id, &account_id, key, operation)
+                    .await);
+            }
             let (Some(result), Ok(true)) = (result, witness) else {
                 return Err(source_changed(self.consumer));
             };
@@ -939,7 +1049,7 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
             let witness = result
                 .as_ref()
                 .map(|row| str_field(row, "id").unwrap_or_default().to_owned());
-            let placed = match &witness {
+            let mut placed = match &witness {
                 Some(id) => self
                     .backend
                     .placement_witness(actor, self.consumer, id, key)
@@ -947,6 +1057,16 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
                     .unwrap_or(false),
                 None => false,
             };
+            if result.is_some() && !placed {
+                let result_id = result
+                    .as_ref()
+                    .and_then(|row| str_field(row, "id"))
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(&case_id);
+                placed = self
+                    .reconcile_placement(actor, &receipt, person_id, &case_id, result_id, key)
+                    .await;
+            }
             let Some(result) = result.filter(|_| placed) else {
                 return Err(source_changed(self.consumer));
             };
@@ -1109,7 +1229,9 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
     }
 }
 
-impl<B: WsBackend + ?Sized> LearningWorkerStartupEnginePort for WorkerStartupEngine<B> {
+impl<B: WsBackend + ?Sized, W: LearningWorkerStartupStorePort + ?Sized> LearningWorkerStartupEnginePort
+    for WorkerStartupEngine<B, W>
+{
     fn workspace<'a>(
         &'a self,
         actor: &'a LearningWorkerStartupActor,
@@ -1192,6 +1314,7 @@ mod tests {
         receipt: Option<Value>,
         replay: Option<Value>,
         witness: bool,
+        witnesses: Mutex<VecDeque<bool>>,
         directory_result: Value,
         directory_person: Value,
         preview_result: Value,
@@ -1217,6 +1340,7 @@ mod tests {
                 receipt: None,
                 replay: None,
                 witness: true,
+                witnesses: Mutex::new(VecDeque::new()),
                 directory_result: json!({"id": "person-key-1", "version": 1}),
                 directory_person: json!({}),
                 preview_result: json!({"token": "t".repeat(64), "ready": true, "blockers": []}),
@@ -1304,7 +1428,12 @@ mod tests {
             _: &'a str,
             _: &'a str,
         ) -> LearningWorkerStartupFuture<'a, bool> {
-            let witness = self.witness;
+            let witness = self
+                .witnesses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(self.witness);
             Box::pin(async move { Ok(witness) })
         }
 
@@ -1315,7 +1444,12 @@ mod tests {
             _: &'a str,
             _: &'a str,
         ) -> LearningWorkerStartupFuture<'a, bool> {
-            let witness = self.witness;
+            let witness = self
+                .witnesses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(self.witness);
             Box::pin(async move { Ok(witness) })
         }
 
@@ -1421,6 +1555,22 @@ mod tests {
                 .push((statement.to_owned(), binds.to_vec()));
             let rows = self.rows;
             Box::pin(async move { Ok(rows) })
+        }
+    }
+
+    struct BorrowedWrites<'a>(&'a Mutex<Vec<(String, Vec<Value>)>>);
+
+    impl LearningWorkerStartupStorePort for BorrowedWrites<'_> {
+        fn execute<'a>(
+            &'a self,
+            statement: &'a str,
+            binds: &'a [Value],
+        ) -> LearningWorkerStartupFuture<'a, u64> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((statement.to_owned(), binds.to_vec()));
+            Box::pin(async move { Ok(1) })
         }
     }
 
@@ -1749,6 +1899,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prepare_create_through_borrowing_writes() {
+        let pre = base_state();
+        let mut after = starter_state();
+        after.person = Some(WsPerson {
+            id: "person-key-1".into(),
+            user_id: Some("acct-1".into()),
+            ..person(Some("acct-1"))
+        });
+        after.people = vec![after.person.clone().unwrap()];
+        let mut eng = engagement();
+        eng.id = "eng-key-1".into();
+        after.engagement = Some(eng.clone());
+        after.engagements = vec![eng];
+        after.source = Some(WsSource {
+            command_id: "key-1".into(),
+            request_hash: "h".into(),
+            engagement_id: "eng-key-1".into(),
+            account_id: "acct-1".into(),
+        });
+        let body = create_body(&pre, "ada@example.com");
+        let borrowed: Mutex<Vec<(String, Vec<Value>)>> = Mutex::new(Vec::new());
+        let engine = WorkerStartupEngine::learn(
+            Arc::new(Fake::new(vec![pre, after.clone(), after])),
+            Arc::new(BorrowedWrites(&borrowed)),
+        );
+        let result = engine.prepare(&actor(), &body, "key-1").await.unwrap();
+        assert_eq!(result, json!({"id": "person-key-1", "version": 1}));
+        let recorded = borrowed.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, SQL_WORKER_STARTER_INSERT);
+    }
+
+    #[tokio::test]
     async fn prepare_create_with_existing_person_needs_link() {
         let state = starter_state();
         let body = create_body(&state, "ada@example.com");
@@ -1789,6 +1972,57 @@ mod tests {
         let result = engine.prepare(&actor(), &body, "key-5").await.unwrap();
         assert_eq!(result, json!({"id": "p-1", "version": 3}));
         assert!(!calls.lock().unwrap().contains(&"directory".to_owned()));
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn prepare_replay_reconciles_missing_starter_proof() {
+        let state = starter_state();
+        let body = create_body(&state, "ada@example.com");
+        let mut fake = Fake::new(vec![state.clone(), state]);
+        fake.receipt = Some(json!({
+            "recordId": "person-key-r1",
+            "resultJson": {
+                "id": "person-key-r1", "version": 1,
+                "_learningWorkerStartup": {
+                    "kind": "learning-worker-startup", "companyId": "co-1", "accountId": "acct-1",
+                    "personId": "person-key-r1", "engagementId": "eng-1", "commandId": "key-r1",
+                    "operation": "people.directory.create", "mode": "create", "resultVersion": 1
+                }
+            },
+            "requestHash": "h"
+        }));
+        fake.replay = Some(json!({"id": "person-key-r1", "version": 1}));
+        fake.witnesses = Mutex::new([false, true].into());
+        let calls = fake.calls.clone();
+        let (engine, writes) = engine(fake);
+        let result = engine.prepare(&actor(), &body, "key-r1").await.unwrap();
+        assert_eq!(result, json!({"id": "person-key-r1", "version": 1}));
+        assert!(!calls.lock().unwrap().contains(&"directory".to_owned()));
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].0, SQL_WORKER_STARTER_INSERT);
+        assert_eq!(writes[0].1[0], json!("person-key-r1"));
+        assert_eq!(writes[0].1[2], json!("acct-1"));
+        assert_eq!(writes[0].1[3], json!("eng-1"));
+        let proof: Value = serde_json::from_str(writes[0].1[5].as_str().unwrap()).unwrap();
+        assert_eq!(proof["commandId"], "key-r1");
+    }
+
+    #[tokio::test]
+    async fn prepare_replay_missing_proof_without_marker_stays_conflict() {
+        let state = starter_state();
+        let body = create_body(&state, "ada@example.com");
+        let mut fake = Fake::new(vec![]);
+        fake.receipt = Some(json!({
+            "recordId": "person-key-r3",
+            "resultJson": {"id": "person-key-r3", "version": 1}
+        }));
+        fake.replay = Some(json!({"id": "person-key-r3", "version": 1}));
+        fake.witness = false;
+        let (engine, writes) = engine(fake);
+        let error = engine.prepare(&actor(), &body, "key-r3").await.unwrap_err();
+        assert_eq!(error.code, "LEARNING_WORKER_SOURCE_CHANGED");
         assert!(writes.lock().unwrap().is_empty());
     }
 
@@ -1867,6 +2101,41 @@ mod tests {
             .unwrap();
         assert_eq!(result["id"], "lifecycle-key-7");
         assert!(!calls.lock().unwrap().contains(&"submit".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn submit_replay_reconciles_missing_placement_proof() {
+        let state = starter_state();
+        let body = placement_body(&state, true);
+        let mut fake = Fake::new(vec![state.clone(), state]);
+        fake.receipt = Some(json!({
+            "recordId": "lifecycle-key-r2",
+            "resultJson": {
+                "id": "lifecycle-key-r2", "version": 1, "status": "scheduled",
+                "_learningWorkerPlacement": {
+                    "kind": "learning-worker-placement", "companyId": "co-1", "accountId": "acct-1",
+                    "personId": "p-1", "engagementId": "eng-1", "starterCommandId": "cmd-1",
+                    "starterRequestHash": "hash-1", "caseId": "lifecycle-key-r2", "commandId": "key-r2",
+                    "authorizingAssignmentId": "asg-1", "definition": {}, "reviewSnapshot": {}
+                }
+            },
+            "requestHash": "h"
+        }));
+        fake.replay = Some(json!({"id": "lifecycle-key-r2", "version": 1, "status": "scheduled"}));
+        fake.witnesses = Mutex::new([false, true].into());
+        let calls = fake.calls.clone();
+        let (engine, writes) = engine(fake);
+        let result = engine
+            .submit(&actor(), "p-1", &body, "key-r2")
+            .await
+            .unwrap();
+        assert_eq!(result["id"], "lifecycle-key-r2");
+        assert!(!calls.lock().unwrap().contains(&"submit".to_owned()));
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].0, SQL_WORKER_PLACEMENT_INSERT);
+        assert_eq!(writes[0].1[0], json!("lifecycle-key-r2"));
+        assert_eq!(writes[0].1[4], json!("cmd-1"));
     }
 
     #[tokio::test]
