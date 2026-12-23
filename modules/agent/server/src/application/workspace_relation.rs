@@ -1,6 +1,7 @@
 use crate::application::supplementary_menu::{
-    MenuSubmissionEditInput, MenuSubmissionInput, SupplementaryMenuPorts, edit_menu_submission,
-    submit_menu_submission, validate_menu_submission,
+    MenuDraftRecord, MenuPublishGate, MenuSubmissionEditInput, MenuSubmissionEditRecord,
+    MenuSubmissionInput, MenuSubmissionRecord, StoredMenuSubmission, SupplementaryMenuPorts,
+    edit_menu_submission, submit_menu_submission, validate_menu_submission,
 };
 use crate::domain::supplementary_menu::{
     ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuField,
@@ -19,6 +20,7 @@ const MAX_AUTHORIZED_FIELDS: usize = 100;
 const MAX_ROLES: usize = 64;
 const MAX_ROLE_LEN: usize = 64;
 const MAX_FANOUT_RECORDS: usize = 1000;
+const FRESH_PAGE: usize = MAX_FANOUT_RECORDS + 1;
 
 fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("WORKSPACE_RELATION_INVALID", message)
@@ -471,6 +473,190 @@ async fn relation_definitions<P: SupplementaryMenuPorts>(
     Ok((source, target))
 }
 
+struct EditPorts<'a, P>(&'a mut P);
+
+impl<P: SupplementaryMenuPorts + Send> SupplementaryMenuPorts for EditPorts<'_, P> {
+    type Error = P::Error;
+
+    async fn published(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<Option<MenuDefinition>, Self::Error> {
+        self.0.published(menu_id, company_id).await
+    }
+
+    async fn list_published(
+        &mut self,
+        company_id: &str,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MenuDefinition>, Self::Error> {
+        self.0.list_published(company_id, after_id, limit).await
+    }
+
+    async fn pending_review(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error> {
+        self.0.pending_review(menu_id, company_id).await
+    }
+
+    async fn save_pending_review(
+        &mut self,
+        draft: &MenuDefinition,
+        gate: &MenuPublishGate,
+    ) -> Result<(), Self::Error> {
+        self.0.save_pending_review(draft, gate).await
+    }
+
+    async fn save_published(
+        &mut self,
+        definition: &MenuDefinition,
+        gate: &MenuPublishGate,
+    ) -> Result<(), Self::Error> {
+        self.0.save_published(definition, gate).await
+    }
+
+    async fn disable_published(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<Option<MenuDefinition>, Self::Error> {
+        self.0.disable_published(menu_id, company_id).await
+    }
+
+    async fn uninstall_published(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<bool, Self::Error> {
+        self.0.uninstall_published(menu_id, company_id).await
+    }
+
+    async fn record_denied_gate(&mut self, gate: &MenuPublishGate) -> Result<(), Self::Error> {
+        self.0.record_denied_gate(gate).await
+    }
+
+    async fn stored_assessments(
+        &mut self,
+        company_id: &str,
+        menu_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MenuPublishGate>, Self::Error> {
+        self.0.stored_assessments(company_id, menu_id, limit).await
+    }
+
+    async fn save_draft(&mut self, draft: &MenuDraftRecord) -> Result<(), Self::Error> {
+        self.0.save_draft(draft).await
+    }
+
+    async fn load_draft(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<Option<MenuDraftRecord>, Self::Error> {
+        self.0.load_draft(menu_id, company_id).await
+    }
+
+    async fn save_submission(
+        &mut self,
+        record: &MenuSubmissionRecord,
+    ) -> Result<(), Self::Error> {
+        self.0.save_submission(record).await
+    }
+
+    async fn stored_submissions(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredMenuSubmission>, Self::Error> {
+        self.0.stored_submissions(menu_id, company_id, version, limit).await
+    }
+
+    async fn stored_submissions_scoped(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        limit: usize,
+        actor_id: Option<&str>,
+        read_all_records: bool,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
+    ) -> Result<Vec<StoredMenuSubmission>, Self::Error> {
+        self.0
+            .stored_submissions_scoped(
+                menu_id,
+                company_id,
+                version,
+                limit,
+                actor_id,
+                read_all_records,
+                branch_id,
+                department_id,
+            )
+            .await
+    }
+
+    async fn stored_submission_for_edit(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        submission_id: i64,
+        actor_id: Option<&str>,
+        write_all_records: bool,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
+    ) -> Result<Option<StoredMenuSubmission>, Self::Error> {
+        if submission_id < 1 {
+            return Ok(None);
+        }
+        let row = self
+            .0
+            .stored_submission_for_edit(
+                menu_id,
+                company_id,
+                version,
+                submission_id,
+                actor_id,
+                write_all_records,
+                branch_id,
+                department_id,
+            )
+            .await?;
+        match row {
+            Some(row) => Ok(Some(row)),
+            None => Ok(self
+                .0
+                .stored_submissions_scoped(
+                    menu_id,
+                    company_id,
+                    version,
+                    FRESH_PAGE,
+                    actor_id,
+                    write_all_records,
+                    branch_id,
+                    department_id,
+                )
+                .await?
+                .into_iter()
+                .find(|row| row.id == submission_id && row.version == version)),
+        }
+    }
+
+    async fn update_submission(
+        &mut self,
+        record: &MenuSubmissionEditRecord,
+    ) -> Result<(), Self::Error> {
+        self.0.update_submission(record).await
+    }
+}
+
 fn write_input_matches(
     relation: &CollectionRelation,
     input: &RelationWriteInput,
@@ -532,7 +718,7 @@ pub async fn submit_menu_submission_with_relation<P: SupplementaryMenuPorts>(
     .await
 }
 
-pub async fn edit_menu_submission_with_relation<P: SupplementaryMenuPorts>(
+pub async fn edit_menu_submission_with_relation<P: SupplementaryMenuPorts + Send>(
     ports: &mut P,
     relation: &CollectionRelation,
     input: &RelationWriteInput,
@@ -570,7 +756,8 @@ pub async fn edit_menu_submission_with_relation<P: SupplementaryMenuPorts>(
     if fresh_source != source || fresh_target != target {
         return Err(stale_authority().into());
     }
-    edit_menu_submission(ports, edit_input, actor_id).await
+    let mut edit_ports = EditPorts(ports);
+    edit_menu_submission(&mut edit_ports, edit_input, actor_id).await
 }
 
 #[cfg(test)]
@@ -1573,6 +1760,54 @@ mod tests {
         .unwrap_err();
         assert_eq!(mismatched.code, "WORKSPACE_RELATION_INVALID");
         assert!(ports.saved.is_empty());
+    }
+
+    #[test]
+    fn relation_entrypoint_futures_are_send() {
+        fn assert_send<T: Send>(_: &T) {}
+        let targets = vec![target_record("crew-1")];
+        let input = write_input(&["managers"]);
+        let rel = relation();
+        let edit_input = MenuSubmissionEditInput {
+            submission_id: 7,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: input.company_id.clone(),
+            expected_version: 1,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            money_write: true,
+            submission: json!({"note": "hello", "hours": 8, "lead": "crew-1"}),
+            write_all_records: false,
+            branch_id: None,
+            department_id: None,
+        };
+        let mut ports = store();
+        assert_send(&EditPorts(&mut ports));
+        let sub_input = submission_input(&input, "crew-1");
+        {
+            let submit = submit_menu_submission_with_relation(
+                &mut ports,
+                &rel,
+                &input,
+                &sub_input,
+                "editor-1",
+                None,
+                None,
+                "relation-send-001",
+                &targets,
+            );
+            assert_send(&submit);
+        }
+        let edit = edit_menu_submission_with_relation(
+            &mut ports,
+            &rel,
+            &input,
+            &edit_input,
+            "editor-1",
+            &targets,
+        );
+        assert_send(&edit);
     }
 
     #[tokio::test]
