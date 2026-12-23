@@ -1,13 +1,18 @@
+use erpx_legal_server::public::auxiliary::{
+    LEGAL_RELEASE_CRITERIA, LEGAL_RELEASE_SCOPE_VERSION, LegalAuxiliaryActor, LegalAuxiliaryRead,
+    PgLegalAuxiliaryReads, read_auxiliary,
+};
 use erpx_legal_server::public::legal_records::{
-    LegalDetail, LegalExport, LegalRegister, LegalRegisterQuery, LegalRecordsActor,
+    LegalDetail, LegalExport, LegalRecordsActor, LegalRegister, LegalRegisterQuery,
     read_legal_detail, read_legal_export, read_legal_register,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PoolLimits, connect_pool,
-    load_migrations, migrate_database,
+    DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
+    TransactionOptions, connect_pool, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, UserId,
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
+    TimestampMillis, UserId,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
 use std::{
@@ -33,7 +38,10 @@ fn actor(company: &str, user: &str, role: &str, permissions: &[&str]) -> LegalRe
         branch_id: None,
         department_id: None,
         role: role.into(),
-        permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+        permissions: permissions
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect(),
         actor_json: "{}".into(),
     }
 }
@@ -211,19 +219,34 @@ fn register_read_allowed_denied_missing_and_reread() {
             let all = read_legal_register(&pool, &editor(), query(None))
                 .await
                 .unwrap();
-            assert_eq!(ids(&all), vec!["contract-1", "matter-1", "contract-approved"]);
+            assert_eq!(
+                ids(&all),
+                vec!["contract-1", "matter-1", "contract-approved"]
+            );
             assert_eq!(all.total, 3);
             assert_eq!(all.page, 1);
             assert!(all.enabled);
             assert!(all.can_edit && all.can_hold && all.can_release_hold && all.can_share);
-            let main = all.records.iter().find(|row| row.id == "contract-1").unwrap();
+            let main = all
+                .records
+                .iter()
+                .find(|row| row.id == "contract-1")
+                .unwrap();
             assert_eq!(main.kind, "contract");
             assert_eq!(main.title, "Service agreement");
             assert_eq!(main.state, "draft");
             assert_eq!(main.version, 1);
             assert_eq!(main.updated_at, 300);
-            assert!(all.counts.iter().any(|row| row.state == "draft" && row.count == 2));
-            assert!(all.counts.iter().any(|row| row.state == "approved" && row.count == 1));
+            assert!(
+                all.counts
+                    .iter()
+                    .any(|row| row.state == "draft" && row.count == 2)
+            );
+            assert!(
+                all.counts
+                    .iter()
+                    .any(|row| row.state == "approved" && row.count == 1)
+            );
             let contracts = read_legal_register(&pool, &editor(), query(Some("contract")))
                 .await
                 .unwrap();
@@ -255,10 +278,9 @@ fn register_read_allowed_denied_missing_and_reread() {
                 serde_json::to_string(&reread).unwrap(),
                 serde_json::to_string(&all).unwrap()
             );
-            let foreign_rows =
-                read_legal_register(&pool, &foreign(), query(Some("contract")))
-                    .await
-                    .unwrap();
+            let foreign_rows = read_legal_register(&pool, &foreign(), query(Some("contract")))
+                .await
+                .unwrap();
             assert_eq!(ids(&foreign_rows), vec!["foreign-contract"]);
             let ghost = actor("ghost", "editor-user", "legal_counsel", &["legal.read"]);
             let ghost_rows = read_legal_register(&pool, &ghost, query(None))
@@ -324,7 +346,9 @@ fn detail_read_allowed_denied_missing_and_reread() {
             assert_eq!(detail.members[0].access, "edit");
             assert!(detail.events.is_empty());
             assert!(detail.holds.is_empty());
-            assert!(detail.can_edit && detail.can_hold && detail.can_release_hold && detail.can_share);
+            assert!(
+                detail.can_edit && detail.can_hold && detail.can_release_hold && detail.can_share
+            );
             assert!(detail.access.is_empty());
             let second: LegalDetail = read_legal_detail(&pool, &editor(), "contract-1")
                 .await
@@ -344,16 +368,10 @@ fn detail_read_allowed_denied_missing_and_reread() {
                     .unwrap();
             assert_eq!(foreign_detail.item.id, "foreign-contract");
             assert_eq!(foreign_detail.item.company_id, "foreign");
-            let secret_member = actor(
-                "company",
-                "secret-user",
-                "legal_counsel",
-                &["legal.read"],
-            );
-            let secret: LegalDetail =
-                read_legal_detail(&pool, &secret_member, "secret-contract")
-                    .await
-                    .unwrap();
+            let secret_member = actor("company", "secret-user", "legal_counsel", &["legal.read"]);
+            let secret: LegalDetail = read_legal_detail(&pool, &secret_member, "secret-contract")
+                .await
+                .unwrap();
             assert_eq!(secret.item.id, "secret-contract");
             assert!(!secret.can_edit);
             let requester_member = actor(
@@ -362,10 +380,9 @@ fn detail_read_allowed_denied_missing_and_reread() {
                 "legal_requester",
                 &["legal.read", "legal.edit"],
             );
-            let own_request: LegalDetail =
-                read_legal_detail(&pool, &requester_member, "request-1")
-                    .await
-                    .unwrap();
+            let own_request: LegalDetail = read_legal_detail(&pool, &requester_member, "request-1")
+                .await
+                .unwrap();
             assert_eq!(own_request.item.kind, "request");
             assert_eq!(own_request.item.data["requestType"], "advice");
             denied(
@@ -426,10 +443,9 @@ fn export_read_allowed_denied_missing_and_reread() {
     with_database(|pool| {
         Box::pin(async move {
             setup(&pool).await;
-            let first: LegalExport =
-                read_legal_export(&pool, &editor(), "contract-1-v1", None)
-                    .await
-                    .unwrap();
+            let first: LegalExport = read_legal_export(&pool, &editor(), "contract-1-v1", None)
+                .await
+                .unwrap();
             assert_eq!(first.id, "contract-1-v1");
             assert_eq!(first.item_id, "contract-1");
             assert_eq!(first.name, "Agreement");
@@ -437,10 +453,9 @@ fn export_read_allowed_denied_missing_and_reread() {
             assert_eq!(first.bytes, 11);
             assert_eq!(first.object_key, None);
             assert!(!first.requires_provider);
-            let second: LegalExport =
-                read_legal_export(&pool, &editor(), "contract-1-v1", None)
-                    .await
-                    .unwrap();
+            let second: LegalExport = read_legal_export(&pool, &editor(), "contract-1-v1", None)
+                .await
+                .unwrap();
             assert_eq!(second, first);
             let foreign_export: LegalExport =
                 read_legal_export(&pool, &foreign(), "foreign-doc-1", None)
@@ -490,14 +505,278 @@ fn export_read_allowed_denied_missing_and_reread() {
             .execute(pool.raw())
             .await
             .unwrap();
-            let after: LegalExport =
-                read_legal_export(&pool, &editor(), "contract-1-v2", None)
-                    .await
-                    .unwrap();
+            let after: LegalExport = read_legal_export(&pool, &editor(), "contract-1-v2", None)
+                .await
+                .unwrap();
             assert_eq!(after.body, "Revised agreement text");
             assert_eq!(after.id, "contract-1-v2");
             assert_eq!(after.item_id, "contract-1");
             assert!(!after.requires_provider);
+        })
+    });
+}
+
+struct FixedClock(i64);
+
+impl Clock for FixedClock {
+    fn now(&self) -> TimestampMillis {
+        TimestampMillis::new(self.0)
+    }
+}
+
+fn release_actor(
+    company: &str,
+    user: &str,
+    assignment: &str,
+    permissions: &[&str],
+) -> LegalAuxiliaryActor {
+    LegalAuxiliaryActor {
+        user_id: UserId::new(user).unwrap(),
+        assignment_id: AssignmentId::new(assignment).unwrap(),
+        holding_id: HoldingId::new("holding").unwrap(),
+        company_id: CompanyId::new(company).unwrap(),
+        branch_id: None,
+        department_id: None,
+        role: "legal_manager".into(),
+        permissions: permissions
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect(),
+    }
+}
+
+async fn release_read(
+    pool: &DatabasePool,
+    actor: LegalAuxiliaryActor,
+) -> Result<serde_json::Value, PgTransactionError<BusinessError>> {
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            Box::pin(async move {
+                let mut ports = PgLegalAuxiliaryReads::new(connection);
+                read_auxiliary(
+                    &mut ports,
+                    &actor,
+                    LegalAuxiliaryRead::ReleaseAcceptance,
+                    &FixedClock(1_794_330_000_000),
+                )
+                .await
+            })
+        })
+        .await
+}
+
+#[test]
+fn release_read_seeded_allowed_denied_and_reread() {
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            sqlx::raw_sql(
+                "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id)VALUES\
+                 ('assignment-release','editor-user','legal_manager','[\"legal\"]','company',NULL,0,9007199254740991,NULL,1,'holding',NULL,NULL,'legacy',NULL),\
+                 ('assignment-denied','editor-user','legal_counsel','[\"legal\"]','company',NULL,0,9007199254740991,NULL,1,'holding',NULL,NULL,'legacy',NULL),\
+                 ('assignment-reviewer','reviewer-user','legal_manager','[\"legal\"]','company',NULL,0,9007199254740991,NULL,1,'holding',NULL,NULL,'legacy',NULL),\
+                 ('assignment-foreign','foreign-user','legal_manager','[\"legal\"]','foreign',NULL,0,9007199254740991,NULL,1,'holding',NULL,NULL,'legacy',NULL);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let company_actor = release_actor(
+                "company",
+                "editor-user",
+                "assignment-release",
+                &["legal.manage"],
+            );
+            let empty = release_read(&pool, company_actor.clone()).await.unwrap();
+            assert_eq!(empty["state"], "pending");
+            assert_eq!(empty["inputs"]["scopeVersion"], LEGAL_RELEASE_SCOPE_VERSION);
+            assert_eq!(empty["inputs"]["setupVersion"], 0_i64);
+            assert_eq!(empty["inputs"]["setupAccepted"], false);
+            assert!(empty["release"].is_null());
+            let software_version = empty["inputs"]["softwareVersion"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(!software_version.is_empty());
+            let empty_gates = empty["gates"].as_array().unwrap();
+            assert_eq!(empty_gates.len(), LEGAL_RELEASE_CRITERIA.len());
+            for (gate, (id, label, owner, permission)) in
+                empty_gates.iter().zip(LEGAL_RELEASE_CRITERIA.iter())
+            {
+                assert_eq!(gate["id"], *id);
+                assert_eq!(gate["label"], *label);
+                assert_eq!(gate["owner"], *owner);
+                assert_eq!(gate["permission"], *permission);
+                assert_eq!(gate["state"], "pending");
+                assert!(gate["reviewerId"].is_null());
+                assert!(gate["reason"].is_null());
+                assert!(gate["reviewedAt"].is_null());
+            }
+            assert!(empty["blockers"].as_array().unwrap().iter().any(|row| {
+                row.as_str() == Some("No release has been submitted for independent review.")
+            }));
+            sqlx::raw_sql(
+                "INSERT INTO company_business_acceptance(company_id,status,version,requested_by,requested_at,reason,updated_at)VALUES('company','accepted',2,'editor-user',0,'Seeded setup acceptance',0);\
+                 INSERT INTO company_legal_release_revisions(company_id,revision)VALUES('company',3)ON CONFLICT(company_id)DO UPDATE SET revision=3;",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO company_release_acceptances(id,company_id,scope_version,software_version,configuration_revision,setup_version,evidence_sha256,evidence_json,requested_by,reason,version,revoked_at,created_at,updated_at)VALUES('rel-exit-1','company',$1,$2,3,2,repeat('d',64),'[{\"criterionId\":\"legal_workflows\",\"summary\":\"Seeded exit proof\"}]','editor-user','Seeded independent acceptance',1,NULL,1700000000000,1700000000000)",
+            )
+            .bind(LEGAL_RELEASE_SCOPE_VERSION)
+            .bind(&software_version)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO company_release_gate_reviews(company_id,release_id,criterion_id,state,reviewer_id,assignment_id,permission,reason,reviewed_at)VALUES('company','rel-exit-1','legal_workflows','passed','reviewer-user','assignment-reviewer','legal.manage','Reviewed',1700000001000);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let data = release_read(&pool, company_actor.clone()).await.unwrap();
+            assert_eq!(data["state"], "pending");
+            assert_eq!(
+                data["inputs"],
+                serde_json::json!({
+                    "scopeVersion": LEGAL_RELEASE_SCOPE_VERSION,
+                    "softwareVersion": software_version.clone(),
+                    "configurationRevision": 3,
+                    "setupVersion": 2,
+                    "setupAccepted": true,
+                    "establishmentCount": 0,
+                    "currencyCompatible": true,
+                })
+            );
+            assert_eq!(
+                data["release"],
+                serde_json::json!({
+                    "id": "rel-exit-1",
+                    "version": 1,
+                    "requestedBy": "editor-user",
+                    "reason": "Seeded independent acceptance",
+                    "scopeVersion": LEGAL_RELEASE_SCOPE_VERSION,
+                    "softwareVersion": software_version.clone(),
+                    "configurationRevision": 3,
+                    "setupVersion": 2,
+                    "evidenceSha256": "d".repeat(64),
+                    "evidence": [{"criterionId": "legal_workflows", "summary": "Seeded exit proof"}],
+                    "revokedAt": null,
+                    "createdAt": 1_700_000_000_000_i64,
+                })
+            );
+            let gates = data["gates"].as_array().unwrap();
+            assert_eq!(gates.len(), LEGAL_RELEASE_CRITERIA.len());
+            for (gate, (id, label, owner, permission)) in
+                gates.iter().zip(LEGAL_RELEASE_CRITERIA.iter())
+            {
+                assert_eq!(gate["id"], *id);
+                assert_eq!(gate["label"], *label);
+                assert_eq!(gate["owner"], *owner);
+                assert_eq!(gate["permission"], *permission);
+            }
+            assert_eq!(gates[0]["state"], "passed");
+            assert_eq!(gates[0]["reviewerId"], "reviewer-user");
+            assert_eq!(gates[0]["reason"], "Reviewed");
+            assert_eq!(gates[0]["reviewedAt"], 1_700_000_001_000_i64);
+            for gate in &gates[1..] {
+                assert_eq!(gate["state"], "pending");
+                assert!(gate["reviewerId"].is_null());
+                assert!(gate["reason"].is_null());
+                assert!(gate["reviewedAt"].is_null());
+            }
+            let mut blockers = Vec::new();
+            if software_version == "unbuilt" {
+                blockers.push(
+                    "Use an isolated production release build for release acceptance.".to_owned(),
+                );
+            }
+            for (_, label, _, _) in LEGAL_RELEASE_CRITERIA.iter().skip(1) {
+                blockers.push(format!("{label}: independent acceptance pending."));
+            }
+            assert_eq!(data["blockers"], serde_json::json!(blockers));
+            let mut keys: Vec<&str> = data
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|key| key.as_str())
+                .collect();
+            keys.sort();
+            assert_eq!(
+                keys,
+                vec!["blockers", "gates", "inputs", "release", "state"]
+            );
+            let reread = release_read(&pool, company_actor.clone()).await.unwrap();
+            assert_eq!(
+                serde_json::to_string(&reread).unwrap(),
+                serde_json::to_string(&data).unwrap()
+            );
+            denied(
+                release_read(
+                    &pool,
+                    release_actor(
+                        "company",
+                        "editor-user",
+                        "assignment-release",
+                        &["legal.read"],
+                    ),
+                )
+                .await,
+                "RELEASE_REVIEW_AUTHORITY_REQUIRED",
+            );
+            let mut branch_actor = release_actor(
+                "company",
+                "editor-user",
+                "assignment-release",
+                &["legal.manage"],
+            );
+            branch_actor.branch_id = Some(RecordId::new("branch-1").unwrap());
+            denied(
+                release_read(&pool, branch_actor).await,
+                "RELEASE_REVIEW_AUTHORITY_REQUIRED",
+            );
+            denied(
+                release_read(
+                    &pool,
+                    release_actor(
+                        "company",
+                        "editor-user",
+                        "assignment-denied",
+                        &["legal.manage"],
+                    ),
+                )
+                .await,
+                "RELEASE_REVIEW_AUTHORITY_REQUIRED",
+            );
+            let foreign = release_read(
+                &pool,
+                release_actor(
+                    "foreign",
+                    "foreign-user",
+                    "assignment-foreign",
+                    &["legal.manage"],
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                foreign["inputs"]["scopeVersion"],
+                LEGAL_RELEASE_SCOPE_VERSION
+            );
+            assert_eq!(
+                foreign["inputs"]["softwareVersion"],
+                software_version.as_str()
+            );
+            assert!(foreign["release"].is_null());
+            assert!(
+                foreign["gates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|gate| gate["state"] == "pending")
+            );
         })
     });
 }
