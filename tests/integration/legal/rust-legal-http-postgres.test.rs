@@ -200,6 +200,7 @@ async fn call(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Valu
 
 const MAKER_STAMPS: &str = "x-erpx-context-company: company\r\nx-erpx-context-assignment: finance-fixture-a\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n";
 const REVIEWER_STAMPS: &str = "x-erpx-context-company: company\r\nx-erpx-context-assignment: denied-fixture-b\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n";
+const FOREIGN_STAMPS: &str = "x-erpx-context-company: foreign-company\r\nx-erpx-context-assignment: finance-fixture-a\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n";
 
 fn get(path: &str, token: &str, stamps: &str) -> String {
     format!(
@@ -446,6 +447,67 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
         .await
         .unwrap();
         assert_eq!(after, (2, 0));
+
+        let before: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT version::bigint FROM legal_items WHERE id='contract-1'),\
+             (SELECT count(*)::bigint FROM legal_documents WHERE item_id='contract-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(before, (2, 2));
+
+        let (status, value) = call(
+            addr,
+            get("/api/v1/holdings/acme/legal/records/contract-1", &maker, FOREIGN_STAMPS),
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        assert_eq!(value["error"]["code"], "LEGAL_SCOPE_REQUIRED");
+        assert!(value.get("data").is_none());
+        let leaked = value.to_string();
+        assert!(!leaked.contains("Service agreement") && !leaked.contains("Persisted over HTTP"));
+
+        let (status, value) = call(
+            addr,
+            get("/api/v1/holdings/acme/legal/records", &maker, FOREIGN_STAMPS),
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        assert_eq!(value["error"]["code"], "LEGAL_SCOPE_REQUIRED");
+        assert!(value.get("data").is_none());
+
+        let foreign = r#"{"action":"document","id":"contract-1","expectedVersion":2,"name":"Foreign agreement","body":"Must not persist cross-company"}"#;
+        let (status, value) = call(
+            addr,
+            post(
+                "/api/v1/holdings/acme/legal/commands",
+                &maker,
+                FOREIGN_STAMPS,
+                "legal-http-foreign-1",
+                foreign,
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        assert_eq!(value["error"]["code"], "LEGAL_SCOPE_REQUIRED");
+
+        let after: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT version::bigint FROM legal_items WHERE id='contract-1'),\
+             (SELECT count(*)::bigint FROM legal_documents WHERE item_id='contract-1'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='legal-http-foreign-1'),\
+             (SELECT count(*)::bigint FROM legal_documents WHERE body='Must not persist cross-company')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(after, (before.0, before.1, 0, 0));
+        let bodies: Vec<String> =
+            sqlx::query_scalar("SELECT body FROM legal_documents WHERE item_id='contract-1' ORDER BY version")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(bodies, vec!["First text".to_owned(), "Persisted over HTTP".to_owned()]);
 
         server.abort();
     })
