@@ -9062,6 +9062,7 @@ enum PmsScreen {
     Stays,
     StayRecord,
     Housekeeping,
+    HousekeepingRecord,
     NightAudit,
     Cashier,
     Today,
@@ -9074,6 +9075,11 @@ enum PmsScreen {
     Settings,
     DocumentRecord,
     Import,
+    GuestRecord,
+    HotelSources,
+    Hotel,
+    RoomsHotelRecord,
+    Notifications,
 }
 
 fn pms_id(text: &str) -> Option<String> {
@@ -9180,8 +9186,527 @@ fn PmsImportView(port: PmsPort, slug: String) -> Element {
 }
 
 #[component]
-fn PmsPanel(port: PmsPort, slug: String) -> Element {
-    let mut screen = use_signal(|| PmsScreen::Home);
+fn PmsGuestRecordView(port: PmsPort, slug: String, id: String, section: String) -> Element {
+    erpx_pms_product_ui::screens::PmsRecordSection(port.0, slug, id, section)
+}
+
+#[component]
+fn PmsHousekeepingRecordView(port: PmsPort, slug: String, kind: String, id: String, section: String) -> Element {
+    erpx_pms_product_ui::screens::HousekeepingRecordSection(port.0, slug, id, kind, section)
+}
+
+#[component]
+fn PmsHotelSourcesView(port: PmsPort, slug: String, id: String, section: String) -> Element {
+    erpx_pms_product_ui::screens::ReservationsRecordSection(
+        port.0,
+        slug,
+        id,
+        "pms_hotel_sources".to_owned(),
+        section,
+    )
+}
+
+#[component]
+fn PmsHotelView(port: PmsPort, slug: String, id: String, section: String) -> Element {
+    erpx_pms_product_ui::screens::HotelSetupRecordSection(port.0, slug, id, section)
+}
+
+#[component]
+fn PmsRoomsHotelRecordView(port: PmsPort, slug: String, id: String, section: String) -> Element {
+    erpx_pms_product_ui::screens::RoomsRecordSection(
+        port.0,
+        slug,
+        id,
+        "pms_hotel_record".to_owned(),
+        section,
+    )
+}
+
+#[component]
+fn PmsNotificationsView(
+    port: PmsPort,
+    holding: String,
+    company: String,
+    choices: Vec<erpx_pms_product_ui::FrontCompanyChoice>,
+    locations: Vec<String>,
+) -> Element {
+    erpx_pms_product_ui::FrontNotifications(port.0, "pms".to_owned(), holding, company, choices, locations, None)
+}
+
+fn pms_notifications_args(
+    company: &str,
+    location: &str,
+    choices: &[erpx_pms_product_ui::FrontCompanyChoice],
+    locations: &[String],
+) -> (String, Vec<String>) {
+    if !company.is_empty() {
+        let authorized = !location.is_empty()
+            && locations.iter().any(|candidate| candidate == location);
+        let locations = if authorized {
+            vec![location.to_owned()]
+        } else {
+            Vec::new()
+        };
+        (company.to_owned(), locations)
+    } else {
+        (
+            choices
+                .first()
+                .map(|choice| choice.slug.clone())
+                .unwrap_or_default(),
+            locations.to_vec(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PmsEntry {
+    Nav,
+    FrontDesk,
+    Rooms,
+    Housekeeping,
+    Today,
+    Minibar,
+    Cashier,
+    NightAudit,
+    GuestRecord { id: String, section: String },
+    HousekeepingRecord { kind: String, id: String, section: String },
+    HotelSources { id: String, section: String },
+    Hotel { id: String, section: String },
+    RoomsHotelRecord { id: String, section: String },
+    Notifications { company: String, location: String },
+    Reservations,
+    Unavailable,
+}
+
+fn pms_segment(parts: &[&str], index: usize) -> Option<String> {
+    pct_decode(parts.get(index)?)
+}
+
+fn pms_clean_segment(parts: &[&str], index: usize) -> Option<String> {
+    let segment = pms_segment(parts, index)?;
+    (record_id_ok(&segment) && !segment.contains('/')).then_some(segment)
+}
+
+fn pms_entry(slug: &str, raw: Option<String>) -> PmsEntry {
+    let Some(raw) = raw else {
+        return PmsEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let front_desk = parts.len() == 7
+        && parts[1] == "front"
+        && parts[5] == "holding"
+        && parts[6] == "front-desk";
+    let branch_front_desk = parts.len() == 10
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "departments"
+        && parts[9] == "front-desk";
+    let holdings_rooms = parts.len() == 5
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && parts[4] == "rooms";
+    let branch_rooms = parts.len() == 10
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "departments"
+        && parts[9] == "rooms";
+    let front_notifications = parts.len() == 10
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "departments"
+        && parts[9] == "notifications";
+    let front_reservations = parts.len() == 10
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "departments"
+        && parts[9] == "reservations";
+    let holding_housekeeping = parts.len() == 7
+        && parts[1] == "front"
+        && parts[5] == "holding"
+        && parts[6] == "housekeeping";
+    let holdings_minibar = parts.len() == 5
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("minibar");
+    let department_housekeeping = parts.len() == 8
+        && parts[1] == "front"
+        && parts[5] == "departments"
+        && parts[7] == "housekeeping";
+    let front_housekeeping = parts.len() == 6 && parts[1] == "front" && parts[5] == "housekeeping";
+    let housekeeping_record = (parts.len() == 10
+        && parts[1] == "front"
+        && parts[5] == "housekeeping"
+        && parts[6] == "records")
+        || (parts.len() == 11
+            && parts[1] == "front"
+            && parts[5] == "holding"
+            && parts[6] == "housekeeping"
+            && parts[7] == "records")
+        || (parts.len() == 12
+            && parts[1] == "front"
+            && parts[5] == "departments"
+            && parts[7] == "housekeeping"
+            && parts[8] == "records");
+    let department_today = parts.len() == 8
+        && parts[1] == "front"
+        && parts[5] == "departments"
+        && parts[7] == "today";
+    let cashier = parts.len() == 8
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "cashier";
+    let night_audit = (parts.len() == 7
+        && parts[1] == "front"
+        && parts[5] == "holding"
+        && parts[6] == "night-audit")
+        || (parts.len() == 8
+        && parts[1] == "front"
+        && parts[5] == "departments"
+        && parts[7] == "night-audit")
+        || (parts.len() == 10
+            && parts[1] == "front"
+            && parts[5] == "branches"
+            && parts[7] == "departments"
+            && parts[9] == "night-audit");
+    let night_audit_record = (parts.len() == 12
+        && parts[1] == "front"
+        && parts[5] == "departments"
+        && parts[7] == "night-audit"
+        && parts[8] == "records")
+        || (parts.len() == 14
+            && parts[1] == "front"
+            && parts[5] == "branches"
+            && parts[7] == "departments"
+            && parts[9] == "night-audit"
+            && parts[10] == "records");
+    let night_audit_holding_record = parts.len() == 11
+        && parts[1] == "front"
+        && parts[5] == "holding"
+        && parts[6] == "night-audit"
+        && parts[7] == "records";
+    let holdings_night_audit = parts.len() == 5
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && parts[4] == "night-audit";
+    let rooms_hotel_record = parts.len() == 9
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("rooms")
+        && parts[5] == "records"
+        && parts[6] == "pms_hotel_record";
+    let cashier_record = parts.len() == 12
+        && parts[1] == "front"
+        && (parts[5] == "branches" || parts[5] == "departments")
+        && parts[7] == "cashier"
+        && parts[8] == "records";
+    let guest_record = parts.len() == 9
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("guests")
+        && parts[5] == "records"
+        && parts[6] == "pms_record";
+    let hotel_sources = parts.len() == 9
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("dashboard")
+        && parts[5] == "records"
+        && parts[6] == "pms_hotel_sources";
+    let hotel_record = parts.len() == 9
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("approvals")
+        && parts[5] == "records"
+        && parts[6] == "pms_hotel_record";
+    let guests_hotel_record = parts.len() == 9
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("guests")
+        && parts[5] == "records"
+        && parts[6] == "pms_hotel_record";
+    let minibar_hotel_record = parts.len() == 9
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("minibar")
+        && parts[5] == "records"
+        && parts[6] == "pms_hotel_record";
+    if !front_desk
+        && !branch_front_desk
+        && !holdings_rooms
+        && !branch_rooms
+        && !front_notifications
+        && !holding_housekeeping
+        && !holdings_minibar
+        && !department_housekeeping
+        && !front_housekeeping
+        && !department_today
+        && !cashier
+        && !night_audit
+        && !night_audit_record
+        && !night_audit_holding_record
+        && !holdings_night_audit
+        && !rooms_hotel_record
+        && !cashier_record
+        && !guest_record
+        && !hotel_sources
+        && !hotel_record
+        && !guests_hotel_record
+        && !minibar_hotel_record
+        && !front_reservations
+        && !housekeeping_record
+    {
+        return PmsEntry::Nav;
+    }
+    let Some(decoded) = pct_decode(&raw) else {
+        return PmsEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return PmsEntry::Unavailable;
+    }
+    if slug.is_empty() {
+        return PmsEntry::Unavailable;
+    }
+    if front_desk || branch_front_desk || branch_rooms || holding_housekeeping || department_housekeeping || front_housekeeping || department_today || front_notifications || front_reservations || cashier || night_audit || night_audit_record || night_audit_holding_record || cashier_record || housekeeping_record {
+        if pms_segment(&parts, 2).as_deref() != Some(slug)
+            || pms_segment(&parts, 4).as_deref() != Some("pms")
+            || pms_clean_segment(&parts, 3).is_none()
+        {
+            return PmsEntry::Unavailable;
+        }
+        if cashier && pms_clean_segment(&parts, 6).is_none() {
+            return PmsEntry::Unavailable;
+        }
+        if (branch_front_desk || branch_rooms || front_reservations)
+            && (pms_clean_segment(&parts, 6).is_none() || pms_clean_segment(&parts, 8).is_none())
+        {
+            return PmsEntry::Unavailable;
+        }
+        if front_notifications
+            && (pms_clean_segment(&parts, 6).is_none() || pms_clean_segment(&parts, 8).is_none())
+        {
+            return PmsEntry::Unavailable;
+        }
+        if (department_housekeeping || department_today) && pms_clean_segment(&parts, 6).is_none() {
+            return PmsEntry::Unavailable;
+        }
+        if housekeeping_record && parts.len() == 12 && pms_clean_segment(&parts, 6).is_none() {
+            return PmsEntry::Unavailable;
+        }
+        if (night_audit || night_audit_record || cashier_record) && parts.len() > 7 && pms_clean_segment(&parts, 6).is_none() {
+            return PmsEntry::Unavailable;
+        }
+        if parts.len() > 8
+            && (night_audit || night_audit_record)
+            && parts[5] == "branches"
+            && pms_clean_segment(&parts, 8).is_none()
+        {
+            return PmsEntry::Unavailable;
+        }
+        if night_audit {
+            return PmsEntry::NightAudit;
+        }
+        if night_audit_holding_record {
+            let (Some(id), Some(section)) = (
+                pms_clean_segment(&parts, 9),
+                pms_clean_segment(&parts, 10),
+            ) else {
+                return PmsEntry::Unavailable;
+            };
+            if section != "overview" {
+                return PmsEntry::Unavailable;
+            }
+            return match parts[8] {
+                "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record" => {
+                    PmsEntry::NightAudit
+                }
+                _ => PmsEntry::Unavailable,
+            };
+        }
+        if night_audit_record || cashier_record {
+            let kind_at = if parts.len() == 14 { 11 } else { 9 };
+            let (Some(id), Some(section)) = (
+                pms_clean_segment(&parts, kind_at + 1),
+                pms_clean_segment(&parts, kind_at + 2),
+            ) else {
+                return PmsEntry::Unavailable;
+            };
+            if section != "overview" {
+                return PmsEntry::Unavailable;
+            }
+            return match parts[kind_at] {
+                "pms_record" => PmsEntry::GuestRecord { id, section },
+                "pms_hotel_record" => PmsEntry::Hotel { id, section },
+                "pms_entry" | "pms_hotel_sources" => {
+                    if cashier_record {
+                        PmsEntry::Cashier
+                    } else {
+                        PmsEntry::NightAudit
+                    }
+                }
+                _ => PmsEntry::Unavailable,
+            };
+        }
+        if housekeeping_record {
+            let kind_at = parts.len() - 3;
+            let (Some(id), Some(section)) = (
+                pms_clean_segment(&parts, kind_at + 1),
+                pms_clean_segment(&parts, kind_at + 2),
+            ) else {
+                return PmsEntry::Unavailable;
+            };
+            if section != "overview"
+                || !matches!(
+                    parts[kind_at],
+                    "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+                )
+            {
+                return PmsEntry::Unavailable;
+            }
+            return PmsEntry::HousekeepingRecord {
+                kind: parts[kind_at].to_owned(),
+                id,
+                section,
+            };
+        }
+        return if front_desk || branch_front_desk {
+            PmsEntry::FrontDesk
+        } else if branch_rooms {
+            PmsEntry::Rooms
+        } else if department_today {
+            PmsEntry::Today
+        } else if holding_housekeeping || department_housekeeping || front_housekeeping {
+            PmsEntry::Housekeeping
+        } else if front_reservations {
+            PmsEntry::Reservations
+        } else if front_notifications {
+            match (
+                pms_clean_segment(&parts, 3),
+                pms_clean_segment(&parts, 6),
+                pms_clean_segment(&parts, 8),
+            ) {
+                (Some(company), Some(branch), Some(department)) => PmsEntry::Notifications {
+                    company,
+                    location: format!("branches/{branch}/departments/{department}"),
+                },
+                _ => PmsEntry::Unavailable,
+            }
+        } else {
+            PmsEntry::Cashier
+        };
+    }
+    if pms_segment(&parts, 2).as_deref() != Some(slug) {
+        return PmsEntry::Unavailable;
+    }
+    if holdings_rooms {
+        return PmsEntry::Rooms;
+    }
+    if holdings_night_audit {
+        return PmsEntry::NightAudit;
+    }
+    if holdings_minibar {
+        return PmsEntry::Minibar;
+    }
+    let (Some(id), Some(section)) = (pms_clean_segment(&parts, 7), pms_clean_segment(&parts, 8))
+    else {
+        return PmsEntry::Unavailable;
+    };
+    if guest_record {
+        PmsEntry::GuestRecord { id, section }
+    } else if hotel_sources {
+        PmsEntry::HotelSources { id, section }
+    } else if rooms_hotel_record {
+        if section != "overview" {
+            PmsEntry::Unavailable
+        } else {
+            PmsEntry::RoomsHotelRecord { id, section }
+        }
+    } else if minibar_hotel_record {
+        if section != "overview" {
+            PmsEntry::Unavailable
+        } else {
+            PmsEntry::Hotel { id, section }
+        }
+    } else {
+        PmsEntry::Hotel { id, section }
+    }
+}
+
+fn pms_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = slug;
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = slug;
+        setting("ERPX_PMS_ROUTE")
+    }
+}
+
+#[component]
+fn PmsPanel(port: PmsPort, slug: String, frontdesk: bool, cashier: bool, rooms: bool, housekeeping: bool, audit: bool, reservations: bool, choices: Vec<erpx_pms_product_ui::FrontCompanyChoice>, locations: Vec<String>) -> Element {
+    let entry = pms_entry(&slug, pms_raw_route(&slug));
+    let denied = entry == PmsEntry::Unavailable
+        || (entry == PmsEntry::FrontDesk && !frontdesk)
+        || (entry == PmsEntry::Cashier && !cashier)
+        || (entry == PmsEntry::NightAudit && !audit)
+        || (entry == PmsEntry::Rooms && !rooms)
+        || (entry == PmsEntry::Reservations && !reservations)
+        || (entry == PmsEntry::Housekeeping && !housekeeping);
+    let seeded_screen = match &entry {
+        PmsEntry::FrontDesk => PmsScreen::Stays,
+        PmsEntry::Rooms => PmsScreen::Rooms,
+        PmsEntry::Housekeeping => PmsScreen::Housekeeping,
+        PmsEntry::Today => PmsScreen::Today,
+        PmsEntry::Minibar => PmsScreen::Inventory,
+        PmsEntry::Cashier => PmsScreen::Cashier,
+        PmsEntry::NightAudit => PmsScreen::NightAudit,
+        PmsEntry::GuestRecord { .. } => PmsScreen::GuestRecord,
+        PmsEntry::HousekeepingRecord { .. } => PmsScreen::HousekeepingRecord,
+        PmsEntry::HotelSources { .. } => PmsScreen::HotelSources,
+        PmsEntry::Hotel { .. } => PmsScreen::Hotel,
+        PmsEntry::RoomsHotelRecord { .. } => PmsScreen::RoomsHotelRecord,
+        PmsEntry::Notifications { .. } => PmsScreen::Notifications,
+        PmsEntry::Reservations => PmsScreen::Reservations,
+        PmsEntry::Nav | PmsEntry::Unavailable => PmsScreen::Home,
+    };
+    let seeded_guest = match &entry {
+        PmsEntry::GuestRecord { id, section } => Some((id.clone(), section.clone())),
+        _ => None,
+    };
+    let seeded_hk = match &entry {
+        PmsEntry::HousekeepingRecord { kind, id, section } => {
+            Some((kind.clone(), id.clone(), section.clone()))
+        }
+        _ => None,
+    };
+    let seeded_hotel = match &entry {
+        PmsEntry::HotelSources { id, section } => Some((id.clone(), section.clone())),
+        _ => None,
+    };
+    let seeded_approval = match &entry {
+        PmsEntry::Hotel { id, section } => Some((id.clone(), section.clone())),
+        _ => None,
+    };
+    let seeded_rooms_hotel = match &entry {
+        PmsEntry::RoomsHotelRecord { id, section } => Some((id.clone(), section.clone())),
+        _ => None,
+    };
+    let seeded_notif = match &entry {
+        PmsEntry::Notifications { company, location } => {
+            Some((company.clone(), location.clone()))
+        }
+        _ => None,
+    };
+    let mut screen = use_signal(|| seeded_screen);
     let mut room_text = use_signal(String::new);
     let mut room_id = use_signal(|| None::<String>);
     let mut stay_text = use_signal(String::new);
@@ -9190,6 +9715,128 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
     let mut reservation_id = use_signal(|| None::<String>);
     let mut document_text = use_signal(String::new);
     let mut document_id = use_signal(|| None::<String>);
+    let mut guest_id = use_signal(|| seeded_guest.as_ref().map(|(id, _)| id.clone()));
+    let mut guest_section = use_signal(|| {
+        seeded_guest
+            .as_ref()
+            .map(|(_, section)| section.clone())
+            .unwrap_or_default()
+    });
+    let mut hk_kind = use_signal(|| {
+        seeded_hk
+            .as_ref()
+            .map(|(kind, _, _)| kind.clone())
+            .unwrap_or_default()
+    });
+    let mut hk_id = use_signal(|| seeded_hk.as_ref().map(|(_, id, _)| id.clone()));
+    let mut hk_section = use_signal(|| {
+        seeded_hk
+            .as_ref()
+            .map(|(_, _, section)| section.clone())
+            .unwrap_or_default()
+    });
+    let mut hotel_id = use_signal(|| seeded_hotel.as_ref().map(|(id, _)| id.clone()));
+    let mut hotel_section = use_signal(|| {
+        seeded_hotel
+            .as_ref()
+            .map(|(_, section)| section.clone())
+            .unwrap_or_default()
+    });
+    let mut approval_id = use_signal(|| seeded_approval.as_ref().map(|(id, _)| id.clone()));
+    let mut approval_section = use_signal(|| {
+        seeded_approval
+            .as_ref()
+            .map(|(_, section)| section.clone())
+            .unwrap_or_default()
+    });
+    let mut rooms_hotel_id =
+        use_signal(|| seeded_rooms_hotel.as_ref().map(|(id, _)| id.clone()));
+    let mut rooms_hotel_section = use_signal(|| {
+        seeded_rooms_hotel
+            .as_ref()
+            .map(|(_, section)| section.clone())
+            .unwrap_or_default()
+    });
+    let mut notif_company = use_signal(|| {
+        seeded_notif
+            .as_ref()
+            .map(|(company, _)| company.clone())
+            .unwrap_or_default()
+    });
+    let mut notif_location = use_signal(|| {
+        seeded_notif
+            .as_ref()
+            .map(|(_, location)| location.clone())
+            .unwrap_or_default()
+    });
+    let mut seen_slug = use_signal(|| slug.clone());
+    let mut seen_entry = use_signal(|| entry.clone());
+    if *seen_slug.read() != slug || *seen_entry.read() != entry {
+        seen_slug.set(slug.clone());
+        seen_entry.set(entry.clone());
+        screen.set(seeded_screen);
+        guest_id.set(seeded_guest.as_ref().map(|(id, _)| id.clone()));
+        guest_section.set(
+            seeded_guest
+                .as_ref()
+                .map(|(_, section)| section.clone())
+                .unwrap_or_default(),
+        );
+        hk_kind.set(
+            seeded_hk
+                .as_ref()
+                .map(|(kind, _, _)| kind.clone())
+                .unwrap_or_default(),
+        );
+        hk_id.set(seeded_hk.as_ref().map(|(_, id, _)| id.clone()));
+        hk_section.set(
+            seeded_hk
+                .as_ref()
+                .map(|(_, _, section)| section.clone())
+                .unwrap_or_default(),
+        );
+        hotel_id.set(seeded_hotel.as_ref().map(|(id, _)| id.clone()));
+        hotel_section.set(
+            seeded_hotel
+                .as_ref()
+                .map(|(_, section)| section.clone())
+                .unwrap_or_default(),
+        );
+        approval_id.set(seeded_approval.as_ref().map(|(id, _)| id.clone()));
+        approval_section.set(
+            seeded_approval
+                .as_ref()
+                .map(|(_, section)| section.clone())
+                .unwrap_or_default(),
+        );
+        rooms_hotel_id.set(seeded_rooms_hotel.as_ref().map(|(id, _)| id.clone()));
+        rooms_hotel_section.set(
+            seeded_rooms_hotel
+                .as_ref()
+                .map(|(_, section)| section.clone())
+                .unwrap_or_default(),
+        );
+        notif_company.set(
+            seeded_notif
+                .as_ref()
+                .map(|(company, _)| company.clone())
+                .unwrap_or_default(),
+        );
+        notif_location.set(
+            seeded_notif
+                .as_ref()
+                .map(|(_, location)| location.clone())
+                .unwrap_or_default(),
+        );
+    }
+    if denied {
+        return rsx! {
+            section { class: "fx-card", aria_label: "PMS link unavailable",
+                h2 { class: "fx-h2", "Link unavailable" }
+                p { class: "fx-muted", "This link is unavailable. It may belong to another workspace, or you may not have access to this PMS area." }
+            }
+        };
+    }
     let now = *screen.read();
     let room_value = room_text.read().clone();
     let stay_value = stay_text.read().clone();
@@ -9199,6 +9846,21 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
     let stay = stay_id.read().clone();
     let reservation = reservation_id.read().clone();
     let document = document_id.read().clone();
+    let guest = guest_id.read().clone();
+    let guest_sec = guest_section.read().clone();
+    let hk = hk_id.read().clone();
+    let hk_kind_value = hk_kind.read().clone();
+    let hk_sec = hk_section.read().clone();
+    let hotel = hotel_id.read().clone();
+    let hotel_sec = hotel_section.read().clone();
+    let approval = approval_id.read().clone();
+    let rooms_hotel = rooms_hotel_id.read().clone();
+    let rooms_hotel_sec = rooms_hotel_section.read().clone();
+    let approval_sec = approval_section.read().clone();
+    let notif_company_value = notif_company.read().clone();
+    let notif_location_value = notif_location.read().clone();
+    let (notif_company_slug, notif_locations) =
+        pms_notifications_args(&notif_company_value, &notif_location_value, &choices, &locations);
     rsx! {
         section { class: "fx-card", aria_label: "PMS",
             nav { class: "fx-tiles", aria_label: "PMS screens",
@@ -9344,6 +10006,14 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open import",
                     onclick: move |_| screen.set(PmsScreen::Import),
                     span { class: "fx-tile-label", "Import" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == PmsScreen::Notifications { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Notifications { "true" } else { "false" },
+                    aria_label: "Open notifications",
+                    onclick: move |_| screen.set(PmsScreen::Notifications),
+                    span { class: "fx-tile-label", "Notifications" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
@@ -9493,6 +10163,56 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                 },
                 PmsScreen::Import => rsx! {
                     PmsImportView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::GuestRecord => rsx! {
+                    if let Some(id) = &guest {
+                        div { key: "{id}#{guest_sec}",
+                            PmsGuestRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: guest_sec.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stay id to open the stay record." }
+                    }
+                },
+                PmsScreen::HousekeepingRecord => rsx! {
+                    if let Some(id) = &hk {
+                        div { key: "{hk_kind_value}#{id}#{hk_sec}",
+                            PmsHousekeepingRecordView { port: port.clone(), slug: slug.clone(), kind: hk_kind_value.clone(), id: id.clone(), section: hk_sec.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Open a housekeeping record from its link." }
+                    }
+                },
+                PmsScreen::HotelSources => rsx! {
+                    if let Some(id) = &hotel {
+                        div { key: "{id}#{hotel_sec}",
+                            PmsHotelSourcesView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: hotel_sec.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Open a hotel sources record from its dashboard link." }
+                    }
+                },
+                PmsScreen::Hotel => rsx! {
+                    if let Some(id) = &approval {
+                        div { key: "{id}#{approval_sec}",
+                            PmsHotelView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: approval_sec.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Open a hotel setup record from its link." }
+                    }
+                },
+                PmsScreen::RoomsHotelRecord => rsx! {
+                    if let Some(id) = &rooms_hotel {
+                        div { key: "{id}#{rooms_hotel_sec}",
+                            PmsRoomsHotelRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: rooms_hotel_sec.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Open a hotel setup record from its link." }
+                    }
+                },
+                PmsScreen::Notifications => rsx! {
+                    div { key: "pms-notifications-{notif_company_slug}#{notif_location_value}",
+                        PmsNotificationsView { port: port.clone(), holding: slug.clone(), company: notif_company_slug.clone(), choices: choices.clone(), locations: notif_locations.clone() }
+                    }
                 },
             }
         }
@@ -24920,8 +25640,48 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let support = support_port.read().clone();
     let mfg_on = manufacturing_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let manufacturing = manufacturing_port.read().clone();
+    let slug = state.read().2.clone();
+    let panel_slug = slug.clone();
     let pms_on = pms_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let pms = pms_port.read().clone();
+    let pms_frontdesk = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .is_some_and(|work| erpx_pms_product_ui::can_frontdesk(work.permissions()));
+    let pms_cashier = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .is_some_and(|work| erpx_pms_product_ui::can_cashier(work.permissions()));
+    let pms_audit = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .is_some_and(|work| erpx_pms_product_ui::can_audit(work.permissions()));
+    let pms_rooms = work.as_ref().filter(|work| context_live(work)).is_some_and(|work| {
+        erpx_pms_product_ui::can_housekeeping(work.permissions())
+            || erpx_pms_product_ui::can_maintenance(work.permissions())
+    });
+    let pms_housekeeping = work.as_ref().filter(|work| context_live(work)).is_some_and(|work| {
+        erpx_pms_product_ui::can_housekeeping(work.permissions())
+            || erpx_pms_product_ui::can_inspect(work.permissions())
+    });
+    let pms_reservations = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .is_some_and(|work| erpx_pms_product_ui::can_reservations(work.permissions()));
+    let pms_front_session = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .and_then(|work| {
+            erpx_pms_product_ui::port::session_front_choice(Some(work), &panel_slug)
+        });
+    let pms_choices = pms_front_session
+        .as_ref()
+        .map(|session| vec![session.choice.clone()])
+        .unwrap_or_default();
+    let pms_locations = pms_front_session
+        .map(|session| vec![session.location])
+        .unwrap_or_default();
+
     let crm_on = crm_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let crm = crm_port.read().clone();
     let customer_on = customer_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -24995,8 +25755,6 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     } else {
         denied
     };
-    let slug = state.read().2.clone();
-    let panel_slug = slug.clone();
     let user = if slug.is_empty() {
         "ERPX Shell".to_owned()
     } else {
@@ -25488,7 +26246,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if pms_on {
                     div { key: "pms-{mount_stamp}",
-                        PmsPanel { port: pms.clone(), slug: panel_slug.clone() }
+                        PmsPanel { port: pms.clone(), slug: panel_slug.clone(), frontdesk: pms_frontdesk, cashier: pms_cashier, rooms: pms_rooms, housekeeping: pms_housekeeping, audit: pms_audit, reservations: pms_reservations, choices: pms_choices.clone(), locations: pms_locations.clone() }
                     }
                 }
                 if crm_on {
@@ -27236,6 +27994,831 @@ mod tests {
     }
 
     #[test]
+    fn pms_entry_opens_front_and_record_links_only_in_the_matching_holding() {
+        assert_eq!(pms_entry("acme", None), PmsEntry::Nav);
+        assert_eq!(
+            pms_entry("acme", Some("/front/acme/co1/pms/holding/front-desk".to_owned())),
+            PmsEntry::FrontDesk
+        );
+        for raw in [
+            "/front/acme/co1/pms/holding/front-desk?queue=arrivals",
+            "/front/acme/co1/pms/holding/front-desk?queue=departures",
+            "/front/acme/co1/pms/branches/br1/departments/dp1/front-desk?queue=arrivals",
+            "/front/acme/co1/pms/branches/br1/departments/dp1/front-desk?queue=departures",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::FrontDesk,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/branches/br1/cashier".to_owned())
+            ),
+            PmsEntry::Cashier
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/guests/records/pms_record/s1/overview".to_owned())
+            ),
+            PmsEntry::GuestRecord {
+                id: "s1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/holdings/acme/pms/dashboard/records/pms_hotel_sources/h1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::HotelSources {
+                id: "h1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/holdings/acme/pms/approvals/records/pms_hotel_record/h1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::Hotel {
+                id: "h1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/finance/journals".to_owned())),
+            PmsEntry::Nav
+        );
+    }
+
+    #[test]
+    fn pms_entry_fails_closed_on_wrong_app_holding_or_bad_id() {
+        assert_eq!(
+            pms_entry("acme", Some("/front/acme/co1/pos/holding/front-desk".to_owned())),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/other/co1/pms/holding/front-desk".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/other/pms/guests/records/pms_record/s1/overview".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/guests/records/pms_record/%2e%2e/overview".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/guests/records/pms_record/a%2f1/overview".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/holdings/other/pms/approvals/records/pms_hotel_record/h1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/holdings/acme/pms/approvals/records/pms_hotel_record/a%2f1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/holdings/acme/pms/approvals/records/pms_record/h1/overview".to_owned()
+                )
+            ),
+            PmsEntry::Nav
+        );
+    }
+
+    #[test]
+    fn pms_entry_opens_night_audit_and_cashier_records_only_in_matching_scope() {
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/holding/night-audit".to_owned())
+            ),
+            PmsEntry::NightAudit
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/departments/dp1/night-audit".to_owned())
+            ),
+            PmsEntry::NightAudit
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/front/acme/co1/pms/departments/dp1/night-audit/records/pms_record/s1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::GuestRecord {
+                id: "s1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/front/acme/co1/pms/branches/br1/departments/dp1/night-audit/records/pms_hotel_record/h1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::Hotel {
+                id: "h1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/front/acme/co1/pms/departments/dp1/night-audit/records/pms_entry/e1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::NightAudit
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/front/acme/co1/pms/branches/br1/cashier/records/pms_record/s1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::GuestRecord {
+                id: "s1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/front/acme/co1/pms/branches/br1/cashier/records/pms_hotel_sources/h1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::Cashier
+        );
+        for path in [
+            "/front/acme/co1/pos/departments/dp1/night-audit/records/pms_record/s1/overview",
+            "/front/other/co1/pms/departments/dp1/night-audit/records/pms_record/s1/overview",
+            "/front/acme/co1/pms/departments/dp1/night-audit/records/pms_record/s1/details",
+            "/front/acme/co1/pms/departments/dp1/night-audit/records/bogus/s1/overview",
+            "/front/acme/co1/pms/departments/dp1/night-audit/records/pms_record/%2e%2e/overview",
+            "/front/acme/co%201/pms/departments/dp1/night-audit/records/pms_record/s1/overview",
+            "/front/other/co1/pms/holding/night-audit",
+            "/front/acme/co1/pos/holding/night-audit",
+            "/front/acme/co%201/pms/holding/night-audit",
+            "/front/acme/co1/pms/branches/br1/cashier/records/pms_record/s1/history",
+            "/front/acme/co1/pms/branches/br1/cashier/records/bogus/s1/overview",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(path.to_owned())),
+                PmsEntry::Unavailable,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn pms_entry_opens_holdings_night_audit_and_holding_records_in_scope() {
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/pms/night-audit".to_owned())),
+            PmsEntry::NightAudit
+        );
+        for kind in ["pms_record", "pms_entry", "pms_hotel_sources", "pms_hotel_record"] {
+            assert_eq!(
+                pms_entry(
+                    "acme",
+                    Some(format!(
+                        "/front/acme/co1/pms/holding/night-audit/records/{kind}/r1/overview"
+                    ))
+                ),
+                PmsEntry::NightAudit,
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/pos/night-audit".to_owned())),
+            PmsEntry::Nav
+        );
+        for path in [
+            "/holdings/other/pms/night-audit",
+            "/front/acme/co1/pos/holding/night-audit/records/pms_record/r1/overview",
+            "/front/other/co1/pms/holding/night-audit/records/pms_record/r1/overview",
+            "/front/acme/co1/pms/holding/night-audit/records/bogus/r1/overview",
+            "/front/acme/co1/pms/holding/night-audit/records/pms_record/r1/details",
+            "/front/acme/co1/pms/holding/night-audit/records/pms_record/%2e%2e/overview",
+            "/front/acme/co%201/pms/holding/night-audit/records/pms_record/r1/overview",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(path.to_owned())),
+                PmsEntry::Unavailable,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/pms/night-auditx".to_owned())),
+            PmsEntry::Nav
+        );
+    }
+
+    #[test]
+    fn pms_entry_opens_rooms_hotel_record_only_on_overview() {
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/rooms/records/pms_hotel_record/h1/overview".to_owned())
+            ),
+            PmsEntry::RoomsHotelRecord {
+                id: "h1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/rooms/records/pms_record/h1/overview".to_owned())
+            ),
+            PmsEntry::Nav
+        );
+        for path in [
+            "/holdings/acme/pms/rooms/records/pms_hotel_record/h1/details",
+            "/holdings/other/pms/rooms/records/pms_hotel_record/h1/overview",
+            "/holdings/acme/pms/rooms/records/pms_hotel_record/%2e%2e/overview",
+        ] {
+            assert!(
+                matches!(pms_entry("acme", Some(path.to_owned())), PmsEntry::Unavailable),
+                "{path}"
+            );
+        }
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("PmsEntry::RoomsHotelRecord { .. } => PmsScreen::RoomsHotelRecord"));
+        assert!(source.contains("PmsRoomsHotelRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: rooms_hotel_sec.clone() }"));
+    }
+
+    #[test]
+    fn pms_entry_opens_minibar_hotel_record_only_on_overview() {
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/minibar/records/pms_hotel_record/h1/overview".to_owned())
+            ),
+            PmsEntry::Hotel {
+                id: "h1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/minibar/records/pms_record/h1/overview".to_owned())
+            ),
+            PmsEntry::Nav
+        );
+        for path in [
+            "/holdings/acme/pms/minibar/records/pms_hotel_record/h1/details",
+            "/holdings/other/pms/minibar/records/pms_hotel_record/h1/overview",
+            "/holdings/acme/pms/minibar/records/pms_hotel_record/%2e%2e/overview",
+        ] {
+            assert!(
+                matches!(pms_entry("acme", Some(path.to_owned())), PmsEntry::Unavailable),
+                "{path}"
+            );
+        }
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("PmsEntry::Hotel { .. } => PmsScreen::Hotel"));
+        assert!(source.contains("erpx_pms_product_ui::screens::HotelSetupRecordSection(port.0, slug, id, section)"));
+    }
+
+    #[test]
+    fn pms_entry_opens_rooms_housekeeping_and_branch_front_desk_links() {
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/pms/rooms".to_owned())),
+            PmsEntry::Rooms
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/branches/br1/departments/dp1/rooms".to_owned())
+            ),
+            PmsEntry::Rooms
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/holding/housekeeping".to_owned())
+            ),
+            PmsEntry::Housekeeping
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/branches/br1/departments/dp1/front-desk".to_owned())
+            ),
+            PmsEntry::FrontDesk
+        );
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/other/pms/rooms".to_owned())),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pos/branches/br1/departments/dp1/rooms".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pos/holding/housekeeping".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/branches/a%2f1/departments/dp1/rooms".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/other/co1/pms/holding/housekeeping".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/finance/rooms".to_owned())),
+            PmsEntry::Nav
+        );
+    }
+
+    #[test]
+    fn pms_entry_opens_minibar_and_department_housekeeping_links() {
+        for raw in [
+            "/holdings/acme/pms/minibar",
+            "/holdings/acme/pms/minibar?property=prop-1",
+            "/holdings/%61cme/pms/minibar",
+            "/holdings/acme/pms/%6dinibar",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Minibar,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/front/acme/co-acme/pms/departments/operations/housekeeping",
+            "/front/acme/co-acme/pms/departments/operations/housekeeping?tab=rooms",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Housekeeping,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/pms/minibar",
+            "/holdings/acme%2fother/pms/minibar",
+            "/front/other/co-acme/pms/departments/operations/housekeeping",
+            "/front/acme/co-acme/pos/departments/operations/housekeeping",
+            "/front/acme//pms/departments/operations/housekeeping",
+            "/front/acme/co-acme/pms/departments/%2e%2e/housekeeping",
+            "/front/acme/co%2facme/pms/departments/operations/housekeeping",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/pms/minibarx".to_owned())),
+            PmsEntry::Nav
+        );
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("PmsEntry::Minibar => PmsScreen::Inventory"));
+        assert!(source.contains("PmsEntry::Housekeeping => PmsScreen::Housekeeping"));
+    }
+
+    #[test]
+    fn pms_entry_opens_front_housekeeping_and_department_today_links() {
+        for raw in [
+            "/front/acme/co1/pms/housekeeping",
+            "/front/acme/co1/pms/housekeeping?tab=rooms",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Housekeeping,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/front/acme/co1/pms/departments/dp1/today",
+            "/front/acme/co1/pms/departments/dp1/today?tab=arrivals",
+        ] {
+            assert_eq!(pms_entry("acme", Some(raw.to_owned())), PmsEntry::Today, "{raw}");
+        }
+        for raw in [
+            "/front/other/co1/pms/housekeeping",
+            "/front/acme/co1/pos/housekeeping",
+            "/front/acme//pms/housekeeping",
+            "/front/acme/co%2f1/pms/housekeeping",
+            "/front/other/co1/pms/departments/dp1/today",
+            "/front/acme/co1/pos/departments/dp1/today",
+            "/front/acme//pms/departments/dp1/today",
+            "/front/acme/co1/pms/departments/%2e%2e/today",
+            "/front/acme/co1/pms/departments/a%2f1/today",
+            "/front/acme/co%2f1/pms/departments/dp1/today",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/housekeeping/records/pms_record/s1/overview".to_owned())
+            ),
+            PmsEntry::HousekeepingRecord {
+                kind: "pms_record".to_owned(),
+                id: "s1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/departments/dp1/today/records/pms_record/s1/overview".to_owned())
+            ),
+            PmsEntry::Nav
+        );
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("PmsEntry::Today => PmsScreen::Today"));
+        assert!(source.contains("PmsEntry::Housekeeping => PmsScreen::Housekeeping"));
+    }
+
+    #[test]
+    fn pms_entry_opens_front_housekeeping_records_only_in_matching_scope() {
+        for (raw, kind, id) in [
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview",
+                "pms_record",
+                "t1",
+            ),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_entry/e1/overview",
+                "pms_entry",
+                "e1",
+            ),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_hotel_sources/h1/overview",
+                "pms_hotel_sources",
+                "h1",
+            ),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_hotel_record/h1/overview",
+                "pms_hotel_record",
+                "h1",
+            ),
+            (
+                "/front/acme/co1/pms/holding/housekeeping/records/pms_record/t1/overview",
+                "pms_record",
+                "t1",
+            ),
+            (
+                "/front/acme/co1/pms/departments/dp1/housekeeping/records/pms_record/t1/overview",
+                "pms_record",
+                "t1",
+            ),
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::HousekeepingRecord {
+                    kind: kind.to_owned(),
+                    id: id.to_owned(),
+                    section: "overview".to_owned(),
+                },
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/front/other/co1/pms/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co1/pos/housekeeping/records/pms_record/t1/overview",
+            "/front/acme//pms/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co%2f1/pms/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co1/pms/housekeeping/records/pms_record/%2e%2e/overview",
+            "/front/acme/co1/pms/housekeeping/records/pms_record/a%2f1/overview",
+            "/front/acme/co1/pms/housekeeping/records/pms_record/t1/details",
+            "/front/acme/co1/pms/housekeeping/records/pms_unknown/t1/overview",
+            "/front/other/co1/pms/holding/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co1/pms/holding/housekeeping/records/pms_record/t1/details",
+            "/front/other/co1/pms/departments/dp1/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co1/pms/departments/%2e%2e/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co1/pms/departments/dp1/housekeeping/records/pms_record/t1/details",
+        ] {
+            assert!(
+                matches!(pms_entry("acme", Some(raw.to_owned())), PmsEntry::Unavailable),
+                "{raw}"
+            );
+        }
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("PmsEntry::HousekeepingRecord { .. } => PmsScreen::HousekeepingRecord"));
+        assert!(source.contains("PmsHousekeepingRecordView { port: port.clone(), slug: slug.clone(), kind: hk_kind_value.clone(), id: id.clone(), section: hk_sec.clone() }"));
+        assert!(source.contains("erpx_pms_product_ui::screens::HousekeepingRecordSection(port.0, slug, id, kind, section)"));
+    }
+
+    #[test]
+    fn pms_entry_opens_branch_department_notifications_only_in_matching_scope() {
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/front/acme/co1/pms/branches/br1/departments/dp1/notifications".to_owned())
+            ),
+            PmsEntry::Notifications {
+                company: "co1".to_owned(),
+                location: "branches/br1/departments/dp1".to_owned(),
+            }
+        );
+        for raw in [
+            "/front/other/co1/pms/branches/br1/departments/dp1/notifications",
+            "/front/acme/co1/pos/branches/br1/departments/dp1/notifications",
+            "/front/acme//pms/branches/br1/departments/dp1/notifications",
+            "/front/acme/co1/pms/branches/%2e%2e/departments/dp1/notifications",
+            "/front/acme/co1/pms/branches/br1/departments/a%2f1/notifications",
+            "/front/acme/co%2f1/pms/branches/br1/departments/dp1/notifications",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/front/acme/co1/pms/holding/notifications",
+            "/front/acme/co1/pms/branches/br1/notifications",
+            "/front/acme/co1/pms/departments/dp1/notifications",
+            "/front/acme/co1/pms/notifications",
+        ] {
+            assert_eq!(pms_entry("acme", Some(raw.to_owned())), PmsEntry::Nav, "{raw}");
+        }
+    }
+
+    #[test]
+    fn pms_entry_opens_branch_department_reservations_only_in_matching_scope() {
+        for raw in [
+            "/front/acme/co1/pms/branches/br1/departments/dp1/reservations",
+            "/front/acme/co1/pms/branches/br1/departments/dp1/reservations?queue=arrivals",
+            "/front/acme/co1/pms/branches/br1/departments/dp1/reservations?queue=departures",
+            "/front/acme/co1/pms/branches/br%2D1/departments/dp1/reservations",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Reservations,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/front/other/co1/pms/branches/br1/departments/dp1/reservations",
+            "/front/acme/co1/pos/branches/br1/departments/dp1/reservations",
+            "/front/acme//pms/branches/br1/departments/dp1/reservations",
+            "/front/acme/co%2f1/pms/branches/br1/departments/dp1/reservations",
+            "/front/acme/co1/pms/branches/%2e%2e/departments/dp1/reservations",
+            "/front/acme/co1/pms/branches/a%2f1/departments/dp1/reservations",
+            "/front/acme/co1/pms/branches/br1/departments/%2e%2e/reservations",
+            "/front/acme/co1/pms/branches/br1/departments/a%2f1/reservations",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            pms_entry(
+                "",
+                Some("/front/acme/co1/pms/branches/br1/departments/dp1/reservations".to_owned())
+            ),
+            PmsEntry::Unavailable
+        );
+        for raw in [
+            "/front/acme/co1/pms/branches/br1/departments/dp1/reservations/records/pms_record/r1/overview",
+            "/front/acme/co1/pms/holding/reservations",
+            "/front/acme/co1/pms/branches/br1/reservations",
+            "/front/acme/co1/pms/departments/dp1/reservations",
+            "/front/acme/co1/pms/reservations",
+        ] {
+            assert_eq!(pms_entry("acme", Some(raw.to_owned())), PmsEntry::Nav, "{raw}");
+        }
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("PmsEntry::Reservations => PmsScreen::Reservations"));
+        assert!(source.contains("(entry == PmsEntry::Reservations && !reservations)"));
+    }
+
+    #[test]
+    fn pms_notifications_args_require_the_session_location() {
+        let choices = vec![erpx_pms_product_ui::FrontCompanyChoice {
+            id: "co1".to_owned(),
+            label: "Acme".to_owned(),
+            holding: "acme".to_owned(),
+            slug: "co1".to_owned(),
+        }];
+        let locations = vec!["branches/br1/departments/dp1".to_owned()];
+        assert_eq!(
+            pms_notifications_args("co1", "branches/br1/departments/dp1", &choices, &locations),
+            ("co1".to_owned(), locations.clone())
+        );
+        assert_eq!(
+            pms_notifications_args("co1", "branches/other/departments/dp1", &choices, &locations),
+            ("co1".to_owned(), Vec::new())
+        );
+        assert_eq!(
+            pms_notifications_args("", "", &choices, &locations),
+            ("co1".to_owned(), locations)
+        );
+        assert_eq!(pms_notifications_args("", "", &[], &[]), (String::new(), Vec::new()));
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn PmsPanel").expect("panel");
+        let rest = &source[start..];
+        let end = rest.find("struct CrmPort").expect("next panel");
+        let panel = &rest[..end];
+        assert!(panel.contains("PmsNotificationsView"), "PmsNotificationsView must mount in PmsPanel");
+        assert!(panel.contains("PmsScreen::Notifications"), "PmsScreen::Notifications must open in PmsPanel");
+        assert!(panel.contains("PmsEntry::Notifications"), "PmsEntry::Notifications must seed PmsPanel");
+        assert!(
+            source.contains("erpx_pms_product_ui::FrontNotifications(port.0, \"pms\".to_owned(), holding, company, choices, locations, None)"),
+            "PmsNotificationsView must mount FrontNotifications"
+        );
+    }
+
+    #[test]
+    fn pms_panel_mounts_hotel_setup_record() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn PmsPanel").expect("panel");
+        let rest = &source[start..];
+        let end = rest.find("struct CrmPort").expect("next panel");
+        let panel = &rest[..end];
+
+        assert!(panel.contains("PmsHotelView"), "PmsHotelView must mount in PmsPanel");
+        assert!(
+            panel.contains("PmsScreen::Hotel"),
+            "PmsScreen::Hotel must open in PmsPanel"
+        );
+        assert!(panel.contains("PmsEntry::Hotel"), "PmsEntry::Hotel must seed PmsPanel");
+        assert!(
+            source.contains(
+                "erpx_pms_product_ui::screens::HotelSetupRecordSection(port.0, slug, id, section)"
+            ),
+            "PmsHotelView must mount HotelSetupRecordSection"
+        );
+    }
+
+    #[test]
+    fn pms_entry_opens_guests_hotel_record_link_in_matching_holding() {
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some(
+                    "/holdings/acme/pms/guests/records/pms_hotel_record/hotel-1/overview"
+                        .to_owned()
+                )
+            ),
+            PmsEntry::Hotel {
+                id: "hotel-1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+        for (slug, raw) in [
+            (
+                "acme",
+                "/holdings/other/pms/guests/records/pms_hotel_record/hotel-1/overview",
+            ),
+            (
+                "acme",
+                "/holdings/acme/pms/guests/records/pms_hotel_record/%2e%2e/overview",
+            ),
+            (
+                "acme",
+                "/holdings/acme/pms/guests/records/pms_hotel_record/a%2f1/overview",
+            ),
+            (
+                "",
+                "/holdings//pms/guests/records/pms_hotel_record/hotel-1/overview",
+            ),
+        ] {
+            assert_eq!(
+                pms_entry(slug, Some(raw.to_owned())),
+                PmsEntry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/guests/records/pms_record/hotel-1/overview".to_owned())
+            ),
+            PmsEntry::GuestRecord {
+                id: "hotel-1".to_owned(),
+                section: "overview".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn pms_entry_holdings_record_links_decode_area_before_section_checks() {
+        for (raw, expected) in [
+            (
+                "/holdings/acme/pms/gu%65sts/records/pms_record/s1/overview",
+                PmsEntry::GuestRecord {
+                    id: "s1".to_owned(),
+                    section: "overview".to_owned(),
+                },
+            ),
+            (
+                "/holdings/acme/pms/%61pprovals/records/pms_hotel_record/h1/overview",
+                PmsEntry::Hotel {
+                    id: "h1".to_owned(),
+                    section: "overview".to_owned(),
+                },
+            ),
+            (
+                "/holdings/acme/pms/r%6foms/records/pms_hotel_record/h1/overview",
+                PmsEntry::RoomsHotelRecord {
+                    id: "h1".to_owned(),
+                    section: "overview".to_owned(),
+                },
+            ),
+            (
+                "/holdings/%61cme/pms/guests/records/pms_record/%73%31/%6fverview",
+                PmsEntry::GuestRecord {
+                    id: "s1".to_owned(),
+                    section: "overview".to_owned(),
+                },
+            ),
+        ] {
+            assert_eq!(pms_entry("acme", Some(raw.to_owned())), expected, "{raw}");
+        }
+        for raw in [
+            "/holdings/other/pms/gu%65sts/records/pms_record/s1/overview",
+            "/holdings/acme/pms/gu%65sts/records/pms_record/%2e%2e/overview",
+            "/holdings/acme/pms/gu%65sts/records/pms_record/a%2f1/overview",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn pms_panel_mounts_inventory_reports_settings_and_document() {
         let source = include_str!("foundation.rs");
         let start = source.find("fn PmsPanel").expect("panel");
@@ -27261,6 +28844,13 @@ mod tests {
         ] {
             assert!(panel.contains(screen), "{screen} must open in PmsPanel");
         }
+        for tile in ["Open inventory", "Open reports", "Open settings"] {
+            assert!(panel.contains(tile), "{tile} tile must open in PmsPanel");
+        }
+        assert!(
+            source.contains("pms_port.set(live_pms_port(held_now.clone()))"),
+            "PMS port must rebuild with the held window context"
+        );
     }
 
     #[test]
