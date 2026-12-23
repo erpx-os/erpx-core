@@ -18556,6 +18556,199 @@ fn learn_upload_ok_allows_only_same_origin_upload_content() {
     );
 }
 
+#[cfg(test)]
+fn learn_doc_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(&waker);
+    for _ in 0..2000 {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("learn document future did not complete")
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires leased loopback Learn gateway backed by an isolated test database"]
+fn learn_document_add_bind_rereads_live_through_shell_transport() {
+    use erpx_learn_product_ui::LearnPort as _;
+    let required = |name: &str| -> String {
+        std::env::var(name)
+            .unwrap_or_else(|_| panic!("{name} required for leased Learn document test"))
+    };
+    let base = required("ERPX_INBOX_BASE_URL");
+    assert!(
+        base.starts_with("http://127.0.0.1:") || base.starts_with("http://localhost:"),
+        "leased Learn document test requires a loopback http base url"
+    );
+    let _ = required("ERPX_HOLDING_SLUG");
+    let course_id = required("ERPX_LEARN_DOC_COURSE_ID");
+    let course_version: i64 = required("ERPX_LEARN_DOC_COURSE_VERSION")
+        .parse()
+        .expect("ERPX_LEARN_DOC_COURSE_VERSION must be an integer");
+    let assignment_id = required("ERPX_LEARN_DOC_ASSIGNMENT_ID");
+    let assignment_version: i64 = required("ERPX_LEARN_DOC_ASSIGNMENT_VERSION")
+        .parse()
+        .expect("ERPX_LEARN_DOC_ASSIGNMENT_VERSION must be an integer");
+    let port = live_learn_port(None);
+    assert_eq!(
+        learn_doc_block_on(port.0.document_upload_available()),
+        Ok(true)
+    );
+    let course_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length 50 >>\nstream\nBT /F1 24 Tf 72 720 Td (learn-leased-course) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000341 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n411\n%%EOF\n".to_vec();
+    let course_file = erpx_learn_product_ui::UploadFile::new(
+        "course-material.pdf".to_owned(),
+        "application/pdf".to_owned(),
+        course_bytes.clone(),
+    )
+    .expect("course fixture file");
+    let added = learn_doc_block_on(port.0.add_course_document(
+        &course_file,
+        &course_id,
+        course_version,
+        "learn-doc-leased-course-add-1",
+    ))
+    .expect("course document add through leased gateway");
+    let course_set = added
+        .items
+        .iter()
+        .find(|set| {
+            set.links
+                .iter()
+                .any(|link| link.filename == "course-material.pdf")
+        })
+        .expect("course draft set after add")
+        .clone();
+    for _ in 0..60 {
+        let page = learn_doc_block_on(
+            port.0
+                .list_course_documents(&course_id, course_version),
+        )
+        .expect("course document list while awaiting scan");
+        let set = page
+            .items
+            .iter()
+            .find(|set| set.id == course_set.id)
+            .expect("course set present while awaiting scan");
+        if set
+            .links
+            .iter()
+            .all(|link| link.source_state.as_deref() == Some("available"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let bound = learn_doc_block_on(port.0.bind_course_documents(
+        &course_set.id,
+        &course_id,
+        course_version,
+        "learn-doc-leased-course-bind-1",
+    ))
+    .expect("course document bind through leased gateway");
+    let bound_set = bound
+        .items
+        .iter()
+        .find(|set| set.id == course_set.id)
+        .expect("course bound set in bind reply");
+    assert_eq!(bound_set.state, "bound");
+    assert!(bound_set.links.iter().all(|link| link.ready()));
+    let reread = learn_doc_block_on(
+        port.0
+            .list_course_documents(&course_id, course_version),
+    )
+    .expect("course document reread after bind");
+    let reread_set = reread
+        .items
+        .iter()
+        .find(|set| set.id == course_set.id)
+        .expect("course bound set on reread");
+    assert_eq!(reread_set.state, "bound");
+    assert_eq!(reread_set.links.len(), 1);
+    assert!(reread_set.links[0].ready());
+    assert_eq!(reread_set.links[0].filename, "course-material.pdf");
+    assert_eq!(
+        reread_set.links[0].bytes,
+        Some(course_bytes.len() as i64)
+    );
+    let cert_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length 55 >>\nstream\nBT /F1 24 Tf 72 720 Td (learn-leased-certificate) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000346 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n416\n%%EOF\n".to_vec();
+    let cert_file = erpx_learn_product_ui::UploadFile::new(
+        "certificate.pdf".to_owned(),
+        "application/pdf".to_owned(),
+        cert_bytes.clone(),
+    )
+    .expect("certificate fixture file");
+    let added = learn_doc_block_on(port.0.add_certificate_document(
+        &cert_file,
+        &assignment_id,
+        assignment_version,
+        "learn-doc-leased-cert-add-1",
+    ))
+    .expect("certificate document add through leased gateway");
+    let cert_set = added
+        .items
+        .iter()
+        .find(|set| {
+            set.links
+                .iter()
+                .any(|link| link.filename == "certificate.pdf")
+        })
+        .expect("certificate draft set after add")
+        .clone();
+    for _ in 0..60 {
+        let page = learn_doc_block_on(
+            port.0
+                .list_certificate_documents(&assignment_id, assignment_version),
+        )
+        .expect("certificate document list while awaiting scan");
+        let set = page
+            .items
+            .iter()
+            .find(|set| set.id == cert_set.id)
+            .expect("certificate set present while awaiting scan");
+        if set
+            .links
+            .iter()
+            .all(|link| link.source_state.as_deref() == Some("available"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let bound = learn_doc_block_on(port.0.bind_certificate_documents(
+        &cert_set.id,
+        &assignment_id,
+        assignment_version,
+        "learn-doc-leased-cert-bind-1",
+    ))
+    .expect("certificate document bind through leased gateway");
+    let bound_set = bound
+        .items
+        .iter()
+        .find(|set| set.id == cert_set.id)
+        .expect("certificate bound set in bind reply");
+    assert_eq!(bound_set.state, "bound");
+    assert!(bound_set.links.iter().all(|link| link.ready()));
+    let reread = learn_doc_block_on(
+        port.0
+            .list_certificate_documents(&assignment_id, assignment_version),
+    )
+    .expect("certificate document reread after bind");
+    let reread_set = reread
+        .items
+        .iter()
+        .find(|set| set.id == cert_set.id)
+        .expect("certificate bound set on reread");
+    assert_eq!(reread_set.state, "bound");
+    assert_eq!(reread_set.links.len(), 1);
+    assert!(reread_set.links[0].ready());
+    assert_eq!(reread_set.links[0].filename, "certificate.pdf");
+    assert_eq!(reread_set.links[0].bytes, Some(cert_bytes.len() as i64));
+}
+
 fn live_learn_port(held: Option<erpx_client::Context>) -> LearnPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
@@ -18620,8 +18813,8 @@ fn learn_id(text: &str) -> Option<String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LearnLink {
-    Course(String),
-    Assignment(String),
+    Course(String, Option<String>),
+    Assignment(String, Option<String>),
     Learner(String),
 }
 
@@ -18656,6 +18849,76 @@ fn learn_slug_ok(text: &str) -> bool {
         })
 }
 
+fn learn_person_sel(raw: &str) -> Option<Option<String>> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let query = bare
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or_default();
+    let mut account = false;
+    let mut person: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        let key = pct_decode(&key.replace('+', " ")).unwrap_or_default();
+        match key.as_str() {
+            "accountId" => {
+                if account {
+                    return None;
+                }
+                account = true;
+                learn_clean_id(&pct_decode(&value.replace('+', " "))?)?;
+            }
+            "personId" => {
+                if person.is_some() {
+                    return None;
+                }
+                person = Some(learn_clean_id(&pct_decode(&value.replace('+', " "))?)?);
+            }
+            _ => {}
+        }
+    }
+    Some(person)
+}
+
+fn supply_record_section_query(raw: &str) -> Result<Option<String>, ()> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return Ok(None);
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = pct_decode(key).ok_or(())?;
+        if key != "recordSection" && key != "section" {
+            continue;
+        }
+        if section.is_some() {
+            return Err(());
+        }
+        section = Some(pct_decode(value).ok_or(())?);
+    }
+    Ok(section)
+}
+
+fn learn_section_query(raw: &str) -> Result<Option<String>, ()> {
+    match supply_record_section_query(raw)? {
+        None => Ok(None),
+        Some(value) => match erpx_learn_product_ui::record_section(Some(&value)) {
+            Some(section) if !value.is_empty() => Ok(Some(section.to_owned())),
+            _ => Err(()),
+        },
+    }
+}
+
 fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
     let Some(raw) = raw else {
         return LearnEntry::Nav;
@@ -18676,7 +18939,17 @@ fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
             "courses" => LearnEntry::Tab(LearnScreen::Courses),
             "assignments" => LearnEntry::Tab(LearnScreen::Assignments),
             "mine" => LearnEntry::Tab(LearnScreen::Mine),
-            "settings" => LearnEntry::Tab(LearnScreen::LearnerSettings),
+            "product-entry" => LearnEntry::Nav,
+            "settings" => {
+                if learn_section_query(&raw).is_err() {
+                    return LearnEntry::Unavailable;
+                }
+                match learn_person_sel(&raw) {
+                    Some(Some(id)) => LearnEntry::Link(LearnLink::Learner(id)),
+                    Some(None) => LearnEntry::Tab(LearnScreen::LearnerSettings),
+                    None => LearnEntry::Unavailable,
+                }
+            }
             _ => LearnEntry::Unavailable,
         };
     }
@@ -18686,21 +18959,60 @@ fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
         && parts[3] == "settings"
         && parts[4] == "learners"
     {
-        return LearnEntry::Tab(LearnScreen::LearnerSettings);
+        if learn_section_query(&raw).is_err() {
+            return LearnEntry::Unavailable;
+        }
+        return match learn_person_sel(&raw) {
+            Some(Some(id)) => LearnEntry::Link(LearnLink::Learner(id)),
+            Some(None) => LearnEntry::Tab(LearnScreen::LearnerSettings),
+            None => LearnEntry::Unavailable,
+        };
+    }
+    if parts.len() == 6
+        && parts[0] == ""
+        && parts[1] == "learn"
+        && parts[2] == slug
+        && parts[3] == "settings"
+        && parts[4] == "learners"
+    {
+        let id = parts[5];
+        if id.trim() != id || learn_clean_id(id).is_none() || learn_section_query(&raw).is_err()
+        {
+            return LearnEntry::Unavailable;
+        }
+        return match learn_person_sel(&raw) {
+            Some(Some(person)) if person == id => {
+                LearnEntry::Link(LearnLink::Learner(id.to_owned()))
+            }
+            Some(Some(_)) | None => LearnEntry::Unavailable,
+            Some(None) => LearnEntry::Link(LearnLink::Learner(id.to_owned())),
+        };
     }
     if parts.len() == 6 && parts[0] == "" && parts[1] == "learn" && parts[2] == slug {
         let id = parts[4];
         let section = parts[5];
-        if id.trim() != id
-            || learn_clean_id(id).is_none()
-            || section.is_empty()
-            || erpx_learn_product_ui::record_section(Some(section)).is_none()
+        if id.trim() != id || learn_clean_id(id).is_none() || section.is_empty() {
+            return LearnEntry::Unavailable;
+        }
+        let Some(path_section) = erpx_learn_product_ui::record_section(Some(section)) else {
+            return LearnEntry::Unavailable;
+        };
+        let query_section = match learn_section_query(&raw) {
+            Ok(section) => section,
+            Err(()) => return LearnEntry::Unavailable,
+        };
+        if query_section
+            .as_deref()
+            .is_some_and(|query| query != path_section)
         {
             return LearnEntry::Unavailable;
         }
+        let section = query_section.unwrap_or_else(|| path_section.to_owned());
         return match parts[3] {
-            "course" => LearnEntry::Link(LearnLink::Course(id.to_owned())),
-            "assignment" => LearnEntry::Link(LearnLink::Assignment(id.to_owned())),
+            "course" => LearnEntry::Link(LearnLink::Course(id.to_owned(), Some(section))),
+            "assignment" => {
+                LearnEntry::Link(LearnLink::Assignment(id.to_owned(), Some(section)))
+            }
             _ => LearnEntry::Unavailable,
         };
     }
@@ -18711,10 +19023,20 @@ fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
     if id.trim() != id || learn_clean_id(id).is_none() {
         return LearnEntry::Unavailable;
     }
+    let query_section = match learn_section_query(&raw) {
+        Ok(section) => section,
+        Err(()) => return LearnEntry::Unavailable,
+    };
     match parts[3] {
-        "course" => LearnEntry::Link(LearnLink::Course(id.to_owned())),
-        "assignment" => LearnEntry::Link(LearnLink::Assignment(id.to_owned())),
-        "learner" => LearnEntry::Link(LearnLink::Learner(id.to_owned())),
+        "course" => LearnEntry::Link(LearnLink::Course(id.to_owned(), query_section)),
+        "assignment" => LearnEntry::Link(LearnLink::Assignment(id.to_owned(), query_section)),
+        "learner" => match learn_person_sel(&raw) {
+            Some(Some(person)) if person == id => {
+                LearnEntry::Link(LearnLink::Learner(id.to_owned()))
+            }
+            Some(Some(_)) | None => LearnEntry::Unavailable,
+            Some(None) => LearnEntry::Link(LearnLink::Learner(id.to_owned())),
+        },
         _ => LearnEntry::Unavailable,
     }
 }
@@ -18802,11 +19124,11 @@ fn learn_entry_links_open_typed_records_in_the_matching_workspace() {
     assert_eq!(learn_entry("acme", None), LearnEntry::Nav);
     assert_eq!(
         learn_entry("acme", Some("/learn/acme/course/c1".to_owned())),
-        LearnEntry::Link(LearnLink::Course("c1".to_owned()))
+        LearnEntry::Link(LearnLink::Course("c1".to_owned(), None))
     );
     assert_eq!(
         learn_entry("acme", Some("/learn/acme/assignment/a1".to_owned())),
-        LearnEntry::Link(LearnLink::Assignment("a1".to_owned()))
+        LearnEntry::Link(LearnLink::Assignment("a1".to_owned(), None))
     );
     assert_eq!(
         learn_entry("acme", Some("/learn/acme/learner/p1".to_owned())),
@@ -18814,7 +19136,7 @@ fn learn_entry_links_open_typed_records_in_the_matching_workspace() {
     );
     assert_eq!(
         learn_entry("acme", Some("/learn/acme/course/c1?tab=pay".to_owned())),
-        LearnEntry::Link(LearnLink::Course("c1".to_owned()))
+        LearnEntry::Link(LearnLink::Course("c1".to_owned(), None))
     );
     assert_eq!(learn_entry("acme", Some("/".to_owned())), LearnEntry::Nav);
     assert_eq!(
@@ -18847,11 +19169,11 @@ fn learn_entry_links_open_typed_records_in_the_matching_workspace() {
     );
     assert_eq!(
         learn_entry("acme", Some("/learn/acme/course/c1/overview".to_owned())),
-        LearnEntry::Link(LearnLink::Course("c1".to_owned()))
+        LearnEntry::Link(LearnLink::Course("c1".to_owned(), Some("overview".to_owned())))
     );
     assert_eq!(
         learn_entry("acme", Some("/learn/acme/assignment/a1/overview".to_owned())),
-        LearnEntry::Link(LearnLink::Assignment("a1".to_owned()))
+        LearnEntry::Link(LearnLink::Assignment("a1".to_owned(), Some("overview".to_owned())))
     );
 }
 
@@ -18915,6 +19237,170 @@ fn learn_entry_fails_closed_on_unscoped_or_malformed_record_links() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn learn_entry_honors_section_queries_and_person_settings_links() {
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/course/c1?recordSection=overview".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Course("c1".to_owned(), Some("overview".to_owned())))
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/assignment/a1?section=overview".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Assignment(
+            "a1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/course/c1?%72ecordSection=%6fverview".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Course("c1".to_owned(), Some("overview".to_owned())))
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/course/c1/overview?recordSection=overview".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Course("c1".to_owned(), Some("overview".to_owned())))
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/assignment/a1/overview?section=%6fverview".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Assignment(
+            "a1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/learner/p1?recordSection=overview".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Learner("p1".to_owned()))
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/learner/p1?personId=p1".to_owned())),
+        LearnEntry::Link(LearnLink::Learner("p1".to_owned()))
+    );
+    for raw in [
+        "/learn/acme/settings?personId=p1",
+        "/learn/acme/settings/learners?personId=p1",
+        "/learn/acme/settings/learners?accountId=a1&personId=p1",
+        "/learn/acme/settings/learners?personId=p1&recordSection=overview",
+        "/learn/acme/settings/learners/p1",
+        "/learn/acme/settings/learners/p1?personId=p1",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Link(LearnLink::Learner("p1".to_owned())),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/learn/acme/settings",
+        "/learn/acme/settings/learners",
+        "/learn/acme/settings?accountId=a1",
+        "/learn/acme/settings/learners?accountId=a1",
+        "/learn/acme/settings?recordSection=overview",
+        "/learn/acme/settings/learners?recordSection=overview",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Tab(LearnScreen::LearnerSettings),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/learn/acme/course/c1?recordSection=history",
+        "/learn/acme/course/c1?recordSection=overview&recordSection=overview",
+        "/learn/acme/course/c1?section=overview&record%53ection=history",
+        "/learn/acme/course/c1/overview?recordSection=history",
+        "/learn/acme/course/c1/overview?section=overview&section=overview",
+        "/learn/acme/assignment/a1?recordSection=",
+        "/learn/acme/assignment/a1?recordSection=%zz",
+        "/learn/acme/assignment/a1?recordSection=%68istory",
+        "/learn/acme/assignment/a1?section=history",
+        "/learn/acme/assignment/a1/Overview",
+        "/learn/acme/learner/p1?recordSection=history",
+        "/learn/acme/learner/p1?personId=p2",
+        "/learn/acme/learner/p1?personId=",
+        "/learn/acme/settings?personId=p1&personId=p2",
+        "/learn/acme/settings?personId=",
+        "/learn/acme/settings?recordSection=history",
+        "/learn/acme/settings/learners?personId=p1&recordSection=history",
+        "/learn/acme/settings/learners?accountId=a1&accountId=a2",
+        "/learn/acme/settings/learners/p1?personId=p2",
+        "/learn/acme/settings/learners/p1?recordSection=history",
+        "/learn/other/course/c1?recordSection=overview",
+        "/learn/other/course/c1/overview",
+        "/learn/other/settings/learners/p1",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn learn_entry_product_entry_alias_and_selection_edges() {
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/product-entry".to_owned())),
+        LearnEntry::Nav
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/product-entry?recordSection=history".to_owned())
+        ),
+        LearnEntry::Nav
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/settings?%70ersonId=%70%31".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Learner("p1".to_owned()))
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some("/learn/acme/settings?personId=a%2Bb".to_owned())
+        ),
+        LearnEntry::Link(LearnLink::Learner("a+b".to_owned()))
+    );
+    for raw in [
+        "/learn/other/product-entry",
+        "/learn/acme/product-entry/",
+        "/learn/acme/product-entry/extra",
+        "/learn/acme/settings?personId=p1&personId=p1",
+        "/learn/acme/settings?personId=p1&%70ersonId=p2",
+        "/learn/acme/settings/learners?accountId",
+        "/learn/acme/settings/learners?personId=a+b",
+        "/learn/acme/settings?accountId=a+b&personId=p1",
+        "/learn/acme/settings?personId=%ff",
+        "/learn/acme/settings?accountId=%ff&personId=p1",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
 #[component]
 fn LrnHomeView(port: LearnPort, slug: String) -> Element {
     erpx_learn_product_ui::LearnHome(port.0, slug)
@@ -18931,8 +19417,8 @@ fn LrnListView(port: LearnPort, slug: String) -> Element {
 }
 
 #[component]
-fn LrnCourseView(port: LearnPort, slug: String, id: String) -> Element {
-    erpx_learn_product_ui::CourseRecordSection(port.0, slug, id, None)
+fn LrnCourseView(port: LearnPort, slug: String, id: String, section: Option<String>) -> Element {
+    erpx_learn_product_ui::CourseRecordSection(port.0, slug, id, section)
 }
 
 #[component]
@@ -18941,8 +19427,8 @@ fn LrnAssignmentsView(port: LearnPort, slug: String) -> Element {
 }
 
 #[component]
-fn LrnAssignmentView(port: LearnPort, slug: String, id: String) -> Element {
-    erpx_learn_product_ui::AssignmentRecordPaneSection(port.0, slug, id, None)
+fn LrnAssignmentView(port: LearnPort, slug: String, id: String, section: Option<String>) -> Element {
+    erpx_learn_product_ui::AssignmentRecordPaneSection(port.0, slug, id, section)
 }
 
 #[component]
@@ -18972,18 +19458,26 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
 fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
     let port = port.0.clone();
     let linked_screen = match &entry {
-        LearnEntry::Link(LearnLink::Course(_)) => LearnScreen::Course,
-        LearnEntry::Link(LearnLink::Assignment(_)) => LearnScreen::Assignment,
+        LearnEntry::Link(LearnLink::Course(..)) => LearnScreen::Course,
+        LearnEntry::Link(LearnLink::Assignment(..)) => LearnScreen::Assignment,
         LearnEntry::Link(LearnLink::Learner(_)) => LearnScreen::LearnerRecord,
         LearnEntry::Tab(tab) => *tab,
         LearnEntry::Nav | LearnEntry::Unavailable => LearnScreen::Home,
     };
     let linked_course = match &entry {
-        LearnEntry::Link(LearnLink::Course(id)) => Some(id.clone()),
+        LearnEntry::Link(LearnLink::Course(id, _)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_course_section = match &entry {
+        LearnEntry::Link(LearnLink::Course(_, section)) => section.clone(),
         _ => None,
     };
     let linked_assignment = match &entry {
-        LearnEntry::Link(LearnLink::Assignment(id)) => Some(id.clone()),
+        LearnEntry::Link(LearnLink::Assignment(id, _)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_assignment_section = match &entry {
+        LearnEntry::Link(LearnLink::Assignment(_, section)) => section.clone(),
         _ => None,
     };
     let linked_learner = match &entry {
@@ -18993,8 +19487,10 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
     let mut screen = use_signal(|| linked_screen);
     let mut course_text = use_signal(|| linked_course.clone().unwrap_or_default());
     let mut course_id = use_signal(|| linked_course.clone());
+    let mut course_section = use_signal(|| linked_course_section.clone());
     let mut assignment_text = use_signal(|| linked_assignment.clone().unwrap_or_default());
     let mut assignment_id = use_signal(|| linked_assignment.clone());
+    let mut assignment_section = use_signal(|| linked_assignment_section.clone());
     let mut learner_text = use_signal(|| linked_learner.clone().unwrap_or_default());
     let mut learner_id = use_signal(|| linked_learner.clone());
     let learn_dirty = use_signal(|| false);
@@ -19021,24 +19517,32 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
             if let Some(pending) = pending_entry.write().take() {
                 let _ = pending_screen.write().take();
                 screen.set(match &pending {
-                    LearnEntry::Link(LearnLink::Course(_)) => LearnScreen::Course,
-                    LearnEntry::Link(LearnLink::Assignment(_)) => LearnScreen::Assignment,
+                    LearnEntry::Link(LearnLink::Course(..)) => LearnScreen::Course,
+                    LearnEntry::Link(LearnLink::Assignment(..)) => LearnScreen::Assignment,
                     LearnEntry::Link(LearnLink::Learner(_)) => LearnScreen::LearnerRecord,
                     LearnEntry::Tab(tab) => *tab,
                     LearnEntry::Nav | LearnEntry::Unavailable => LearnScreen::Home,
                 });
                 let course = match &pending {
-                    LearnEntry::Link(LearnLink::Course(id)) => Some(id.clone()),
+                    LearnEntry::Link(LearnLink::Course(id, _)) => Some(id.clone()),
                     _ => None,
                 };
                 course_text.set(course.clone().unwrap_or_default());
                 course_id.set(course);
+                course_section.set(match &pending {
+                    LearnEntry::Link(LearnLink::Course(_, section)) => section.clone(),
+                    _ => None,
+                });
                 let assignment = match &pending {
-                    LearnEntry::Link(LearnLink::Assignment(id)) => Some(id.clone()),
+                    LearnEntry::Link(LearnLink::Assignment(id, _)) => Some(id.clone()),
                     _ => None,
                 };
                 assignment_text.set(assignment.clone().unwrap_or_default());
                 assignment_id.set(assignment);
+                assignment_section.set(match &pending {
+                    LearnEntry::Link(LearnLink::Assignment(_, section)) => section.clone(),
+                    _ => None,
+                });
                 let learner = match &pending {
                     LearnEntry::Link(LearnLink::Learner(id)) => Some(id.clone()),
                     _ => None,
@@ -19067,8 +19571,10 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
             screen.set(linked_screen);
             course_text.set(linked_course.clone().unwrap_or_default());
             course_id.set(linked_course.clone());
+            course_section.set(linked_course_section.clone());
             assignment_text.set(linked_assignment.clone().unwrap_or_default());
             assignment_id.set(linked_assignment.clone());
+            assignment_section.set(linked_assignment_section.clone());
             learner_text.set(linked_learner.clone().unwrap_or_default());
             learner_id.set(linked_learner.clone());
         } else {
@@ -19098,7 +19604,9 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
     let assignment_value = assignment_text.read().clone();
     let learner_value = learner_text.read().clone();
     let course = course_id.read().clone();
+    let course_section_now = course_section.read().clone();
     let assignment = assignment_id.read().clone();
+    let assignment_section_now = assignment_section.read().clone();
     let learner = learner_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Learn",
@@ -19227,13 +19735,16 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: learn_id(&course_value).is_none(),
-                            onclick: move |_| course_id.set(learn_id(&course_text.read())),
+                            onclick: move |_| {
+                                course_id.set(learn_id(&course_text.read()));
+                                course_section.set(None);
+                            },
                             "Open course"
                         }
                     }
                     if let Some(id) = &course {
                         div { key: "lrn-course-{id}",
-                            LrnCourseView { port: LearnPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            LrnCourseView { port: LearnPort(port.clone()), slug: slug.clone(), id: id.clone(), section: course_section_now.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a course number or ID to open the course." }
@@ -19256,13 +19767,16 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: learn_id(&assignment_value).is_none(),
-                            onclick: move |_| assignment_id.set(learn_id(&assignment_text.read())),
+                            onclick: move |_| {
+                                assignment_id.set(learn_id(&assignment_text.read()));
+                                assignment_section.set(None);
+                            },
                             "Open assignment"
                         }
                     }
                     if let Some(id) = &assignment {
                         div { key: "lrn-assignment-{id}",
-                            LrnAssignmentView { port: LearnPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            LrnAssignmentView { port: LearnPort(port.clone()), slug: slug.clone(), id: id.clone(), section: assignment_section_now.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an assignment number or ID to open the assignment." }
@@ -37557,7 +38071,7 @@ mod tests {
         rsx! {
             button { aria_label: "Switch learn courses tab", onclick: move |_| entry.set(LearnEntry::Tab(LearnScreen::Courses)), "Courses tab" }
             button { aria_label: "Switch learn assignments tab", onclick: move |_| entry.set(LearnEntry::Tab(LearnScreen::Assignments)), "Assignments tab" }
-            button { aria_label: "Switch learn assignment link", onclick: move |_| entry.set(LearnEntry::Link(LearnLink::Assignment("a1".to_owned()))), "Assignment link" }
+            button { aria_label: "Switch learn assignment link", onclick: move |_| entry.set(LearnEntry::Link(LearnLink::Assignment("a1".to_owned(), None))), "Assignment link" }
             button { aria_label: "Switch learn home", onclick: move |_| entry.set(LearnEntry::Nav), "Home entry" }
             button { aria_label: "Switch learn holding", onclick: move |_| { slug.set("northstar".to_owned()); entry.set(LearnEntry::Nav); }, "Other holding" }
             LearnView { port: props.port.clone(), slug: current_slug, entry: current_entry }
@@ -38117,7 +38631,7 @@ mod tests {
             LearnSeededRootProps {
                 port: LearnPort(Arc::new(StubLearn)),
                 slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned(), None)),
             },
         );
         assert!(!live.text().contains("Learn home"));
@@ -38132,7 +38646,7 @@ mod tests {
             LearnSeededRootProps {
                 port: LearnPort(Arc::new(StubLearn)),
                 slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Assignment("a1".to_owned())),
+                entry: LearnEntry::Link(LearnLink::Assignment("a1".to_owned(), None)),
             },
         );
         assert!(!live.text().contains("Learn home"));
@@ -38144,6 +38658,72 @@ mod tests {
         assert!(live
             .text()
             .contains("Assignment detail is not available in this workspace."));
+    }
+
+    #[test]
+    fn learn_panel_course_link_honors_requested_section() {
+        let overview = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course(
+                    "c1".to_owned(),
+                    Some("overview".to_owned()),
+                )),
+            },
+        );
+        assert!(overview.text().contains("Enroll a learner"), "{}", overview.text());
+        let history = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course(
+                    "c1".to_owned(),
+                    Some("history".to_owned()),
+                )),
+            },
+        );
+        assert!(history.text().contains("Course not found"), "{}", history.text());
+        assert!(!history.text().contains("Enroll a learner"), "{}", history.text());
+    }
+
+    #[test]
+    fn learn_panel_assignment_link_honors_requested_section() {
+        let overview = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Assignment(
+                    "a1".to_owned(),
+                    Some("overview".to_owned()),
+                )),
+            },
+        );
+        assert!(
+            overview.text().contains("Assignment detail is not available in this workspace."),
+            "{}",
+            overview.text()
+        );
+        let history = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Assignment(
+                    "a1".to_owned(),
+                    Some("history".to_owned()),
+                )),
+            },
+        );
+        assert!(history.text().contains("Assignment not found"), "{}", history.text());
+        assert!(
+            !history.text().contains("Assignment detail is not available in this workspace."),
+            "{}",
+            history.text()
+        );
     }
 
     #[test]
@@ -38178,10 +38758,13 @@ mod tests {
         let discard = source.find("\"Discard draft\"").expect("discard draft");
         assert!(provider < go && go < tile && tile < keep && keep < discard);
         assert!(source
-            .find("CourseRecordSection(port.0, slug, id, None)")
+            .find("CourseRecordSection(port.0, slug, id, section)")
             .is_some());
         assert!(source
-            .find("AssignmentRecordPaneSection(port.0, slug, id, None)")
+            .find("AssignmentRecordPaneSection(port.0, slug, id, section)")
+            .is_some());
+        assert!(source
+            .find("LearnerSettings(port.0, slug, None)")
             .is_some());
         assert!(source
             .find("LearnerRecordPaneSection(port.0, slug, id, None)")
@@ -38195,7 +38778,7 @@ mod tests {
             LearnSeededRootProps {
                 port: LearnPort(Arc::new(GuardLearn)),
                 slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned(), None)),
             },
         );
         assert!(live.text().contains("Enroll a learner"), "{}", live.text());
@@ -38226,7 +38809,7 @@ mod tests {
             LearnSeededRootProps {
                 port: LearnPort(Arc::new(GuardLearn)),
                 slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned(), None)),
             },
         );
         assert!(live.text().contains("Enroll a learner"), "{}", live.text());
@@ -38268,7 +38851,7 @@ mod tests {
             LearnSwitchRootProps {
                 port: LearnPort(Arc::new(StubLearn)),
                 slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned(), None)),
             },
         );
         assert!(live.text().contains("Course not found"), "{}", live.text());
@@ -38289,7 +38872,7 @@ mod tests {
             LearnSwitchRootProps {
                 port: LearnPort(Arc::new(GuardLearn)),
                 slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned(), None)),
             },
         );
         assert!(live.text().contains("Enroll a learner"), "{}", live.text());
@@ -38314,7 +38897,7 @@ mod tests {
             LearnSwitchRootProps {
                 port: LearnPort(Arc::new(GuardLearn)),
                 slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned(), None)),
             },
         );
         assert!(live.text().contains("Enroll a learner"), "{}", live.text());
