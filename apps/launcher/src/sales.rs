@@ -4252,7 +4252,7 @@ mod tests {
             if url.ends_with("/commerce/orders/q1") {
                 Ok(erpx_client::TransportResponse {
                     status: 200,
-                    body: r#"{"data":{"order":{"kind":"quote","id":"q1","number":"QT-ONE","party_id":"party-1","party_name":"Party One","currency":"THB","state":"converted","version":1,"subtotal_minor":100,"tax_minor":0,"order_date":"2026-01-01","due_date":"2026-01-02","note":"","discount_approval_required":0},"lines":[{"id":"line-1","product_id":"prod-1","tax_bps":0,"sku":"SKU-1","description":"Widget","quantity_milli":1000,"fulfilled_milli":0,"price_minor":100,"subtotal_minor":100,"tax_minor":0,"ordinal":1,"item_type":"stock","unit":"pcs"}]}}"#.to_owned(),
+                    body: r#"{"data":{"order":{"kind":"quote","id":"q1","number":"QT-ONE","company_id":"co-northstar","branch_id":"main","department_id":"ops","party_id":"party-1","party_name":"Party One","currency":"THB","state":"converted","version":1,"subtotal_minor":100,"tax_minor":0,"order_date":"2026-01-01","due_date":"2026-01-02","note":"","discount_approval_required":0},"lines":[{"id":"line-1","product_id":"prod-1","tax_bps":0,"sku":"SKU-1","description":"Widget","quantity_milli":1000,"fulfilled_milli":0,"price_minor":100,"subtotal_minor":100,"tax_minor":0,"ordinal":1,"item_type":"stock","unit":"pcs"}]}}"#.to_owned(),
                 })
             } else {
                 Err("no network in test".to_owned())
