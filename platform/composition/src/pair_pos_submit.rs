@@ -2146,6 +2146,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_submit_by_different_user_persists_nothing_and_sends_nothing() {
+        let mut repo = cmd_repo();
+        repo.intents.push(cmd_intent(1500, None));
+        repo.bindings.push(cmd_binding());
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let mut other = authority();
+        other.user_id = UserId::new("user-other").unwrap();
+        let error = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &other,
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(transport.sends, 0);
+        assert_eq!(repo.intents.len(), 1);
+        assert_eq!(repo.intents[0].sent_at, None);
+        assert_eq!(repo.bindings.len(), 1);
+        assert_eq!(repo.bindings[0].user_id.as_str(), "user-cashier");
+        assert!(repo.receipts.is_empty());
+        let outcome = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+        assert_eq!(repo.bindings.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
     async fn repeat_submit_by_different_branch_is_denied_without_resend() {
         let mut repo = cmd_repo();
         let mut transport = FakeTransport::new(FakeMode::Confirm);

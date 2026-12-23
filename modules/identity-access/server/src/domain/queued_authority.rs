@@ -272,6 +272,19 @@ mod tests {
     }
 
     #[test]
+    fn different_user_rejected_at_reconnect() {
+        let granted = ctx();
+        let binding = QueuedWorkBinding::from_current(&granted);
+        assert!(binding.require_reconnect_fresh(&granted, NOW).is_ok());
+        let mut other = ctx();
+        let other_user = UserId::new("user-2").unwrap();
+        other.user_id = other_user.clone();
+        other.selection.assignment.user_id = other_user.clone();
+        other.person_user_ids = BTreeSet::from([other_user]);
+        denied(&binding, &other, NOW);
+    }
+
+    #[test]
     fn queued_grant_expires_at_context_deadline() {
         let mut granted = ctx();
         granted.expires_at = NOW + 10_000;

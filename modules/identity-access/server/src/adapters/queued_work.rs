@@ -292,6 +292,19 @@ mod tests {
     }
 
     #[test]
+    fn different_user_refused_before_replay() {
+        let granted = ctx();
+        let binding = QueuedWorkBinding::from_current(&granted);
+        assert!(require_binding_current(&binding, &granted, NOW).is_ok());
+        let mut other = ctx();
+        let other_user = UserId::new("user-2").unwrap();
+        other.user_id = other_user.clone();
+        other.selection.assignment.user_id = other_user.clone();
+        other.person_user_ids = BTreeSet::from([other_user]);
+        denied(&binding, &other, NOW);
+    }
+
+    #[test]
     fn expired_context_refused_before_replay() {
         let binding = QueuedWorkBinding::from_current(&ctx());
         let mut expired = ctx();
