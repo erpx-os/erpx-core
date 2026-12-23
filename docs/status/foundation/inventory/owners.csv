@@ -39,3 +39,4 @@ talent,erpx-talent-server,modules/talent/server/Cargo.toml,false,recruit
 work-projection,erpx-work-projection-server,modules/work-projection/server/Cargo.toml,false,
 workflow,erpx-workflow-server,modules/workflow/server/Cargo.toml,false,
 platform-runtime,erpx-platform-runtime-server,platform/runtime/server/Cargo.toml,false,
+platform-ui,erpx-ui,platform/ui/Cargo.toml,false,
