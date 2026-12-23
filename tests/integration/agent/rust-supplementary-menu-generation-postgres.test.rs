@@ -79,12 +79,24 @@ async fn migrate(pool: &DatabasePool) {
 }
 
 async fn bootstrap(pool: &DatabasePool) {
-    let value = MenuPublishInput {
-        draft: {
-            let mut draft = draft_value("Shift record", 1);
-            draft["state"] = json!("draft");
-            draft
-        },
+    let draft = {
+        let mut draft = draft_value("Shift record", 1);
+        draft["state"] = json!("draft");
+        draft
+    };
+    let submitted = MenuPublishInput {
+        draft: draft.clone(),
+        approved_extension_fields: approved_fields(),
+        decision: MenuHumanDecision::SentForReview,
+        actor_id: Some("author-1".to_owned()),
+        has_publish_permission: true,
+        version_in_use: 0,
+        approver_roles: BTreeSet::new(),
+        organization_approver: false,
+        author_id: Some("author-1".to_owned()),
+    };
+    let approved = MenuPublishInput {
+        draft,
         approved_extension_fields: approved_fields(),
         decision: MenuHumanDecision::PublishApproved,
         actor_id: Some("editor-1".to_owned()),
@@ -98,10 +110,12 @@ async fn bootstrap(pool: &DatabasePool) {
         .run::<(), BusinessError, _>(
             TransactionOptions::default(),
             move |connection| {
-                let value = value.clone();
+                let submitted = submitted.clone();
+                let approved = approved.clone();
                 Box::pin(async move {
                     let mut ports = PgSupplementaryMenu::new(connection);
-                    publish_initial_menu_definition(&mut ports, &value).await?;
+                    publish_initial_menu_definition(&mut ports, &submitted).await?;
+                    publish_initial_menu_definition(&mut ports, &approved).await?;
                     Ok(())
                 })
             },
@@ -263,7 +277,7 @@ fn supplementary_menu_generation_draft_round_trip_with_provenance() {
 
             bootstrap(&pool).await;
             assert_eq!(published_version(&pool).await, Some(1));
-            assert_eq!(assessment_count(&pool).await, 1);
+            assert_eq!(assessment_count(&pool).await, 2);
 
             let first = record("Shift record draft", 2, MenuGenerationFunding::Byok);
             save_draft(&pool, first.clone()).await;
@@ -309,7 +323,7 @@ fn supplementary_menu_generation_draft_round_trip_with_provenance() {
             assert_eq!(count, 2);
             assert!(load_draft(&pool, "company-two").await.is_none());
             assert_eq!(published_version(&pool).await, Some(1));
-            assert_eq!(assessment_count(&pool).await, 1);
+            assert_eq!(assessment_count(&pool).await, 2);
             let pending: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
             )
@@ -379,7 +393,7 @@ fn supplementary_menu_generation_refuses_unauthorized_schema_without_persisting(
             .unwrap();
             assert_eq!(count, 1);
             assert_eq!(published_version(&pool).await, Some(1));
-            assert_eq!(assessment_count(&pool).await, 1);
+            assert_eq!(assessment_count(&pool).await, 2);
         })
     });
 }
@@ -414,7 +428,7 @@ fn generation_fields() -> MenuDefinition {
         gen_field("amount", "Amount Label", MenuFieldKind::Money, "shift.amount"),
         gen_field("hours", "Hours", MenuFieldKind::Number, "shift.hours"),
     ];
-    fields[0].default = Some(json!({"nested": SECRET}));
+    fields[0].default = Some(json!(SECRET));
     fields[0].audience = vec!["managers".to_owned()];
     fields[2].read_audience = vec!["managers".to_owned()];
     MenuDefinition {
@@ -746,7 +760,7 @@ fn supplementary_menu_generation_denies_unauthorized_defaults_and_model_input_le
             assert_eq!(load_draft(&pool, COMPANY).await, Some(valid.clone()));
             assert_eq!(generation_draft_count(&pool).await, 1);
             assert_eq!(published_version(&pool).await, Some(1));
-            assert_eq!(assessment_count(&pool).await, 1);
+            assert_eq!(assessment_count(&pool).await, 2);
 
             let seen = Arc::new(Mutex::new(Seen::default()));
             let fake = Fake {
@@ -789,7 +803,7 @@ fn supplementary_menu_generation_denies_unauthorized_defaults_and_model_input_le
             assert_eq!(load_draft(&pool, COMPANY).await, Some(made.draft));
             assert_eq!(generation_draft_count(&pool).await, 2);
             assert_eq!(published_version(&pool).await, Some(1));
-            assert_eq!(assessment_count(&pool).await, 1);
+            assert_eq!(assessment_count(&pool).await, 2);
         })
     });
 }
