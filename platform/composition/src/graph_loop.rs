@@ -3,11 +3,11 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_workflow_server::public::graph_loop::{
-    GraphLoop, GraphLoopAdvance, GraphLoopComplete, GraphLoopScope, LoopOperation,
-    LoopStatus, PgGraphLoopStore,
+    GraphLoop, GraphLoopAdvance, GraphLoopComplete, GraphLoopScope, LoopOperation, LoopStatus,
+    PgGraphLoopStore,
 };
-use erpx_workflow_server::public::graph_loop::{AddLoopArgs, AdvanceLoopArgs, CompleteLoopArgs};
 
+use erpx_workflow_server::public::graph_loop::{AddLoopArgs, AdvanceLoopArgs, CompleteLoopArgs};
 type Error = PgTransactionError<BusinessError>;
 
 const MAX_ID_CHARS: usize = 128;
@@ -120,17 +120,32 @@ fn pin_ok(
     operation: LoopOperation,
     key: &str,
 ) -> Result<(), Error> {
-    let replay = persisted.last_key.as_deref() == Some(key)
-        && persisted.last_operation == Some(operation);
+    if persisted.iteration > persisted.limit {
+        return Err(terminated().into());
+    }
+    let same_key = persisted.last_key.as_deref() == Some(key);
+    let replay = same_key && persisted.last_operation == Some(operation);
     let run_terminal = matches!(
         persisted.run_status.as_str(),
         "completed" | "failed" | "cancelled"
     );
-    if replay {
-        if run_terminal && persisted.run_revision != expected_revision {
+    if run_terminal {
+        if persisted.run_revision != expected_revision {
             return Err(stale_revision().into());
         }
+        if replay {
+            return Ok(());
+        }
+        if persisted.cursor_node.as_deref() != expected_node {
+            return Err(cursor_mismatch().into());
+        }
+        return Err(terminated().into());
+    }
+    if replay {
         return Ok(());
+    }
+    if same_key {
+        return Err(stale_revision().into());
     }
     if persisted.run_revision != expected_revision {
         return Err(stale_revision().into());
@@ -138,7 +153,7 @@ fn pin_ok(
     if persisted.cursor_node.as_deref() != expected_node {
         return Err(cursor_mismatch().into());
     }
-    if run_terminal || persisted.status != LoopStatus::Active || persisted.remaining() == 0 {
+    if persisted.status != LoopStatus::Active || persisted.remaining() == 0 {
         return Err(terminated().into());
     }
     Ok(())
@@ -177,10 +192,7 @@ impl GraphLoopAdapter {
             .await
     }
 
-    pub async fn list(
-        &self,
-        scope: &GraphLoopScope,
-    ) -> Result<Option<Vec<GraphLoop>>, Error> {
+    pub async fn list(&self, scope: &GraphLoopScope) -> Result<Option<Vec<GraphLoop>>, Error> {
         check_scope(scope)?;
         let store = self.store;
         let scope = scope.clone();
@@ -444,13 +456,7 @@ mod tests {
             "GRAPH_LOOP_CURSOR_MISMATCH"
         );
         assert_eq!(
-            code(pin_ok(
-                &persisted,
-                7,
-                None,
-                LoopOperation::Advance,
-                "k3"
-            )),
+            code(pin_ok(&persisted, 7, None, LoopOperation::Advance, "k3")),
             "GRAPH_LOOP_CURSOR_MISMATCH"
         );
     }
@@ -458,7 +464,14 @@ mod tests {
     #[test]
     fn pin_preserves_replay_with_same_key_and_operation() {
         let persisted = sample();
-        pin_ok(&persisted, 6, Some("elsewhere"), LoopOperation::Advance, "k2").unwrap();
+        pin_ok(
+            &persisted,
+            6,
+            Some("elsewhere"),
+            LoopOperation::Advance,
+            "k2",
+        )
+        .unwrap();
         assert_eq!(
             code(pin_ok(
                 &persisted,
@@ -467,8 +480,72 @@ mod tests {
                 LoopOperation::Complete,
                 "k2"
             )),
-            "GRAPH_LOOP_CURSOR_MISMATCH"
+            "GRAPH_LOOP_REVISION_CONFLICT"
         );
+    }
+
+    #[test]
+    fn pin_denies_prior_iteration_key_reused_for_other_operation() {
+        let persisted = sample();
+        for revision in [6, 7] {
+            assert_eq!(
+                code(pin_ok(
+                    &persisted,
+                    revision,
+                    Some("review"),
+                    LoopOperation::Complete,
+                    "k2"
+                )),
+                "GRAPH_LOOP_REVISION_CONFLICT",
+                "{revision}"
+            );
+        }
+        pin_ok(
+            &persisted,
+            6,
+            Some("review"),
+            LoopOperation::Advance,
+            "k2",
+        )
+        .unwrap();
+        assert_eq!(persisted.iteration, 2);
+        assert_eq!(persisted.limit, 3);
+        assert_eq!(persisted.remaining(), 1);
+    }
+
+    #[test]
+    fn pin_at_limit_preserves_budget_and_denies_new_effects() {
+        let mut persisted = sample();
+        persisted.iteration = 3;
+        persisted.status = LoopStatus::Exhausted;
+        persisted.validate().unwrap();
+        assert_eq!(persisted.remaining(), 0);
+        for operation in [LoopOperation::Advance, LoopOperation::Complete] {
+            assert_eq!(
+                code(pin_ok(&persisted, 7, Some("review"), operation, "k3")),
+                "GRAPH_LOOP_TERMINATED"
+            );
+        }
+        pin_ok(
+            &persisted,
+            6,
+            Some("review"),
+            LoopOperation::Advance,
+            "k2",
+        )
+        .unwrap();
+        assert_eq!(
+            code(pin_ok(
+                &persisted,
+                7,
+                Some("review"),
+                LoopOperation::Complete,
+                "k2"
+            )),
+            "GRAPH_LOOP_REVISION_CONFLICT"
+        );
+        assert_eq!(persisted.iteration, 3);
+        assert_eq!(persisted.limit, 3);
     }
 
     #[test]
@@ -532,12 +609,18 @@ mod tests {
             code(check_add(owner, 7, "bad loop", 3, 300)),
             "GRAPH_LOOP_INVALID"
         );
-        assert_eq!(code(check_add(owner, 7, "loop-1", 0, 300)), "GRAPH_LOOP_INVALID");
+        assert_eq!(
+            code(check_add(owner, 7, "loop-1", 0, 300)),
+            "GRAPH_LOOP_INVALID"
+        );
         assert_eq!(
             code(check_add(owner, 7, "loop-1", MAX_ITERATIONS + 1, 300)),
             "GRAPH_LOOP_INVALID"
         );
-        assert_eq!(code(check_add(owner, 7, "loop-1", 3, 0)), "GRAPH_LOOP_INVALID");
+        assert_eq!(
+            code(check_add(owner, 7, "loop-1", 3, 0)),
+            "GRAPH_LOOP_INVALID"
+        );
         assert_eq!(
             code(check_add(owner, MAX_SEQ + 1, "loop-1", 3, 300)),
             "GRAPH_LOOP_INVALID"
@@ -593,13 +676,7 @@ mod tests {
         assert_eq!(exhausted.remaining(), 0);
         for operation in [LoopOperation::Advance, LoopOperation::Complete] {
             assert_eq!(
-                code(pin_ok(
-                    &exhausted,
-                    7,
-                    Some("review"),
-                    operation,
-                    "k3"
-                )),
+                code(pin_ok(&exhausted, 7, Some("review"), operation, "k3")),
                 "GRAPH_LOOP_TERMINATED"
             );
         }
@@ -647,6 +724,34 @@ mod tests {
             )),
             "GRAPH_LOOP_TERMINATED"
         );
+    }
+
+    #[test]
+    fn pin_rejects_replay_when_persisted_counter_exceeds_limit() {
+        let mut persisted = sample();
+        persisted.iteration = 4;
+        assert_eq!(persisted.limit, 3);
+        assert_eq!(
+            code(pin_ok(
+                &persisted,
+                7,
+                Some("review"),
+                LoopOperation::Advance,
+                "k2"
+            )),
+            "GRAPH_LOOP_TERMINATED"
+        );
+        assert_eq!(
+            code(pin_ok(
+                &persisted,
+                7,
+                Some("review"),
+                LoopOperation::Advance,
+                "k3"
+            )),
+            "GRAPH_LOOP_TERMINATED"
+        );
+        assert_eq!(persisted.iteration, 4);
     }
 
     #[test]
