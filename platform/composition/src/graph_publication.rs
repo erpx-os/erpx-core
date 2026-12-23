@@ -10,7 +10,7 @@ use erpx_workflow_server::public::graph_action::{
     owner_catalogue,
 };
 use erpx_workflow_server::public::graph_revision::{
-    GraphActivePointer, GraphRevision, PgGraphRevisionStore,
+    ActivateArgs, GraphActivePointer, GraphRevision, PgGraphRevisionStore,
 };
 use erpx_workflow_server::public::routing_attention::FlowKind;
 use serde_json::Value;
@@ -857,12 +857,14 @@ impl GraphPublicationGateway {
         let pointer = store
             .activate(
                 connection,
-                &scope.company,
-                &scope.product,
-                &scope.workflow,
-                version,
-                expected_pointer,
-                now,
+                ActivateArgs {
+                    company: &scope.company,
+                    product: &scope.product,
+                    workflow: &scope.workflow,
+                    target_version: version,
+                    expected_pointer,
+                    now,
+                },
             )
             .await?;
         Ok(PublishedGraph {
@@ -928,12 +930,14 @@ impl GraphPublicationGateway {
         let pointer = store
             .activate(
                 connection,
-                &scope.company,
-                &scope.product,
-                &scope.workflow,
-                version,
-                expected_pointer,
-                now,
+                ActivateArgs {
+                    company: &scope.company,
+                    product: &scope.product,
+                    workflow: &scope.workflow,
+                    target_version: version,
+                    expected_pointer,
+                    now,
+                },
             )
             .await?;
         Ok(PublishedGraph {

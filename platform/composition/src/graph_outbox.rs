@@ -1,6 +1,8 @@
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use erpx_workflow_server::public::graph_run::{GraphRun, GraphRunScope, PgGraphRunStore};
+use erpx_workflow_server::public::graph_run::{
+    GraphRun, GraphRunScope, PgGraphRunStore, RunCompleteStepArgs,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, PgPool, Row};
@@ -430,14 +432,16 @@ pub async fn record(
             let run = store
                 .complete_step(
                     connection,
-                    &intent.scope,
-                    owner_token,
-                    expected_revision,
-                    &intent.node_id,
-                    &intent.step_key,
-                    output,
-                    next_node,
-                    now,
+                    RunCompleteStepArgs {
+                        scope: &intent.scope,
+                        owner_token,
+                        expected_revision,
+                        node_id: &intent.node_id,
+                        step_key: &intent.step_key,
+                        output,
+                        next_node,
+                        now,
+                    },
                 )
                 .await?;
             if !same_scope(&run, &intent.scope) || !step_matches(&run, intent, output) {

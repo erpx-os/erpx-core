@@ -8,7 +8,9 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind}
 use erpx_workflow_server::public::graph::{EdgeKind, GraphDocument, NodeKind};
 use erpx_workflow_server::public::graph_join::{GraphJoin, GraphJoinScope, PgGraphJoinStore};
 use erpx_workflow_server::public::graph_revision::{GraphRevision, PgGraphRevisionStore};
-use erpx_workflow_server::public::graph_run::{GraphRun, GraphRunScope, PgGraphRunStore};
+use erpx_workflow_server::public::graph_run::{
+    GraphRun, GraphRunScope, PgGraphRunStore, RunCompleteStepArgs,
+};
 use erpx_workflow_server::public::graph_subflow::{
     GraphSubflowScope, InputBinding, OutputBinding, PgGraphSubflowStore, SubflowContract,
     SubflowInvocation, SubflowStack,
@@ -2311,14 +2313,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                 match runs
                     .complete_step(
                         &mut *tx,
-                        scope,
-                        &config.owner_token,
-                        run.checkpoint.revision(),
-                        &node_id,
-                        &split_key,
-                        &split_output,
-                        Some(&join_id),
-                        now_tx,
+                        RunCompleteStepArgs {
+                            scope,
+                            owner_token: &config.owner_token,
+                            expected_revision: run.checkpoint.revision(),
+                            node_id: &node_id,
+                            step_key: &split_key,
+                            output: &split_output,
+                            next_node: Some(&join_id),
+                            now: now_tx,
+                        },
                     )
                     .await
                 {
@@ -2550,14 +2554,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                 match runs
                     .complete_step(
                         &mut *tx,
-                        scope,
-                        &config.owner_token,
-                        run.checkpoint.revision(),
-                        &node_id,
-                        &key,
-                        &output,
-                        Some(&next),
-                        now_tx,
+                        RunCompleteStepArgs {
+                            scope,
+                            owner_token: &config.owner_token,
+                            expected_revision: run.checkpoint.revision(),
+                            node_id: &node_id,
+                            step_key: &key,
+                            output: &output,
+                            next_node: Some(&next),
+                            now: now_tx,
+                        },
                     )
                     .await
                 {
@@ -2768,14 +2774,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         match runs
                             .complete_step(
                                 &mut *tx,
-                                scope,
-                                &config.owner_token,
-                                step.revision,
-                                &node_id,
-                                &step.step_key,
-                                &output,
-                                next_node.as_deref(),
-                                now,
+                                RunCompleteStepArgs {
+                                    scope,
+                                    owner_token: &config.owner_token,
+                                    expected_revision: step.revision,
+                                    node_id: &node_id,
+                                    step_key: &step.step_key,
+                                    output: &output,
+                                    next_node: next_node.as_deref(),
+                                    now,
+                                },
                             )
                             .await
                         {
@@ -2948,14 +2956,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         match runs
                             .complete_step(
                                 &mut *tx,
-                                scope,
-                                &config.owner_token,
-                                step.revision,
-                                &node_id,
-                                &step.step_key,
-                                &output,
-                                next_node.as_deref(),
-                                now,
+                                RunCompleteStepArgs {
+                                    scope,
+                                    owner_token: &config.owner_token,
+                                    expected_revision: step.revision,
+                                    node_id: &node_id,
+                                    step_key: &step.step_key,
+                                    output: &output,
+                                    next_node: next_node.as_deref(),
+                                    now,
+                                },
                             )
                             .await
                         {
@@ -3149,7 +3159,7 @@ mod tests {
     use super::*;
     use erpx_platform_shared_server::public::CompanyId;
     use erpx_workflow_server::public::graph::{EdgeKind, GraphEdge, GraphNode, NodeKind};
-    use erpx_workflow_server::public::graph_run::{CheckpointScope, CheckpointState};
+    use erpx_workflow_server::public::graph_run::{CheckpointScope, CheckpointState, StepArgs};
     use std::collections::VecDeque;
 
     fn scope() -> GraphRunScope {
@@ -3248,7 +3258,15 @@ mod tests {
             .unwrap();
         let key = step_key(&scope(), "s", 0);
         running
-            .complete_step(1, &cscope, 1, "s", &key, "out-s", Some("t"))
+            .complete_step(StepArgs {
+                    expected_revision: 1,
+                    scope: &cscope,
+                    lease_generation: 1,
+                    node_id: "s",
+                    key: &key,
+                    output: "out-s",
+                    next_node: Some("t"),
+                })
             .unwrap()
             .resume()
             .unwrap()
@@ -3430,15 +3448,15 @@ mod tests {
         let cscope = CheckpointScope::new("company-1", "run-1").unwrap();
         let running = resumed.acquire_lease(resumed.revision(), &cscope).unwrap();
         let done_t = running
-            .complete_step(
-                running.revision(),
-                &cscope,
-                running.lease_generation(),
-                "t",
-                &step_key(&scope(), "t", 1),
-                "out-t",
-                Some("e"),
-            )
+            .complete_step(StepArgs {
+                    expected_revision: running.revision(),
+                    scope: &cscope,
+                    lease_generation: running.lease_generation(),
+                    node_id: "t",
+                    key: &step_key(&scope(), "t", 1),
+                    output: "out-t",
+                    next_node: Some("e"),
+                })
             .unwrap();
         let run2 = run_of(done_t);
         assert_eq!(plan(&run2, &document).unwrap(), Plan::Finish);
@@ -3478,7 +3496,15 @@ mod tests {
             .unwrap();
         let key = step_key(&scope(), "s", 0);
         let stopped = running
-            .complete_step(1, &cscope, 1, "s", &key, "out-s", Some("t"))
+            .complete_step(StepArgs {
+                    expected_revision: 1,
+                    scope: &cscope,
+                    lease_generation: 1,
+                    node_id: "s",
+                    key: &key,
+                    output: "out-s",
+                    next_node: Some("t"),
+                })
             .unwrap();
         let mut run = run_of(stopped.clone());
         run.lease_token = Some("owner-2-token-0002".into());
@@ -3738,15 +3764,15 @@ mod tests {
             let running = state.acquire_lease(state.revision(), &cscope).unwrap();
             let key = step_key(&scope(), done, running.steps().len());
             state = running
-                .complete_step(
-                    running.revision(),
-                    &cscope,
-                    running.lease_generation(),
-                    done,
-                    &key,
-                    "out",
-                    Some(next),
-                )
+                .complete_step(StepArgs {
+                        expected_revision: running.revision(),
+                        scope: &cscope,
+                        lease_generation: running.lease_generation(),
+                        node_id: done,
+                        key: &key,
+                        output: "out",
+                        next_node: Some(next),
+                    })
                 .unwrap()
                 .resume()
                 .unwrap();
@@ -4062,41 +4088,41 @@ mod tests {
             .unwrap();
         let key = step_key(&scope(), "sp", running.steps().len());
         let done = running
-            .complete_step(
-                running.revision(),
-                &cscope,
-                running.lease_generation(),
-                "sp",
-                &key,
-                "split:j:0",
-                Some("j"),
-            )
+            .complete_step(StepArgs {
+                    expected_revision: running.revision(),
+                    scope: &cscope,
+                    lease_generation: running.lease_generation(),
+                    node_id: "sp",
+                    key: &key,
+                    output: "split:j:0",
+                    next_node: Some("j"),
+                })
             .unwrap();
         assert_eq!(done.current_node(), Some("j"));
         assert!(done.is_completed("sp"));
         assert!(!done.is_completed("j"));
         let replayed = done
-            .complete_step(
-                done.revision(),
-                &cscope,
-                done.lease_generation(),
-                "sp",
-                &key,
-                "split:j:0",
-                Some("j"),
-            )
+            .complete_step(StepArgs {
+                    expected_revision: done.revision(),
+                    scope: &cscope,
+                    lease_generation: done.lease_generation(),
+                    node_id: "sp",
+                    key: &key,
+                    output: "split:j:0",
+                    next_node: Some("j"),
+                })
             .unwrap();
         assert_eq!(replayed.revision(), done.revision());
         assert!(
-            done.complete_step(
-                done.revision(),
-                &cscope,
-                done.lease_generation(),
-                "sp",
-                &key,
-                "split:j:1",
-                Some("j"),
-            )
+            done.complete_step(StepArgs {
+                        expected_revision: done.revision(),
+                        scope: &cscope,
+                        lease_generation: done.lease_generation(),
+                        node_id: "sp",
+                        key: &key,
+                        output: "split:j:1",
+                        next_node: Some("j"),
+                    })
             .is_err()
         );
         let blocked = checkpoint
@@ -4104,15 +4130,15 @@ mod tests {
             .unwrap();
         assert!(
             blocked
-                .complete_step(
-                    blocked.revision(),
-                    &cscope,
-                    blocked.lease_generation(),
-                    "sp",
-                    &step_key(&scope(), "sp", blocked.steps().len()),
-                    "split:j:0",
-                    Some("s"),
-                )
+                .complete_step(StepArgs {
+                        expected_revision: blocked.revision(),
+                        scope: &cscope,
+                        lease_generation: blocked.lease_generation(),
+                        node_id: "sp",
+                        key: &step_key(&scope(), "sp", blocked.steps().len()),
+                        output: "split:j:0",
+                        next_node: Some("s"),
+                    })
                 .is_err()
         );
         assert_eq!(
@@ -4156,15 +4182,15 @@ mod tests {
         let running = state.acquire_lease(state.revision(), &cscope).unwrap();
         let key = step_key(&scope(), "s", running.steps().len());
         let done = running
-            .complete_step(
-                running.revision(),
-                &cscope,
-                running.lease_generation(),
-                "s",
-                &key,
-                "out",
-                Some("sp"),
-            )
+            .complete_step(StepArgs {
+                    expected_revision: running.revision(),
+                    scope: &cscope,
+                    lease_generation: running.lease_generation(),
+                    node_id: "s",
+                    key: &key,
+                    output: "out",
+                    next_node: Some("sp"),
+                })
             .unwrap()
             .resume()
             .unwrap();
@@ -4507,15 +4533,15 @@ mod tests {
         let running = state.acquire_lease(state.revision(), &cscope).unwrap();
         let key = step_key(&scope(), "s", running.steps().len());
         let done = running
-            .complete_step(
-                running.revision(),
-                &cscope,
-                running.lease_generation(),
-                "s",
-                &key,
-                "out-s",
-                Some("sf"),
-            )
+            .complete_step(StepArgs {
+                    expected_revision: running.revision(),
+                    scope: &cscope,
+                    lease_generation: running.lease_generation(),
+                    node_id: "s",
+                    key: &key,
+                    output: "out-s",
+                    next_node: Some("sf"),
+                })
             .unwrap()
             .resume()
             .unwrap();
