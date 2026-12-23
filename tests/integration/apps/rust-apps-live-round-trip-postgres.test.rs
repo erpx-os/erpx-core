@@ -250,25 +250,45 @@ async fn apps_live_notice_round_trip_and_denied_broadcast() {
 
         let mut nh = hdrs(&maker, "finance-fixture-a", "4", Some("apps-live-notice-1"));
         json_headers(&mut nh);
+        let notice_body = serde_json::json!({
+            "title": "Live notice",
+            "body": "Live round trip",
+            "recipients": ["fixture-b"]
+        })
+        .to_string();
         let (status, sent) = call(
             addr,
             "POST",
             "/api/v1/holdings/acme/inbox/notices",
-            nh,
-            Some(
-                serde_json::json!({
-                    "title": "Live notice",
-                    "body": "Live round trip",
-                    "recipients": ["fixture-b"]
-                })
-                .to_string(),
-            ),
+            nh.clone(),
+            Some(notice_body.clone()),
         )
         .await;
         assert_eq!(status, 200, "{sent}");
         let id = sent["data"]["id"].as_str().expect("notice id").to_owned();
         assert_eq!(id, "notice-apps-live-notice-1", "{sent}");
         assert_eq!(sent["data"]["recipientCount"], 1, "{sent}");
+
+        let (status, replayed_notice) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/inbox/notices",
+            nh,
+            Some(notice_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_notice}");
+        assert_eq!(replayed_notice["data"]["id"], id, "{replayed_notice}");
+        assert_eq!(replayed_notice["data"]["recipientCount"], 1, "{replayed_notice}");
+
+        let replay_counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM inbox_notices WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM inbox_deliveries WHERE company_id='company')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(replay_counts, (1, 1));
 
         let (status, notices) = call(
             addr,

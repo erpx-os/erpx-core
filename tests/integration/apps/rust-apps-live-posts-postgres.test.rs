@@ -325,6 +325,80 @@ async fn apps_live_post_comment_reaction_round_trip_and_denied_writes() {
         .unwrap();
         assert_eq!(reads_after, reads_before);
 
+        let mut eh = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("apps-live-post-edit-1"),
+        );
+        json_headers(&mut eh);
+        let edit_body = serde_json::json!({
+            "action": "edit",
+            "expectedVersion": 1,
+            "body": "Live post edited"
+        })
+        .to_string();
+        let (status, edited) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/feed/{post_id}/actions"),
+            eh.clone(),
+            Some(edit_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{edited}");
+        assert_eq!(edited["data"]["id"], post_id, "{edited}");
+        assert_eq!(edited["data"]["version"], 2, "{edited}");
+        assert_eq!(edited["data"]["status"], "published", "{edited}");
+
+        let (status, replayed_edit) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/feed/{post_id}/actions"),
+            eh,
+            Some(edit_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_edit}");
+        assert_eq!(replayed_edit["data"]["id"], post_id, "{replayed_edit}");
+        assert_eq!(replayed_edit["data"]["version"], 2, "{replayed_edit}");
+
+        let mut sh = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("apps-live-post-stale-1"),
+        );
+        json_headers(&mut sh);
+        let (status, stale) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/feed/{post_id}/actions"),
+            sh,
+            Some(
+                serde_json::json!({
+                    "action": "edit",
+                    "expectedVersion": 1,
+                    "body": "Stale edit"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale}");
+        assert_eq!(stale["error"]["code"], "VERSION_CONFLICT", "{stale}");
+
+        let post_edit_row: (String, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT body FROM social_posts WHERE id=$1 AND company_id='company'),\
+             (SELECT version::bigint FROM social_posts WHERE id=$1),\
+             (SELECT count(*)::bigint FROM social_post_revisions WHERE post_id=$1)",
+        )
+        .bind(&post_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(post_edit_row, ("Live post edited".into(), 2, 1));
+
         let mut ch = hdrs(
             &reviewer,
             "finance-fixture-b",
