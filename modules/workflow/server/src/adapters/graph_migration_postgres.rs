@@ -1335,7 +1335,7 @@ impl PgGraphMigrationStore {
             .bind(migrated.current_node())
             .bind(migrated_revision)
             .bind(output)
-            .bind(now)
+            .bind(clock)
             .bind(run.version)
             .bind(run.lease_fence)
             .bind(run.cursor_seq)

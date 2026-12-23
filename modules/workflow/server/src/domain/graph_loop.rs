@@ -385,6 +385,37 @@ mod tests {
     }
 
     #[test]
+    fn replay_after_persisted_release_preserves_consumed_budget() {
+        let start = LoopState::new("loop-1", 3).unwrap();
+        let first = start.advance(0, "k1").unwrap();
+        let persisted = LoopState::parse(&serde_json::to_string(&first).unwrap()).unwrap();
+        assert_eq!(persisted, first);
+        assert_eq!(persisted.advance(0, "k1").unwrap(), first);
+        let second = persisted.advance(1, "k2").unwrap();
+        assert_eq!(second.iteration(), 2);
+        assert_eq!(second.remaining(), 1);
+        let third = second.advance(2, "k3").unwrap();
+        assert_eq!(third.status(), LoopStatus::Exhausted);
+        let persisted_final =
+            LoopState::parse(&serde_json::to_string(&third).unwrap()).unwrap();
+        assert_eq!(persisted_final, third);
+        let replayed_final = persisted_final.advance(2, "k3").unwrap();
+        assert_eq!(replayed_final, third);
+        assert_eq!(replayed_final.iteration(), 3);
+        assert_eq!(replayed_final.revision(), 3);
+        assert_eq!(replayed_final.remaining(), 0);
+        assert_eq!(
+            code(persisted_final.advance(3, "k4")),
+            "GRAPH_LOOP_TERMINATED"
+        );
+        let done = second.complete(2, "k-done").unwrap();
+        let persisted_done = LoopState::parse(&serde_json::to_string(&done).unwrap()).unwrap();
+        assert_eq!(persisted_done.complete(2, "k-done").unwrap(), done);
+        assert_eq!(persisted_done.iteration(), 2);
+        assert_eq!(persisted_done.remaining(), 1);
+    }
+
+    #[test]
     fn replay_key_from_other_operation_conflicts() {
         let start = LoopState::new("loop-1", 10).unwrap();
         let stepped = start.advance(0, "k1").unwrap();

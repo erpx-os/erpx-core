@@ -495,6 +495,42 @@ fn check_pinned_kinds(
     Ok(())
 }
 
+fn check_terminal(
+    state: &SubflowStack,
+    contract: &SubflowContract,
+    invocation: &SubflowInvocation,
+) -> Result<(), BusinessError> {
+    if state.last_operation != Some(SubflowOperation::Complete) {
+        return Ok(());
+    }
+    let Some(popped) = &state.last_frame else {
+        return Ok(());
+    };
+    if invocation.workflow_id != popped.workflow_id
+        || invocation.version != popped.version
+        || invocation.digest != popped.digest
+    {
+        return Ok(());
+    }
+    if popped.privilege != Some(invocation.privilege)
+        || invocation.output_bindings != popped.output_bindings
+    {
+        return Err(conflict());
+    }
+    let mut expected: BTreeMap<String, ValueKind> = BTreeMap::new();
+    for binding in &invocation.output_bindings {
+        let kind = contract
+            .output_port(&binding.from)
+            .ok_or_else(invalid_output)?
+            .kind();
+        expected.insert(binding.from.clone(), kind);
+    }
+    if expected != popped.output_kinds {
+        return Err(invalid_output());
+    }
+    Ok(())
+}
+
 fn redacted(values: &BTreeMap<String, Value>) -> BTreeMap<&str, &str> {
     values
         .keys()
@@ -851,6 +887,11 @@ impl SubflowStack {
                     .frames
                     .iter()
                     .any(|frame| frame.workflow_id == popped.workflow_id)
+                || popped.privilege.is_some_and(|privilege| {
+                    self.frames
+                        .last()
+                        .is_some_and(|top| privilege > top.privilege)
+                })
             {
                 return Err(corrupt());
             }
@@ -957,21 +998,21 @@ impl SubflowStack {
             {
                 return Err(invalid_input());
             }
+            if state.frames.len() < 2 {
+                return Err(corrupt());
+            }
+            if state.frames[..state.frames.len() - 1]
+                .iter()
+                .any(|frame| frame.workflow_id == invocation.workflow_id)
+            {
+                return Err(recursive());
+            }
             valid_output_bindings(contract, &invocation.output_bindings)?;
             if invocation.workflow_id != contract.workflow_id()
                 || invocation.version != contract.version()
                 || invocation.digest != contract.digest()
             {
                 return Err(pin_mismatch());
-            }
-            if state.frames.len() < 2 {
-                return Err(corrupt());
-            }
-            if state.frames[..state.frames.len() - 1]
-                .iter()
-                .any(|frame| frame.workflow_id == contract.workflow_id())
-            {
-                return Err(recursive());
             }
             let top = state.frames.last().ok_or_else(corrupt)?;
             let caller = &state.frames[state.frames.len() - 2];
@@ -1006,6 +1047,7 @@ impl SubflowStack {
             {
                 return Err(conflict());
             }
+            check_pinned_kinds(contract, &top.output_kinds, &top.output_bindings)?;
             return Ok(state);
         }
         contract.validate()?;
@@ -1017,6 +1059,13 @@ impl SubflowStack {
         {
             return Err(invalid_input());
         }
+        if state
+            .frames
+            .iter()
+            .any(|frame| frame.workflow_id == invocation.workflow_id)
+        {
+            return Err(recursive());
+        }
         valid_output_bindings(contract, &invocation.output_bindings)?;
         if invocation.workflow_id != contract.workflow_id()
             || invocation.version != contract.version()
@@ -1027,13 +1076,7 @@ impl SubflowStack {
         if invocation.tenant_id != state.tenant_id || contract.tenant_id() != state.tenant_id {
             return Err(tenant_mismatch());
         }
-        if state
-            .frames
-            .iter()
-            .any(|frame| frame.workflow_id == contract.workflow_id())
-        {
-            return Err(recursive());
-        }
+        check_terminal(&state, contract, invocation)?;
         let caller = state.frames.last().ok_or_else(corrupt)?;
         if invocation.privilege > caller.privilege
             || invocation.privilege > contract.max_privilege()
@@ -1493,6 +1536,50 @@ mod tests {
                 &plain_invocation("w-a"),
                 &BTreeMap::new()
             )),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+    }
+
+    #[test]
+    fn invoke_rejects_different_revision_of_stacked_workflow() {
+        let start = root();
+        let mut shifted = plain_invocation("w-root");
+        shifted.version = 2;
+        shifted.digest = dig('d');
+        assert_eq!(
+            code(start.invoke(0, "k1", &plain_contract("w-root"), &shifted, &BTreeMap::new())),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+        let pushed = start
+            .invoke(
+                0,
+                "k1",
+                &plain_contract("w-a"),
+                &plain_invocation("w-a"),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        let mut shifted_a = plain_invocation("w-a");
+        shifted_a.version = 9;
+        shifted_a.digest = dig('e');
+        assert_eq!(
+            code(pushed.invoke(1, "k2", &plain_contract("w-a"), &shifted_a, &BTreeMap::new())),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+        let nested = pushed
+            .invoke(
+                1,
+                "k2",
+                &plain_contract("w-b"),
+                &plain_invocation("w-b"),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        let mut shifted_replay = plain_invocation("w-a");
+        shifted_replay.version = 7;
+        shifted_replay.digest = dig('f');
+        assert_eq!(
+            code(nested.invoke(0, "k2", &plain_contract("w-a"), &shifted_replay, &BTreeMap::new())),
             "GRAPH_SUBFLOW_RECURSIVE"
         );
     }
@@ -2434,6 +2521,234 @@ mod tests {
         assert_eq!(
             code_pair(unpinned_done.complete(1, "k2", &target, &outputs())),
             "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn invoke_after_terminal_rejects_different_invocation_or_binding_type() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let (done, _) = pushed.complete(1, "k2", &target, &outputs()).unwrap();
+        let mut rebound = invocation("w-sub");
+        rebound.output_bindings[0].to = "other".to_owned();
+        assert_eq!(
+            code(done.invoke(2, "k3", &target, &rebound, &values())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        let mut lowered = invocation("w-sub");
+        lowered.privilege = Privilege::Viewer;
+        assert_eq!(
+            code(done.invoke(2, "k3", &target, &lowered, &values())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        let widened = SubflowContract::new(
+            "w-sub",
+            3,
+            &dig('a'),
+            "tenant-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Json, true),
+                port("done", ValueKind::Boolean, true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            code(done.invoke(2, "k3", &widened, &invocation("w-sub"), &values())),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        let mut stripped =
+            serde_json::from_str::<serde_json::Value>(&done.encode().unwrap()).unwrap();
+        stripped["lastFrame"]
+            .as_object_mut()
+            .unwrap()
+            .remove("privilege");
+        let unpinned = SubflowStack::parse(&stripped.to_string()).unwrap();
+        assert_eq!(
+            code(unpinned.invoke(2, "k3", &target, &invocation("w-sub"), &values())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            done.invoke(2, "k3", &target, &invocation("w-sub"), &values())
+                .unwrap()
+                .depth(),
+            2
+        );
+        let mut sibling = plain_invocation("w-b");
+        sibling.privilege = Privilege::Viewer;
+        assert_eq!(
+            done.invoke(
+                2,
+                "k3",
+                &plain_contract("w-b"),
+                &sibling,
+                &BTreeMap::new()
+            )
+            .unwrap()
+            .depth(),
+            2
+        );
+    }
+
+    #[test]
+    fn invoke_after_terminal_allows_different_child_revision_on_sibling_branch() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let (done, _) = pushed.complete(1, "k2", &target, &outputs()).unwrap();
+        let shifted_contract = SubflowContract::new(
+            "w-sub",
+            4,
+            &dig('a'),
+            "tenant-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+                port("note", ValueKind::Text, false),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+                port("extra", ValueKind::Text, false),
+            ],
+        )
+        .unwrap();
+        let mut shifted = invocation("w-sub");
+        shifted.version = 4;
+        let sibling = done
+            .invoke(2, "k3", &shifted_contract, &shifted, &values())
+            .unwrap();
+        assert_eq!(sibling.depth(), 2);
+        assert_eq!(buried(&sibling).version(), 4);
+        assert_eq!(
+            code(sibling.invoke(3, "k4", &target, &invocation("w-sub"), &values())),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+        let redigested_contract = SubflowContract::new(
+            "w-sub",
+            3,
+            &dig('b'),
+            "tenant-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+                port("note", ValueKind::Text, false),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+                port("extra", ValueKind::Text, false),
+            ],
+        )
+        .unwrap();
+        let mut redigested = invocation("w-sub");
+        redigested.digest = dig('b');
+        let redigested_sibling = done
+            .invoke(2, "k3", &redigested_contract, &redigested, &values())
+            .unwrap();
+        assert_eq!(redigested_sibling.depth(), 2);
+        assert_eq!(buried(&redigested_sibling).digest(), dig('b'));
+        assert_eq!(
+            done.invoke(2, "k3", &target, &invocation("w-sub"), &values())
+                .unwrap()
+                .depth(),
+            2
+        );
+    }
+
+    #[test]
+    fn invoke_replay_rejects_widened_output_kind() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let mut widened =
+            serde_json::from_str::<serde_json::Value>(&pushed.encode().unwrap()).unwrap();
+        widened["frames"][1]["outputKinds"]["result"] = json!("json");
+        let forged = SubflowStack::parse(&widened.to_string()).unwrap();
+        assert_eq!(
+            code(forged.invoke(0, "k1", &target, &invocation("w-sub"), &values())),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn transferred_stack_completes_child_once() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let transferred = SubflowStack::parse(&pushed.encode().unwrap()).unwrap();
+        assert_eq!(transferred, pushed);
+        assert_eq!(transferred.revision(), 1);
+        assert_eq!(
+            code_pair(transferred.complete(
+                1,
+                "k-other",
+                &plain_contract("w-other"),
+                &outputs()
+            )),
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        let (done, mapped) = transferred
+            .complete(1, "k2", &target, &outputs())
+            .unwrap();
+        assert_eq!(done.depth(), 1);
+        assert_eq!(done.revision(), 2);
+        assert_eq!(
+            done.complete(1, "k2", &target, &outputs()).unwrap(),
+            (done.clone(), mapped.clone())
+        );
+        assert_eq!(
+            code_pair(done.complete(
+                2,
+                "k3",
+                &plain_contract("w-other"),
+                &BTreeMap::new()
+            )),
+            "GRAPH_SUBFLOW_NO_CALLER"
+        );
+        assert_eq!(
+            code_pair(done.complete(2, "k3", &target, &outputs())),
+            "GRAPH_SUBFLOW_NO_CALLER"
+        );
+    }
+
+    #[test]
+    fn parse_rejects_popped_frame_privilege_above_caller() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let (done, _) = pushed.complete(1, "k2", &target, &outputs()).unwrap();
+        let mut lowered_caller =
+            serde_json::from_str::<serde_json::Value>(&done.encode().unwrap()).unwrap();
+        lowered_caller["frames"][0]["privilege"] = json!("viewer");
+        assert_eq!(
+            code(SubflowStack::parse(&lowered_caller.to_string())),
+            "GRAPH_SUBFLOW_STATE_INVALID"
+        );
+        let mut lowered_popped =
+            serde_json::from_str::<serde_json::Value>(&done.encode().unwrap()).unwrap();
+        lowered_popped["lastFrame"]["privilege"] = json!("viewer");
+        assert_eq!(
+            SubflowStack::parse(&lowered_popped.to_string())
+                .unwrap()
+                .resume()
+                .unwrap()
+                .last_frame()
+                .unwrap()
+                .privilege(),
+            Some(Privilege::Viewer)
         );
     }
 }

@@ -12,10 +12,13 @@ use erpx_workflow_server::public::default_workflow::{
     Catalogue, Origin, Outcome, PgDefaultWorkflowSelectionStore, Selection, SelectionStore,
     WorkflowDefault, initialize, require_active_selection,
 };
+
 use erpx_workflow_server::public::graph::GraphDocument;
+use erpx_workflow_server::public::graph_revision::ActivateArgs;
 use erpx_workflow_server::public::graph_revision::{
     GraphActivePointer, GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
+use erpx_workflow_server::public::graph_run::RunCompleteStepArgs;
 use erpx_workflow_server::public::graph_run::{
     CheckpointStatus, GraphRunScope, GraphRunStart, PgGraphRunStore,
 };
@@ -673,17 +676,31 @@ fn assert_graph_error(error: &sqlx::Error, code: &str, needle: &str) {
     assert!(format!("{error}").contains(needle), "{error}");
 }
 
-async fn insert_graph_revision(
-    pool: &DatabasePool,
-    company_id: &str,
-    product: &str,
-    workflow: &str,
+struct RevisionInsertArgs<'a> {
+    company_id: &'a str,
+    product: &'a str,
+    workflow: &'a str,
     version: i64,
     schema_version: i64,
-    graph_doc: &str,
-    created_by: &str,
+    graph_doc: &'a str,
+    created_by: &'a str,
     created_at: i64,
+}
+
+async fn insert_graph_revision(
+    pool: &DatabasePool,
+    args: RevisionInsertArgs<'_>,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    let RevisionInsertArgs {
+        company_id,
+        product,
+        workflow,
+        version,
+        schema_version,
+        graph_doc,
+        created_by,
+        created_at,
+    } = args;
     sqlx::query(
         "INSERT INTO workflow_graph_revisions(company_id,product,workflow,version,schema_version,graph_doc,created_by,created_at) \
          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)",
@@ -709,28 +726,43 @@ async fn insert_valid_graph_revision(
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     insert_graph_revision(
         pool,
-        company_id,
-        product,
-        workflow,
-        version,
-        1,
-        VALID_GRAPH_DOC,
-        "tester",
-        100,
+        RevisionInsertArgs {
+            company_id,
+            product,
+            workflow,
+            version,
+            schema_version: 1,
+            graph_doc: VALID_GRAPH_DOC,
+            created_by: "tester",
+            created_at: 100,
+        },
     )
     .await
 }
 
-async fn insert_graph_active(
-    pool: &DatabasePool,
-    company_id: &str,
-    product: &str,
-    workflow: &str,
+struct ActiveInsertArgs<'a> {
+    company_id: &'a str,
+    product: &'a str,
+    workflow: &'a str,
     version: i64,
     pointer_version: i64,
     created_at: i64,
     updated_at: i64,
+}
+
+async fn insert_graph_active(
+    pool: &DatabasePool,
+    args: ActiveInsertArgs<'_>,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    let ActiveInsertArgs {
+        company_id,
+        product,
+        workflow,
+        version,
+        pointer_version,
+        created_at,
+        updated_at,
+    } = args;
     sqlx::query(
         "INSERT INTO workflow_graph_active(company_id,product,workflow,version,pointer_version,created_at,updated_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7)",
@@ -864,9 +896,20 @@ async fn graph_revision_scope_bound_fk_rejects_cross_scope_pointer() {
         insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 1)
             .await
             .unwrap();
-        insert_graph_active(&pool, "company-1", "finance", "approve", 1, 1, 100, 100)
-            .await
-            .unwrap();
+        insert_graph_active(
+            &pool,
+            ActiveInsertArgs {
+                company_id: "company-1",
+                product: "finance",
+                workflow: "approve",
+                version: 1,
+                pointer_version: 1,
+                created_at: 100,
+                updated_at: 100,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             graph_active_row(&pool, "company-1", "finance", "approve").await,
             Some((1, 1, 100, 100))
@@ -876,18 +919,40 @@ async fn graph_revision_scope_bound_fk_rejects_cross_scope_pointer() {
             ("company-2", "finance", "approve"),
             ("company-1", "hr", "approve"),
         ] {
-            let error = insert_graph_active(&pool, company_id, product, workflow, 1, 1, 100, 100)
-                .await
-                .unwrap_err();
+            let error = insert_graph_active(
+                &pool,
+                ActiveInsertArgs {
+                    company_id,
+                    product,
+                    workflow,
+                    version: 1,
+                    pointer_version: 1,
+                    created_at: 100,
+                    updated_at: 100,
+                },
+            )
+            .await
+            .unwrap_err();
             assert_graph_error(&error, "23503", "foreign key");
             assert_eq!(
                 graph_active_row(&pool, company_id, product, workflow).await,
                 None
             );
         }
-        let missing = insert_graph_active(&pool, "company-1", "finance", "ghost", 99, 1, 100, 100)
-            .await
-            .unwrap_err();
+        let missing = insert_graph_active(
+            &pool,
+            ActiveInsertArgs {
+                company_id: "company-1",
+                product: "finance",
+                workflow: "ghost",
+                version: 99,
+                pointer_version: 1,
+                created_at: 100,
+                updated_at: 100,
+            },
+        )
+        .await
+        .unwrap_err();
         assert_graph_error(&missing, "23503", "foreign key");
         assert_eq!(
             graph_active_row(&pool, "company-1", "finance", "ghost").await,
@@ -914,7 +979,7 @@ async fn graph_revision_stale_cas_rejects_non_monotonic_pointer() {
         insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 2)
             .await
             .unwrap();
-        insert_graph_active(&pool, "company-1", "finance", "approve", 2, 1, 100, 100)
+        insert_graph_active(&pool, ActiveInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", version: 2, pointer_version: 1, created_at: 100, updated_at: 100 })
             .await
             .unwrap();
         let stale_pointer = sqlx::query(
@@ -961,9 +1026,20 @@ async fn graph_revision_legal_rollback_advances_pointer_monotonically() {
         insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 2)
             .await
             .unwrap();
-        insert_graph_active(&pool, "company-1", "finance", "approve", 2, 1, 100, 100)
-            .await
-            .unwrap();
+        insert_graph_active(
+            &pool,
+            ActiveInsertArgs {
+                company_id: "company-1",
+                product: "finance",
+                workflow: "approve",
+                version: 2,
+                pointer_version: 1,
+                created_at: 100,
+                updated_at: 100,
+            },
+        )
+        .await
+        .unwrap();
         let first = graph_revision_row(&pool, "company-1", "finance", "approve", 1).await;
         let second = graph_revision_row(&pool, "company-1", "finance", "approve", 2).await;
         sqlx::query(
@@ -1059,14 +1135,16 @@ async fn graph_revision_malformed_graph_doc_denied_without_writing() {
         for (version, schema_version, graph_doc) in &cases {
             let error = insert_graph_revision(
                 &pool,
-                "company-1",
-                "finance",
-                "approve",
-                *version,
-                *schema_version,
-                graph_doc,
-                "tester",
-                100,
+                RevisionInsertArgs {
+                    company_id: "company-1",
+                    product: "finance",
+                    workflow: "approve",
+                    version: *version,
+                    schema_version: *schema_version,
+                    graph_doc,
+                    created_by: "tester",
+                    created_at: 100,
+                },
             )
             .await
             .unwrap_err();
@@ -1206,7 +1284,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.activate(&mut *tx, &tenant, "finance", "approve", 1, 0, 100).await.unwrap(),
+                store.activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: 1, expected_pointer: 0, now: 100 }).await.unwrap(),
                 pointer(1, 1, 100, 100)
             );
             tx.commit().await.unwrap();
@@ -1215,7 +1293,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.activate(&mut *tx, &tenant, "finance", "approve", 2, 1, 200).await.unwrap(),
+                store.activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: 2, expected_pointer: 1, now: 200 }).await.unwrap(),
                 pointer(2, 2, 100, 200)
             );
             tx.commit().await.unwrap();
@@ -1228,7 +1306,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let error = business(
-                store.activate(&mut *tx, &tenant, "finance", "approve", 1, 1, 300).await.unwrap_err(),
+                store.activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: 1, expected_pointer: 1, now: 300 }).await.unwrap_err(),
             );
             assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
             assert_eq!(error.kind, FailureKind::Conflict);
@@ -1251,7 +1329,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.activate(&mut *tx, &tenant, "finance", "approve", 1, 2, 300).await.unwrap(),
+                store.activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: 1, expected_pointer: 2, now: 300 }).await.unwrap(),
                 pointer(1, 3, 100, 300)
             );
             tx.commit().await.unwrap();
@@ -1264,7 +1342,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.activate(&mut *tx, &tenant, "finance", "approve", 2, 3, 400).await.unwrap(),
+                store.activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: 2, expected_pointer: 3, now: 400 }).await.unwrap(),
                 pointer(2, 4, 100, 400)
             );
             tx.rollback().await.unwrap();
@@ -1300,15 +1378,15 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.revision(&mut *tx, &other, "finance", "approve", 1).await.unwrap(),
+                store.revision(&mut tx, &other, "finance", "approve", 1).await.unwrap(),
                 Some(rev_other.clone())
             );
             assert_eq!(
-                store.revision(&mut *tx, &tenant, "finance", "approve", 1).await.unwrap(),
+                store.revision(&mut tx, &tenant, "finance", "approve", 1).await.unwrap(),
                 Some(rev1.clone())
             );
             let error = business(
-                store.activate(&mut *tx, &other, "finance", "approve", 2, 0, 100).await.unwrap_err(),
+                store.activate(&mut tx, ActivateArgs { company: &other, product: "finance", workflow: "approve", target_version: 2, expected_pointer: 0, now: 100 }).await.unwrap_err(),
             );
             assert_eq!(error.code, "GRAPH_REVISION_NOT_FOUND");
             assert_eq!(error.kind, FailureKind::NotFound);
@@ -1347,17 +1425,7 @@ async fn graph_revision_legacy_high_precision_activation_rejected_without_write(
                 .replace("AMOUNT", amount)
         };
         for (version, amount) in [(1, "0.1234567890123456789"), (2, "1e-400")] {
-            insert_graph_revision(
-                &pool,
-                "company-1",
-                "finance",
-                "approve",
-                version,
-                1,
-                &document_with_amount(amount),
-                "tester",
-                100,
-            )
+            insert_graph_revision(&pool, RevisionInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", version, schema_version: 1, graph_doc: &document_with_amount(amount), created_by: "tester", created_at: 100 })
             .await
             .unwrap();
             if version == 1 {
@@ -1388,7 +1456,7 @@ async fn graph_revision_legacy_high_precision_activation_rejected_without_write(
                 let mut tx = connection.begin().await.unwrap();
                 let error = business(
                     store
-                        .activate(&mut *tx, &tenant, "finance", "approve", version, 0, 200)
+                        .activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: version, expected_pointer: 0, now: 200 })
                         .await
                         .unwrap_err(),
                 );
@@ -1402,17 +1470,7 @@ async fn graph_revision_legacy_high_precision_activation_rejected_without_write(
                 None
             );
         }
-        insert_graph_revision(
-            &pool,
-            "company-1",
-            "finance",
-            "approve",
-            3,
-            1,
-            &document_with_amount("0.1234567890123456"),
-            "tester",
-            100,
-        )
+        insert_graph_revision(&pool, RevisionInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", version: 3, schema_version: 1, graph_doc: &document_with_amount("0.1234567890123456"), created_by: "tester", created_at: 100 })
         .await
         .unwrap();
         {
@@ -1420,7 +1478,7 @@ async fn graph_revision_legacy_high_precision_activation_rejected_without_write(
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
                 store
-                    .activate(&mut *tx, &tenant, "finance", "approve", 3, 0, 200)
+                    .activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: 3, expected_pointer: 0, now: 200 })
                     .await
                     .unwrap(),
                 GraphActivePointer {
@@ -1454,17 +1512,7 @@ async fn graph_revision_legacy_lossy_decimal_round_trip_rejected_without_pointer
             "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\",\"config\":{\"amount\":AMOUNT}},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}"
                 .replace("AMOUNT", amount)
         };
-        insert_graph_revision(
-            &pool,
-            "company-1",
-            "finance",
-            "approve",
-            1,
-            1,
-            &document_with_amount("0.10000000000000001"),
-            "tester",
-            100,
-        )
+        insert_graph_revision(&pool, RevisionInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", version: 1, schema_version: 1, graph_doc: &document_with_amount("0.10000000000000001"), created_by: "tester", created_at: 100 })
         .await
         .unwrap();
         let raw: String = sqlx::query_scalar(
@@ -1493,7 +1541,7 @@ async fn graph_revision_legacy_lossy_decimal_round_trip_rejected_without_pointer
             let mut tx = connection.begin().await.unwrap();
             let error = business(
                 store
-                    .activate(&mut *tx, &tenant, "finance", "approve", 1, 0, 200)
+                    .activate(&mut tx, ActivateArgs { company: &tenant, product: "finance", workflow: "approve", target_version: 1, expected_pointer: 0, now: 200 })
                     .await
                     .unwrap_err(),
             );
@@ -1512,17 +1560,7 @@ async fn graph_revision_legacy_lossy_decimal_round_trip_rejected_without_pointer
             (4, "0.5e2", "50"),
             (5, "0e5", "0"),
         ] {
-            insert_graph_revision(
-                &pool,
-                "company-1",
-                "finance",
-                "approve",
-                version,
-                1,
-                &document_with_amount(source),
-                "tester",
-                100,
-            )
+            insert_graph_revision(&pool, RevisionInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", version, schema_version: 1, graph_doc: &document_with_amount(source), created_by: "tester", created_at: 100 })
             .await
             .unwrap();
             let expected = GraphRevision {
@@ -1569,24 +1607,53 @@ type GraphRunRow = (
 );
 
 type GraphRunStepRow = (i64, String, String, String, String, i64, i64);
+type GraphRunCase<'a> = (
+    &'a str,
+    Option<&'a str>,
+    i64,
+    Option<&'a str>,
+    Option<i64>,
+    i64,
+    i64,
+);
 
-async fn insert_graph_run(
-    pool: &DatabasePool,
-    company_id: &str,
-    product: &str,
-    workflow: &str,
-    run_key: &str,
+struct GraphRunInsertArgs<'a> {
+    company_id: &'a str,
+    product: &'a str,
+    workflow: &'a str,
+    run_key: &'a str,
     version: i64,
-    status: &str,
-    cursor_node: Option<&str>,
+    status: &'a str,
+    cursor_node: Option<&'a str>,
     cursor_seq: i64,
-    output: &str,
-    lease_token: Option<&str>,
+    output: &'a str,
+    lease_token: Option<&'a str>,
     lease_fence: i64,
     lease_until: Option<i64>,
     created_at: i64,
     updated_at: i64,
+}
+
+async fn insert_graph_run(
+    pool: &DatabasePool,
+    args: GraphRunInsertArgs<'_>,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    let GraphRunInsertArgs {
+        company_id,
+        product,
+        workflow,
+        run_key,
+        version,
+        status,
+        cursor_node,
+        cursor_seq,
+        output,
+        lease_token,
+        lease_fence,
+        lease_until,
+        created_at,
+        updated_at,
+    } = args;
     sqlx::query(
         "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,status,cursor_node,cursor_seq,output,lease_token,lease_fence,lease_until,created_at,updated_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14)",
@@ -1630,20 +1697,37 @@ async fn insert_pending_run(
     .await
 }
 
-async fn insert_graph_run_step(
-    pool: &DatabasePool,
-    company_id: &str,
-    product: &str,
-    workflow: &str,
-    run_key: &str,
+struct GraphRunStepInsertArgs<'a> {
+    company_id: &'a str,
+    product: &'a str,
+    workflow: &'a str,
+    run_key: &'a str,
     seq: i64,
-    step_key: &str,
-    node_id: &str,
-    status: &str,
-    output: &str,
+    step_key: &'a str,
+    node_id: &'a str,
+    status: &'a str,
+    output: &'a str,
     lease_fence: i64,
     created_at: i64,
+}
+
+async fn insert_graph_run_step(
+    pool: &DatabasePool,
+    args: GraphRunStepInsertArgs<'_>,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    let GraphRunStepInsertArgs {
+        company_id,
+        product,
+        workflow,
+        run_key,
+        seq,
+        step_key,
+        node_id,
+        status,
+        output,
+        lease_fence,
+        created_at,
+    } = args;
     sqlx::query(
         "INSERT INTO workflow_graph_run_steps(company_id,product,workflow,run_key,seq,step_key,node_id,status,output,lease_fence,created_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)",
@@ -1830,20 +1914,22 @@ async fn graph_run_insert_checks_denied_without_writing() {
         for (status, cursor_node, cursor_seq, lease_token, lease_until, created, updated) in cases {
             let error = insert_graph_run(
                 &pool,
-                "company-1",
-                "finance",
-                "approve",
-                "run-1",
-                1,
-                status,
-                cursor_node,
-                cursor_seq,
-                "{}",
-                lease_token,
-                0,
-                lease_until,
-                created,
-                updated,
+                GraphRunInsertArgs {
+                    company_id: "company-1",
+                    product: "finance",
+                    workflow: "approve",
+                    run_key: "run-1",
+                    version: 1,
+                    status,
+                    cursor_node,
+                    cursor_seq,
+                    output: "{}",
+                    lease_token,
+                    lease_fence: 0,
+                    lease_until,
+                    created_at: created,
+                    updated_at: updated,
+                },
             )
             .await
             .unwrap_err();
@@ -2005,16 +2091,10 @@ async fn graph_run_step_stale_fence_duplicate_and_immutability() {
         insert_pending_run(&pool, "company-1", "finance", "approve", "run-1", 1)
             .await
             .unwrap();
-        insert_graph_run_step(
-            &pool, "company-1", "finance", "approve", "run-1", 1, "s1", "start", "completed",
-            "{}", 1, 100,
-        )
+        insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-1", seq: 1, step_key: "s1", node_id: "start", status: "completed", output: "{}", lease_fence: 1, created_at: 100 })
         .await
         .unwrap();
-        insert_graph_run_step(
-            &pool, "company-1", "finance", "approve", "run-1", 2, "s2", "task", "completed",
-            "{}", 1, 101,
-        )
+        insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-1", seq: 2, step_key: "s2", node_id: "task", status: "completed", output: "{}", lease_fence: 1, created_at: 101 })
         .await
         .unwrap();
         assert_eq!(
@@ -2037,10 +2117,7 @@ async fn graph_run_step_stale_fence_duplicate_and_immutability() {
         .execute(pool.raw())
         .await
         .unwrap();
-        let stale = insert_graph_run_step(
-            &pool, "company-1", "finance", "approve", "run-1", 3, "s3", "task", "completed",
-            "{}", 2, 200,
-        )
+        let stale = insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-1", seq: 3, step_key: "s3", node_id: "task", status: "completed", output: "{}", lease_fence: 2, created_at: 200 })
         .await
         .unwrap_err();
         assert_graph_error(&stale, "23514", "WORKFLOW_GRAPH_RUN_STEP_STALE_FENCE");
@@ -2049,18 +2126,12 @@ async fn graph_run_step_stale_fence_duplicate_and_immutability() {
             None
         );
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
-        insert_graph_run_step(
-            &pool, "company-1", "finance", "approve", "run-1", 3, "s3", "finish", "completed",
-            "{}", 1, 201,
-        )
+        insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-1", seq: 3, step_key: "s3", node_id: "finish", status: "completed", output: "{}", lease_fence: 1, created_at: 201 })
         .await
         .unwrap();
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 3);
         for (seq, step_key) in [(1, "s9"), (9, "s1")] {
-            let duplicate = insert_graph_run_step(
-                &pool, "company-1", "finance", "approve", "run-1", seq, step_key, "task",
-                "completed", "{}", 1, 202,
-            )
+            let duplicate = insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-1", seq, step_key, node_id: "task", status: "completed", output: "{}", lease_fence: 1, created_at: 202 })
             .await
             .unwrap_err();
             assert_graph_error(&duplicate, "23505", "duplicate key");
@@ -2076,10 +2147,7 @@ async fn graph_run_step_stale_fence_duplicate_and_immutability() {
             ("company-1", "finance", "payroll", "run-1"),
             ("company-1", "finance", "approve", "run-ghost"),
         ] {
-            let error = insert_graph_run_step(
-                &pool, company_id, product, workflow, run_key, 7, "s7", "task", "completed",
-                "{}", 1, 203,
-            )
+            let error = insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id, product, workflow, run_key, seq: 7, step_key: "s7", node_id: "task", status: "completed", output: "{}", lease_fence: 1, created_at: 203 })
             .await
             .unwrap_err();
             assert_graph_error(&error, "23503", "foreign key");
@@ -2284,11 +2352,11 @@ async fn graph_run_pg_store() {
             let mut tx = connection.begin().await.unwrap();
             let revisions = PgGraphRevisionStore::new();
             assert_eq!(
-                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             let pointer = revisions
-                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .activate(&mut tx, ActivateArgs { company: &company(), product: "finance", workflow: "approve", target_version: 1, expected_pointer: 0, now: 100 })
                 .await
                 .unwrap();
             assert_eq!(pointer.version, 1);
@@ -2391,17 +2459,7 @@ async fn graph_run_pg_store() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    "owner-1-token-0001",
-                    claimed.checkpoint.revision(),
-                    "s",
-                    "step-1",
-                    "done-s",
-                    Some("t"),
-                    base + 5_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: "owner-1-token-0001", expected_revision: claimed.checkpoint.revision(), node_id: "s", step_key: "step-1", output: "done-s", next_node: Some("t"), now: base + 5_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2470,17 +2528,7 @@ async fn graph_run_pg_store() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    "owner-1-token-0001",
-                    loaded.checkpoint.revision(),
-                    "s",
-                    "step-1",
-                    "done-s",
-                    Some("t"),
-                    base + 6_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: "owner-1-token-0001", expected_revision: loaded.checkpoint.revision(), node_id: "s", step_key: "step-1", output: "done-s", next_node: Some("t"), now: base + 6_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2500,17 +2548,7 @@ async fn graph_run_pg_store() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        "owner-2-token-0002",
-                        loaded.checkpoint.revision(),
-                        "t",
-                        "step-2",
-                        "done-t",
-                        Some("e"),
-                        base + 7_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: "owner-2-token-0002", expected_revision: loaded.checkpoint.revision(), node_id: "t", step_key: "step-2", output: "done-t", next_node: Some("e"), now: base + 7_000 })
                     .await
                     .unwrap_err(),
             );
@@ -2533,17 +2571,7 @@ async fn graph_run_pg_store() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        "owner-1-token-0001",
-                        loaded.checkpoint.revision(),
-                        "t",
-                        "step-2",
-                        "done-t",
-                        Some("e"),
-                        attempt_now,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: "owner-1-token-0001", expected_revision: loaded.checkpoint.revision(), node_id: "t", step_key: "step-2", output: "done-t", next_node: Some("e"), now: attempt_now })
                     .await
                     .unwrap_err(),
             );
@@ -2589,17 +2617,7 @@ async fn graph_run_pg_store() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        "owner-1-token-0001",
-                        reclaimed.checkpoint.revision(),
-                        "t",
-                        "step-2",
-                        "done-t",
-                        Some("e"),
-                        base + 11_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: "owner-1-token-0001", expected_revision: reclaimed.checkpoint.revision(), node_id: "t", step_key: "step-2", output: "done-t", next_node: Some("e"), now: base + 11_000 })
                     .await
                     .unwrap_err(),
             );
@@ -2621,17 +2639,7 @@ async fn graph_run_pg_store() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    "owner-2-token-0002",
-                    reclaimed.checkpoint.revision(),
-                    "t",
-                    "step-2",
-                    "done-t",
-                    Some("e"),
-                    base + 12_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: "owner-2-token-0002", expected_revision: reclaimed.checkpoint.revision(), node_id: "t", step_key: "step-2", output: "done-t", next_node: Some("e"), now: base + 12_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2725,11 +2733,11 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut tx = connection.begin().await.unwrap();
             let revisions = PgGraphRevisionStore::new();
             assert_eq!(
-                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             revisions
-                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .activate(&mut tx, ActivateArgs { company: &company(), product: "finance", workflow: "approve", target_version: 1, expected_pointer: 0, now: 100 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2776,17 +2784,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        OWNER,
-                        claimed.checkpoint.revision(),
-                        node,
-                        "ghost-key",
-                        "out",
-                        next,
-                        base + 3_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: claimed.checkpoint.revision(), node_id: node, step_key: "ghost-key", output: "out", next_node: next, now: base + 3_000 })
                     .await
                     .unwrap_err(),
             );
@@ -2798,17 +2796,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    OWNER,
-                    claimed.checkpoint.revision(),
-                    "s",
-                    "k-s",
-                    "out-s",
-                    Some("u"),
-                    base + 3_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: claimed.checkpoint.revision(), node_id: "s", step_key: "k-s", output: "out-s", next_node: Some("u"), now: base + 3_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2837,17 +2825,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    OWNER,
-                    stepped_s.checkpoint.revision(),
-                    "u",
-                    "k-u",
-                    "out-u",
-                    Some("t"),
-                    base + 5_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: stepped_s.checkpoint.revision(), node_id: "u", step_key: "k-u", output: "out-u", next_node: Some("t"), now: base + 5_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2859,17 +2837,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    OWNER,
-                    claimed.checkpoint.revision(),
-                    "s",
-                    "k-s",
-                    "out-s",
-                    Some("u"),
-                    base + 6_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: claimed.checkpoint.revision(), node_id: "s", step_key: "k-s", output: "out-s", next_node: Some("u"), now: base + 6_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2883,17 +2851,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        OWNER,
-                        stepped_u.checkpoint.revision(),
-                        "s",
-                        "k-s",
-                        "out-s",
-                        Some("t"),
-                        base + 7_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: stepped_u.checkpoint.revision(), node_id: "s", step_key: "k-s", output: "out-s", next_node: Some("t"), now: base + 7_000 })
                     .await
                     .unwrap_err(),
             );
@@ -2905,17 +2863,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    OWNER,
-                    stepped_u.checkpoint.revision(),
-                    "t",
-                    "k-t",
-                    "out-t",
-                    Some("e"),
-                    base + 8_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: stepped_u.checkpoint.revision(), node_id: "t", step_key: "k-t", output: "out-t", next_node: Some("e"), now: base + 8_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3013,17 +2961,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    OWNER,
-                    fin_loaded.checkpoint.revision(),
-                    "t",
-                    "k-t",
-                    "out-t",
-                    Some("e"),
-                    base + 12_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: fin_loaded.checkpoint.revision(), node_id: "t", step_key: "k-t", output: "out-t", next_node: Some("e"), now: base + 12_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3035,17 +2973,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        OWNER,
-                        fin_loaded.checkpoint.revision() - 1,
-                        "t",
-                        "k-t",
-                        "out-t",
-                        Some("e"),
-                        base + 13_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: fin_loaded.checkpoint.revision() - 1, node_id: "t", step_key: "k-t", output: "out-t", next_node: Some("e"), now: base + 13_000 })
                     .await
                     .unwrap_err(),
             );
@@ -3097,11 +3025,11 @@ async fn graph_run_terminal_status_and_db_guards() {
             let mut tx = connection.begin().await.unwrap();
             let revisions = PgGraphRevisionStore::new();
             assert_eq!(
-                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             revisions
-                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .activate(&mut tx, ActivateArgs { company: &company(), product: "finance", workflow: "approve", target_version: 1, expected_pointer: 0, now: 100 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3110,23 +3038,13 @@ async fn graph_run_terminal_status_and_db_guards() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            store.start(&mut tx, &scope, "s", base + 1_000).await.unwrap();
             let claimed = store
-                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .acquire_lease(&mut tx, &scope, OWNER, base + 2_000, base + 602_000)
                 .await
                 .unwrap();
             store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    OWNER,
-                    claimed.checkpoint.revision(),
-                    "s",
-                    "k-s",
-                    "out-s",
-                    Some("t"),
-                    base + 3_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: claimed.checkpoint.revision(), node_id: "s", step_key: "k-s", output: "out-s", next_node: Some("t"), now: base + 3_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3134,23 +3052,14 @@ async fn graph_run_terminal_status_and_db_guards() {
         let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-term")
             .await
             .unwrap();
-        let duplicate_node = insert_graph_run_step(
-            &pool, "company-1", "finance", "approve", "run-term", 99, "dup-node", "s",
-            "completed", "{}", row.6, base + 4_000,
-        )
+        let duplicate_node = insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-term", seq: 99, step_key: "dup-node", node_id: "s", status: "completed", output: "{}", lease_fence: row.6, created_at: base + 4_000 })
         .await
         .unwrap_err();
         assert_graph_error(&duplicate_node, "23505", "duplicate key");
-        insert_graph_run(
-            &pool, "company-1", "finance", "approve", "run-zero", 1, "pending", None, 0, "{}",
-            None, 0, None, 100, 100,
-        )
+        insert_graph_run(&pool, GraphRunInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-zero", version: 1, status: "pending", cursor_node: None, cursor_seq: 0, output: "{}", lease_token: None, lease_fence: 0, lease_until: None, created_at: 100, updated_at: 100 })
         .await
         .unwrap();
-        let zero_fence = insert_graph_run_step(
-            &pool, "company-1", "finance", "approve", "run-zero", 1, "z1", "s", "completed",
-            "{}", 0, 100,
-        )
+        let zero_fence = insert_graph_run_step(&pool, GraphRunStepInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", run_key: "run-zero", seq: 1, step_key: "z1", node_id: "s", status: "completed", output: "{}", lease_fence: 0, created_at: 100 })
         .await
         .unwrap_err();
         assert_graph_error(&zero_fence, "23514", "violates check constraint");
@@ -3184,29 +3093,19 @@ async fn graph_run_terminal_status_and_db_guards() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let loaded = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            let loaded = store.load(&mut tx, &scope).await.unwrap().unwrap();
             assert_eq!(loaded.status, "failed");
             assert_eq!(loaded.lease_token, None);
             let error = business(
                 store
-                    .acquire_lease(&mut *tx, &scope, OWNER, base + 700_000, base + 1_300_000)
+                    .acquire_lease(&mut tx, &scope, OWNER, base + 700_000, base + 1_300_000)
                     .await
                     .unwrap_err(),
             );
             assert_eq!(error.code, "GRAPH_RUN_TERMINATED");
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        OWNER,
-                        loaded.checkpoint.revision(),
-                        "t",
-                        "k-t",
-                        "out-t",
-                        Some("e"),
-                        base + 701_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: loaded.checkpoint.revision(), node_id: "t", step_key: "k-t", output: "out-t", next_node: Some("e"), now: base + 701_000 })
                     .await
                     .unwrap_err(),
             );
@@ -3254,11 +3153,11 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let mut tx = connection.begin().await.unwrap();
             let revisions = PgGraphRevisionStore::new();
             assert_eq!(
-                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             revisions
-                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .activate(&mut tx, ActivateArgs { company: &company(), product: "finance", workflow: "approve", target_version: 1, expected_pointer: 0, now: 100 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3332,17 +3231,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        OWNER,
-                        claimed.checkpoint.revision(),
-                        "s",
-                        "k-s",
-                        "out-s",
-                        Some("t"),
-                        base - 61_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: claimed.checkpoint.revision(), node_id: "s", step_key: "k-s", output: "out-s", next_node: Some("t"), now: base - 61_000 })
                     .await
                     .unwrap_err(),
             );
@@ -3407,17 +3296,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        OWNER,
-                        reclaimed.checkpoint.revision(),
-                        "s",
-                        "k-s",
-                        "out-s",
-                        Some("t"),
-                        base + 5_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: reclaimed.checkpoint.revision(), node_id: "s", step_key: "k-s", output: "out-s", next_node: Some("t"), now: base + 5_000 })
                     .await
                     .unwrap_err(),
             );
@@ -3430,17 +3309,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .complete_step(
-                    &mut *tx,
-                    &scope,
-                    OTHER,
-                    reclaimed.checkpoint.revision(),
-                    "s",
-                    "k-s",
-                    "out-s",
-                    Some("t"),
-                    base + 6_000,
-                )
+                .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OTHER, expected_revision: reclaimed.checkpoint.revision(), node_id: "s", step_key: "k-s", output: "out-s", next_node: Some("t"), now: base + 6_000 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3493,11 +3362,11 @@ async fn graph_run_non_edge_completion_leaves_run_unchanged() {
             let mut tx = connection.begin().await.unwrap();
             let revisions = PgGraphRevisionStore::new();
             assert_eq!(
-                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             revisions
-                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .activate(&mut tx, ActivateArgs { company: &company(), product: "finance", workflow: "approve", target_version: 1, expected_pointer: 0, now: 100 })
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3522,17 +3391,7 @@ async fn graph_run_non_edge_completion_leaves_run_unchanged() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .complete_step(
-                        &mut *tx,
-                        &scope,
-                        OWNER,
-                        claimed.checkpoint.revision(),
-                        "s",
-                        "k-nonedge",
-                        "out-s",
-                        Some("e"),
-                        base + 3_000,
-                    )
+                    .complete_step(&mut tx, RunCompleteStepArgs { scope: &scope, owner_token: OWNER, expected_revision: claimed.checkpoint.revision(), node_id: "s", step_key: "k-nonedge", output: "out-s", next_node: Some("e"), now: base + 3_000 })
                     .await
                     .unwrap_err(),
             );

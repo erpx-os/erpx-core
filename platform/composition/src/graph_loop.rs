@@ -6,6 +6,7 @@ use erpx_workflow_server::public::graph_loop::{
     GraphLoop, GraphLoopAdvance, GraphLoopComplete, GraphLoopScope, LoopOperation,
     LoopStatus, PgGraphLoopStore,
 };
+use erpx_workflow_server::public::graph_loop::{AddLoopArgs, AdvanceLoopArgs, CompleteLoopArgs};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -223,12 +224,14 @@ impl GraphLoopAdapter {
                     store
                         .add_loop(
                             connection,
-                            &scope,
-                            &owner_token,
-                            expected_revision,
-                            &loop_id,
-                            limit,
-                            now,
+                            AddLoopArgs {
+                                scope: &scope,
+                                owner_token: &owner_token,
+                                expected_revision,
+                                loop_id: &loop_id,
+                                limit,
+                                now,
+                            },
                         )
                         .await
                 })
@@ -341,12 +344,14 @@ impl GraphLoopAdapter {
                             let (restored, outcome) = store
                                 .advance_loop(
                                     connection,
-                                    &scope,
-                                    &owner_token,
-                                    expected_revision,
-                                    &loop_id,
-                                    &key,
-                                    now,
+                                    AdvanceLoopArgs {
+                                        scope: &scope,
+                                        owner_token: &owner_token,
+                                        expected_revision,
+                                        loop_id: &loop_id,
+                                        key: &key,
+                                        now,
+                                    },
                                 )
                                 .await?;
                             Ok((restored, outcome == GraphLoopAdvance::Replayed))
@@ -355,12 +360,14 @@ impl GraphLoopAdapter {
                             let (restored, outcome) = store
                                 .complete_loop(
                                     connection,
-                                    &scope,
-                                    &owner_token,
-                                    expected_revision,
-                                    &loop_id,
-                                    &key,
-                                    now,
+                                    CompleteLoopArgs {
+                                        scope: &scope,
+                                        owner_token: &owner_token,
+                                        expected_revision,
+                                        loop_id: &loop_id,
+                                        key: &key,
+                                        now,
+                                    },
                                 )
                                 .await?;
                             Ok((restored, outcome == GraphLoopComplete::Replayed))

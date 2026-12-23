@@ -1,6 +1,6 @@
 use super::graph_run_postgres::{GraphRun, GraphRunScope, PgGraphRunStore};
 use crate::domain::default_workflow::MAX_VERSION;
-use crate::domain::graph_checkpoint::CheckpointState;
+use crate::domain::graph_checkpoint::{CheckpointState, CheckpointStatus};
 use crate::domain::graph_loop::{
     LoopOperation, LoopState, LoopStatus, MAX_ID_CHARS, MAX_ITERATIONS,
 };
@@ -15,7 +15,8 @@ type Error = PgTransactionError<BusinessError>;
 const LOCK_RUN: &str = "SELECT version,lease_token,lease_fence,lease_until,cursor_seq,updated_at \
  FROM workflow_graph_runs WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
 const UPDATE_RUN: &str = "UPDATE workflow_graph_runs SET status=$5,cursor_node=$6,cursor_seq=$7,output=$8,lease_token=$9,lease_fence=$10,lease_until=$11,updated_at=$12 \
- WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND version=$13 AND lease_fence=$14 AND cursor_seq=$15 AND updated_at<=$12";
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND version=$13 AND lease_fence=$14 AND cursor_seq=$15 AND updated_at<=$12 AND status NOT IN ('completed','failed','cancelled') AND lease_token IS NOT DISTINCT FROM $16 \
+ AND NOT EXISTS (SELECT 1 FROM workflow_graph_migrations m WHERE m.company_id=$1 AND m.product=$2 AND m.workflow=$3 AND m.run_key=$4 AND m.from_version=$17)";
 
 fn invalid() -> BusinessError {
     BusinessError::invalid(
@@ -115,7 +116,10 @@ fn encode(state: &CheckpointState) -> Result<Value, BusinessError> {
     serde_json::from_str(&state.encode()?).map_err(|_| invalid())
 }
 
-fn acquired(checkpoint: &CheckpointState) -> Result<CheckpointState, BusinessError> {
+fn holding(checkpoint: &CheckpointState) -> Result<CheckpointState, BusinessError> {
+    if checkpoint.status() == CheckpointStatus::Running {
+        return Ok(checkpoint.clone());
+    }
     checkpoint.acquire_lease(checkpoint.revision(), checkpoint.scope())
 }
 
@@ -385,6 +389,7 @@ async fn persist(
     let output = encode(state)?;
     let fence = seq_of(state.lease_generation())?;
     let seq = seq_of(state.revision())?;
+    let pin = seq_of(state.pin().graph_revision())?;
     let hashed = hash_token(owner_token);
     let result = sqlx::query(UPDATE_RUN)
         .bind(scope.company.as_str())
@@ -402,6 +407,8 @@ async fn persist(
         .bind(locked.version)
         .bind(locked.lease_fence)
         .bind(locked.cursor_seq)
+        .bind(locked.lease_token.as_deref())
+        .bind(pin)
         .execute(&mut *connection)
         .await?;
     if result.rows_affected() == 1 {
@@ -425,6 +432,43 @@ fn finish_run(run: &mut GraphRun, state: CheckpointState, now: i64) -> Result<()
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PgGraphLoopStore;
+
+pub struct AddLoopArgs<'a> {
+    pub scope: &'a GraphLoopScope,
+    pub owner_token: &'a str,
+    pub expected_revision: u64,
+    pub loop_id: &'a str,
+    pub limit: u32,
+    pub now: i64,
+}
+
+pub struct AdvanceLoopArgs<'a> {
+    pub scope: &'a GraphLoopScope,
+    pub owner_token: &'a str,
+    pub expected_revision: u64,
+    pub loop_id: &'a str,
+    pub key: &'a str,
+    pub now: i64,
+}
+
+pub struct CompleteLoopArgs<'a> {
+    pub scope: &'a GraphLoopScope,
+    pub owner_token: &'a str,
+    pub expected_revision: u64,
+    pub loop_id: &'a str,
+    pub key: &'a str,
+    pub now: i64,
+}
+
+struct TransitionArgs<'a> {
+    scope: &'a GraphLoopScope,
+    owner_token: &'a str,
+    expected_revision: u64,
+    loop_id: &'a str,
+    key: &'a str,
+    operation: LoopOperation,
+    now: i64,
+}
 
 impl PgGraphLoopStore {
     pub const fn new() -> Self {
@@ -471,13 +515,16 @@ impl PgGraphLoopStore {
     pub async fn add_loop(
         &self,
         connection: &mut PgConnection,
-        scope: &GraphLoopScope,
-        owner_token: &str,
-        expected_revision: u64,
-        loop_id: &str,
-        limit: u32,
-        now: i64,
+        args: AddLoopArgs<'_>,
     ) -> Result<GraphLoop, Error> {
+        let AddLoopArgs {
+            scope,
+            owner_token,
+            expected_revision,
+            loop_id,
+            limit,
+            now,
+        } = args;
         require_transaction(connection)?;
         scope.validate()?;
         if !valid_token(owner_token)
@@ -496,7 +543,7 @@ impl PgGraphLoopStore {
         if run.checkpoint.revision() != expected_revision {
             return Err(revision_conflict().into());
         }
-        let running = acquired(&run.checkpoint)?;
+        let running = holding(&run.checkpoint)?;
         let state = running.add_loop(
             running.revision(),
             running.scope(),
@@ -516,23 +563,28 @@ impl PgGraphLoopStore {
     pub async fn advance_loop(
         &self,
         connection: &mut PgConnection,
-        scope: &GraphLoopScope,
-        owner_token: &str,
-        expected_revision: u64,
-        loop_id: &str,
-        key: &str,
-        now: i64,
+        args: AdvanceLoopArgs<'_>,
     ) -> Result<(GraphLoop, GraphLoopAdvance), Error> {
+        let AdvanceLoopArgs {
+            scope,
+            owner_token,
+            expected_revision,
+            loop_id,
+            key,
+            now,
+        } = args;
         let (restored, replayed) = self
             .transition(
                 connection,
-                scope,
-                owner_token,
-                expected_revision,
-                loop_id,
-                key,
-                LoopOperation::Advance,
-                now,
+                TransitionArgs {
+                    scope,
+                    owner_token,
+                    expected_revision,
+                    loop_id,
+                    key,
+                    operation: LoopOperation::Advance,
+                    now,
+                },
             )
             .await?;
         let outcome = if replayed {
@@ -546,23 +598,28 @@ impl PgGraphLoopStore {
     pub async fn complete_loop(
         &self,
         connection: &mut PgConnection,
-        scope: &GraphLoopScope,
-        owner_token: &str,
-        expected_revision: u64,
-        loop_id: &str,
-        key: &str,
-        now: i64,
+        args: CompleteLoopArgs<'_>,
     ) -> Result<(GraphLoop, GraphLoopComplete), Error> {
+        let CompleteLoopArgs {
+            scope,
+            owner_token,
+            expected_revision,
+            loop_id,
+            key,
+            now,
+        } = args;
         let (restored, replayed) = self
             .transition(
                 connection,
-                scope,
-                owner_token,
-                expected_revision,
-                loop_id,
-                key,
-                LoopOperation::Complete,
-                now,
+                TransitionArgs {
+                    scope,
+                    owner_token,
+                    expected_revision,
+                    loop_id,
+                    key,
+                    operation: LoopOperation::Complete,
+                    now,
+                },
             )
             .await?;
         let outcome = if replayed {
@@ -576,14 +633,17 @@ impl PgGraphLoopStore {
     async fn transition(
         &self,
         connection: &mut PgConnection,
-        scope: &GraphLoopScope,
-        owner_token: &str,
-        expected_revision: u64,
-        loop_id: &str,
-        key: &str,
-        operation: LoopOperation,
-        now: i64,
+        args: TransitionArgs<'_>,
     ) -> Result<(GraphLoop, bool), Error> {
+        let TransitionArgs {
+            scope,
+            owner_token,
+            expected_revision,
+            loop_id,
+            key,
+            operation,
+            now,
+        } = args;
         require_transaction(connection)?;
         scope.validate()?;
         if !valid_token(owner_token)
@@ -631,7 +691,7 @@ impl PgGraphLoopStore {
         if run.checkpoint.revision() != expected_revision {
             return Err(revision_conflict().into());
         }
-        let running = acquired(&run.checkpoint)?;
+        let running = holding(&run.checkpoint)?;
         let state = match operation {
             LoopOperation::Advance => running.advance_loop(
                 running.revision(),
@@ -661,6 +721,10 @@ impl PgGraphLoopStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::graph_checkpoint::CheckpointScope;
+    use crate::domain::graph_document::{EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind};
+
+    const OWNER: &str = "owner-1-token-0001";
 
     fn sample() -> GraphLoop {
         GraphLoop {
@@ -685,6 +749,57 @@ mod tests {
 
     fn code<T: std::fmt::Debug>(result: Result<T, BusinessError>) -> &'static str {
         result.unwrap_err().code
+    }
+
+    fn business(error: Error) -> BusinessError {
+        match error {
+            Error::Business(error) => error,
+            Error::Persistence(error) => panic!("expected business error, got {error:?}"),
+        }
+    }
+
+    fn locked(lease_until: Option<i64>) -> LockedRun {
+        LockedRun {
+            version: 2,
+            lease_token: Some(hash_token(OWNER)),
+            lease_fence: 1,
+            lease_until,
+            cursor_seq: 1,
+        }
+    }
+
+    fn checkpoint() -> CheckpointState {
+        let node = |id: &str, kind: NodeKind| GraphNode {
+            id: id.into(),
+            kind,
+            label: None,
+            config: None,
+        };
+        let edge = |id: &str, from: &str, to: &str| GraphEdge {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            kind: EdgeKind::Next,
+            label: None,
+            config: None,
+        };
+        let document = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![edge("e1", "s", "t"), edge("e2", "t", "e")],
+        )
+        .unwrap();
+        CheckpointState::for_document(
+            CheckpointScope::new("company-1", "run-key-1").unwrap(),
+            "approve",
+            2,
+            &document,
+            "t",
+        )
+        .unwrap()
     }
 
     #[test]
@@ -758,10 +873,7 @@ mod tests {
     fn terminal_loop_cannot_advance_after_run_revision_migration() {
         let entry = completed_loop();
         let before = entry.clone();
-        assert_eq!(
-            terminal_disposition(true, 13, 13),
-            LoopDisposition::Replay
-        );
+        assert_eq!(terminal_disposition(true, 13, 13), LoopDisposition::Replay);
         assert_eq!(
             terminal_disposition(true, 11, 13),
             LoopDisposition::Conflict
@@ -833,5 +945,63 @@ mod tests {
     fn persisted_iteration_over_limit_is_rejected_before_transition() {
         let forged = r#"{"version":1,"loopId":"loop-1","iteration":4,"limit":3,"revision":2,"status":"active","lastKey":"k2","lastOperation":"advance"}"#;
         assert_eq!(code(LoopState::parse(forged)), "GRAPH_LOOP_STATE_INVALID");
+    }
+
+    #[test]
+    fn live_owner_holds_running_checkpoint_without_reacquire() {
+        let waiting = checkpoint();
+        let running = waiting.acquire_lease(0, waiting.scope()).unwrap();
+        assert!(require_owner(&locked(Some(200)), OWNER, 199).is_ok());
+        let held = holding(&running).unwrap();
+        assert_eq!(held, running);
+        assert_eq!(held.status(), CheckpointStatus::Running);
+        assert_eq!(held.revision(), 1);
+        assert_eq!(held.lease_generation(), 1);
+        let with_loop = held
+            .add_loop(
+                held.revision(),
+                held.scope(),
+                held.lease_generation(),
+                "loop-1",
+                3,
+            )
+            .unwrap();
+        assert_eq!(with_loop.revision(), 2);
+        assert!(with_loop.loop_state("loop-1").is_some());
+    }
+
+    #[test]
+    fn expired_lease_never_reaches_holding_and_waiting_still_acquires() {
+        let locked = locked(Some(200));
+        assert!(require_owner(&locked, OWNER, 199).is_ok());
+        for now in [200, 201] {
+            assert_eq!(
+                business(require_owner(&locked, OWNER, now).unwrap_err()).code,
+                "GRAPH_LOOP_LEASE_STALE"
+            );
+        }
+        assert_eq!(
+            business(require_owner(&locked, "owner-2-token-0002", 199).unwrap_err()).code,
+            "GRAPH_LOOP_LEASE_STALE"
+        );
+        let acquired = holding(&checkpoint()).unwrap();
+        assert_eq!(acquired.status(), CheckpointStatus::Running);
+        assert_eq!(acquired.revision(), 1);
+        assert_eq!(acquired.lease_generation(), 1);
+    }
+
+    #[test]
+    fn loop_persist_rejects_stale_pre_migration_checkpoint_atomically() {
+        let stale_guard = "NOT EXISTS (SELECT 1 FROM workflow_graph_migrations m WHERE m.company_id=$1 AND m.product=$2 AND m.workflow=$3 AND m.run_key=$4 AND m.from_version=$17)";
+        assert!(UPDATE_RUN.contains(stale_guard), "{UPDATE_RUN}");
+        assert!(
+            UPDATE_RUN.contains("lease_token IS NOT DISTINCT FROM $16"),
+            "{UPDATE_RUN}"
+        );
+        assert!(
+            UPDATE_RUN.contains("status NOT IN ('completed','failed','cancelled')"),
+            "{UPDATE_RUN}"
+        );
+        assert_eq!(seq_of(checkpoint().pin().graph_revision()).unwrap(), 2);
     }
 }

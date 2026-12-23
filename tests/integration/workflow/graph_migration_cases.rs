@@ -1,19 +1,24 @@
 use super::{
-    DatabasePool, FailureKind, assert_graph_error, business, db_now, fixture, graph_run_row,
-    graph_run_step_count, insert_graph_revision, migrate,
+    DatabasePool, FailureKind, RevisionInsertArgs, assert_graph_error, business, db_now, fixture,
+    graph_run_row, graph_run_step_count, insert_graph_revision, migrate,
 };
 use erpx_platform_shared_server::public::{CompanyId, UserId};
 use erpx_workflow_server::public::graph::GraphDocument;
+
+use erpx_workflow_server::public::graph_loop::{AddLoopArgs, AdvanceLoopArgs};
+use erpx_workflow_server::public::graph_loop::{GraphLoopScope, PgGraphLoopStore};
 use erpx_workflow_server::public::graph_migration::{
     GraphMigration, GraphMigrationPersist, GraphMigrationScope, MigrationPlan,
     PgGraphMigrationStore, plan_migration,
 };
+use erpx_workflow_server::public::graph_revision::ActivateArgs;
 use erpx_workflow_server::public::graph_revision::{
     GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
-use erpx_workflow_server::public::graph_loop::{GraphLoopScope, PgGraphLoopStore};
+use erpx_workflow_server::public::graph_run::RunCompleteStepArgs;
 use erpx_workflow_server::public::graph_run::{
-    CheckpointScope, CheckpointState, GraphRunScope, GraphRunStart, PgGraphRunStore,
+    CheckpointScope, CheckpointState, CheckpointStatus, GraphRunScope, GraphRunStart,
+    PgGraphRunStore, StepArgs,
 };
 use serde_json::Value;
 use sqlx::Connection;
@@ -28,6 +33,8 @@ const DOC_V2_APPR_BEFORE_X: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\
 const DOC_V2_APPR_BEFORE_B: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"appr\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V2_B_APPR: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_BAD_KIND: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"approval\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const DOC_SPLIT_V1: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"sp\",\"kind\":\"split\",\"config\":{\"join\":\"j\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"j\",\"kind\":\"join\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"sp\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"sp\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"sp\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"a\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"b\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"j\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const DOC_SPLIT_V2: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"sp\",\"kind\":\"split\",\"config\":{\"join\":\"j\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"j\",\"kind\":\"join\"},{\"id\":\"x\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"sp\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"sp\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"sp\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"a\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"b\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"j\",\"to\":\"x\",\"kind\":\"next\"},{\"id\":\"e7\",\"from\":\"x\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V2_EXECUTED_APPROVAL: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"approval\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"appr\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V1_APPR_CUR: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"appr\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V2_APPR_AFTER_CUR: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"appr2\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"appr\",\"to\":\"appr2\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"appr2\",\"to\":\"e\",\"kind\":\"next\"}]}";
@@ -99,6 +106,81 @@ async fn insert_raw_pending_run(
     .unwrap();
 }
 
+async fn insert_branch_run(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+    split_output: &str,
+    now: i64,
+) -> CheckpointState {
+    let scope = CheckpointScope::new(company_id, run_key).unwrap();
+    let checkpoint = CheckpointState::for_document(
+        scope.clone(),
+        "approve",
+        1,
+        &document(DOC_SPLIT_V1),
+        "s",
+    )
+    .unwrap()
+    .acquire_lease(0, &scope)
+    .unwrap()
+    .complete_step(StepArgs {
+        expected_revision: 1,
+        scope: &scope,
+        lease_generation: 1,
+        node_id: "s",
+        key: "k-s",
+        output: "out-s",
+        next_node: Some("sp"),
+    })
+    .unwrap()
+    .complete_step(StepArgs {
+        expected_revision: 2,
+        scope: &scope,
+        lease_generation: 1,
+        node_id: "sp",
+        key: "k-sp",
+        output: split_output,
+        next_node: Some("a"),
+    })
+    .unwrap()
+    .release_lease(3, &scope, 1)
+    .unwrap();
+    insert_raw_pending_run(pool, company_id, run_key, &checkpoint, now).await;
+    sqlx::query(
+        "UPDATE workflow_graph_runs SET cursor_node='a',cursor_seq=$3,lease_fence=$4 \
+         WHERE company_id=$1 AND product='finance' AND workflow='approve' AND run_key=$2",
+    )
+    .bind(company_id)
+    .bind(run_key)
+    .bind(i64::try_from(checkpoint.revision()).unwrap())
+    .bind(i64::try_from(checkpoint.lease_generation()).unwrap())
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    for (seq, step_key, node_id, next_node, output) in [
+        (1_i64, "k-s", "s", "sp", "out-s"),
+        (2_i64, "k-sp", "sp", "a", split_output),
+    ] {
+        sqlx::query(
+            "INSERT INTO workflow_graph_run_steps(company_id,product,workflow,run_key,seq,step_key,node_id,next_node,status,output,lease_fence,created_at) \
+             VALUES($1,'finance','approve',$2,$3,$4,$5,$6,'completed',$7::jsonb,1,$8)",
+        )
+        .bind(company_id)
+        .bind(run_key)
+        .bind(seq)
+        .bind(step_key)
+        .bind(node_id)
+        .bind(next_node)
+        .bind(Value::String(output.to_owned()).to_string())
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+    checkpoint
+}
+
 async fn seed_graph(pool: &DatabasePool, company_id: &str, versions: &[(i64, &str)]) {
     let company = CompanyId::new(company_id).unwrap();
     let mut connection = pool.raw().acquire().await.unwrap();
@@ -115,15 +197,22 @@ async fn seed_graph(pool: &DatabasePool, company_id: &str, versions: &[(i64, &st
             created_at: 100,
         };
         assert_eq!(
-            revisions
-                .insert_revision(&mut *tx, &revision)
-                .await
-                .unwrap(),
+            revisions.insert_revision(&mut tx, &revision).await.unwrap(),
             GraphRevisionInsert::Inserted
         );
     }
     revisions
-        .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+        .activate(
+            &mut tx,
+            ActivateArgs {
+                company: &company,
+                product: "finance",
+                workflow: "approve",
+                target_version: 1,
+                expected_pointer: 0,
+                now: 100,
+            },
+        )
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -139,7 +228,7 @@ async fn start_run(
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let store = PgGraphRunStore::new();
-    let (run, start) = store.start(&mut *tx, &scope, "s", now).await.unwrap();
+    let (run, start) = store.start(&mut tx, &scope, "s", now).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(start, GraphRunStart::Started);
     run.checkpoint
@@ -157,7 +246,7 @@ async fn complete_first_steps(
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphRunStore::new();
         let run = store
-            .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+            .acquire_lease(&mut tx, &scope, OWNER, base + 2_000, base + 602_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -169,15 +258,17 @@ async fn complete_first_steps(
         let store = PgGraphRunStore::new();
         let run = store
             .complete_step(
-                &mut *tx,
-                &scope,
-                OWNER,
-                claimed.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some("a"),
-                base + 3_000,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &scope,
+                    owner_token: OWNER,
+                    expected_revision: claimed.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some("a"),
+                    now: base + 3_000,
+                },
             )
             .await
             .unwrap();
@@ -190,15 +281,17 @@ async fn complete_first_steps(
         let store = PgGraphRunStore::new();
         let run = store
             .complete_step(
-                &mut *tx,
-                &scope,
-                OWNER,
-                stepped_s.checkpoint.revision(),
-                "a",
-                "k-a",
-                "out-a",
-                Some("b"),
-                base + 4_000,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &scope,
+                    owner_token: OWNER,
+                    expected_revision: stepped_s.checkpoint.revision(),
+                    node_id: "a",
+                    step_key: "k-a",
+                    output: "out-a",
+                    next_node: Some("b"),
+                    now: base + 4_000,
+                },
             )
             .await
             .unwrap();
@@ -210,15 +303,15 @@ async fn complete_first_steps(
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphRunStore::new();
         let run = store
-            .release_lease(&mut *tx, &scope, OWNER, base + 5_000)
+            .release_lease(&mut tx, &scope, OWNER, base + 5_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
         run
     };
     assert_eq!(released.status, "paused");
-    assert_eq!(released.cursor_seq, 5);
-    assert_eq!(released.checkpoint.revision(), 5);
+    assert_eq!(released.cursor_seq, 4);
+    assert_eq!(released.checkpoint.revision(), 4);
     assert_eq!(released.checkpoint.current_node(), Some("b"));
     released.checkpoint
 }
@@ -233,7 +326,7 @@ async fn migrate_committed(
     let mut tx = connection.begin().await.unwrap();
     let store = PgGraphMigrationStore::new();
     let result = store
-        .migrate(&mut *tx, scope, plan, &user(), now)
+        .migrate(&mut tx, scope, plan, &user(), now)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -251,7 +344,7 @@ async fn migrate_error(
     let store = PgGraphMigrationStore::new();
     let error = business(
         store
-            .migrate(&mut *tx, scope, plan, &user(), now)
+            .migrate(&mut tx, scope, plan, &user(), now)
             .await
             .unwrap_err(),
     );
@@ -267,7 +360,7 @@ async fn load_migration(
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let store = PgGraphMigrationStore::new();
-    let loaded = store.load(&mut *tx, scope, key).await.unwrap();
+    let loaded = store.load(&mut tx, scope, key).await.unwrap();
     tx.rollback().await.unwrap();
     loaded
 }
@@ -281,7 +374,7 @@ async fn successor(
     let mut tx = connection.begin().await.unwrap();
     let store = PgGraphMigrationStore::new();
     let loaded = store
-        .successor_for(&mut *tx, scope, from_version)
+        .successor_for(&mut tx, scope, from_version)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
@@ -292,7 +385,7 @@ async fn effective(pool: &DatabasePool, scope: &GraphMigrationScope) -> i64 {
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let store = PgGraphMigrationStore::new();
-    let version = store.effective_version(&mut *tx, scope).await.unwrap();
+    let version = store.effective_version(&mut tx, scope).await.unwrap();
     tx.rollback().await.unwrap();
     version
 }
@@ -371,8 +464,10 @@ async fn graph_migration_pending_default_migrates_compatible_target() {
         assert_eq!(row.5, None);
         assert_eq!(row.6, 0);
         assert_eq!(row.7, None);
-        assert_eq!(row.8, base + 1_000);
-        assert_eq!(row.9, now);
+        let after = db_now(&pool).await;
+        assert!((base..=after).contains(&row.8), "{row:?}");
+        assert!((base..=after).contains(&row.9), "{row:?}");
+        assert!(row.8 <= row.9, "{row:?}");
         assert_eq!(output_pin(&row.4), serde_json::json!(2));
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 0);
@@ -388,7 +483,7 @@ async fn graph_migration_future_approval_is_preserved() {
         seed_graph(&pool, "company-1", &[(1, DOC_V1), (2, DOC_V2_APPR)]).await;
         start_run(&pool, "company-1", "run-1", base + 1_000).await;
         let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
-        assert_eq!(checkpoint.revision(), 5);
+        assert_eq!(checkpoint.revision(), 4);
         assert_eq!(checkpoint.current_node(), Some("b"));
         assert_eq!(checkpoint.steps().len(), 2);
         let scope = migration_scope("company-1", "run-1");
@@ -404,10 +499,10 @@ async fn graph_migration_future_approval_is_preserved() {
         let now = base + 20_000;
         let (record, persisted) = migrate_committed(&pool, &scope, &plan, now).await;
         assert_eq!(persisted, GraphMigrationPersist::Persisted);
-        assert_eq!(record.base_revision, 5);
+        assert_eq!(record.base_revision, 4);
         assert_eq!(record.plan.added_approvals(), ["appr"]);
         assert_eq!(record.migrated.pin().graph_revision(), 2);
-        assert_eq!(record.migrated.revision(), 6);
+        assert_eq!(record.migrated.revision(), 5);
         assert_eq!(record.migrated.current_node(), Some("b"));
         assert_eq!(record.migrated.step_output("s"), Some("out-s"));
         assert_eq!(record.migrated.step_output("a"), Some("out-a"));
@@ -420,12 +515,13 @@ async fn graph_migration_future_approval_is_preserved() {
         let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-1")
             .await
             .unwrap();
+        let after = db_now(&pool).await;
         assert_eq!(row.1, "paused");
         assert_eq!(row.2.as_deref(), Some("b"));
-        assert_eq!(row.3, 6);
+        assert_eq!(row.3, 5);
         assert_eq!(row.5, None);
         assert_eq!(row.7, None);
-        assert_eq!(row.9, now);
+        assert!((base..=after).contains(&row.9), "{row:?}");
         assert_eq!(output_pin(&row.4), serde_json::json!(2));
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
@@ -450,13 +546,13 @@ async fn graph_migration_successor_chain_and_stale_fencing() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let claimed = store
-                .acquire_lease(&mut *tx, &run, OWNER, base + 6_000, base + 606_000)
+                .acquire_lease(&mut tx, &run, OWNER, base + 6_000, base + 606_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
             claimed
         };
-        assert_eq!(claimed.checkpoint.revision(), 6);
+        assert_eq!(claimed.checkpoint.revision(), 5);
         assert_eq!(
             migrate_error(&pool, &scope, &approved_plan, base + 7_000).await,
             ("GRAPH_MIGRATION_LEASE_HELD".to_owned(), FailureKind::Conflict)
@@ -467,7 +563,7 @@ async fn graph_migration_successor_chain_and_stale_fencing() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let released = store
-                .release_lease(&mut *tx, &run, OWNER, base + 8_000)
+                .release_lease(&mut tx, &run, OWNER, base + 8_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -803,17 +899,7 @@ async fn graph_migration_legacy_high_precision_documents_rejected_without_writes
         let legacy = "0.1234567890123456789";
         seed_graph(&pool, "company-1", &[(1, DOC_V1)]).await;
         let checkpoint = start_run(&pool, "company-1", "run-1", base + 1_000).await;
-        insert_graph_revision(
-            &pool,
-            "company-1",
-            "finance",
-            "approve",
-            2,
-            1,
-            &with_amount(DOC_V2_TASK, "x", legacy),
-            "tester",
-            100,
-        )
+        insert_graph_revision(&pool, RevisionInsertArgs { company_id: "company-1", product: "finance", workflow: "approve", version: 2, schema_version: 1, graph_doc: &with_amount(DOC_V2_TASK, "x", legacy), created_by: "tester", created_at: 100 })
         .await
         .unwrap();
         let raw_target: String = sqlx::query_scalar(
@@ -848,17 +934,7 @@ async fn graph_migration_legacy_high_precision_documents_rejected_without_writes
             graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
             row_before
         );
-        insert_graph_revision(
-            &pool,
-            "company-2",
-            "finance",
-            "approve",
-            1,
-            1,
-            &with_amount(DOC_V1, "a", legacy),
-            "tester",
-            100,
-        )
+        insert_graph_revision(&pool, RevisionInsertArgs { company_id: "company-2", product: "finance", workflow: "approve", version: 1, schema_version: 1, graph_doc: &with_amount(DOC_V1, "a", legacy), created_by: "tester", created_at: 100 })
         .await
         .unwrap();
         let raw_source: String = sqlx::query_scalar(
@@ -913,10 +989,15 @@ async fn graph_migration_inserted_approval_before_future_step_persists() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
         let base = db_now(&pool).await;
-        seed_graph(&pool, "company-1", &[(1, DOC_V1), (2, DOC_V2_APPR_BEFORE_X)]).await;
+        seed_graph(
+            &pool,
+            "company-1",
+            &[(1, DOC_V1), (2, DOC_V2_APPR_BEFORE_X)],
+        )
+        .await;
         start_run(&pool, "company-1", "run-1", base + 1_000).await;
         let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
-        assert_eq!(checkpoint.revision(), 5);
+        assert_eq!(checkpoint.revision(), 4);
         assert_eq!(checkpoint.current_node(), Some("b"));
         assert_eq!(checkpoint.steps().len(), 2);
         let scope = migration_scope("company-1", "run-1");
@@ -928,14 +1009,14 @@ async fn graph_migration_inserted_approval_before_future_step_persists() {
             "mig-before-future",
         )
         .unwrap();
-        assert_eq!(plan.base_revision(), 5);
+        assert_eq!(plan.base_revision(), 4);
         assert_eq!(plan.added_approvals(), ["appr"]);
         let now = base + 20_000;
         let (record, persisted) = migrate_committed(&pool, &scope, &plan, now).await;
         assert_eq!(persisted, GraphMigrationPersist::Persisted);
         assert_eq!(&record.plan, &plan);
         assert_eq!(record.migrated.pin().graph_revision(), 2);
-        assert_eq!(record.migrated.revision(), 6);
+        assert_eq!(record.migrated.revision(), 5);
         assert_eq!(record.migrated.current_node(), Some("b"));
         assert_eq!(record.migrated.steps(), checkpoint.steps());
         assert_eq!(record.migrated.step_output("s"), Some("out-s"));
@@ -948,12 +1029,13 @@ async fn graph_migration_inserted_approval_before_future_step_persists() {
         let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-1")
             .await
             .unwrap();
+        let after = db_now(&pool).await;
         assert_eq!(row.1, "paused");
         assert_eq!(row.2.as_deref(), Some("b"));
-        assert_eq!(row.3, 6);
+        assert_eq!(row.3, 5);
         assert_eq!(row.5, None);
         assert_eq!(row.7, None);
-        assert_eq!(row.9, now);
+        assert!((base..=after).contains(&row.9), "{row:?}");
         assert_eq!(output_pin(&row.4), serde_json::json!(2));
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
@@ -966,7 +1048,12 @@ async fn graph_migration_inserted_approval_before_current_step_rejected() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
         let base = db_now(&pool).await;
-        seed_graph(&pool, "company-1", &[(1, DOC_V1), (2, DOC_V2_APPR_BEFORE_B)]).await;
+        seed_graph(
+            &pool,
+            "company-1",
+            &[(1, DOC_V1), (2, DOC_V2_APPR_BEFORE_B)],
+        )
+        .await;
         start_run(&pool, "company-1", "run-1", base + 1_000).await;
         let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
         assert_eq!(checkpoint.current_node(), Some("b"));
@@ -993,14 +1080,72 @@ async fn graph_migration_inserted_approval_before_current_step_rejected() {
         .unwrap_err();
         assert_eq!(current_flip.code, "GRAPH_MIGRATION_INCOMPATIBLE");
         assert_eq!(current_flip.kind, FailureKind::InvalidInput);
-        assert_eq!(load_migration(&pool, &scope, "mig-before-current").await, None);
-        assert_eq!(load_migration(&pool, &scope, "mig-current-flip").await, None);
+        assert_eq!(
+            load_migration(&pool, &scope, "mig-before-current").await,
+            None
+        );
+        assert_eq!(
+            load_migration(&pool, &scope, "mig-current-flip").await,
+            None
+        );
         assert_eq!(effective(&pool, &scope).await, 1);
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 0);
         assert_eq!(
             graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
             row_before
         );
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_migration_incompatible_pending_step_retains_old_revision() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        seed_graph(&pool, "company-1", &[(1, DOC_V1), (2, DOC_V2_B_APPR)]).await;
+        start_run(&pool, "company-1", "run-1", base + 1_000).await;
+        let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
+        assert_eq!(checkpoint.current_node(), Some("b"));
+        assert_eq!(checkpoint.steps().len(), 2);
+        let scope = migration_scope("company-1", "run-1");
+        let row_before = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await.unwrap();
+        let forged = plan_migration(
+            &checkpoint,
+            &document(DOC_V1),
+            &document(DOC_V1),
+            2,
+            "mig-pending-flip",
+        )
+        .unwrap();
+        let refused = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphMigrationStore::new();
+            let error = business(
+                store
+                    .migrate(&mut tx, &scope, &forged, &user(), base + 20_000)
+                    .await
+                    .unwrap_err(),
+            );
+            tx.commit().await.unwrap();
+            error
+        };
+        assert_eq!(refused.code, "GRAPH_MIGRATION_INCOMPATIBLE");
+        assert_eq!(refused.kind, FailureKind::InvalidInput);
+        assert_eq!(
+            load_migration(&pool, &scope, "mig-pending-flip").await,
+            None
+        );
+        assert_eq!(successor(&pool, &scope, 1).await, None);
+        assert_eq!(effective(&pool, &scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 0);
+        let row_after = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await.unwrap();
+        assert_eq!(row_after, row_before);
+        assert_eq!(row_after.0, 1);
+        assert_eq!(row_after.3, 4);
+        assert_eq!(output_pin(&row_after.4), serde_json::json!(1));
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
     })
     .await;
@@ -1102,7 +1247,10 @@ async fn graph_migration_executed_step_change_rejected_future_approval_allowed()
                 FailureKind::InvalidInput
             )
         );
-        assert_eq!(load_migration(&pool, &config_scope, "mig-config").await, None);
+        assert_eq!(
+            load_migration(&pool, &config_scope, "mig-config").await,
+            None
+        );
         assert_eq!(successor(&pool, &config_scope, 1).await, None);
         assert_eq!(effective(&pool, &config_scope).await, 1);
         assert_eq!(migration_count(&pool, "company-2", "run-1").await, 0);
@@ -1129,7 +1277,7 @@ async fn graph_migration_executed_step_change_rejected_future_approval_allowed()
         assert_eq!(persisted, GraphMigrationPersist::Persisted);
         assert_eq!(&record.plan, &clean_plan);
         assert_eq!(record.migrated.pin().graph_revision(), 2);
-        assert_eq!(record.migrated.revision(), 6);
+        assert_eq!(record.migrated.revision(), 5);
         assert_eq!(record.migrated.current_node(), Some("b"));
         assert_eq!(record.migrated.steps(), clean_checkpoint.steps());
         assert_eq!(record.migrated.step_output("s"), Some("out-s"));
@@ -1142,12 +1290,13 @@ async fn graph_migration_executed_step_change_rejected_future_approval_allowed()
         let row = graph_run_row(&pool, "company-3", "finance", "approve", "run-1")
             .await
             .unwrap();
+        let after = db_now(&pool).await;
         assert_eq!(row.1, "paused");
         assert_eq!(row.2.as_deref(), Some("b"));
-        assert_eq!(row.3, 6);
+        assert_eq!(row.3, 5);
         assert_eq!(row.5, None);
         assert_eq!(row.7, None);
-        assert_eq!(row.9, now);
+        assert!((base..=after).contains(&row.9), "{row:?}");
         assert_eq!(output_pin(&row.4), serde_json::json!(2));
         assert_eq!(migration_count(&pool, "company-3", "run-1").await, 1);
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
@@ -1184,7 +1333,7 @@ async fn graph_migration_changed_pin_rejects_old_edge_replay() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let claimed = store
-                .acquire_lease(&mut *tx, &run, OWNER, base + 30_000, base + 630_000)
+                .acquire_lease(&mut tx, &run, OWNER, base + 30_000, base + 630_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1196,15 +1345,17 @@ async fn graph_migration_changed_pin_rejects_old_edge_replay() {
             let store = PgGraphRunStore::new();
             let run = store
                 .complete_step(
-                    &mut *tx,
-                    &run,
-                    OWNER,
-                    claimed.checkpoint.revision(),
-                    "s",
-                    "k-s",
-                    "out-s",
-                    Some("a"),
-                    base + 31_000,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &run,
+                        owner_token: OWNER,
+                        expected_revision: claimed.checkpoint.revision(),
+                        node_id: "s",
+                        step_key: "k-s",
+                        output: "out-s",
+                        next_node: Some("a"),
+                        now: base + 31_000,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1220,15 +1371,17 @@ async fn graph_migration_changed_pin_rejects_old_edge_replay() {
             let error = business(
                 store
                     .complete_step(
-                        &mut *tx,
-                        &run,
-                        OWNER,
-                        stepped_s.checkpoint.revision(),
-                        "a",
-                        "k-a-old",
-                        "out-a",
-                        Some("b"),
-                        base + 32_000,
+                        &mut tx,
+                        RunCompleteStepArgs {
+                            scope: &run,
+                            owner_token: OWNER,
+                            expected_revision: stepped_s.checkpoint.revision(),
+                            node_id: "a",
+                            step_key: "k-a-old",
+                            output: "out-a",
+                            next_node: Some("b"),
+                            now: base + 32_000,
+                        },
                     )
                     .await
                     .unwrap_err(),
@@ -1247,15 +1400,17 @@ async fn graph_migration_changed_pin_rejects_old_edge_replay() {
             let store = PgGraphRunStore::new();
             let run = store
                 .complete_step(
-                    &mut *tx,
-                    &run,
-                    OWNER,
-                    stepped_s.checkpoint.revision(),
-                    "a",
-                    "k-a",
-                    "out-a",
-                    Some("x"),
-                    base + 33_000,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &run,
+                        owner_token: OWNER,
+                        expected_revision: stepped_s.checkpoint.revision(),
+                        node_id: "a",
+                        step_key: "k-a",
+                        output: "out-a",
+                        next_node: Some("x"),
+                        now: base + 33_000,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1279,7 +1434,7 @@ async fn graph_migration_interrupted_activation_concurrent_checkpoint_rejected()
         seed_graph(&pool, "company-1", &[(1, DOC_V1), (2, DOC_V2_APPR)]).await;
         start_run(&pool, "company-1", "run-1", base + 1_000).await;
         let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
-        assert_eq!(checkpoint.revision(), 5);
+        assert_eq!(checkpoint.revision(), 4);
         assert_eq!(checkpoint.current_node(), Some("b"));
         let scope = migration_scope("company-1", "run-1");
         let run = run_scope("company-1", "run-1");
@@ -1291,7 +1446,7 @@ async fn graph_migration_interrupted_activation_concurrent_checkpoint_rejected()
             "mig-interrupted",
         )
         .unwrap();
-        assert_eq!(plan.base_revision(), 5);
+        assert_eq!(plan.base_revision(), 4);
         assert_eq!(plan.added_approvals(), ["appr"]);
         let concurrent = "owner-2-token-0002";
         let claimed = {
@@ -1299,13 +1454,13 @@ async fn graph_migration_interrupted_activation_concurrent_checkpoint_rejected()
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let claimed = store
-                .acquire_lease(&mut *tx, &run, concurrent, base + 6_000, base + 606_000)
+                .acquire_lease(&mut tx, &run, concurrent, base + 6_000, base + 606_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
             claimed
         };
-        assert_eq!(claimed.checkpoint.revision(), 6);
+        assert_eq!(claimed.checkpoint.revision(), 5);
         assert_eq!(
             migrate_error(&pool, &scope, &plan, base + 7_000).await,
             (
@@ -1319,22 +1474,24 @@ async fn graph_migration_interrupted_activation_concurrent_checkpoint_rejected()
             let store = PgGraphRunStore::new();
             let stepped = store
                 .complete_step(
-                    &mut *tx,
-                    &run,
-                    concurrent,
-                    claimed.checkpoint.revision(),
-                    "b",
-                    "k-b",
-                    "out-b",
-                    Some("e"),
-                    base + 8_000,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &run,
+                        owner_token: concurrent,
+                        expected_revision: claimed.checkpoint.revision(),
+                        node_id: "b",
+                        step_key: "k-b",
+                        output: "out-b",
+                        next_node: Some("e"),
+                        now: base + 8_000,
+                    },
                 )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
             stepped
         };
-        assert_eq!(stepped_b.checkpoint.revision(), 8);
+        assert_eq!(stepped_b.checkpoint.revision(), 6);
         assert_eq!(stepped_b.checkpoint.current_node(), Some("e"));
         assert_eq!(stepped_b.checkpoint.step_output("b"), Some("out-b"));
         let released = {
@@ -1342,13 +1499,13 @@ async fn graph_migration_interrupted_activation_concurrent_checkpoint_rejected()
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let released = store
-                .release_lease(&mut *tx, &run, concurrent, base + 9_000)
+                .release_lease(&mut tx, &run, concurrent, base + 9_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
             released
         };
-        assert_eq!(released.checkpoint.revision(), 8);
+        assert_eq!(released.checkpoint.revision(), 7);
         assert_eq!(released.checkpoint.current_node(), Some("e"));
         assert_eq!(released.checkpoint.steps().len(), 3);
         let row_before = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await;
@@ -1373,7 +1530,7 @@ async fn graph_migration_interrupted_activation_concurrent_checkpoint_rejected()
         assert_eq!(row.0, 1);
         assert_eq!(row.1, "paused");
         assert_eq!(row.2.as_deref(), Some("e"));
-        assert_eq!(row.3, 8);
+        assert_eq!(row.3, 7);
         assert_eq!(row.5, None);
         assert_eq!(row.7, None);
         assert_eq!(output_pin(&row.4), serde_json::json!(1));
@@ -1410,7 +1567,7 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let claimed = store
-                .acquire_lease(&mut *tx, &run, OWNER, base + 2_000, base + 602_000)
+                .acquire_lease(&mut tx, &run, OWNER, base + 2_000, base + 602_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1422,15 +1579,17 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
             let store = PgGraphRunStore::new();
             let stepped = store
                 .complete_step(
-                    &mut *tx,
-                    &run,
-                    OWNER,
-                    claimed.checkpoint.revision(),
-                    "s",
-                    "k-s",
-                    "out-s",
-                    Some("a"),
-                    base + 3_000,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &run,
+                        owner_token: OWNER,
+                        expected_revision: claimed.checkpoint.revision(),
+                        node_id: "s",
+                        step_key: "k-s",
+                        output: "out-s",
+                        next_node: Some("a"),
+                        now: base + 3_000,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1443,15 +1602,17 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
             let store = PgGraphRunStore::new();
             let stepped = store
                 .complete_step(
-                    &mut *tx,
-                    &run,
-                    OWNER,
-                    stepped_s.checkpoint.revision(),
-                    "a",
-                    "k-a",
-                    "out-a",
-                    Some("appr"),
-                    base + 4_000,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &run,
+                        owner_token: OWNER,
+                        expected_revision: stepped_s.checkpoint.revision(),
+                        node_id: "a",
+                        step_key: "k-a",
+                        output: "out-a",
+                        next_node: Some("appr"),
+                        now: base + 4_000,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1463,15 +1624,15 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let released = store
-                .release_lease(&mut *tx, &run, OWNER, base + 5_000)
+                .release_lease(&mut tx, &run, OWNER, base + 5_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
             released
         };
         assert_eq!(released.status, "paused");
-        assert_eq!(released.cursor_seq, 5);
-        assert_eq!(released.checkpoint.revision(), 5);
+        assert_eq!(released.cursor_seq, 4);
+        assert_eq!(released.checkpoint.revision(), 4);
         assert_eq!(released.checkpoint.current_node(), Some("appr"));
         assert_eq!(released.checkpoint.steps().len(), 2);
         assert_eq!(released.checkpoint.step_output("appr"), None);
@@ -1488,7 +1649,10 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
         .unwrap_err();
         assert_eq!(before.code, "GRAPH_MIGRATION_INCOMPATIBLE");
         assert_eq!(before.kind, FailureKind::InvalidInput);
-        assert_eq!(load_migration(&pool, &scope, "mig-before-inflight").await, None);
+        assert_eq!(
+            load_migration(&pool, &scope, "mig-before-inflight").await,
+            None
+        );
         assert_eq!(effective(&pool, &scope).await, 1);
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 0);
         assert_eq!(
@@ -1504,7 +1668,7 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
             "mig-after-inflight",
         )
         .unwrap();
-        assert_eq!(plan.base_revision(), 5);
+        assert_eq!(plan.base_revision(), 4);
         assert_eq!(plan.current_node(), Some("appr"));
         assert_eq!(plan.added_approvals(), ["appr2"]);
         assert_eq!(plan.steps(), checkpoint.steps());
@@ -1513,9 +1677,9 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
         assert_eq!(persisted, GraphMigrationPersist::Persisted);
         assert_eq!(&record.plan, &plan);
         assert_eq!(record.plan.added_approvals(), ["appr2"]);
-        assert_eq!(record.base_revision, 5);
+        assert_eq!(record.base_revision, 4);
         assert_eq!(record.migrated.pin().graph_revision(), 2);
-        assert_eq!(record.migrated.revision(), 6);
+        assert_eq!(record.migrated.revision(), 5);
         assert_eq!(record.migrated.current_node(), Some("appr"));
         assert_eq!(record.migrated.steps(), checkpoint.steps());
         assert_eq!(record.migrated.step_output("s"), Some("out-s"));
@@ -1533,10 +1697,11 @@ async fn graph_migration_new_approval_after_in_flight_approval_no_replay() {
             .unwrap();
         assert_eq!(row.1, "paused");
         assert_eq!(row.2.as_deref(), Some("appr"));
-        assert_eq!(row.3, 6);
+        let after = db_now(&pool).await;
+        assert_eq!(row.3, 5);
         assert_eq!(row.5, None);
         assert_eq!(row.7, None);
-        assert_eq!(row.9, now);
+        assert!((base..=after).contains(&row.9), "{row:?}");
         assert_eq!(output_pin(&row.4), serde_json::json!(2));
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
@@ -1559,7 +1724,7 @@ async fn complete_s_only(
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphRunStore::new();
         let claimed = store
-            .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+            .acquire_lease(&mut tx, &scope, OWNER, base + 2_000, base + 602_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1571,15 +1736,17 @@ async fn complete_s_only(
         let store = PgGraphRunStore::new();
         let stepped = store
             .complete_step(
-                &mut *tx,
-                &scope,
-                OWNER,
-                claimed.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some("p"),
-                base + 3_000,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &scope,
+                    owner_token: OWNER,
+                    expected_revision: claimed.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some("p"),
+                    now: base + 3_000,
+                },
             )
             .await
             .unwrap();
@@ -1591,7 +1758,7 @@ async fn complete_s_only(
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphRunStore::new();
         let released = store
-            .release_lease(&mut *tx, &scope, OWNER, base + 4_000)
+            .release_lease(&mut tx, &scope, OWNER, base + 4_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1672,9 +1839,10 @@ async fn graph_migration_lexical_receipt_tampered_previous_rejected() {
             .unwrap();
         assert_eq!(row.1, "paused");
         assert_eq!(row.2.as_deref(), Some("p"));
+        let after = db_now(&pool).await;
         assert_eq!(row.3, migrated_revision);
         assert_eq!(row.5, None);
-        assert_eq!(row.9, now);
+        assert!((base..=after).contains(&row.9), "{row:?}");
         assert_eq!(output_pin(&row.4), serde_json::json!(2));
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 1);
@@ -1684,7 +1852,7 @@ async fn graph_migration_lexical_receipt_tampered_previous_rejected() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let claimed = store
-                .acquire_lease(&mut *tx, &run, OWNER, base + 30_000, base + 630_000)
+                .acquire_lease(&mut tx, &run, OWNER, base + 30_000, base + 630_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1698,15 +1866,17 @@ async fn graph_migration_lexical_receipt_tampered_previous_rejected() {
             let store = PgGraphRunStore::new();
             let stepped = store
                 .complete_step(
-                    &mut *tx,
-                    &run,
-                    OWNER,
-                    claimed.checkpoint.revision(),
-                    "p",
-                    "k-p",
-                    "out-p",
-                    Some("q"),
-                    base + 31_000,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &run,
+                        owner_token: OWNER,
+                        expected_revision: claimed.checkpoint.revision(),
+                        node_id: "p",
+                        step_key: "k-p",
+                        output: "out-p",
+                        next_node: Some("q"),
+                        now: base + 31_000,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1724,7 +1894,7 @@ async fn graph_migration_lexical_receipt_tampered_previous_rejected() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let released = store
-                .release_lease(&mut *tx, &run, OWNER, base + 32_000)
+                .release_lease(&mut tx, &run, OWNER, base + 32_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1738,7 +1908,7 @@ async fn graph_migration_lexical_receipt_tampered_previous_rejected() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let claimed = store
-                .acquire_lease(&mut *tx, &run, OWNER, base + 40_000, base + 640_000)
+                .acquire_lease(&mut tx, &run, OWNER, base + 40_000, base + 640_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1753,15 +1923,17 @@ async fn graph_migration_lexical_receipt_tampered_previous_rejected() {
             let error = business(
                 store
                     .complete_step(
-                        &mut *tx,
-                        &run,
-                        OWNER,
-                        claimed2.checkpoint.revision(),
-                        "s",
-                        "k-s",
-                        "tampered-s",
-                        Some("p"),
-                        base + 41_000,
+                        &mut tx,
+                        RunCompleteStepArgs {
+                            scope: &run,
+                            owner_token: OWNER,
+                            expected_revision: claimed2.checkpoint.revision(),
+                            node_id: "s",
+                            step_key: "k-s",
+                            output: "tampered-s",
+                            next_node: Some("p"),
+                            now: base + 41_000,
+                        },
                     )
                     .await
                     .unwrap_err(),
@@ -1781,9 +1953,9 @@ async fn graph_migration_lexical_receipt_tampered_previous_rejected() {
     .await;
 }
 
-const DOC_LOOP_V1: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"loop-1\",\"kind\":\"loop\",\"config\":{\"maxIterations\":3}},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"loop-1\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"loop-1\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
-const DOC_LOOP_V2: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"loop-1\",\"kind\":\"loop\",\"config\":{\"maxIterations\":3}},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"loop-1\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"loop-1\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"appr\",\"to\":\"e\",\"kind\":\"next\"}]}";
-const DOC_LOOP_V3: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"loop-1\",\"kind\":\"loop\",\"config\":{\"maxIterations\":3}},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"x\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"loop-1\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"loop-1\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"appr\",\"to\":\"x\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"x\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const DOC_LOOP_V1: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"c\",\"kind\":\"condition\",\"config\":{\"conditionId\":\"route-1\"}},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"loop-1\",\"kind\":\"loop\",\"config\":{\"maxIterations\":3}},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"c\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"t\",\"to\":\"loop-1\",\"kind\":\"back\"},{\"id\":\"e4\",\"from\":\"c\",\"to\":\"loop-1\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"loop-1\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const DOC_LOOP_V2: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"c\",\"kind\":\"condition\",\"config\":{\"conditionId\":\"route-1\"}},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"loop-1\",\"kind\":\"loop\",\"config\":{\"maxIterations\":3}},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"c\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"t\",\"to\":\"loop-1\",\"kind\":\"back\"},{\"id\":\"e4\",\"from\":\"c\",\"to\":\"loop-1\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"loop-1\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e7\",\"from\":\"appr\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const DOC_LOOP_V3: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"c\",\"kind\":\"condition\",\"config\":{\"conditionId\":\"route-1\"}},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"loop-1\",\"kind\":\"loop\",\"config\":{\"maxIterations\":3}},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"x\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"c\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"t\",\"to\":\"loop-1\",\"kind\":\"back\"},{\"id\":\"e4\",\"from\":\"c\",\"to\":\"loop-1\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"loop-1\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e7\",\"from\":\"appr\",\"to\":\"x\",\"kind\":\"next\"},{\"id\":\"e8\",\"from\":\"x\",\"to\":\"e\",\"kind\":\"next\"}]}";
 
 fn loop_scope(company_id: &str, run_key: &str) -> GraphLoopScope {
     GraphLoopScope {
@@ -1807,7 +1979,7 @@ async fn loop_checkpoint(
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphRunStore::new();
         let claimed = store
-            .acquire_lease(&mut *tx, &run, OWNER, base + 2_000, base + 602_000)
+            .acquire_lease(&mut tx, &run, OWNER, base + 2_000, base + 602_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1819,56 +1991,62 @@ async fn loop_checkpoint(
         let store = PgGraphRunStore::new();
         let stepped = store
             .complete_step(
-                &mut *tx,
-                &run,
-                OWNER,
-                claimed.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some("a"),
-                base + 3_000,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &run,
+                    owner_token: OWNER,
+                    expected_revision: claimed.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some("c"),
+                    now: base + 3_000,
+                },
             )
             .await
             .unwrap();
         tx.commit().await.unwrap();
         stepped
     };
-    let stepped_a = {
+    let stepped_c = {
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphRunStore::new();
         let stepped = store
             .complete_step(
-                &mut *tx,
-                &run,
-                OWNER,
-                stepped_s.checkpoint.revision(),
-                "a",
-                "k-a",
-                "out-a",
-                Some("loop-1"),
-                base + 4_000,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &run,
+                    owner_token: OWNER,
+                    expected_revision: stepped_s.checkpoint.revision(),
+                    node_id: "c",
+                    step_key: "k-c",
+                    output: "out-c",
+                    next_node: Some("t"),
+                    now: base + 4_000,
+                },
             )
             .await
             .unwrap();
         tx.commit().await.unwrap();
         stepped
     };
-    assert_eq!(stepped_a.checkpoint.current_node(), Some("loop-1"));
+    assert_eq!(stepped_c.checkpoint.current_node(), Some("t"));
     let added = {
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphLoopStore::new();
         let added = store
             .add_loop(
-                &mut *tx,
-                &loop_scope(company_id, run_key),
-                OWNER,
-                stepped_a.checkpoint.revision(),
-                "loop-1",
-                3,
-                base + 10_000,
+                &mut tx,
+                AddLoopArgs {
+                    scope: &loop_scope(company_id, run_key),
+                    owner_token: OWNER,
+                    expected_revision: stepped_c.checkpoint.revision(),
+                    loop_id: "loop-1",
+                    limit: 3,
+                    now: db_now(&pool).await,
+                },
             )
             .await
             .unwrap();
@@ -1883,13 +2061,15 @@ async fn loop_checkpoint(
         let store = PgGraphLoopStore::new();
         let advanced = store
             .advance_loop(
-                &mut *tx,
-                &loop_scope(company_id, run_key),
-                OWNER,
-                added.run_revision,
-                "loop-1",
-                "adv-1",
-                base + 11_000,
+                &mut tx,
+                AdvanceLoopArgs {
+                    scope: &loop_scope(company_id, run_key),
+                    owner_token: OWNER,
+                    expected_revision: added.run_revision,
+                    loop_id: "loop-1",
+                    key: "adv-1",
+                    now: db_now(&pool).await,
+                },
             )
             .await
             .unwrap();
@@ -1905,22 +2085,24 @@ async fn loop_checkpoint(
         let store = PgGraphRunStore::new();
         let stepped = store
             .complete_step(
-                &mut *tx,
-                &run,
-                OWNER,
-                advanced.run_revision,
-                "loop-1",
-                "k-loop",
-                "out-loop",
-                Some("b"),
-                base + 12_000,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &run,
+                    owner_token: OWNER,
+                    expected_revision: advanced.run_revision,
+                    node_id: "t",
+                    step_key: "k-loop",
+                    output: "out-loop",
+                    next_node: Some("loop-1"),
+                    now: base + 12_000,
+                },
             )
             .await
             .unwrap();
         tx.commit().await.unwrap();
         stepped
     };
-    assert_eq!(stepped_loop.checkpoint.current_node(), Some("b"));
+    assert_eq!(stepped_loop.checkpoint.current_node(), Some("loop-1"));
     assert_eq!(stepped_loop.checkpoint.steps().len(), 3);
     assert_eq!(stepped_loop.checkpoint.loops()[0].iteration(), 1);
     let released = {
@@ -1928,13 +2110,13 @@ async fn loop_checkpoint(
         let mut tx = connection.begin().await.unwrap();
         let store = PgGraphRunStore::new();
         let released = store
-            .release_lease(&mut *tx, &run, OWNER, base + 13_000)
+            .release_lease(&mut tx, &run, OWNER, base + 13_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
         released
     };
-    assert_eq!(released.checkpoint.current_node(), Some("b"));
+    assert_eq!(released.checkpoint.current_node(), Some("loop-1"));
     assert_eq!(released.checkpoint.steps().len(), 3);
     assert_eq!(released.checkpoint.loops().len(), 1);
     assert_eq!(released.checkpoint.loops()[0].loop_id(), "loop-1");
@@ -2036,14 +2218,17 @@ async fn graph_migration_persisted_scope_and_loop_rewind_rejected_on_successor()
         rewound["loops"][0]["revision"] = serde_json::json!(0);
         rewound["loops"][0]["lastKey"] = Value::Null;
         rewound["loops"][0]["lastOperation"] = Value::Null;
+        rewound["revision"] = serde_json::json!(record1.migrated.revision() + 1);
         let rewound_state = CheckpointState::parse(&rewound.to_string()).unwrap();
         assert_eq!(rewound_state.loops()[0].iteration(), 0);
         assert_eq!(rewound_state.loops()[0].revision(), 0);
+        assert_eq!(rewound_state.revision(), record1.migrated.revision() + 1);
         let updated = sqlx::query(
-            "UPDATE workflow_graph_runs SET output=$1::jsonb \
+            "UPDATE workflow_graph_runs SET output=$1::jsonb,cursor_seq=$2 \
              WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
         )
         .bind(rewound_state.encode().unwrap())
+        .bind(i64::try_from(record1.migrated.revision()).unwrap() + 1)
         .execute(pool.raw())
         .await
         .unwrap();
@@ -2058,17 +2243,37 @@ async fn graph_migration_persisted_scope_and_loop_rewind_rejected_on_successor()
             )
         );
         assert_eq!(load_migration(&pool, &scope, "mig-loop-2").await, None);
-        assert_eq!(effective(&pool, &scope).await, 2);
+        let effective_error = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphMigrationStore::new();
+            let error = business(
+                store
+                    .effective_version(&mut tx, &scope)
+                    .await
+                    .unwrap_err(),
+            );
+            tx.rollback().await.unwrap();
+            error
+        };
+        assert_eq!(effective_error.code, "GRAPH_MIGRATION_SOURCE_INVALID");
+        assert_eq!(effective_error.kind, FailureKind::Unavailable);
         assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
         assert_eq!(
             graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
             rewound_row
         );
+        let mut restored_value: Value =
+            serde_json::from_str(&record1.migrated.encode().unwrap()).unwrap();
+        restored_value["revision"] = serde_json::json!(record1.migrated.revision() + 2);
+        let restored_state = CheckpointState::parse(&restored_value.to_string()).unwrap();
+        assert_eq!(restored_state.revision(), record1.migrated.revision() + 2);
         let restored = sqlx::query(
-            "UPDATE workflow_graph_runs SET output=$1::jsonb \
+            "UPDATE workflow_graph_runs SET output=$1::jsonb,cursor_seq=$2 \
              WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
         )
-        .bind(record1.migrated.encode().unwrap())
+        .bind(restored_state.encode().unwrap())
+        .bind(i64::try_from(record1.migrated.revision()).unwrap() + 2)
         .execute(pool.raw())
         .await
         .unwrap();
@@ -2078,6 +2283,12 @@ async fn graph_migration_persisted_scope_and_loop_rewind_rejected_on_successor()
         tampered["scope"]["runId"] = serde_json::json!("run-foreign");
         let tampered_state = CheckpointState::parse(&tampered.to_string()).unwrap();
         assert_eq!(tampered_state.scope().run_id(), "run-foreign");
+        sqlx::query(
+            "ALTER TABLE workflow_graph_migrations DISABLE TRIGGER workflow_graph_migration_immutable",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
         let updated = sqlx::query(
             "UPDATE workflow_graph_migrations SET migrated_output=$1::jsonb \
              WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
@@ -2102,10 +2313,332 @@ async fn graph_migration_persisted_scope_and_loop_rewind_rejected_on_successor()
             graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
             tampered_row
         );
+        sqlx::query(
+            "ALTER TABLE workflow_graph_migrations ENABLE TRIGGER workflow_graph_migration_immutable",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
         assert_eq!(effective(&pool, &companion_scope).await, 3);
         assert_eq!(migration_count(&pool, "company-3", "run-1").await, 2);
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 3);
         assert_eq!(graph_run_step_count(&pool, "company-3").await, 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_migration_advancement_stales_receipt_replay_and_successor() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        seed_graph(&pool, "company-1", &[(1, DOC_V1), (2, DOC_V2_APPR), (3, DOC_V3)]).await;
+        start_run(&pool, "company-1", "run-1", base + 1_000).await;
+        let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
+        let scope = migration_scope("company-1", "run-1");
+        let run = run_scope("company-1", "run-1");
+        let plan1 = plan_migration(&checkpoint, &document(DOC_V1), &document(DOC_V2_APPR), 2, "mig-1")
+            .unwrap();
+        let mig1_now = base + 20_000;
+        let (record1, persisted) = migrate_committed(&pool, &scope, &plan1, mig1_now).await;
+        assert_eq!(persisted, GraphMigrationPersist::Persisted);
+        assert_eq!(record1.migrated.pin().graph_revision(), 2);
+        assert_eq!(record1.migrated.current_node(), Some("b"));
+        let receipt_plan2 = plan_migration(
+            &record1.migrated,
+            &document(DOC_V2_APPR),
+            &document(DOC_V3),
+            3,
+            "mig-2",
+        )
+        .unwrap();
+        assert_eq!(receipt_plan2.base_revision(), record1.migrated.revision());
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let claimed = store
+                .acquire_lease(&mut tx, &run, OWNER, base + 30_000, base + 630_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            claimed
+        };
+        assert_eq!(
+            claimed.checkpoint.revision(),
+            record1.migrated.revision() + 1
+        );
+        assert_eq!(
+            claimed.checkpoint.lease_generation(),
+            record1.migrated.lease_generation() + 1
+        );
+        assert_eq!(claimed.checkpoint.status(), CheckpointStatus::Running);
+        assert_eq!(claimed.checkpoint.pin(), record1.migrated.pin());
+        assert_eq!(
+            claimed.checkpoint.current_node(),
+            record1.migrated.current_node()
+        );
+        assert_eq!(claimed.checkpoint.steps(), record1.migrated.steps());
+        assert_eq!(claimed.checkpoint.loops(), record1.migrated.loops());
+        let stepped = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let stepped = store
+                .complete_step(
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &run,
+                        owner_token: OWNER,
+                        expected_revision: claimed.checkpoint.revision(),
+                        node_id: "b",
+                        step_key: "k-b",
+                        output: "out-b",
+                        next_node: Some("appr"),
+                        now: base + 31_000,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            stepped
+        };
+        assert_eq!(stepped.checkpoint.pin().graph_revision(), 2);
+        assert_eq!(stepped.checkpoint.current_node(), Some("appr"));
+        assert_eq!(stepped.checkpoint.step_output("b"), Some("out-b"));
+        let released = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let released = store
+                .release_lease(&mut tx, &run, OWNER, base + 32_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            released
+        };
+        assert_eq!(
+            released.checkpoint.revision(),
+            stepped.checkpoint.revision() + 1
+        );
+        assert_eq!(released.checkpoint.status(), CheckpointStatus::Waiting);
+        assert_eq!(released.checkpoint.pin(), stepped.checkpoint.pin());
+        assert_eq!(
+            released.checkpoint.current_node(),
+            stepped.checkpoint.current_node()
+        );
+        assert_eq!(released.checkpoint.steps(), stepped.checkpoint.steps());
+        assert_eq!(released.checkpoint.loops(), stepped.checkpoint.loops());
+        let row_before = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await;
+        let (replayed, persisted) = migrate_committed(&pool, &scope, &plan1, mig1_now).await;
+        assert_eq!(persisted, GraphMigrationPersist::Replayed);
+        assert_eq!(replayed, record1.clone());
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            row_before
+        );
+        assert_eq!(
+            migrate_error(&pool, &scope, &receipt_plan2, base + 33_000).await,
+            ("GRAPH_MIGRATION_STALE_VERSION".to_owned(), FailureKind::Conflict)
+        );
+        assert_eq!(load_migration(&pool, &scope, "mig-2").await, None);
+        assert_eq!(load_migration(&pool, &scope, "mig-1").await, Some(record1));
+        assert_eq!(effective(&pool, &scope).await, 2);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            row_before
+        );
+        let fresh_plan2 = plan_migration(
+            &released.checkpoint,
+            &document(DOC_V2_APPR),
+            &document(DOC_V3),
+            3,
+            "mig-2",
+        )
+        .unwrap();
+        assert_eq!(fresh_plan2.base_revision(), released.checkpoint.revision());
+        assert_ne!(fresh_plan2.steps(), receipt_plan2.steps());
+        let (record2, persisted) = migrate_committed(&pool, &scope, &fresh_plan2, base + 34_000).await;
+        assert_eq!(persisted, GraphMigrationPersist::Persisted);
+        assert_eq!(record2.from_version, 2);
+        assert_eq!(record2.to_version, 3);
+        assert_eq!(record2.migrated.pin().graph_revision(), 3);
+        assert_eq!(record2.migrated.step_output("b"), Some("out-b"));
+        assert_eq!(record2.migrated.current_node(), Some("appr"));
+        assert_eq!(successor(&pool, &scope, 2).await, Some(record2));
+        assert_eq!(effective(&pool, &scope).await, 3);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_migration_legacy_branch_receipt_denied_preserving_checkpoint() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        seed_graph(&pool, "company-1", &[(1, DOC_SPLIT_V1), (2, DOC_SPLIT_V2)]).await;
+        let checkpoint =
+            insert_branch_run(&pool, "company-1", "run-1", "legacy-branch-out", db_now(&pool).await)
+                .await;
+        assert_eq!(checkpoint.revision(), 4);
+        assert_eq!(checkpoint.current_node(), Some("a"));
+        assert_eq!(checkpoint.step_output("sp"), Some("legacy-branch-out"));
+        assert_eq!(checkpoint.steps().len(), 2);
+        let scope = migration_scope("company-1", "run-1");
+        let row_before = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await.unwrap();
+        assert_eq!(row_before.0, 1);
+        assert_eq!(row_before.3, 4);
+        assert_eq!(output_pin(&row_before.4), serde_json::json!(1));
+        let plan = plan_migration(
+            &checkpoint,
+            &document(DOC_SPLIT_V1),
+            &document(DOC_SPLIT_V2),
+            2,
+            "mig-legacy-branch",
+        )
+        .unwrap();
+        assert_eq!(plan.steps(), checkpoint.steps());
+        assert!(plan.added_approvals().is_empty());
+        let refused = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphMigrationStore::new();
+            let error = business(
+                store
+                    .migrate(&mut tx, &scope, &plan, &user(), base + 20_000)
+                    .await
+                    .unwrap_err(),
+            );
+            tx.commit().await.unwrap();
+            error
+        };
+        assert_eq!(refused.code, "GRAPH_MIGRATION_SOURCE_INVALID");
+        assert_eq!(refused.kind, FailureKind::Unavailable);
+        assert_eq!(load_migration(&pool, &scope, "mig-legacy-branch").await, None);
+        assert_eq!(successor(&pool, &scope, 1).await, None);
+        assert_eq!(effective(&pool, &scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 0);
+        let row_after = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await.unwrap();
+        assert_eq!(row_after, row_before);
+        assert_eq!(row_after.0, 1);
+        assert_eq!(row_after.3, 4);
+        assert_eq!(output_pin(&row_after.4), serde_json::json!(1));
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
+        let stored_output: String = sqlx::query_scalar(
+            "SELECT output::text FROM workflow_graph_run_steps \
+             WHERE company_id='company-1' AND run_key='run-1' AND node_id='sp'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(stored_output, "\"legacy-branch-out\"");
+        seed_graph(&pool, "company-2", &[(1, DOC_SPLIT_V1), (2, DOC_SPLIT_V2)]).await;
+        let clean =
+            insert_branch_run(&pool, "company-2", "run-1", "split:j:0", db_now(&pool).await).await;
+        assert_eq!(clean.step_output("sp"), Some("split:j:0"));
+        let clean_scope = migration_scope("company-2", "run-1");
+        let clean_plan = plan_migration(
+            &clean,
+            &document(DOC_SPLIT_V1),
+            &document(DOC_SPLIT_V2),
+            2,
+            "mig-clean-branch",
+        )
+        .unwrap();
+        let (record, persisted) =
+            migrate_committed(&pool, &clean_scope, &clean_plan, base + 20_000).await;
+        assert_eq!(persisted, GraphMigrationPersist::Persisted);
+        assert_eq!(record.migrated.pin().graph_revision(), 2);
+        assert_eq!(record.migrated.revision(), 5);
+        assert_eq!(record.migrated.current_node(), Some("a"));
+        assert_eq!(record.migrated.step_output("sp"), Some("split:j:0"));
+        assert_eq!(effective(&pool, &clean_scope).await, 2);
+        assert_eq!(migration_count(&pool, "company-2", "run-1").await, 1);
+        assert_eq!(graph_run_step_count(&pool, "company-2").await, 2);
+        seed_graph(&pool, "company-3", &[(1, DOC_SPLIT_V1), (2, DOC_SPLIT_V2)]).await;
+        let legacy_checkpoint =
+            insert_branch_run(&pool, "company-3", "run-1", "split:j:0", db_now(&pool).await).await;
+        assert_eq!(legacy_checkpoint.revision(), 4);
+        assert_eq!(legacy_checkpoint.current_node(), Some("a"));
+        assert_eq!(legacy_checkpoint.step_output("sp"), Some("split:j:0"));
+        let legacy_scope = migration_scope("company-3", "run-1");
+        let legacy_row_before =
+            graph_run_row(&pool, "company-3", "finance", "approve", "run-1").await.unwrap();
+        assert_eq!(legacy_row_before.0, 1);
+        assert_eq!(legacy_row_before.3, 4);
+        assert_eq!(output_pin(&legacy_row_before.4), serde_json::json!(1));
+        let legacy_state = serde_json::json!({
+            "version": 1,
+            "scope": {"tenantId": "company-3", "runId": "run-1", "nodeId": "j", "iteration": 0},
+            "expected": ["a", "b"],
+            "receipts": [{"branch": "a", "key": "k1"}],
+            "revision": 1,
+            "status": "pending"
+        });
+        sqlx::query(
+            "INSERT INTO workflow_graph_joins(company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at) \
+             VALUES('company-3','finance','approve','run-1','j',0,$1::jsonb,'pending',0,1,$2,$2,NULL)",
+        )
+        .bind(legacy_state.to_string())
+        .bind(base + 1_000)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let legacy_updated = sqlx::query(
+            "UPDATE workflow_graph_joins SET state=$1::jsonb,status='pending',revision=1,version=2,updated_at=$2,joined_at=NULL \
+             WHERE company_id='company-3' AND product='finance' AND workflow='approve' AND run_key='run-1' \
+             AND node_id='j' AND iteration=0",
+        )
+        .bind(legacy_state.to_string())
+        .bind(base + 2_000)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(legacy_updated.rows_affected(), 1);
+        let legacy_plan = plan_migration(
+            &legacy_checkpoint,
+            &document(DOC_SPLIT_V1),
+            &document(DOC_SPLIT_V2),
+            2,
+            "mig-legacy-receipt",
+        )
+        .unwrap();
+        let refused_legacy = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphMigrationStore::new();
+            let error = business(
+                store
+                    .migrate(&mut tx, &legacy_scope, &legacy_plan, &user(), base + 20_000)
+                    .await
+                    .unwrap_err(),
+            );
+            tx.commit().await.unwrap();
+            error
+        };
+        assert_eq!(refused_legacy.code, "GRAPH_MIGRATION_JOIN_BLOCKED");
+        assert_eq!(refused_legacy.kind, FailureKind::Conflict);
+        assert_eq!(
+            load_migration(&pool, &legacy_scope, "mig-legacy-receipt").await,
+            None
+        );
+        assert_eq!(successor(&pool, &legacy_scope, 1).await, None);
+        assert_eq!(effective(&pool, &legacy_scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-3", "run-1").await, 0);
+        let legacy_row_after =
+            graph_run_row(&pool, "company-3", "finance", "approve", "run-1").await.unwrap();
+        assert_eq!(legacy_row_after, legacy_row_before);
+        assert_eq!(graph_run_step_count(&pool, "company-3").await, 2);
+        let stored_key: String = sqlx::query_scalar(
+            "SELECT state->'receipts'->0->>'key' FROM workflow_graph_joins \
+             WHERE company_id='company-3' AND node_id='j' AND iteration=0",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(stored_key, "k1");
     })
     .await;
 }

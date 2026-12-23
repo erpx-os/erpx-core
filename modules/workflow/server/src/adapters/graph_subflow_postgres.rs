@@ -20,9 +20,12 @@ const STEP_BY_KEY: &str = "SELECT output,lease_fence FROM workflow_graph_subflow
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND step_key=$5";
 const STEP_MAX_SEQ: &str = "SELECT COALESCE(MAX(seq),0) FROM workflow_graph_subflow_steps \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
-const LATEST_STEP: &str = "SELECT output,lease_fence FROM workflow_graph_subflow_steps \
+const LATEST_STEP: &str = "SELECT step_key,output,lease_fence FROM workflow_graph_subflow_steps \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 \
  AND output->>'kind' IN ('graphSubflowInvoke','graphSubflowComplete') ORDER BY seq DESC LIMIT 1";
+const INVOKE_STEPS: &str = "SELECT output,lease_fence FROM workflow_graph_subflow_steps \
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 \
+ AND output->>'kind'='graphSubflowInvoke' ORDER BY seq DESC";
 const INSERT_STEP: &str = "INSERT INTO workflow_graph_subflow_steps(company_id,product,workflow,run_key,seq,step_key,node_id,next_node,status,output,lease_fence,created_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,NULL,'completed',$8,$9,$10)";
 const MAX_SEQ: i64 = 9_007_199_254_740_991;
@@ -246,6 +249,16 @@ pub enum GraphSubflowTransition {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PgGraphSubflowStore;
 
+pub struct SubflowCompleteArgs<'a> {
+    pub scope: &'a GraphSubflowScope,
+    pub owner_token: &'a str,
+    pub root_contract: &'a SubflowContract,
+    pub encoded_stack: &'a str,
+    pub key: &'a str,
+    pub contract: &'a SubflowContract,
+    pub outputs: &'a BTreeMap<String, Value>,
+}
+
 impl PgGraphSubflowStore {
     pub const fn new() -> Self {
         Self
@@ -326,7 +339,7 @@ fn stack_coherent(
         return Err(tenant_mismatch().into());
     }
     let root = stack.frames().first().ok_or_else(source_invalid)?;
-    let version_ok = i64::try_from(root.version()).ok() == Some(run_version);
+    let version_ok = i64::from(root.version()) == run_version;
     if root.workflow_id() != scope.workflow || !version_ok {
         return Err(source_invalid().into());
     }
@@ -349,8 +362,7 @@ fn require_active_owner(
     if terminal_status(&run.status) {
         return Err(terminated().into());
     }
-    let parsed =
-        CheckpointState::parse(&run.output.to_string()).map_err(|_| source_invalid())?;
+    let parsed = CheckpointState::parse(&run.output.to_string()).map_err(|_| source_invalid())?;
     if parsed.is_finished() {
         return Err(terminated().into());
     }
@@ -375,6 +387,132 @@ fn guard_parent(
     let checkpoint = require_active_owner(run, scope, owner_token, now)?;
     stack_coherent(stack, scope, run.version)?;
     Ok(checkpoint)
+}
+
+fn require_replay_parent(
+    checkpoint: &CheckpointState,
+    stack: &SubflowStack,
+) -> Result<(), Error> {
+    let caller = stack.top().and_then(|frame| frame.caller_node());
+    if checkpoint.current_node() == caller {
+        Ok(())
+    } else {
+        Err(invalid().into())
+    }
+}
+
+fn require_parent_node(checkpoint: &CheckpointState, caller: &str) -> Result<(), Error> {
+    if checkpoint.current_node() == Some(caller) {
+        Ok(())
+    } else {
+        Err(invalid().into())
+    }
+}
+
+fn require_persisted_caller(
+    checkpoint: &CheckpointState,
+    caller: Option<&str>,
+) -> Result<(), Error> {
+    let Some(caller) = caller else {
+        return Err(conflict().into());
+    };
+    require_parent_node(checkpoint, caller)
+}
+
+fn invoke_caller(invoke: &SubflowStack, done: &SubflowStack) -> Option<String> {
+    let popped = done.last_frame()?;
+    let top = invoke.top()?;
+    if invoke.depth() < 2 || &invoke.frames()[..invoke.depth() - 1] != done.frames() {
+        return None;
+    }
+    let same = top.workflow_id() == popped.workflow_id()
+        && top.version() == popped.version()
+        && top.digest() == popped.digest()
+        && top.tenant_id() == popped.tenant_id()
+        && Some(top.privilege()) == popped.privilege()
+        && top.output_bindings() == popped.output_bindings()
+        && top.output_kinds() == popped.output_kinds();
+    if same {
+        top.caller_node().map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+fn has_exact_invoke(stacks: &[SubflowStack], resumed: &SubflowStack) -> bool {
+    stacks.iter().any(|stack| stack == resumed)
+}
+
+fn bound_child_pin(step: &PersistedStep) -> Option<(String, u32, String)> {
+    if step.operation == SubflowOperation::Complete {
+        let popped = step.stack.last_frame()?;
+        Some((
+            popped.workflow_id().to_owned(),
+            popped.version(),
+            popped.digest().to_owned(),
+        ))
+    } else {
+        let top = step.stack.top()?;
+        Some((
+            top.workflow_id().to_owned(),
+            top.version(),
+            top.digest().to_owned(),
+        ))
+    }
+}
+
+fn require_persisted_pin_bound(
+    step: &PersistedStep,
+    contract: &SubflowContract,
+) -> Result<(), Error> {
+    let Some((workflow, version, digest)) = bound_child_pin(step) else {
+        return Err(pin_mismatch().into());
+    };
+    let bound = workflow == contract.workflow_id()
+        && version == contract.version()
+        && digest == contract.digest();
+    if bound {
+        Ok(())
+    } else {
+        Err(pin_mismatch().into())
+    }
+}
+
+fn require_complete_pin_bound(
+    existing: Option<&PersistedStep>,
+    latest: Option<&PersistedStep>,
+    contract: &SubflowContract,
+) -> Result<(), Error> {
+    if let Some(step) = existing.or(latest) {
+        require_persisted_pin_bound(step, contract)
+    } else {
+        Ok(())
+    }
+}
+
+fn require_replay_latest(latest: Option<&str>, key: &str) -> Result<(), Error> {
+    if latest == Some(key) {
+        Ok(())
+    } else {
+        Err(conflict().into())
+    }
+}
+
+fn require_latest_lineage(
+    latest: Option<&PersistedStep>,
+    resumed: &SubflowStack,
+    next: &SubflowStack,
+    lease_fence: i64,
+) -> Result<(), Error> {
+    let Some(step) = latest else {
+        return Ok(());
+    };
+    require_resumable_step_fence(step.lease_fence, lease_fence)?;
+    if step.stack == *resumed || (step.stack == *next && step.lease_fence == lease_fence) {
+        Ok(())
+    } else {
+        Err(conflict().into())
+    }
 }
 
 fn require_resumable_step_fence(step_fence: i64, current_fence: i64) -> Result<(), Error> {
@@ -618,6 +756,7 @@ fn revalidate_invoke_replay(
         && probe_top.tenant_id() == top.tenant_id()
         && probe_top.privilege() == top.privilege()
         && probe_top.caller_node() == top.caller_node()
+        && probe_top.output_kinds() == top.output_kinds()
         && probe_top.inputs() == top.inputs()
         && probe_top.output_bindings() == top.output_bindings();
     if !same {
@@ -745,7 +884,7 @@ fn step_output(
     lease_fence: i64,
     stack: &SubflowStack,
 ) -> Result<Value, Error> {
-    let encoded = stack.encode().map_err(|error| Error::from(error))?;
+    let encoded = stack.encode().map_err(Error::from)?;
     let value: Value = serde_json::from_str(&encoded).map_err(|_| Error::from(source_invalid()))?;
     let kind = match operation {
         SubflowOperation::Invoke => "graphSubflowInvoke",
@@ -772,7 +911,10 @@ fn parse_step(output: &Value, lease_fence: i64) -> Result<PersistedStep, Error> 
         .and_then(Value::as_str)
         .ok_or_else(bad)?
         .to_owned();
-    let fence = output.get("leaseFence").and_then(Value::as_i64).ok_or_else(bad)?;
+    let fence = output
+        .get("leaseFence")
+        .and_then(Value::as_i64)
+        .ok_or_else(bad)?;
     if fence != lease_fence {
         return Err(bad());
     }
@@ -784,6 +926,9 @@ fn parse_step(output: &Value, lease_fence: i64) -> Result<PersistedStep, Error> 
     let stack_value = output.get("stack").ok_or_else(bad)?;
     let stack = SubflowStack::parse(&stack_value.to_string()).map_err(|_| bad())?;
     if hash_token(&stack.encode().map_err(|_| bad())?) != stack_digest {
+        return Err(bad());
+    }
+    if stack.last_operation() != Some(operation) {
         return Err(bad());
     }
     Ok(PersistedStep {
@@ -803,8 +948,8 @@ fn step_matches(
     stack: &SubflowStack,
 ) -> bool {
     step.operation == operation
-        && step.owner_hash == hash_token(owner_token)
-        && step.lease_fence == lease_fence
+        && require_resumable_step_fence(step.lease_fence, lease_fence).is_ok()
+        && (step.lease_fence < lease_fence || step.owner_hash == hash_token(owner_token))
         && step.stack == *stack
         && stack
             .encode()
@@ -832,6 +977,114 @@ async fn fetch_step(
         )?)),
         None => Ok(None),
     }
+}
+
+async fn fetch_latest_step(
+    connection: &mut PgConnection,
+    scope: &GraphSubflowScope,
+) -> Result<Option<PersistedStep>, Error> {
+    let row = sqlx::query(LATEST_STEP)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_optional(&mut *connection)
+        .await?;
+    match row {
+        Some(row) => Ok(Some(parse_step(
+            &row.try_get::<Value, _>("output")?,
+            row.try_get::<i64, _>("lease_fence")?,
+        )?)),
+        None => Ok(None),
+    }
+}
+
+async fn invoke_steps_exist(
+    connection: &mut PgConnection,
+    scope: &GraphSubflowScope,
+) -> Result<bool, Error> {
+    let row = sqlx::query(INVOKE_STEPS)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_optional(&mut *connection)
+        .await?;
+    Ok(row.is_some())
+}
+
+async fn persisted_caller(
+    connection: &mut PgConnection,
+    scope: &GraphSubflowScope,
+    done: &SubflowStack,
+) -> Result<Option<String>, Error> {
+    let rows = sqlx::query(INVOKE_STEPS)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_all(&mut *connection)
+        .await?;
+    for row in rows {
+        let step = parse_step(
+            &row.try_get::<Value, _>("output")?,
+            row.try_get::<i64, _>("lease_fence")?,
+        )?;
+        if let Some(caller) = invoke_caller(&step.stack, done) {
+            return Ok(Some(caller));
+        }
+    }
+    Ok(None)
+}
+
+async fn persisted_exact_invoke_step(
+    connection: &mut PgConnection,
+    scope: &GraphSubflowScope,
+    resumed: &SubflowStack,
+) -> Result<PersistedStep, Error> {
+    let rows = sqlx::query(INVOKE_STEPS)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut steps = Vec::with_capacity(rows.len());
+    for row in rows {
+        let step = parse_step(
+            &row.try_get::<Value, _>("output")?,
+            row.try_get::<i64, _>("lease_fence")?,
+        )?;
+        steps.push(step);
+    }
+    let stacks: Vec<SubflowStack> = steps.iter().map(|step| step.stack.clone()).collect();
+    if !has_exact_invoke(&stacks, resumed) {
+        return Err(conflict().into());
+    }
+    steps
+        .iter()
+        .find(|step| step.stack == *resumed)
+        .cloned()
+        .ok_or_else(|| conflict().into())
+}
+
+async fn require_latest_replay(
+    connection: &mut PgConnection,
+    scope: &GraphSubflowScope,
+    key: &str,
+) -> Result<(), Error> {
+    let row = sqlx::query(LATEST_STEP)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let latest = match row {
+        Some(row) => Some(row.try_get::<String, _>("step_key")?),
+        None => None,
+    };
+    require_replay_latest(latest.as_deref(), key)
 }
 
 async fn insert_step(
@@ -898,9 +1151,12 @@ fn gate_step(
     if transition == GraphSubflowTransition::Replayed {
         return Err(conflict().into());
     }
-    Ok(StepGate::Insert(
-        step_output(operation, owner_token, lease_fence, stack)?,
-    ))
+    Ok(StepGate::Insert(step_output(
+        operation,
+        owner_token,
+        lease_fence,
+        stack,
+    )?))
 }
 
 impl PgGraphSubflowStore {
@@ -935,6 +1191,7 @@ impl PgGraphSubflowStore {
                 return Err(conflict().into());
             }
             revalidate_invoke_replay(&resumed, contract, invocation, values)?;
+            require_replay_parent(&checkpoint, &resumed)?;
             return Ok((resumed, GraphSubflowTransition::Replayed));
         }
         if checkpoint.current_node() != Some(invocation.caller_node.as_str()) {
@@ -950,13 +1207,7 @@ impl PgGraphSubflowStore {
     pub async fn complete(
         &self,
         connection: &mut PgConnection,
-        scope: &GraphSubflowScope,
-        owner_token: &str,
-        root_contract: &SubflowContract,
-        encoded_stack: &str,
-        key: &str,
-        contract: &SubflowContract,
-        outputs: &BTreeMap<String, Value>,
+        args: SubflowCompleteArgs<'_>,
     ) -> Result<
         (
             SubflowStack,
@@ -965,6 +1216,15 @@ impl PgGraphSubflowStore {
         ),
         Error,
     > {
+        let SubflowCompleteArgs {
+            scope,
+            owner_token,
+            root_contract,
+            encoded_stack,
+            key,
+            contract,
+            outputs,
+        } = args;
         require_transaction(connection)?;
         scope.validate()?;
         if !valid_token(owner_token) || !valid_id(key) {
@@ -983,6 +1243,10 @@ impl PgGraphSubflowStore {
                 return Err(conflict().into());
             }
             let mapped = revalidate_complete_replay(&resumed, contract, outputs)?;
+            if invoke_steps_exist(connection, scope).await? {
+                let caller = persisted_caller(connection, scope, &resumed).await?;
+                require_persisted_caller(&checkpoint, caller.as_deref())?;
+            }
             return Ok((resumed, mapped, GraphSubflowTransition::Replayed));
         }
         if resumed.depth() >= 2 {
@@ -994,6 +1258,11 @@ impl PgGraphSubflowStore {
             }
         }
         let (next, mapped) = resumed.complete(resumed.revision(), key, contract, outputs)?;
+        if invoke_steps_exist(connection, scope).await? {
+            persisted_exact_invoke_step(connection, scope, &resumed).await?;
+            let caller = persisted_caller(connection, scope, &next).await?;
+            require_persisted_caller(&checkpoint, caller.as_deref())?;
+        }
         Ok((next, mapped, GraphSubflowTransition::Applied))
     }
 
@@ -1017,6 +1286,10 @@ impl PgGraphSubflowStore {
             return Err(invalid().into());
         }
         let run = fetch_run_for_update(connection, scope).await?;
+        let existing = fetch_step(connection, scope, key).await?;
+        if let Some(step) = &existing {
+            require_persisted_pin_bound(step, contract)?;
+        }
         let (next, transition) = self
             .invoke(
                 connection,
@@ -1032,7 +1305,9 @@ impl PgGraphSubflowStore {
             .await?;
         let (lease_fence, write_now) =
             require_write_active(connection, scope, owner_token, &next, run.lease_fence).await?;
-        let existing = fetch_step(connection, scope, key).await?;
+        let resumed = SubflowStack::parse(encoded_stack)?.resume()?;
+        let latest = fetch_latest_step(connection, scope).await?;
+        require_latest_lineage(latest.as_ref(), &resumed, &next, lease_fence)?;
         match gate_step(
             existing,
             transition,
@@ -1041,7 +1316,10 @@ impl PgGraphSubflowStore {
             lease_fence,
             &next,
         )? {
-            StepGate::Replay => Ok((next, GraphSubflowTransition::Replayed)),
+            StepGate::Replay => {
+                require_latest_replay(connection, scope, key).await?;
+                Ok((next, GraphSubflowTransition::Replayed))
+            }
             StepGate::Insert(output) => {
                 insert_step(
                     connection,
@@ -1084,21 +1362,27 @@ impl PgGraphSubflowStore {
             return Err(invalid().into());
         }
         let run = fetch_run_for_update(connection, scope).await?;
+        let existing = fetch_step(connection, scope, key).await?;
+        let latest = fetch_latest_step(connection, scope).await?;
+        require_complete_pin_bound(existing.as_ref(), latest.as_ref(), contract)?;
         let (next, mapped, transition) = self
             .complete(
                 connection,
-                scope,
-                owner_token,
-                root_contract,
-                encoded_stack,
-                key,
-                contract,
-                outputs,
+                SubflowCompleteArgs {
+                    scope,
+                    owner_token,
+                    root_contract,
+                    encoded_stack,
+                    key,
+                    contract,
+                    outputs,
+                },
             )
             .await?;
         let (lease_fence, write_now) =
             require_write_active(connection, scope, owner_token, &next, run.lease_fence).await?;
-        let existing = fetch_step(connection, scope, key).await?;
+        let resumed = SubflowStack::parse(encoded_stack)?.resume()?;
+        require_latest_lineage(latest.as_ref(), &resumed, &next, lease_fence)?;
         match gate_step(
             existing,
             transition,
@@ -1107,8 +1391,19 @@ impl PgGraphSubflowStore {
             lease_fence,
             &next,
         )? {
-            StepGate::Replay => Ok((next, mapped, GraphSubflowTransition::Replayed)),
+            StepGate::Replay => {
+                require_latest_replay(connection, scope, key).await?;
+                let checkpoint = checkpoint_of(&run, scope)?;
+                let caller = persisted_caller(connection, scope, &next).await?;
+                require_persisted_caller(&checkpoint, caller.as_deref())?;
+                Ok((next, mapped, GraphSubflowTransition::Replayed))
+            }
             StepGate::Insert(output) => {
+                let checkpoint = checkpoint_of(&run, scope)?;
+                let resumed = SubflowStack::parse(encoded_stack)?.resume()?;
+                persisted_exact_invoke_step(connection, scope, &resumed).await?;
+                let caller = persisted_caller(connection, scope, &next).await?;
+                require_persisted_caller(&checkpoint, caller.as_deref())?;
                 insert_step(
                     connection,
                     scope,
@@ -1140,20 +1435,9 @@ impl PgGraphSubflowStore {
         let run = fetch_run_for_update(connection, scope).await?;
         let now = db_now(connection).await?;
         require_active_owner(&run, scope, owner_token, now)?;
-        let row = sqlx::query(LATEST_STEP)
-            .bind(scope.company.as_str())
-            .bind(&scope.product)
-            .bind(&scope.workflow)
-            .bind(&scope.run_key)
-            .fetch_optional(&mut *connection)
-            .await?;
-        let Some(row) = row else {
+        let Some(step) = fetch_latest_step(connection, scope).await? else {
             return Ok(None);
         };
-        let step = parse_step(
-            &row.try_get::<Value, _>("output")?,
-            row.try_get::<i64, _>("lease_fence")?,
-        )?;
         require_resumable_step_fence(step.lease_fence, run.lease_fence)?;
         stack_coherent(&step.stack, scope, run.version)?;
         require_frame_digests(connection, scope, &step.stack).await?;
@@ -1352,7 +1636,7 @@ mod tests {
         assert_eq!(hash_token(TOKEN).len(), 64);
         assert_eq!(hash_token(TOKEN), hash_token(TOKEN));
         assert_ne!(hash_token(TOKEN), hash_token("owner-2-token-0002"));
-        assert_eq!(PgGraphSubflowStore::new(), PgGraphSubflowStore::default());
+        assert_eq!(PgGraphSubflowStore::new(), PgGraphSubflowStore);
     }
 
     #[test]
@@ -1502,6 +1786,188 @@ mod tests {
                 .code,
             "GRAPH_SUBFLOW_STATE_INVALID"
         );
+        let mut kind_value = serde_json::from_str::<Value>(&pushed.encode().unwrap()).unwrap();
+        kind_value["frames"][1]["outputKinds"]["result"] = json!("json");
+        let widened = SubflowStack::parse(&kind_value.to_string()).unwrap();
+        assert_eq!(
+            revalidate_invoke_replay(&widened, &contract("w-sub"), &invocation(), &values())
+                .unwrap_err()
+                .code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn invoke_replay_requires_parent_checkpoint_at_caller_node() {
+        let at_caller = CheckpointState::parse(&checkpoint_value(1).to_string()).unwrap();
+        assert!(require_replay_parent(&at_caller, &invoked()).is_ok());
+        let mut moved_value = checkpoint_value(1);
+        moved_value["currentNode"] = json!("node-9");
+        let moved = CheckpointState::parse(&moved_value.to_string()).unwrap();
+        assert_eq!(
+            business(require_replay_parent(&moved, &invoked()).unwrap_err()).code,
+            "GRAPH_SUBFLOW_INVALID"
+        );
+        assert_eq!(
+            business(require_replay_parent(&at_caller, &root()).unwrap_err()).code,
+            "GRAPH_SUBFLOW_INVALID"
+        );
+    }
+
+    #[test]
+    fn complete_replay_recovers_caller_from_matching_invoke_and_requires_parent() {
+        let (done, _) = completed();
+        assert_eq!(
+            invoke_caller(&invoked(), &done),
+            Some("node-1".to_owned())
+        );
+        assert_eq!(invoke_caller(&root(), &done), None);
+        let mut parent_value = serde_json::from_str::<Value>(&done.encode().unwrap()).unwrap();
+        parent_value["frames"][0]["digest"] = json!(dig('b'));
+        let wrong_parent = SubflowStack::parse(&parent_value.to_string()).unwrap();
+        assert_eq!(invoke_caller(&invoked(), &wrong_parent), None);
+        let mut privilege_value =
+            serde_json::from_str::<Value>(&done.encode().unwrap()).unwrap();
+        privilege_value["lastFrame"]["privilege"] = json!("viewer");
+        let wrong_privilege = SubflowStack::parse(&privilege_value.to_string()).unwrap();
+        assert_eq!(invoke_caller(&invoked(), &wrong_privilege), None);
+        let at_caller = CheckpointState::parse(&checkpoint_value(1).to_string()).unwrap();
+        assert!(require_parent_node(&at_caller, "node-1").is_ok());
+        assert_eq!(
+            business(require_parent_node(&at_caller, "node-9").unwrap_err()).code,
+            "GRAPH_SUBFLOW_INVALID"
+        );
+    }
+
+    #[test]
+    fn persisted_complete_replay_fails_closed_without_matching_invoke() {
+        let at_caller = CheckpointState::parse(&checkpoint_value(1).to_string()).unwrap();
+        assert!(require_persisted_caller(&at_caller, Some("node-1")).is_ok());
+        assert_eq!(
+            business(require_persisted_caller(&at_caller, None).unwrap_err()).code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            business(require_persisted_caller(&at_caller, Some("node-9")).unwrap_err()).code,
+            "GRAPH_SUBFLOW_INVALID"
+        );
+        let mut moved_value = checkpoint_value(1);
+        moved_value["currentNode"] = json!("node-9");
+        let moved = CheckpointState::parse(&moved_value.to_string()).unwrap();
+        assert_eq!(
+            business(require_persisted_caller(&moved, None).unwrap_err()).code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            business(require_persisted_caller(&moved, Some("node-1")).unwrap_err()).code,
+            "GRAPH_SUBFLOW_INVALID"
+        );
+    }
+
+    #[test]
+    fn exact_invoke_binds_child_inputs_caller_and_frame() {
+        let pushed = invoked();
+        assert!(has_exact_invoke(
+            std::slice::from_ref(&pushed),
+            &SubflowStack::parse(&pushed.encode().unwrap()).unwrap()
+        ));
+        assert!(!has_exact_invoke(std::slice::from_ref(&pushed), &root()));
+        assert!(!has_exact_invoke(&[], &pushed));
+        for index in 0..4 {
+            let mut value = serde_json::from_str::<Value>(&pushed.encode().unwrap()).unwrap();
+            match index {
+                0 => value["frames"][1]["inputs"]["title"] = json!("changed"),
+                1 => value["frames"][1]["callerNode"] = json!("node-9"),
+                2 => value["frames"][1]["privilege"] = json!("viewer"),
+                _ => value["frames"][1]["outputBindings"][0]["to"] = json!("elsewhere"),
+            }
+            let altered = SubflowStack::parse(&value.to_string()).unwrap();
+            assert!(!has_exact_invoke(std::slice::from_ref(&pushed), &altered));
+            assert!(!has_exact_invoke(std::slice::from_ref(&altered), &pushed));
+        }
+    }
+
+    #[test]
+    fn persisted_replay_requires_step_to_still_be_latest() {
+        assert!(require_replay_latest(Some("k-invoke"), "k-invoke").is_ok());
+        assert_eq!(
+            business(require_replay_latest(Some("k-complete"), "k-invoke").unwrap_err()).code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            business(require_replay_latest(None, "k-invoke").unwrap_err()).code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn latest_lineage_requires_current_or_exact_parent_stack() {
+        let step = |stack: &SubflowStack, lease_fence: i64| PersistedStep {
+            operation: stack.last_operation().unwrap(),
+            owner_hash: hash_token(TOKEN),
+            lease_fence,
+            stack_digest: hash_token(&stack.encode().unwrap()),
+            stack: stack.clone(),
+        };
+        let pushed = invoked();
+        let (done, _) = completed();
+        assert!(require_latest_lineage(None, &root(), &pushed, 1).is_ok());
+        let latest = step(&pushed, 1);
+        assert!(
+            require_latest_lineage(Some(&latest), &root(), &pushed, 1).is_ok()
+        );
+        assert_eq!(
+            business(require_latest_lineage(Some(&latest), &root(), &pushed, 2).unwrap_err()).code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        assert!(
+            require_latest_lineage(Some(&latest), &pushed, &pushed, 2).is_ok()
+        );
+        assert!(
+            require_latest_lineage(Some(&latest), &pushed, &done, 2).is_ok()
+        );
+        let mut sibling_invocation = invocation();
+        sibling_invocation.caller_node = "node-2".into();
+        let mut sibling_values = values();
+        sibling_values.insert("title".to_owned(), json!("sibling"));
+        let sibling_pushed = root()
+            .invoke(
+                0,
+                "k-invoke-b",
+                &contract("w-sub"),
+                &sibling_invocation,
+                &sibling_values,
+            )
+            .unwrap();
+        let (sibling_done, _) = pushed
+            .complete(1, "k-complete-b", &contract("w-sub"), &outputs())
+            .unwrap();
+        let sibling_latest = step(&sibling_pushed, 1);
+        assert_eq!(
+            business(
+                require_latest_lineage(Some(&sibling_latest), &pushed, &sibling_done, 1)
+                    .unwrap_err()
+            )
+            .code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        let done_latest = step(&done, 1);
+        assert_eq!(
+            business(
+                require_latest_lineage(Some(&done_latest), &root(), &sibling_pushed, 1)
+                    .unwrap_err()
+            )
+            .code,
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        let future_latest = step(&pushed, 3);
+        assert_eq!(
+            business(
+                require_latest_lineage(Some(&future_latest), &pushed, &pushed, 2).unwrap_err()
+            )
+            .code,
+            "GRAPH_SUBFLOW_SOURCE_INVALID"
+        );
     }
 
     #[test]
@@ -1611,8 +2077,7 @@ mod tests {
                 .code,
             "GRAPH_SUBFLOW_OUTPUT_INVALID"
         );
-        let mut stripped_value =
-            serde_json::from_str::<Value>(&done.encode().unwrap()).unwrap();
+        let mut stripped_value = serde_json::from_str::<Value>(&done.encode().unwrap()).unwrap();
         stripped_value
             .as_object_mut()
             .unwrap()
@@ -1628,8 +2093,7 @@ mod tests {
                 .code,
             "GRAPH_SUBFLOW_OUTPUT_INVALID"
         );
-        let mut stripped_value =
-            serde_json::from_str::<Value>(&done.encode().unwrap()).unwrap();
+        let mut stripped_value = serde_json::from_str::<Value>(&done.encode().unwrap()).unwrap();
         stripped_value
             .as_object_mut()
             .unwrap()
@@ -1910,7 +2374,9 @@ mod tests {
         assert!(!frame_digest_bound(&canonical, None));
         assert_eq!(trusted_digest("not json"), None);
         assert_eq!(
-            PgGraphSubflowStore::pin_digest("not json").unwrap_err().code,
+            PgGraphSubflowStore::pin_digest("not json")
+                .unwrap_err()
+                .code,
             "GRAPH_DOCUMENT_INVALID"
         );
         let corrupt = "{\"schemaVersion\":1,\"nodes\":[],\"edges\":[]}";
@@ -1939,7 +2405,10 @@ mod tests {
         }"#;
         const CHANGED: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
         let canonical = PgGraphSubflowStore::pin_digest(COMPACT).unwrap();
-        assert_eq!(PgGraphSubflowStore::pin_digest(PRETTY_REORDERED).unwrap(), canonical);
+        assert_eq!(
+            PgGraphSubflowStore::pin_digest(PRETTY_REORDERED).unwrap(),
+            canonical
+        );
         assert_eq!(trusted_digest(PRETTY_REORDERED), Some(canonical.clone()));
         assert!(frame_digest_bound(&canonical, Some(PRETTY_REORDERED)));
         let pinned = SubflowContract::new(
@@ -2311,7 +2780,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_step_round_trips_and_matches_only_exact_owner_fence_stack() {
+    fn persisted_step_round_trips_and_replays_at_resumable_fence_after_reacquire() {
         let pushed = invoked();
         let output = step_output(SubflowOperation::Invoke, TOKEN, 1, &pushed).unwrap();
         let step = parse_step(&output, 1).unwrap();
@@ -2319,18 +2788,12 @@ mod tests {
         assert_eq!(step.owner_hash, hash_token(TOKEN));
         assert_eq!(step.lease_fence, 1);
         assert_eq!(step.stack, pushed);
+        assert!(step_matches(&step, SubflowOperation::Invoke, TOKEN, 1, &pushed));
         assert!(step_matches(
             &step,
             SubflowOperation::Invoke,
-            TOKEN,
-            1,
-            &pushed
-        ));
-        assert!(!step_matches(
-            &step,
-            SubflowOperation::Complete,
-            TOKEN,
-            1,
+            "owner-2-token-0002",
+            2,
             &pushed
         ));
         assert!(!step_matches(
@@ -2340,8 +2803,33 @@ mod tests {
             1,
             &pushed
         ));
+        assert!(!step_matches(&step, SubflowOperation::Invoke, TOKEN, 0, &pushed));
         assert!(!step_matches(
             &step,
+            SubflowOperation::Complete,
+            TOKEN,
+            2,
+            &pushed
+        ));
+        let future = parse_step(
+            &step_output(SubflowOperation::Invoke, TOKEN, 3, &pushed).unwrap(),
+            3,
+        )
+        .unwrap();
+        assert!(!step_matches(
+            &future,
+            SubflowOperation::Invoke,
+            TOKEN,
+            2,
+            &pushed
+        ));
+        let unfenced = parse_step(
+            &step_output(SubflowOperation::Invoke, TOKEN, 0, &pushed).unwrap(),
+            0,
+        )
+        .unwrap();
+        assert!(!step_matches(
+            &unfenced,
             SubflowOperation::Invoke,
             TOKEN,
             2,
@@ -2352,7 +2840,7 @@ mod tests {
             &step,
             SubflowOperation::Invoke,
             TOKEN,
-            1,
+            2,
             &done
         ));
         assert_eq!(
@@ -2369,6 +2857,27 @@ mod tests {
         foreign["kind"] = json!("other");
         assert_eq!(
             business(parse_step(&foreign, 1).unwrap_err()).code,
+            "GRAPH_SUBFLOW_SOURCE_INVALID"
+        );
+    }
+
+    #[test]
+    fn persisted_step_rejects_envelope_kind_mismatched_to_stack_operation() {
+        let invoked_output = step_output(SubflowOperation::Invoke, TOKEN, 1, &invoked()).unwrap();
+        assert!(parse_step(&invoked_output, 1).is_ok());
+        let mut flipped = invoked_output.clone();
+        flipped["kind"] = json!("graphSubflowComplete");
+        assert_eq!(
+            business(parse_step(&flipped, 1).unwrap_err()).code,
+            "GRAPH_SUBFLOW_SOURCE_INVALID"
+        );
+        let (done, _) = completed();
+        let completed_output = step_output(SubflowOperation::Complete, TOKEN, 1, &done).unwrap();
+        assert!(parse_step(&completed_output, 1).is_ok());
+        let mut flipped = completed_output;
+        flipped["kind"] = json!("graphSubflowInvoke");
+        assert_eq!(
+            business(parse_step(&flipped, 1).unwrap_err()).code,
             "GRAPH_SUBFLOW_SOURCE_INVALID"
         );
     }
@@ -2401,10 +2910,58 @@ mod tests {
             1,
             &pushed,
         ) {
-            Err(error) => assert_eq!(
-                business(error).code,
-                "GRAPH_SUBFLOW_REVISION_CONFLICT"
-            ),
+            Err(error) => assert_eq!(business(error).code, "GRAPH_SUBFLOW_REVISION_CONFLICT"),
+            Ok(_) => panic!("expected GRAPH_SUBFLOW_REVISION_CONFLICT"),
+        }
+        assert!(matches!(
+            gate_step(
+                Some(step.clone()),
+                GraphSubflowTransition::Applied,
+                SubflowOperation::Invoke,
+                "owner-2-token-0002",
+                2,
+                &pushed,
+            )
+            .unwrap(),
+            StepGate::Replay
+        ));
+        let (done, _) = completed();
+        let done_step = parse_step(
+            &step_output(SubflowOperation::Complete, TOKEN, 1, &done).unwrap(),
+            1,
+        )
+        .unwrap();
+        for transition in [
+            GraphSubflowTransition::Replayed,
+            GraphSubflowTransition::Applied,
+        ] {
+            assert!(matches!(
+                gate_step(
+                    Some(done_step.clone()),
+                    transition,
+                    SubflowOperation::Complete,
+                    "owner-2-token-0002",
+                    2,
+                    &done,
+                )
+                .unwrap(),
+                StepGate::Replay
+            ));
+        }
+        let future = parse_step(
+            &step_output(SubflowOperation::Invoke, TOKEN, 3, &pushed).unwrap(),
+            3,
+        )
+        .unwrap();
+        match gate_step(
+            Some(future),
+            GraphSubflowTransition::Replayed,
+            SubflowOperation::Invoke,
+            "owner-2-token-0002",
+            2,
+            &pushed,
+        ) {
+            Err(error) => assert_eq!(business(error).code, "GRAPH_SUBFLOW_REVISION_CONFLICT"),
             Ok(_) => panic!("expected GRAPH_SUBFLOW_REVISION_CONFLICT"),
         }
         match gate_step(
@@ -2415,10 +2972,7 @@ mod tests {
             1,
             &pushed,
         ) {
-            Err(error) => assert_eq!(
-                business(error).code,
-                "GRAPH_SUBFLOW_REVISION_CONFLICT"
-            ),
+            Err(error) => assert_eq!(business(error).code, "GRAPH_SUBFLOW_REVISION_CONFLICT"),
             Ok(_) => panic!("expected GRAPH_SUBFLOW_REVISION_CONFLICT"),
         }
         assert!(matches!(
@@ -2436,8 +2990,45 @@ mod tests {
     }
 
     #[test]
+    fn fresh_complete_allows_invoke_from_prior_lease_owner_after_transfer() {
+        let pushed = invoked();
+        let step = parse_step(
+            &step_output(SubflowOperation::Invoke, TOKEN, 1, &pushed).unwrap(),
+            1,
+        )
+        .unwrap();
+        assert!(has_exact_invoke(std::slice::from_ref(&step.stack), &pushed));
+        assert!(require_resumable_step_fence(step.lease_fence, 2).is_ok());
+        assert!(!step_matches(
+            &step,
+            SubflowOperation::Invoke,
+            "owner-2-token-0002",
+            1,
+            &pushed
+        ));
+        let (done, _) = completed();
+        assert!(matches!(
+            gate_step(
+                None,
+                GraphSubflowTransition::Applied,
+                SubflowOperation::Complete,
+                "owner-2-token-0002",
+                2,
+                &done,
+            )
+            .unwrap(),
+            StepGate::Insert(_)
+        ));
+        assert!(!has_exact_invoke(std::slice::from_ref(&step.stack), &done));
+        assert_eq!(
+            business(require_resumable_step_fence(3, 2).unwrap_err()).code,
+            "GRAPH_SUBFLOW_SOURCE_INVALID"
+        );
+    }
+
+    #[test]
     fn subflow_step_sql_uses_isolated_table_and_debug_redacts_persisted_data() {
-        for sql in [STEP_BY_KEY, STEP_MAX_SEQ, LATEST_STEP, INSERT_STEP] {
+        for sql in [STEP_BY_KEY, STEP_MAX_SEQ, LATEST_STEP, INVOKE_STEPS, INSERT_STEP] {
             assert!(sql.contains("workflow_graph_subflow_steps"));
             assert!(!sql.contains("workflow_graph_run_steps"));
         }
@@ -2445,13 +3036,93 @@ mod tests {
         assert!(!run_debug.contains(&hash_token(TOKEN)));
         assert!(!run_debug.contains("company-1"));
         let pushed = invoked();
-        let step =
-            parse_step(&step_output(SubflowOperation::Invoke, TOKEN, 1, &pushed).unwrap(), 1)
-                .unwrap();
+        let step = parse_step(
+            &step_output(SubflowOperation::Invoke, TOKEN, 1, &pushed).unwrap(),
+            1,
+        )
+        .unwrap();
         let step_debug = format!("{:?}", step);
         assert!(!step_debug.contains(&hash_token(TOKEN)));
         assert!(!step_debug.contains("hello"));
         assert!(!step_debug.contains(&pushed.encode().unwrap()));
+    }
+
+    #[test]
+    fn persisted_invoke_retry_stays_bound_to_original_child_pin_after_upgrade() {
+        let step = parse_step(
+            &step_output(SubflowOperation::Invoke, TOKEN, 1, &invoked()).unwrap(),
+            1,
+        )
+        .unwrap();
+        assert!(require_persisted_pin_bound(&step, &contract("w-sub")).is_ok());
+        let upgraded = SubflowContract::new(
+            "w-sub",
+            4,
+            &dig('b'),
+            "company-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            business(require_persisted_pin_bound(&step, &upgraded).unwrap_err()).code,
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        let substituted = SubflowContract::new(
+            "w-sub",
+            3,
+            &dig('b'),
+            "company-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            business(require_persisted_pin_bound(&step, &substituted).unwrap_err()).code,
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        let (done, _) = completed();
+        let done_step = parse_step(
+            &step_output(SubflowOperation::Complete, TOKEN, 1, &done).unwrap(),
+            1,
+        )
+        .unwrap();
+        assert!(require_persisted_pin_bound(&done_step, &contract("w-sub")).is_ok());
+        assert_eq!(
+            business(require_persisted_pin_bound(&done_step, &upgraded).unwrap_err()).code,
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        let mut legacy_value = serde_json::from_str::<Value>(&done.encode().unwrap()).unwrap();
+        legacy_value.as_object_mut().unwrap().remove("lastFrame");
+        let legacy = SubflowStack::parse(&legacy_value.to_string()).unwrap();
+        let legacy_step = parse_step(
+            &step_output(SubflowOperation::Complete, TOKEN, 1, &legacy).unwrap(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            business(require_persisted_pin_bound(&legacy_step, &upgraded).unwrap_err()).code,
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        assert_eq!(
+            business(require_persisted_pin_bound(&legacy_step, &contract("w-sub")).unwrap_err())
+                .code,
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
     }
 
     #[test]
@@ -2476,8 +3147,20 @@ mod tests {
             );
         }
         for superseded in [
-            root_contract("w-root", 2, &dig('0'), "company-1", Privilege::Administrator),
-            root_contract("w-root", 1, &dig('b'), "company-1", Privilege::Administrator),
+            root_contract(
+                "w-root",
+                2,
+                &dig('0'),
+                "company-1",
+                Privilege::Administrator,
+            ),
+            root_contract(
+                "w-root",
+                1,
+                &dig('b'),
+                "company-1",
+                Privilege::Administrator,
+            ),
         ] {
             assert_eq!(
                 require_root_privilege_bound(&step.stack, &superseded, &scope())
@@ -2486,5 +3169,56 @@ mod tests {
                 "GRAPH_SUBFLOW_PIN_MISMATCH"
             );
         }
+    }
+
+    #[test]
+    fn complete_stays_bound_to_pinned_child_on_retry_and_after_upgrade() {
+        let invoke_step = parse_step(
+            &step_output(SubflowOperation::Invoke, TOKEN, 1, &invoked()).unwrap(),
+            1,
+        )
+        .unwrap();
+        let (done, _) = completed();
+        let done_step = parse_step(
+            &step_output(SubflowOperation::Complete, TOKEN, 1, &done).unwrap(),
+            1,
+        )
+        .unwrap();
+        let upgraded = SubflowContract::new(
+            "w-sub",
+            4,
+            &dig('b'),
+            "company-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            business(
+                require_complete_pin_bound(Some(&done_step), Some(&done_step), &upgraded)
+                    .unwrap_err()
+            )
+            .code,
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        assert_eq!(
+            business(require_complete_pin_bound(None, Some(&invoke_step), &upgraded).unwrap_err())
+                .code,
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        assert!(
+            require_complete_pin_bound(Some(&done_step), Some(&invoke_step), &contract("w-sub")).is_ok()
+        );
+        assert!(
+            require_complete_pin_bound(None, Some(&invoke_step), &contract("w-sub")).is_ok()
+        );
+        assert!(require_complete_pin_bound(None, None, &upgraded).is_ok());
     }
 }
