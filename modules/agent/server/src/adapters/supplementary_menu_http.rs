@@ -2874,19 +2874,20 @@ mod tests {
             0,
         );
         let (status, body) = http(addr, post(initial_path, "menu-key-1", &pending)).await;
-        assert_eq!(status, 403);
-        assert_eq!(
-            body["error"]["code"],
-            "MENU_PUBLISH_INITIAL_AWAITING_DECISION"
-        );
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["outcome"], "requires-review");
+        assert_eq!(body["data"]["reason"], "unknown-impact");
+        assert_eq!(body["data"]["decision"], "pending");
         assert!(reread_published(&store).await.is_none());
         let denied_gates = store.lock().await.denied_gates.clone();
-        assert_eq!(denied_gates.len(), 1);
+        assert!(denied_gates.is_empty());
+        let pending_gate = store.lock().await.pending.clone().unwrap();
+        assert_eq!(pending_gate.1.outcome, MenuPublishOutcome::RequiresReview);
         assert_eq!(
-            denied_gates[0].reason,
-            MenuPublishGateReason::AwaitingDecision
+            pending_gate.1.reason,
+            MenuPublishGateReason::UnknownImpact
         );
-        assert_eq!(denied_gates[0].decision, MenuHumanDecision::Pending);
+        assert_eq!(pending_gate.1.decision, MenuHumanDecision::Pending);
 
         ctx.lock().await.has_publish_permission = false;
         let approved = publish_body(
@@ -2902,12 +2903,12 @@ mod tests {
         );
         assert!(reread_published(&store).await.is_none());
         let denied_gates = store.lock().await.denied_gates.clone();
-        assert_eq!(denied_gates.len(), 2);
+        assert_eq!(denied_gates.len(), 1);
         assert_eq!(
-            denied_gates[1].reason,
+            denied_gates[0].reason,
             MenuPublishGateReason::MissingPermission
         );
-        assert_eq!(denied_gates[1].decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(denied_gates[0].decision, MenuHumanDecision::PublishApproved);
         ctx.lock().await.has_publish_permission = true;
 
         let initial_definition = seeded_definition(1, "Shift record", false);
