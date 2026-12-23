@@ -1,11 +1,11 @@
 # P02-AI · AI supplementary menus, approval by impact, and per-field/per-item permissions
 
-**Owner** Agent jointly with Policy and Billing · Document status: design complete (`P02-AI` in `queue.json` = `done` for the contract document only) · Runtime: not built and not certified (`P07-MENU`/`P07-REVIEW`/`P07-BILL` still `planned`)
+**Owner** Agent jointly with Policy and Billing · Document status: design complete (`P02-AI` in `queue.json` = `done` for the contract document only) · Runtime: built (supplementary-menu approval, per-field permission, and chart projection in `modules/agent/server`); `P07-MENU` and `P07-BILL` are integrated (`review`) and `P07-REVIEW` is `in_progress` in `queue.json` — built and unit-exercised, not certified and not Done by this document alone
 
 ## Scope
 
 Only screens, forms, and separately stored data in declarative form added to the main menu are allowed; never replace main screens or change core system commands.
-This document covers only schema and mock data for design and contract review.
+This document is the contract for the built runtime; schema and mock data remain the design-review fixtures, and runtime behavior is pinned by the owning tests.
 Send an AI provider only the schema portion granted per-field permission under Permissions below (default-deny: locked fields, money fields, and fields without read permission must never be sent, even if the field name is visible on screen) and fictitious sample data only. Never send real data, field values, or structure of unpermitted fields. Seeing schema on screen is not per-field permission.
 Menu definitions must always pass server-side validation; never rely on client-side checks alone.
 Published menus must remain usable without calling AI and without depending on any provider.
@@ -56,18 +56,18 @@ This contract does not yet define price revision pricing, the ERPX service fee (
 2. Uploading executable code is denied; accept only declarative definitions verifiable server-side.
 3. Sending real data or pulling real data via prompt or error is denied; send only per-field-permitted schema portions and fictitious data. Never send structure, names, or descriptions of fields without read permission, even if the screen shows that field name.
 4. Unknown or mixed-level impact: send for human review; never auto-publish or silently drop.
-5. Attempting to read, write, or export an unpermitted field is denied server-side on every channel.
+5. Attempting to read, write, or export an unpermitted field is denied server-side on every channel. In an approved chart, an existing field that is not permitted in scope fails with `WORKSPACE_CHART_HIDDEN_FIELD` and a generic message that reveals no label, kind, or value; unknown, malformed, or duplicate chart fields fail with `WORKSPACE_CHART_INVALID`, non-numeric permitted fields with `WORKSPACE_CHART_NOT_AGGREGATE`, and fields whose extension binding is unapproved with `WORKSPACE_CHART_UNAPPROVED_FIELD`.
 6. Applying or publishing an AI field-value proposal (Field Suggestion) without explicit human confirmation or rejection item by item is denied.
 
 ## Expected evidence
 
-Cases P07-MENU, P07-REVIEW, and P07-BILL remain `planned` in `queue.json` (build and trial stage); this document has none of those results — never claim verification.
-Once runtime is built, evidence must show each menu-definition version, impact level, human decision, and the version still in use.
+`P07-MENU` and `P07-BILL` are integrated (`review`) and `P07-REVIEW` is `in_progress` in `queue.json`; this document records their contract and the evidence their packets cite — it does not by itself certify any case Done.
+Evidence must show each menu-definition version, impact level, human decision, and the version still in use.
 Financial evidence must show source-bound Measured Usage, full-statement evidence and reconciliation to Verified Provider Cost, the price revision used, and Rated Charge (not an invoice); never present per-successful-request charging in place of statement reconciliation.
 Evidence must show every per-field denial, its reason, and the channel used (BYOK, Local, ERPX AI).
 
 ## Limits
 
-Design complete at document level only. Runtime, menu builder, Measured Usage measurement, statement reconciliation, and Rated Charge calculation are not yet built; never claim they work or have passed review.
+Design complete at document level. The supplementary-menu runtime (menu builder, approval gate, per-field permission, and chart projection) is built and covered by unit legs; Measured Usage measurement, statement reconciliation, and Rated Charge calculation are not yet built. Never claim certification or Done from this document alone; board status and packet evidence govern.
 This document does not define the AI provider, price revision pricing, the ERPX service fee (including whether BYOK/Local is 0), the statement cycle, or model versions; these await a separate agreement and evidence. Never reuse the prior per-request charging rule.
 Supplementary menus may touch only separately stored data and approved fields; never access core tables or commands directly.
