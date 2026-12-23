@@ -414,6 +414,21 @@ impl Db {
                         .to_owned(),
                 );
             }
+            if let Some(id) = path.strip_prefix(&format!("{base}/invoices/")) {
+                if !id.is_empty() && !id.contains('/') {
+                    if let Some(row) = self.invoices.iter().find(|row| row.id == id) {
+                        return (
+                            200,
+                            format!(r#"{{"data":{}}}"#, Self::inv_json(row)),
+                        );
+                    }
+                    return (
+                        404,
+                        r#"{"error":{"code":"INVOICE_NOT_FOUND","message":"Invoice not found in this scope."}}"#
+                            .to_owned(),
+                    );
+                }
+            }
             if let Some(id) = path.strip_prefix(&format!("{base}/journals/")) {
                 if let Some(row) = self.journals.iter().find(|row| row.id == id) {
                     let lines: Vec<String> = row

@@ -6738,10 +6738,30 @@ impl<T: Transport> HttpFinancePort<T> {
         let held = self.held_context();
         let company = held.as_ref().map(|context| context.company().to_owned());
         let user = self.context_user.clone();
-        let suffix = format!("/invoices/{}/workspace", escape(id));
-        let Some(reply) = self.get_opt(&suffix, &["INVOICE_NOT_FOUND"])? else {
-            return Ok(None);
-        };
+        let workspace = format!("/invoices/{}/workspace", escape(id));
+        match self.get_opt(&workspace, &["INVOICE_NOT_FOUND"]) {
+            Ok(Some(reply)) => self.invoice_detail_of_reply(&reply, id, &company, &user),
+            Ok(None) | Err(FinanceError::NotFound) => {
+                let plain = format!("/invoices/{}", escape(id));
+                match self.get_opt(&plain, &["INVOICE_NOT_FOUND"]) {
+                    Ok(Some(reply)) => {
+                        self.invoice_detail_of_reply(&reply, id, &company, &user)
+                    }
+                    Ok(None) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn invoice_detail_of_reply(
+        &self,
+        reply: &TransportResponse,
+        id: &str,
+        company: &Option<String>,
+        user: &Option<String>,
+    ) -> Result<Option<InvoiceDetail>, FinanceError> {
         let access = scoped_access_of(
             &reply.body,
             company.as_deref(),
@@ -6752,7 +6772,7 @@ impl<T: Transport> HttpFinancePort<T> {
         let raw = data
             .get("invoice")
             .filter(|value| !value.is_null())
-            .ok_or_else(|| FinanceError::Unavailable("malformed invoice row".into()))?;
+            .unwrap_or(&data);
         row_company_scoped(raw, company.as_deref(), "invoice row")?;
         let mut detail = invoice_detail_of(raw, id)?;
         detail.access = access;
@@ -29943,50 +29963,151 @@ mod detail_tests {
 
     #[test]
     fn invoice_detail_not_found_code_is_none() {
-        let (port, seen) = get_port(vec![err_reply(
-            404,
-            "INVOICE_NOT_FOUND",
-            "Invoice not found in this company.",
-        )]);
+        let (port, seen) = get_port(vec![
+            err_reply(404, "INVOICE_NOT_FOUND", "Invoice not found in this company."),
+            err_reply(404, "INVOICE_NOT_FOUND", "Invoice not found in this company."),
+        ]);
         let detail = run(port.get_invoice_detail("inv1")).expect("read");
         assert_eq!(detail, None);
-        assert_eq!(seen.lock().expect("lock").len(), 1);
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn invoice_detail_plain_fallback_when_workspace_not_found() {
+        let plain = serde_json::json!({"data": invoice_row("inv1"), "context": {}}).to_string();
+        let (port, seen) = get_port(vec![
+            err_reply(404, "INVOICE_NOT_FOUND", "Invoice not found in this company."),
+            reply(&plain),
+        ]);
+        let detail = run(port.get_invoice_detail("inv1"))
+            .expect("detail")
+            .expect("found");
+        assert_eq!(detail.invoice.id, "inv1");
+        assert_eq!(detail.version, 3);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].ends_with("/finance/invoices/inv1/workspace"));
+        assert!(calls[1].ends_with("/finance/invoices/inv1"));
+    }
+
+    #[test]
+    fn invoice_detail_plain_fallback_on_workspace_scope_404() {
+        let plain = serde_json::json!({"data": invoice_row("inv1"), "context": {}}).to_string();
+        let (port, seen) = get_port(vec![
+            err_reply(404, "JOURNAL_NOT_FOUND", "Journal not found."),
+            reply(&plain),
+        ]);
+        let detail = run(port.get_invoice_detail("inv1"))
+            .expect("detail")
+            .expect("found");
+        assert_eq!(detail.invoice.id, "inv1");
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn invoice_detail_plain_fallback_foreign_company_row_is_stale_scope() {
+        let mut row = invoice_row("inv1");
+        row["company_id"] = serde_json::json!("co-b");
+        let plain = serde_json::json!({
+            "data": row,
+            "context": {"companyId": "co-a", "permissions": ["finance.read"]}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![
+            err_reply(404, "INVOICE_NOT_FOUND", "Invoice not found in this company."),
+            reply(&plain),
+        ]);
+        let port =
+            port.with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"));
+        let error = run(port.get_invoice_detail("inv1")).expect_err("foreign row");
+        assert_eq!(error, FinanceError::Unavailable(STALE_SCOPE.into()));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].ends_with("/finance/invoices/inv1"));
+    }
+
+    #[test]
+    fn invoice_detail_plain_fallback_stale_context_company_is_stale_scope() {
+        let plain = serde_json::json!({
+            "data": invoice_row("inv1"),
+            "context": {"companyId": "co-b", "permissions": ["finance.read"]}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![
+            err_reply(404, "INVOICE_NOT_FOUND", "Invoice not found in this company."),
+            reply(&plain),
+        ]);
+        let port =
+            port.with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"));
+        let error = run(port.get_invoice_detail("inv1")).expect_err("stale context");
+        assert_eq!(error, FinanceError::Unavailable(STALE_SCOPE.into()));
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn invoice_detail_plain_fallback_forbidden_surfaces_without_retry() {
+        let (port, seen) = get_port(vec![
+            err_reply(404, "INVOICE_NOT_FOUND", "Invoice not found in this company."),
+            err_reply(403, "FORBIDDEN", "No access."),
+        ]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("denied fallback");
+        assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
+        assert_eq!(seen.lock().expect("lock").len(), 2);
     }
 
     #[test]
     fn invoice_detail_transport_error_is_unavailable() {
-        let (port, _seen) = get_port(vec![Err("connection refused".into())]);
+        let (port, seen) = get_port(vec![Err("connection refused".into())]);
         let error = run(port.get_invoice_detail("inv1")).expect_err("transport");
         assert_eq!(
             error,
             FinanceError::Unavailable("connection refused".to_owned())
         );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]
     fn invoice_detail_forbidden_surfaces_as_forbidden() {
-        let (port, _seen) = get_port(vec![err_reply(403, "FORBIDDEN", "No access.")]);
+        let (port, seen) = get_port(vec![err_reply(403, "FORBIDDEN", "No access.")]);
         let error = run(port.get_invoice_detail("inv1")).expect_err("denied");
         assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]
     fn invoice_detail_generic_404_is_error_not_missing_invoice() {
-        let (port, _seen) = get_port(vec![err_reply(404, "NOT_FOUND", "Not found.")]);
+        let (port, seen) = get_port(vec![
+            err_reply(404, "NOT_FOUND", "Not found."),
+            err_reply(404, "NOT_FOUND", "Not found."),
+        ]);
         let error = run(port.get_invoice_detail("inv1")).expect_err("generic 404");
         assert_eq!(error, FinanceError::NotFound);
+        assert_eq!(seen.lock().expect("lock").len(), 2);
     }
 
     #[test]
     fn invoice_detail_malformed_row_is_unavailable() {
         let mut row = invoice_row("inv1");
         row.as_object_mut().expect("object").remove("version");
-        let (port, _seen) = get_port(vec![reply(&invoice_workspace_body(row))]);
+        let (port, seen) = get_port(vec![reply(&invoice_workspace_body(row))]);
         let error = run(port.get_invoice_detail("inv1")).expect_err("malformed");
         assert_eq!(
             error,
             FinanceError::Unavailable("malformed invoice row".to_owned())
         );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn invoice_detail_workspace_missing_invoice_key_is_malformed_without_fallback() {
+        let body = serde_json::json!({"data": {}, "context": {}}).to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("missing invoice key");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("malformed invoice row".to_owned())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]

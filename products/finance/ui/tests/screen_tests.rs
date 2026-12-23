@@ -922,13 +922,19 @@ fn http_get_invoice_detail_by_id_workspace() {
 
 #[test]
 fn http_get_invoice_detail_not_found_code_is_none() {
-    let seq = Seq::new(vec![(
-        404,
-        r#"{"error":{"code":"INVOICE_NOT_FOUND","message":"Invoice not found in this company."}}"#,
-    )]);
+    let seq = Seq::new(vec![
+        (
+            404,
+            r#"{"error":{"code":"INVOICE_NOT_FOUND","message":"Invoice not found in this company."}}"#,
+        ),
+        (
+            404,
+            r#"{"error":{"code":"INVOICE_NOT_FOUND","message":"Invoice not found in this company."}}"#,
+        ),
+    ]);
     let port = http_seq(seq.clone());
     assert_eq!(run(port.get_invoice_detail("inv9")).expect("read"), None);
-    assert_eq!(seq.calls().len(), 1);
+    assert_eq!(seq.calls().len(), 2);
 }
 
 #[test]
@@ -7002,10 +7008,14 @@ fn invoice_documents_allowed_and_rejects_wrong_id_and_tenant() {
     assert!(!case_has(&tenant_record, "Acme"));
     assert!(!case_has(&tenant_record, "1,864.00 THB"));
     let calls = foreign.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/invoices/inv1/workspace"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/invoices/inv1"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
 }
@@ -9180,10 +9190,14 @@ fn invoice_record_pane_section_identity_section_and_http_fallbacks() {
     assert!(case_has(&tenant_texts, "Invoice not found"));
     assert!(!case_has(&tenant_texts, "INV-1"));
     let calls = tenant_rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/invoices/inv1/workspace"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/invoices/inv1"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
 }
