@@ -17,21 +17,26 @@ use erpx_platform_runtime_server::public::postgres::{
     CUSTOMER_NOTIFICATION_QUEUE, CUSTOMER_NOTIFICATION_RECONCILE, CUSTOMER_NOTIFICATION_RETRY,
     DatabasePool, OutboxAttestation, OutboxHandlerRegistry, OutboxHolding, OutboxJob,
     OutboxJobHandler, OutboxSupervisor, OutboxSupervisorPolicy, PersistenceError,
-    REQUEST_AI_PREPARE, WorkerFuture, WorkerOutcome, worker_failure,
+    PgTransactionError, REQUEST_AI_PREPARE, WorkerFuture, WorkerOutcome, worker_failure,
 };
 #[cfg(feature = "private-field-api")]
 use erpx_platform_runtime_server::public::postgres::{
     MigrationFile, MigrationTrack, attest_outbox_holding, record_outbox_attestation,
     run_outbox_supervisor,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind};
 use erpx_workflow_server::public::job_projector::{
     EventMessage, EventPayload, PMS_SOCIAL_EVENTS, PmsSocialFuture, PmsSocialNotice,
     PmsSocialOriginal, PmsSocialPorts, PmsSocialPost, PmsSocialSource, ProjectionOwnerSources,
     ProjectionSideEffects, ProjectionResult, ProjectionSource, ProjectionSourceFuture,
     SideEffectFuture, project_message, project_pms_social, run_side_effects,
 };
+use erpx_catalog::{Manifest, TrustPort};
+use erpx_workflow_server::public::default_workflow::{
+    Catalogue, PgDefaultWorkflowSelectionStore, WorkflowDefault, require_active_selection,
+};
 use sqlx::{Connection, PgConnection, PgPool};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(crate) fn projection_family_predicate() -> String {
@@ -413,6 +418,109 @@ pub struct ProjectionHolding {
     pub write: DatabasePool,
     pub read: DatabasePool,
     pub attestation: OutboxAttestation,
+    pub admission: Option<Arc<ProjectionAdmission>>,
+}
+
+#[derive(Clone)]
+pub struct ProjectionAdmission {
+    pub catalogue: Catalogue,
+    pub products: BTreeMap<String, String>,
+}
+
+impl ProjectionAdmission {
+    pub fn product_for(&self, event_type: &str) -> Option<&str> {
+        self.products.get(event_type).map(String::as_str)
+    }
+}
+
+pub(crate) const PROJECTION_MANIFEST_ENV: &str = "ERPX_WORKFLOW_MANIFEST";
+pub(crate) const PROJECTION_PRODUCTS_ENV: &str = "ERPX_PROJECTION_PRODUCTS";
+
+pub(crate) fn projection_admission_from_env(
+) -> Result<Option<Arc<ProjectionAdmission>>, &'static str> {
+    let manifests = std::env::var(PROJECTION_MANIFEST_ENV).unwrap_or_default();
+    let products = std::env::var(PROJECTION_PRODUCTS_ENV).unwrap_or_default();
+    let manifests = manifests.trim();
+    let products = products.trim();
+    if manifests.is_empty() && products.is_empty() {
+        return Ok(None);
+    }
+    if manifests.is_empty() || products.is_empty() {
+        return Err("PROJECTION_ADMISSION_CONFIGURATION_INVALID");
+    }
+    let trust_path = std::env::var(crate::catalog_verify::TRUST_ENV)
+        .map_err(|_| "PROJECTION_ADMISSION_TRUST_REQUIRED")?;
+    if trust_path.is_empty() {
+        return Err("PROJECTION_ADMISSION_TRUST_REQUIRED");
+    }
+    let trust = crate::workflow_install::load_trust(std::path::Path::new(&trust_path))
+        .map_err(|_| "PROJECTION_ADMISSION_TRUST_INVALID")?;
+    let mut defaults = Vec::new();
+    for raw_path in manifests.split(',') {
+        let manifest_path = std::path::Path::new(raw_path.trim());
+        if !manifest_path.is_absolute() {
+            return Err("PROJECTION_ADMISSION_MANIFEST_INVALID");
+        }
+        let raw = std::fs::read_to_string(manifest_path)
+            .map_err(|_| "PROJECTION_ADMISSION_MANIFEST_INVALID")?;
+        let manifest =
+            Manifest::from_json(&raw).map_err(|_| "PROJECTION_ADMISSION_MANIFEST_INVALID")?;
+        manifest
+            .validate()
+            .map_err(|_| "PROJECTION_ADMISSION_MANIFEST_INVALID")?;
+        if manifest.signature.as_deref().is_none_or(str::is_empty) {
+            return Err("PROJECTION_ADMISSION_MANIFEST_INVALID");
+        }
+        trust.verify(&manifest)
+            .map_err(|_| "PROJECTION_ADMISSION_MANIFEST_INVALID")?;
+        let workflow = manifest
+            .default_workflow
+            .as_ref()
+            .ok_or("PROJECTION_ADMISSION_MANIFEST_INVALID")?;
+        defaults.push(
+            WorkflowDefault::new(
+                manifest.product_id.as_str(),
+                workflow.id.clone(),
+                workflow.version,
+            )
+            .map_err(|_| "PROJECTION_ADMISSION_CATALOGUE_INVALID")?,
+        );
+    }
+    let catalogue =
+        Catalogue::new(defaults).map_err(|_| "PROJECTION_ADMISSION_CATALOGUE_INVALID")?;
+    let mut map = BTreeMap::new();
+    for entry in products.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((event_type, product)) = entry.split_once('=') else {
+            return Err("PROJECTION_ADMISSION_CONFIGURATION_INVALID");
+        };
+        let event_type = event_type.trim();
+        let product = product.trim();
+        if event_type.is_empty() || product.is_empty() {
+            return Err("PROJECTION_ADMISSION_CONFIGURATION_INVALID");
+        }
+        if map
+            .insert(event_type.to_owned(), product.to_owned())
+            .is_some()
+        {
+            return Err("PROJECTION_ADMISSION_CONFIGURATION_INVALID");
+        }
+    }
+    if map.is_empty() {
+        return Err("PROJECTION_ADMISSION_CONFIGURATION_INVALID");
+    }
+    for product in map.values() {
+        catalogue
+            .default_for(product)
+            .map_err(|_| "PROJECTION_ADMISSION_CATALOGUE_INVALID")?;
+    }
+    Ok(Some(Arc::new(ProjectionAdmission {
+        catalogue,
+        products: map,
+    })))
 }
 
 struct WorkflowProjectionHandler {
@@ -420,6 +528,7 @@ struct WorkflowProjectionHandler {
     holding_slug: String,
     write: DatabasePool,
     read: DatabasePool,
+    admission: Option<Arc<ProjectionAdmission>>,
 }
 
 fn generic_projection_event(event_type: &str) -> bool {
@@ -543,6 +652,52 @@ async fn checkpoint(
     .map(|_| ())
 }
 
+async fn admit_projection(
+    write: &DatabasePool,
+    admission: &ProjectionAdmission,
+    event_type: &str,
+    tenant: Option<&str>,
+) -> Result<(), &'static str> {
+    let product = admission
+        .product_for(event_type)
+        .ok_or("DEFAULT_WORKFLOW_SELECTION_MISSING")?;
+    let tenant = tenant
+        .filter(|tenant| !tenant.is_empty())
+        .ok_or("DEFAULT_WORKFLOW_SELECTION_MISSING")?;
+    let company = CompanyId::new(tenant).map_err(|_| "DEFAULT_WORKFLOW_SELECTION_MISSING")?;
+    let mut connection = write
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| "PROJECTION_DB_UNAVAILABLE")?;
+    let mut transaction = connection
+        .begin()
+        .await
+        .map_err(|_| "PROJECTION_DB_UNAVAILABLE")?;
+    let mut store = PgDefaultWorkflowSelectionStore::new();
+    let admitted = require_active_selection(
+        &mut *transaction,
+        &mut store,
+        &company,
+        product,
+        &admission.catalogue,
+    )
+    .await;
+    match admitted {
+        Ok(_) => transaction
+            .commit()
+            .await
+            .map_err(|_| "PROJECTION_DB_UNAVAILABLE"),
+        Err(error) => {
+            let _ = transaction.rollback().await;
+            Err(match error {
+                PgTransactionError::Business(error) => error.code,
+                PgTransactionError::Persistence(_) => "PROJECTION_DB_UNAVAILABLE",
+            })
+        }
+    }
+}
+
 impl OutboxJobHandler for WorkflowProjectionHandler {
     fn handle<'a>(&'a self, _write: &'a PgPool, job: &'a OutboxJob, now: i64) -> WorkerFuture<'a> {
         Box::pin(async move {
@@ -562,6 +717,18 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                         }
                         Ok(Receipt::Missing) => {}
                         Err(code) => return Ok(WorkerOutcome::Fail(code)),
+                    }
+                }
+                if let Some(admission) = &self.admission {
+                    if let Err(code) = admit_projection(
+                        &self.write,
+                        admission,
+                        &job.event_type,
+                        company.as_deref(),
+                    )
+                    .await
+                    {
+                        return Ok(WorkerOutcome::Fail(code));
                     }
                 }
                 // Effects read only event_type/aggregate_id; the strict payload
@@ -632,6 +799,18 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                 if message.event_type.starts_with("pms.") {
                     // PMS social posts/notices are Holding-write business
                     // rows, unlike the Work read-model projection below.
+                    if let Some(admission) = &self.admission {
+                        if let Err(code) = admit_projection(
+                            &self.write,
+                            admission,
+                            &job.event_type,
+                            Some(message.payload.company_id.as_str()),
+                        )
+                        .await
+                        {
+                            return Ok(WorkerOutcome::Fail(code));
+                        }
+                    }
                     let mut pms_connection = self
                         .write
                         .raw()
@@ -675,6 +854,18 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                         }
                         Ok(Receipt::Missing) => {}
                         Err(code) => return Ok(WorkerOutcome::Fail(code)),
+                    }
+                }
+                if let Some(admission) = &self.admission {
+                    if let Err(code) = admit_projection(
+                        &self.write,
+                        admission,
+                        &job.event_type,
+                        Some(message.payload.company_id.as_str()),
+                    )
+                    .await
+                    {
+                        return Ok(WorkerOutcome::Fail(code));
                     }
                 }
                 let mut sources_connection = self
@@ -786,6 +977,7 @@ pub(crate) fn build_workflow_projection_supervisor(
                     holding_slug: holding.holding_slug,
                     write: holding.write.clone(),
                     read: holding.read.clone(),
+                    admission: holding.admission.clone(),
                 }),
             )
             .map_err(|_| "WORKFLOW_PROJECTION_HANDLER_INVALID")?;
@@ -893,5 +1085,16 @@ mod tests {
         assert!(receipt_verified(Receipt::Matching));
         assert!(!receipt_verified(Receipt::Mismatched));
         assert!(!receipt_verified(Receipt::Missing));
+    }
+
+    #[test]
+    fn projection_admission_maps_event_to_product() {
+        let admission = ProjectionAdmission {
+            catalogue: Catalogue::new([WorkflowDefault::new("finance", "approve", 3).unwrap()])
+                .unwrap(),
+            products: BTreeMap::from([("finance.journal.posted".to_owned(), "finance".to_owned())]),
+        };
+        assert_eq!(admission.product_for("finance.journal.posted"), Some("finance"));
+        assert_eq!(admission.product_for("unknown.event"), None);
     }
 }

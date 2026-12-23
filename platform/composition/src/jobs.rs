@@ -132,6 +132,7 @@ async fn open(path: &Path) -> Result<Configuration, &'static str> {
     .map_err(|_| "JOBS_HOLDING_BINDINGS_UNAVAILABLE")?
     .into_iter()
     .collect::<std::collections::BTreeMap<String, String>>();
+    let admission = crate::workflow_projection_worker::projection_admission_from_env()?;
     let mut holdings = Vec::new();
     for holding_id in manifest.holdings() {
         let write_config = manifest
@@ -174,6 +175,7 @@ async fn open(path: &Path) -> Result<Configuration, &'static str> {
             write,
             read,
             attestation: proof,
+            admission: admission.clone(),
         });
     }
     if holdings.is_empty() {

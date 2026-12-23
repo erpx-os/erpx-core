@@ -36912,6 +36912,8 @@ pub(crate) async fn run_workflow_projection_worker_with_profile(
     let mut opened = vec![control.clone()];
     let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemAccountClock);
     let result = async {
+        let admission =
+            crate::workflow_projection_worker::projection_admission_from_env()?;
         let mut holdings = Vec::with_capacity(config.holdings.len());
         for holding in &config.holdings {
             let id = holding.registration.holding_id.as_str();
@@ -36959,6 +36961,7 @@ pub(crate) async fn run_workflow_projection_worker_with_profile(
                 write,
                 read,
                 attestation: proof,
+                admission: admission.clone(),
             });
         }
         crate::workflow_projection_worker::record_projection_attestation(
