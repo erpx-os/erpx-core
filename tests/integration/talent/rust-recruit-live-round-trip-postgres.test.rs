@@ -7,7 +7,7 @@ use erpx_platform_composition::talent_lifecycle::{
     TalentBackend as LifecycleBackend, TalentConfiguration as LifecycleConfiguration,
     TalentService as LifecycleService,
 };
-use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
 use erpx_talent_server::public::requisition_http::{
     TalentRequisitionHttpTarget, talent_requisition_http_router,
 };
@@ -1454,6 +1454,222 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
             after_denied_privacy["error"]["code"], "CANDIDATE_PRIVACY_FORBIDDEN",
             "{after_denied_privacy}"
         );
+    })
+    .await;
+}
+
+async fn stock_session(
+    p: &review::Prepared,
+    email: &str,
+    user: &str,
+    role: &str,
+    assignment: &str,
+) -> (String, Vec<String>) {
+    let pool = p.system.holdings[0].raw();
+    let text: String = sqlx::query_scalar(
+        "SELECT v.permissions_json::text FROM iam_roles r \
+         JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision \
+         WHERE r.company_id='*' AND r.id=$1",
+    )
+    .bind(role)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let perms: Vec<String> = serde_json::from_str(&text).unwrap();
+    let mut modules: Vec<String> = Vec::new();
+    for perm in &perms {
+        if let Some(rest) = perm.strip_prefix("module.") {
+            let name = rest.split('.').next().unwrap_or(rest);
+            if !name.is_empty() && !modules.iter().any(|seen| seen == name) {
+                modules.push(name.to_owned());
+            }
+        }
+    }
+    let central = review::account::login(&p.system, email, None).await;
+    let child = review::account::child(&p.system, &central, review::account::ACME).await;
+    let now = p.system.scenario.clock.now().get();
+    sqlx::query(
+        "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
+         VALUES($1,$2,$3,$4,'company',$5,$6,3,'holding')",
+    )
+    .bind(assignment)
+    .bind(user)
+    .bind(role)
+    .bind(serde_json::to_string(&modules).unwrap())
+    .bind(now - 1000)
+    .bind(child.result.expires_at)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) \
+         VALUES($1,$2,'company',$3,3,7,$4,$5)",
+    )
+    .bind(&child.result.session_id)
+    .bind(user)
+    .bind(assignment)
+    .bind(child.result.expires_at)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    (child.token.expose().to_owned(), perms)
+}
+
+#[tokio::test]
+async fn recruit_live_stock_role_round_trip_and_denied_control() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let pool = p.system.holdings[0].raw();
+        let (pm, pm_perms) = stock_session(
+            &p,
+            "a@example.test",
+            "fixture-a",
+            "people_manager",
+            "finance-fixture-a-stock",
+        )
+        .await;
+        assert!(pm_perms.iter().any(|x| x == "module.talent.read"), "{pm_perms:?}");
+        assert!(pm_perms.iter().any(|x| x == "records.read"), "{pm_perms:?}");
+        assert!(pm_perms.iter().any(|x| x == "records.write"), "{pm_perms:?}");
+        assert!(pm_perms.iter().any(|x| x == "records.review"), "{pm_perms:?}");
+        let (emp, emp_perms) = stock_session(
+            &p,
+            "b@example.test",
+            "fixture-b",
+            "employee",
+            "finance-fixture-b-stock",
+        )
+        .await;
+        assert!(emp_perms.iter().any(|x| x == "records.read"), "{emp_perms:?}");
+        assert!(emp_perms.iter().any(|x| x == "records.write"), "{emp_perms:?}");
+        assert!(!emp_perms.iter().any(|x| x == "module.talent.read"), "{emp_perms:?}");
+        let addr = serve(router(&p)).await;
+
+        let create_body = serde_json::json!({
+            "jobTitle": "Stock role specialist",
+            "openings": 1,
+            "targetStartDate": "2027-02-01",
+            "description": "Created through the built-in people manager role."
+        })
+        .to_string();
+        let mut ch = hdrs(&pm, "finance-fixture-a-stock", "3", Some("recruit-live-stock-create"));
+        json_headers(&mut ch);
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/requisitions",
+            ch,
+            Some(create_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("requisition id").to_owned();
+        assert_eq!(id, "talent-req-recruit-live-stock-create", "{created}");
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+        assert_eq!(created["context"]["userId"], "fixture-a", "{created}");
+        assert_eq!(created["context"]["branchId"], "branch", "{created}");
+
+        let row: (String, String, String, String, i64, String, Option<String>, i64) =
+            sqlx::query_as(
+                "SELECT company_id,branch_id,job_title,status,version,created_by,reviewed_by,openings \
+                 FROM talent_requisitions WHERE id=$1",
+            )
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            row,
+            (
+                "company".into(),
+                "branch".into(),
+                "Stock role specialist".into(),
+                "draft".into(),
+                1,
+                "fixture-a".into(),
+                None,
+                1,
+            )
+        );
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/talent/requisitions/{id}"),
+            hdrs(&pm, "finance-fixture-a-stock", "3", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["requisition"]["id"], id, "{detail}");
+        assert_eq!(detail["data"]["requisition"]["status"], "draft", "{detail}");
+
+        let (status, workspace) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/talent/requisitions",
+            hdrs(&pm, "finance-fixture-a-stock", "3", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{workspace}");
+        let rows = workspace["data"]["requisitions"].as_array().expect("requisitions");
+        assert_eq!(rows.len(), 1, "{workspace}");
+        assert_eq!(rows[0]["id"], id, "{workspace}");
+
+        let denied_body = serde_json::json!({
+            "jobTitle": "Denied stock specialist",
+            "openings": 1,
+            "targetStartDate": "2027-03-01",
+            "description": "This write must be rejected."
+        })
+        .to_string();
+        let mut dh = hdrs(
+            &emp,
+            "finance-fixture-b-stock",
+            "3",
+            Some("recruit-live-stock-denied-create"),
+        );
+        json_headers(&mut dh);
+        let (status, denied) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/requisitions",
+            dh,
+            Some(denied_body),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(denied["error"]["code"], "MODULE_UNAVAILABLE", "{denied}");
+
+        let (status, denied_read) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/talent/requisitions",
+            hdrs(&emp, "finance-fixture-b-stock", "3", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_read}");
+        assert_eq!(
+            denied_read["error"]["code"], "MODULE_UNAVAILABLE",
+            "{denied_read}"
+        );
+
+        let after: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM talent_requisitions WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM talent_requisitions WHERE id='talent-req-recruit-live-stock-denied-create'),\
+             (SELECT count(*)::bigint FROM talent_requisition_events WHERE requisition_id=$1),\
+             (SELECT count(*)::bigint FROM talent_candidates)",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(after, (1, 0, 1, 0));
     })
     .await;
 }
