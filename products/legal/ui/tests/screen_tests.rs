@@ -4889,6 +4889,7 @@ fn thailand_two_rows() -> serde_json::Value {
 struct Pair {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
     replies: Arc<Mutex<VecDeque<(u16, String)>>>,
+    gets: Arc<Mutex<VecDeque<(u16, String)>>>,
 }
 
 impl Pair {
@@ -4901,6 +4902,7 @@ impl Pair {
                     .map(|(status, body)| (*status, (*body).to_owned()))
                     .collect(),
             )),
+            gets: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
@@ -4910,12 +4912,17 @@ impl Pair {
 }
 
 impl Transport for Pair {
-    fn get(
-        &self,
-        _url: &str,
-        _headers: &[(String, String)],
-    ) -> Result<TransportResponse, String> {
-        Err("thailand imports do not read".to_owned())
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            String::new(),
+        ));
+        match self.gets.lock().expect("gets lock").pop_front() {
+            Some((status, body)) => Ok(TransportResponse { status, body }),
+            None => Err("thailand imports do not read".to_owned()),
+        }
     }
 
     fn post(
@@ -4948,6 +4955,22 @@ impl Transport for Pair {
 
 fn pair_port(replies: &[(u16, &str)]) -> (Pair, HttpLegalPort<Pair>) {
     let pair = Pair::new(replies);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        pair.clone(),
+    )
+    .with_context(ctx());
+    (pair, port)
+}
+
+fn pair_chain_port(posts: &[(u16, &str)], gets: &[(u16, &str)]) -> (Pair, HttpLegalPort<Pair>) {
+    let pair = Pair::new(posts);
+    *pair.gets.lock().expect("gets lock") = gets
+        .iter()
+        .map(|(status, body)| (*status, (*body).to_owned()))
+        .collect();
     let port = HttpLegalPort::new(
         "http://127.0.0.1:4100",
         "acme",
@@ -5441,6 +5464,75 @@ fn http_thailand_commit_kind_preview_then_post_round_trip() {
         header(&calls[0].2, "idempotency-key"),
         header(&calls[1].2, "idempotency-key")
     );
+}
+
+#[test]
+fn http_thailand_preview_exact_commit_then_relist_counts_match() {
+    let pack = thailand_rows("u1").expect("pack rows");
+    let preview_body = format!(
+        r#"{{"data":{{"rows":{},"errors":[],"digest":"{}","count":10}}}}"#,
+        pack, THAILAND_DIGEST
+    );
+    let commit_body = thailand_commit_body(10);
+    let rule_records = (1..=6)
+        .map(|index| row("rule", &format!("th{index}"), "draft"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let rule_list = format!(
+        r#"{{"data":{{"records":[{}],"total":6,"page":1}},"context":{{}}}}"#,
+        rule_records
+    );
+    let template_records = (7..=10)
+        .map(|index| row("template", &format!("th{index}"), "draft"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let template_list = format!(
+        r#"{{"data":{{"records":[{}],"total":4,"page":1}},"context":{{}}}}"#,
+        template_records
+    );
+    let (pair, port) = pair_chain_port(
+        &[(200, &preview_body), (200, &commit_body)],
+        &[(200, &rule_list), (200, &template_list)],
+    );
+    let preview = run(port.preview_thailand("u1")).expect("thailand preview");
+    assert!(preview.errors.is_empty());
+    assert_eq!(preview.count, 10);
+    let preview_count = preview.rows.as_array().map(Vec::len).expect("preview rows");
+    assert_eq!(preview_count, 10);
+    let key = held_thailand_commit_key();
+    let done = run(port.commit_thailand_exact("u1", &preview.rows, &preview.digest, &key))
+        .expect("thailand exact commit");
+    assert_eq!(done.digest, THAILAND_DIGEST);
+    assert_eq!(done.ids.len(), preview_count);
+    assert_eq!(done.ids[0], "th1");
+    assert_eq!(done.ids[9], "th10");
+    let found = run(port.relist_thailand(&done.ids)).expect("thailand relist");
+    assert_eq!(found, preview_count);
+    assert_eq!(found, done.ids.len());
+    let calls = pair.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api(""));
+    assert!(calls[0].3.contains("\"action\":\"import.preview\""));
+    assert_eq!(calls[0].3.matches("\"kind\":\"rule\"").count(), 6);
+    assert_eq!(calls[0].3.matches("\"kind\":\"template\"").count(), 4);
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api(""));
+    assert!(calls[1].3.contains("\"action\":\"import.commit\""));
+    assert!(calls[1]
+        .3
+        .contains(&format!("\"digest\":\"{THAILAND_DIGEST}\"")));
+    assert_eq!(calls[1].3.matches("\"kind\":\"rule\"").count(), 6);
+    assert_eq!(calls[1].3.matches("\"kind\":\"template\"").count(), 4);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some(key.as_str()));
+    assert_ne!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(calls[2].1, api("/records?kind=rule&page=1"));
+    assert_eq!(calls[3].0, "GET");
+    assert_eq!(calls[3].1, api("/records?kind=template&page=1"));
 }
 
 #[test]
