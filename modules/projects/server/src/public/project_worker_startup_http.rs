@@ -4,8 +4,11 @@ pub use crate::adapters::project_worker_startup_http::{
     PeopleFuture, ProjectWorkerStartupPgTarget, ProjectWorkerStartupTarget, WorkerPersonOption,
     WorkerStartupActor, WorkerStartupAuthority, WorkerStartupAuthorityRequest, WorkerStartupFuture,
     WorkerStartupStorePort, project_worker_startup_router,
-    project_worker_startup_router_for_holdings, project_worker_startup_router_with_authority,
+    project_worker_startup_router_for_holdings,
+    project_worker_startup_router_for_holdings_with_authority,
+    project_worker_startup_router_with_authority,
     project_worker_startup_router_for_holdings_without_people,
+    project_worker_startup_router_for_holdings_without_people_with_authority,
     project_worker_startup_router_without_people,
     project_worker_startup_router_without_people_with_authority,
 };

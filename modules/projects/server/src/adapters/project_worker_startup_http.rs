@@ -146,10 +146,29 @@ pub fn project_worker_startup_router_without_people_with_authority(
     )
 }
 
-fn pg_targets(targets: Vec<ProjectWorkerStartupPgTarget>) -> Vec<ProjectWorkerStartupTarget> {
+fn pg_targets(
+    targets: Vec<ProjectWorkerStartupPgTarget>,
+) -> Vec<(ProjectWorkerStartupTarget, Arc<dyn WorkerStartupAuthority>)> {
+    pg_targets_with_authority(
+        targets
+            .into_iter()
+            .map(|target| {
+                (
+                    target,
+                    Arc::new(UnconfiguredWorkerStartupAuthority)
+                        as Arc<dyn WorkerStartupAuthority>,
+                )
+            })
+            .collect(),
+    )
+}
+
+fn pg_targets_with_authority(
+    targets: Vec<(ProjectWorkerStartupPgTarget, Arc<dyn WorkerStartupAuthority>)>,
+) -> Vec<(ProjectWorkerStartupTarget, Arc<dyn WorkerStartupAuthority>)> {
     targets
         .into_iter()
-        .map(|target| {
+        .map(|(target, authority)| {
             let backend = Arc::new(PgWsPoolBackend::new(
                 target.pool.clone(),
                 target.control_pool,
@@ -160,13 +179,16 @@ fn pg_targets(targets: Vec<ProjectWorkerStartupPgTarget>) -> Vec<ProjectWorkerSt
                 Arc::new(PgWorkerStartupStore::new(target.pool.clone()));
             let engine: Arc<dyn WorkerStartupEnginePort> =
                 Arc::new(ProjectWorkerStartupEngine::new(backend, writes));
-            ProjectWorkerStartupTarget {
-                host: target.host,
-                holding_slug: target.holding_slug,
-                origin: target.origin,
-                ports: WorkerStartupPorts::with_pg(target.pool.clone(), engine),
-                people: Arc::new(PgWorkerPeopleOptionsRead::new(target.pool)),
-            }
+            (
+                ProjectWorkerStartupTarget {
+                    host: target.host,
+                    holding_slug: target.holding_slug,
+                    origin: target.origin,
+                    ports: WorkerStartupPorts::with_pg(target.pool.clone(), engine),
+                    people: Arc::new(PgWorkerPeopleOptionsRead::new(target.pool)),
+                },
+                authority,
+            )
         })
         .collect()
 }
@@ -175,14 +197,28 @@ fn pg_targets(targets: Vec<ProjectWorkerStartupPgTarget>) -> Vec<ProjectWorkerSt
 pub fn project_worker_startup_router_for_holdings(
     targets: Vec<ProjectWorkerStartupPgTarget>,
 ) -> Result<Router, BusinessError> {
-    project_worker_startup_router(pg_targets(targets))
+    project_worker_startup_router_with_authority(pg_targets(targets))
+}
+
+pub fn project_worker_startup_router_for_holdings_with_authority(
+    targets: Vec<(ProjectWorkerStartupPgTarget, Arc<dyn WorkerStartupAuthority>)>,
+) -> Result<Router, BusinessError> {
+    project_worker_startup_router_with_authority(pg_targets_with_authority(targets))
 }
 
 /// Six-branch Pg router without `people` (see `..._without_people`).
 pub fn project_worker_startup_router_for_holdings_without_people(
     targets: Vec<ProjectWorkerStartupPgTarget>,
 ) -> Result<Router, BusinessError> {
-    project_worker_startup_router_without_people(pg_targets(targets))
+    project_worker_startup_router_without_people_with_authority(pg_targets(targets))
+}
+
+pub fn project_worker_startup_router_for_holdings_without_people_with_authority(
+    targets: Vec<(ProjectWorkerStartupPgTarget, Arc<dyn WorkerStartupAuthority>)>,
+) -> Result<Router, BusinessError> {
+    project_worker_startup_router_without_people_with_authority(pg_targets_with_authority(
+        targets,
+    ))
 }
 
 #[cfg(test)]
@@ -592,6 +628,45 @@ mod tests {
         let (code, _) = serve(pg_router(), wrong_host).await;
         assert_eq!(code, 404);
         let (code, _) = serve(pg_router(), get(&format!("{base}/people?query=Ada"), "")).await;
+        assert_eq!(code, 404);
+    }
+
+    #[tokio::test]
+    async fn pg_with_authority_routers_bind_authority_and_reject_other_tenants() {
+        let authority = || Arc::new(HeaderAuthority) as Arc<dyn WorkerStartupAuthority>;
+        assert!(super::project_worker_startup_router_for_holdings_with_authority(vec![]).is_err());
+        assert!(
+            super::project_worker_startup_router_for_holdings_without_people_with_authority(vec![
+                (pg_target("acme.test"), authority()),
+                (pg_target("acme.test"), authority()),
+            ])
+            .is_err()
+        );
+        let router = super::project_worker_startup_router_for_holdings_with_authority(vec![(
+            pg_target("acme.test"),
+            authority(),
+        )])
+        .unwrap();
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let (code, body) = serve(
+            router,
+            format!("GET {base} HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], "VALIDATION_FAILED");
+        let router = super::project_worker_startup_router_for_holdings_with_authority(vec![(
+            pg_target("acme.test"),
+            authority(),
+        )])
+        .unwrap();
+        let (code, _) = serve(
+            router,
+            format!(
+                "GET {base} HTTP/1.1\r\nHost: other.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
         assert_eq!(code, 404);
     }
 }
