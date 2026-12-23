@@ -174,7 +174,10 @@ pub fn queued_fresh_until(login_policy: Option<&str>, observed_at: Option<i64>) 
 /// Step 6 (pure): every captured field that is present must equal
 /// the current value, in the retained field order
 /// (`identityVersion`, `roleRevision`, `hrAppointmentVersion`,
-/// `emergencyUntil`). One shared code/message for all mismatches.
+/// `emergencyUntil`); a partial capture carrying only one of
+/// `identityVersion`/`roleRevision` also denies, since neither
+/// revision can be proven unstale alone. One shared code/message
+/// for all mismatches.
 pub fn compare_queued_iam_fields(
     captured: &CapturedIamAuthority,
     current: &CurrentIamAuthority,
@@ -183,9 +186,10 @@ pub fn compare_queued_iam_fields(
         "QUEUED_AUTHORITY_CHANGED",
         "The original queued IAM authority changed.",
     );
-    if captured
-        .identity_version
-        .is_some_and(|v| v != current.identity_version)
+    if captured.identity_version.is_some() != captured.role_revision.is_some()
+        || captured
+            .identity_version
+            .is_some_and(|v| v != current.identity_version)
         || captured
             .role_revision
             .is_some_and(|v| v != current.role_revision)
@@ -527,6 +531,30 @@ mod tests {
     #[test]
     fn undefined_captured_fields_skip_every_comparison() {
         let captured = CapturedIamAuthority::default();
+        assert!(compare_queued_iam_fields(&captured, &current()).is_ok());
+    }
+
+    #[test]
+    fn identity_capture_without_role_revision_denies() {
+        let captured = CapturedIamAuthority {
+            identity_version: Some(5),
+            ..Default::default()
+        };
+        let error = compare_queued_iam_fields(&captured, &current()).unwrap_err();
+        assert_eq!(error.code, "QUEUED_AUTHORITY_CHANGED");
+        assert_eq!(error.message, "The original queued IAM authority changed.");
+        let captured = CapturedIamAuthority {
+            role_revision: Some(2),
+            ..Default::default()
+        };
+        let error = compare_queued_iam_fields(&captured, &current()).unwrap_err();
+        assert_eq!(error.code, "QUEUED_AUTHORITY_CHANGED");
+        assert_eq!(error.message, "The original queued IAM authority changed.");
+        let captured = CapturedIamAuthority {
+            identity_version: Some(5),
+            role_revision: Some(2),
+            ..Default::default()
+        };
         assert!(compare_queued_iam_fields(&captured, &current()).is_ok());
     }
 

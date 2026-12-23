@@ -125,6 +125,18 @@ async fn current_authority_facts_with_edition(
         edition: deployment_edition,
     })
 }
+fn role_index(companies: &[String], company_id: &str) -> Option<usize> {
+    let exact: Vec<usize> = companies
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (c == company_id).then_some(i))
+        .collect();
+    match exact.len() {
+        1 => Some(exact[0]),
+        0 if companies.len() == 1 => Some(0),
+        _ => None,
+    }
+}
 /// Current IAM facts only, with no selected Work context or business actor.
 /// The caller must first retain the full policy source locks and prove its
 /// original owner/assignment/review scope. Persistence errors remain retryable.
@@ -133,12 +145,13 @@ pub(crate) async fn current_iam_authority_facts(
     request: &IamAuthorityQuery,
     now: i64,
 ) -> Result<CurrentIamAuthorityFacts, PgTransactionError<BusinessError>> {
-    let roles=sqlx::query("SELECT r.id,r.published_revision::bigint revision,v.permissions_json,v.grantable_json,v.scopes_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id IN ('*',$1) AND r.id=$2 AND r.status='active'")
+    let roles=sqlx::query("SELECT r.id,r.company_id,r.published_revision::bigint revision,v.permissions_json,v.grantable_json,v.scopes_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id IN ('*',$1) AND r.id=$2 AND r.status='active'")
         .bind(request.company_id.as_str()).bind(&request.role).fetch_all(&mut *connection).await?;
-    if roles.len() != 1 {
-        return Err(unavailable().into());
-    }
-    let role = &roles[0];
+    let companies: Vec<String> = roles
+        .iter()
+        .map(|r| r.try_get("company_id"))
+        .collect::<Result<_, _>>()?;
+    let role = &roles[role_index(&companies, request.company_id.as_str()).ok_or_else(unavailable)?];
     let role = EffectiveRoleFact {
         id: role.try_get("id")?,
         revision: role.try_get("revision")?,
@@ -265,6 +278,7 @@ pub(crate) async fn current_iam_authority_facts(
 }
 #[cfg(test)]
 mod tests {
+    use super::role_index;
     use crate::adapters::deployment_edition::edition_from_stored;
     use crate::domain::permission_catalog::{
         PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
@@ -349,5 +363,29 @@ mod tests {
             &granted,
             deployment,
         ));
+    }
+
+    fn companies(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|c| (*c).to_owned()).collect()
+    }
+
+    #[test]
+    fn company_role_shadows_inherited_role() {
+        assert_eq!(role_index(&companies(&["*", "acme"]), "acme"), Some(1));
+        assert_eq!(role_index(&companies(&["acme", "*"]), "acme"), Some(0));
+    }
+
+    #[test]
+    fn single_role_row_keeps_allowed_access() {
+        assert_eq!(role_index(&companies(&["*"]), "acme"), Some(0));
+        assert_eq!(role_index(&companies(&["acme"]), "acme"), Some(0));
+    }
+
+    #[test]
+    fn ambiguous_role_rows_fail_closed() {
+        assert_eq!(role_index(&companies(&[]), "acme"), None);
+        assert_eq!(role_index(&companies(&["acme", "acme"]), "acme"), None);
+        assert_eq!(role_index(&companies(&["*", "*"]), "acme"), None);
+        assert_eq!(role_index(&companies(&["*", "other"]), "acme"), None);
     }
 }
