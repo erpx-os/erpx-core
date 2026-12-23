@@ -32,6 +32,7 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
     TimestampMillis, UserId,
 };
+use crate::workflow_install::MandatoryWorkflowAdmission;
 use erpx_workflow_server::public::commands::CommandActor;
 use field_service_parts::FieldServicePartsSource;
 #[cfg(feature = "existing-business")]
@@ -150,6 +151,7 @@ pub struct FinanceJournalReviewAdministration<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: FinanceJournalConfiguration,
     clock: Arc<C>,
+    admission: Option<MandatoryWorkflowAdmission>,
 }
 impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
     #[cfg(any(feature = "business-http", feature = "finance-field-write"))]
@@ -166,7 +168,16 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
             authorizer,
             configuration,
             clock,
+            admission: None,
         }
+    }
+
+    pub(crate) fn with_admission(
+        mut self,
+        admission: Option<MandatoryWorkflowAdmission>,
+    ) -> Self {
+        self.admission = admission;
+        self
     }
     /// Only the Holding callback is replayable. The actual Control request
     /// lease is retained, never retried around an already committed Holding unit.
@@ -224,6 +235,8 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
             + 'static,
     {
         let company = self.configuration.company_id.clone();
+        let admission_company = self.configuration.company_id.clone();
+        let admission = self.admission.clone();
         let workspace = move || {
             let mut workspace = workspace()?;
             if workspace.company_id != company {
@@ -250,40 +263,85 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
                     let configuration = configuration.clone();
                     let clock = clock.clone();
                     let prepare = prepare.clone();
+                    let admission = admission.clone();
+                    let admission_company = admission_company.clone();
                     Box::pin(async move {
-                        let normalized = prepare()?;
-                        let command = normalized.command().clone();
-                        let actor = finance_actor(current);
-                        let policy = Mutex::new(CurrentFinancePolicy {
-                            current,
-                            clock: clock.as_ref(),
-                            configuration: &configuration,
-                            source: None,
-                            purchase: None,
-                            flow: None,
-                            post_command: matches!(command.input, JournalReviewInput::Post { .. }),
-                        });
-                        let mut ids = ReviewIds;
-                        let mut ports = PgJournalReview::new(
-                            configuration.holding_id.clone(),
-                            configuration.company_id.clone(),
-                            c,
-                            &policy,
-                            clock.as_ref(),
-                            &mut ids,
-                        )
-                        .map_err(finance_error)?
-                        .with_normalized_command(normalized)
-                        .map_err(finance_error)?;
-                        review_journal(&mut ports, &actor, &command)
-                            .await
-                            .map_err(finance_error)
+                        match admission {
+                            Some(admission) => admission
+                                .run_authorized(
+                                    c,
+                                    &admission_company,
+                                    move |connection, _selection| {
+                                        let configuration = configuration.clone();
+                                        let clock = clock.clone();
+                                        let prepare = prepare.clone();
+                                        Box::pin(async move {
+                                            review_journal_body(
+                                                connection,
+                                                current,
+                                                &configuration,
+                                                &clock,
+                                                &prepare,
+                                            )
+                                            .await
+                                        })
+                                    },
+                                )
+                                .await,
+                            None => {
+                                review_journal_body(c, current, &configuration, &clock, &prepare)
+                                    .await
+                            }
+                        }
                     })
                 },
             )
             .await
     }
 }
+async fn review_journal_body<C, Prepare>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    configuration: &FinanceJournalConfiguration,
+    clock: &Arc<C>,
+    prepare: &Prepare,
+) -> Result<JournalReviewResult, Error>
+where
+    C: Clock + Send + Sync + 'static,
+    Prepare: Fn() -> Result<NormalizedJournalReviewCommand, BusinessError>
+        + Clone
+        + Send
+        + Sync,
+{
+    let normalized = prepare()?;
+    let command = normalized.command().clone();
+    let actor = finance_actor(current);
+    let policy = Mutex::new(CurrentFinancePolicy {
+        current,
+        clock: clock.as_ref(),
+        configuration,
+        source: None,
+        purchase: None,
+        flow: None,
+        post_command: matches!(command.input, JournalReviewInput::Post { .. }),
+    });
+    let mut ids = ReviewIds;
+    let mut ports = PgJournalReview::new(
+        configuration.holding_id.clone(),
+        configuration.company_id.clone(),
+        connection,
+        &policy,
+        clock.as_ref(),
+        &mut ids,
+    )
+    .map_err(finance_error)?
+    .with_normalized_command(normalized)
+    .map_err(finance_error)?;
+    review_journal(&mut ports, &actor, &command)
+        .await
+        .map_err(finance_error)
+}
+
 struct ReviewIds;
 impl IdentifierSource for ReviewIds {
     fn next(&mut self) -> RecordId {

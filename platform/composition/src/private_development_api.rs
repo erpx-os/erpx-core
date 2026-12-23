@@ -1282,6 +1282,8 @@ struct ConfigurationDocument {
     workspace_submission_targets: Vec<FinanceReadDocument>,
     #[serde(default)]
     web_bundle_dir: Option<String>,
+    #[serde(default)]
+    finance_workflow_manifest: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
@@ -1395,6 +1397,7 @@ pub struct DevelopmentApiConfiguration {
     #[cfg(feature = "existing-business")]
     workspace_submission_targets: BTreeSet<(HoldingId, CompanyId)>,
     web_bundle_dir: Option<std::path::PathBuf>,
+    finance_workflow_manifest: Option<std::path::PathBuf>,
 }
 
 impl DevelopmentApiConfiguration {
@@ -2090,6 +2093,16 @@ impl DevelopmentApiConfiguration {
                 let path = std::path::PathBuf::from(raw);
                 if !path.is_absolute() {
                     return Err("LOCAL_WEB_BUNDLE_CONFIGURATION_INVALID");
+                }
+                Some(path)
+            }
+            None => None,
+        };
+        let finance_workflow_manifest = match &doc.finance_workflow_manifest {
+            Some(raw) => {
+                let path = std::path::PathBuf::from(raw);
+                if !path.is_absolute() {
+                    return Err("PRIVATE_API_FINANCE_WORKFLOW_MANIFEST_INVALID");
                 }
                 Some(path)
             }
@@ -3749,6 +3762,7 @@ impl DevelopmentApiConfiguration {
             #[cfg(feature = "existing-business")]
             workspace_submission_targets,
             web_bundle_dir,
+            finance_workflow_manifest,
         })
     }
     pub fn from_file(path: &Path) -> Result<Self, &'static str> {
@@ -3798,6 +3812,9 @@ impl DevelopmentApiConfiguration {
     }
     pub fn web_bundle_dir(&self) -> Option<&Path> {
         self.web_bundle_dir.as_deref()
+    }
+    pub fn finance_workflow_manifest(&self) -> Option<&Path> {
+        self.finance_workflow_manifest.as_deref()
     }
 }
 
@@ -5114,6 +5131,7 @@ impl LocalApiConfiguration {
             #[cfg(feature = "existing-business")]
             workspace_submission_targets: BTreeSet::new(),
             web_bundle_dir: None,
+            finance_workflow_manifest: None,
         })
     }
 }
@@ -6473,6 +6491,32 @@ impl erpx_collaboration_server::public::notification_statement_http::StatementBa
             .await
         })
     }
+}
+
+fn finance_review_admission(
+    config: &DevelopmentApiConfiguration,
+    company: &CompanyId,
+) -> Result<Option<crate::workflow_install::MandatoryWorkflowAdmission>, &'static str> {
+    let Some(manifest_path) = config.finance_workflow_manifest() else {
+        return Ok(None);
+    };
+    let trust_path = std::env::var(crate::catalog_verify::TRUST_ENV)
+        .map_err(|_| "PRIVATE_API_FINANCE_WORKFLOW_TRUST_REQUIRED")?;
+    if trust_path.is_empty() {
+        return Err("PRIVATE_API_FINANCE_WORKFLOW_TRUST_REQUIRED");
+    }
+    let trust = crate::workflow_install::load_trust(std::path::Path::new(&trust_path))
+        .map_err(|_| "PRIVATE_API_FINANCE_WORKFLOW_TRUST_INVALID")?;
+    let raw = std::fs::read_to_string(manifest_path)
+        .map_err(|_| "PRIVATE_API_FINANCE_WORKFLOW_MANIFEST_INVALID")?;
+    let manifest = erpx_catalog::Manifest::from_json(&raw)
+        .map_err(|_| "PRIVATE_API_FINANCE_WORKFLOW_MANIFEST_INVALID")?;
+    let admission =
+        crate::workflow_install::MandatoryWorkflowAdmission::from_verified_manifest(
+            &trust, &manifest, company,
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_WORKFLOW_ADMISSION_INVALID")?;
+    Ok(Some(admission))
 }
 
 pub async fn assemble_development_api(
@@ -19751,11 +19795,14 @@ async fn assemble_checked(
                             holding_slug: holding.registration.slug.clone(),
                             #[cfg(feature = "business-http")]
                             legal: None,
-                            finance: Some(Arc::new(FinanceJournalReviewAdministration::new(
-                                authorizer.clone(),
-                                action_config,
-                                Arc::new(SharedClock(clock.clone())),
-                            ))),
+                            finance: Some(Arc::new(
+                                FinanceJournalReviewAdministration::new(
+                                    authorizer.clone(),
+                                    action_config,
+                                    Arc::new(SharedClock(clock.clone())),
+                                )
+                                .with_admission(finance_review_admission(config, &company)?),
+                            )),
                         });
                     }
                     if config
