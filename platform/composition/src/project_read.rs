@@ -316,14 +316,13 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
                 can_write_records,
             )?;
             let repository = PgProjectRead::new(self.pool.clone());
-            let row = read_visible_project(&scope, &repository)
+            read_visible_project(&scope, &repository)
                 .await?
                 .ok_or_else(not_found)?;
             self.recheck(&request, &company, &user).await?;
-            if read_visible_project(&scope, &repository).await?.is_none() {
-                return Err(not_found());
-            }
-            Ok(row)
+            read_visible_project(&scope, &repository)
+                .await?
+                .ok_or_else(not_found)
         })
     }
 
@@ -341,12 +340,9 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
                 can_write_records,
             )?;
             let repository = PgProjectRead::new(self.pool.clone());
-            let milestones = read_project_milestones(&scope, &repository, self.clock.now()).await?;
+            read_project_milestones(&scope, &repository, self.clock.now()).await?;
             self.recheck(&request, &company, &user).await?;
-            if read_visible_project(&scope, &repository).await?.is_none() {
-                return Err(not_found());
-            }
-            Ok(milestones)
+            read_project_milestones(&scope, &repository, self.clock.now()).await
         })
     }
 }
