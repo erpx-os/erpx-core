@@ -11115,6 +11115,62 @@ mod tests {
     }
 
     #[test]
+    fn day_close_and_room_reads_carry_actor_stamp() {
+        let closes = r#"{"rows":[{"id":"dc1","company_id":"company-1","branch_id":"main","business_date":"2026-12-17","currency":"THB","state":"prepared","prepared_by":"user-1","confirmed_by":null,"version":"1","snapshot_json":"{}"}]}"#;
+        let port = pair_port(PairRec::new(200, "", 200, closes));
+        let page = run(port.list_day_closes()).expect("day closes");
+        assert_eq!(page.items.len(), 1);
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.ends_with("/api/v1/holdings/acme/pos/day-closes"));
+        assert_eq!(head_count(&posts[0].2, "x-erpx-context-company"), 1);
+        assert_eq!(head(&posts[0].2, "x-erpx-context-company"), Some("company-1"));
+        assert_eq!(head_count(&posts[0].2, "x-erpx-context-user"), 1);
+        assert_eq!(head(&posts[0].2, "x-erpx-context-user"), Some("user-1"));
+        assert_eq!(head_count(&posts[0].2, "x-erpx-context-assignment"), 1);
+        let room = r#"{"data":[{"id":"rr-1","company_id":"company-1","branch_id":"main","sale_id":"sale-1","property_id":"prop-1","sale_version":3,"property_version":1,"restock_line_ids_json":"[]","number":"POS_1","state":"requested","version":1,"reason":"Wrong charge","amount_minor":5000,"requested_by":"user-1","pos_approved_by":null,"created_by":"user-2","charged_by":null,"updated_at":1,"source_current":true,"stage":"pos","canAct":true,"canApprove":true,"reasonDisabled":null}]}"#;
+        let port = pair_port(PairRec::new(200, room, 200, ""));
+        let rows = run(port.list_room_charge_reviews(None)).expect("room rows");
+        assert_eq!(rows.len(), 1);
+        let gets = port.transport.gets();
+        assert_eq!(gets.len(), 1);
+        assert!(gets[0].1.contains("/pos/room-charge-reversals"));
+        assert_eq!(head_count(&gets[0].2, "x-erpx-context-company"), 1);
+        assert_eq!(head(&gets[0].2, "x-erpx-context-company"), Some("company-1"));
+        assert_eq!(head_count(&gets[0].2, "x-erpx-context-user"), 1);
+        assert_eq!(head(&gets[0].2, "x-erpx-context-user"), Some("user-1"));
+    }
+
+    #[test]
+    fn signed_out_reads_and_submit_deny_without_records() {
+        let expired = r#"{"error":{"code":"UNAUTHENTICATED","message":"expired"}}"#;
+        let closes = pair_port(PairRec::new(401, expired, 401, expired));
+        assert_eq!(run(closes.list_day_closes()), Err(PosError::Unauthorized));
+        let posts = closes.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(head(&posts[0].2, "x-erpx-context-company"), Some("company-1"));
+        assert_eq!(head(&posts[0].2, "x-erpx-context-user"), Some("user-1"));
+        let room = pair_port(PairRec::new(401, expired, 401, expired));
+        assert_eq!(
+            run(room.list_room_charge_reviews(None)),
+            Err(PosError::Unauthorized)
+        );
+        assert_eq!(room.transport.gets().len(), 1);
+        assert!(room.transport.posts().is_empty());
+        let submit = pair_port(PairRec::new(401, expired, 401, expired));
+        assert_eq!(
+            run(submit.submit_room_charge(&room_submit())),
+            Err(PosError::Unauthorized)
+        );
+        assert_eq!(submit.transport.posts().len(), 1);
+        assert!(submit.transport.gets().is_empty());
+        assert_eq!(
+            head(&submit.transport.posts()[0].2, "idempotency-key"),
+            Some("cmd-1")
+        );
+    }
+
+    #[test]
     fn submit_invalid_requests_skip_transport() {
         let mut zero_amount = room_submit();
         zero_amount.amount_minor = 0;
