@@ -71,6 +71,7 @@ fn test_actor() -> FinanceAttachmentActor {
         company_id: "company".into(),
         role: "finance_writer".into(),
         scope_kind: "company".into(),
+        permissions: vec!["finance.write".to_owned()],
     }
 }
 
@@ -140,6 +141,7 @@ fn finance_actor(actor: &FinanceAttachmentActor) -> AttachmentVersionActor {
         company_id: actor.company_id.clone(),
         role: actor.role.clone(),
         scope_kind: actor.scope_kind.clone(),
+        permissions: actor.permissions.clone(),
     }
 }
 

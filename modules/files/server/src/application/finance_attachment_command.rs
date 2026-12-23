@@ -23,6 +23,7 @@ pub struct FinanceAttachmentActor {
     pub company_id: String,
     pub role: String,
     pub scope_kind: String,
+    pub permissions: Vec<String>,
 }
 
 /// All facts needed for one whole-command binding. `command` is the single
@@ -212,6 +213,7 @@ mod tests {
             company_id: "company".into(),
             role: "finance_writer".into(),
             scope_kind: "company".into(),
+            permissions: vec!["finance.write".to_owned()],
         }
     }
 

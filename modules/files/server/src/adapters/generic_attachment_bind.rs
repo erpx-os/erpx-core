@@ -365,6 +365,11 @@ where
                 company_id: actor.company_id.clone(),
                 role: actor.role.clone(),
                 scope_kind: actor.scope_kind.clone(),
+                permissions: catalogue
+                    .iter()
+                    .filter(|id| actor.permissions.iter().any(|value| value == *id))
+                    .map(|id| (*id).to_owned())
+                    .collect(),
             };
             let command = FinanceAttachmentCommand {
                 actor: &finance_actor,
