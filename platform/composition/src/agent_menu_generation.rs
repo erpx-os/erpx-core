@@ -212,28 +212,27 @@ fn effective_field_access(
 }
 
 struct DeferredTx {
-    connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    connection: sqlx::Transaction<'static, sqlx::Postgres>,
 }
 
 impl DeferredTx {
     async fn begin(pool: &DatabasePool) -> Result<Self, SupplementaryMenuError> {
-        let mut connection = pool.raw().acquire().await?;
-        sqlx::query("BEGIN").execute(&mut *connection).await?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection: pool.raw().begin().await?,
+        })
     }
 
     async fn finish<T>(
         self,
         result: Result<T, SupplementaryMenuError>,
     ) -> Result<T, SupplementaryMenuError> {
-        let mut connection = self.connection;
         match result {
             Ok(value) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                self.connection.commit().await?;
                 Ok(value)
             }
             Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                let _ = self.connection.rollback().await;
                 Err(error)
             }
         }
@@ -349,6 +348,7 @@ pub struct MenuGenerationHttpBackendImpl {
     env: AiProviderEnv,
     credential_keys: Option<CredentialKeys>,
     approved_extension_fields: ApprovedByScope,
+    transport: Option<Arc<dyn MenuGenerationTransport>>,
 }
 
 impl MenuGenerationHttpBackendImpl {
@@ -363,7 +363,14 @@ impl MenuGenerationHttpBackendImpl {
             env,
             credential_keys,
             approved_extension_fields: sanitize(approved_extension_fields),
+            transport: None,
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_transport(mut self, transport: Arc<dyn MenuGenerationTransport>) -> Self {
+        self.transport = Some(transport);
+        self
     }
 }
 
@@ -435,7 +442,9 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 request.holding_slug.to_owned(),
                 self.env.clone(),
                 self.credential_keys.clone(),
-                Arc::new(MenuTransport { pool: pool.clone() }),
+                self.transport
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(MenuTransport { pool: pool.clone() })),
             );
             generate_http(&mut generation, &mut store, &context, &request.input)
                 .await

@@ -12,6 +12,7 @@ verification-roots = ["../../fixtures/field_service/service-count-generic-action
 
 [features]
 default = ["existing-business"]
+test-support = []
 field-service = ["dep:base64", "dep:time", "dep:erpx-work-projection-server", "dep:erpx-pos-server", "dep:erpx-operations-server", "dep:erpx-manage-erpx-server", "dep:erpx-platform-administration-server", "dep:erpx-pms-server", "dep:erpx-records-server", "dep:erpx-learning-server", "dep:erpx-organization-server", "dep:erpx-quality-server", "dep:erpx-billing-server", "dep:erpx-crm-server", "dep:erpx-benefits-server", "dep:erpx-procurement-server", "dep:erpx-projects-server", "dep:erpx-field-service-server", "dep:erpx-support-server", "dep:erpx-assets-server", "dep:erpx-collaboration-server", "dep:erpx-commerce-server", "dep:erpx-inventory-server", "dep:erpx-people-payroll-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector", "dep:erpx-files-server", "dep:erpx-finance-server", "dep:erpx-commercial-server"]
 field-service-http = ["field-service"]
 existing-business = ["dep:ring", "field-service", "erpx-legal-server/trust-materials", "dep:erpx-brand-server", "finance-field-write", "dep:erpx-organization-server", "dep:erpx-quality-server", "dep:erpx-billing-server", "dep:erpx-crm-server", "dep:erpx-manage-erpx-server", "dep:erpx-records-server", "dep:erpx-benefits-server", "dep:erpx-procurement-server", "dep:erpx-projects-server", "dep:erpx-field-service-server", "dep:erpx-support-server", "dep:erpx-assets-server", "dep:erpx-collaboration-server", "dep:erpx-commerce-server", "dep:erpx-inventory-server", "dep:erpx-maintenance-server", "dep:erpx-manufacturing-server", "dep:erpx-marketing-server", "dep:erpx-customer-360-server", "dep:erpx-customer-authority-server", "dep:erpx-ecommerce-server", "dep:erpx-talent-server", "dep:erpx-sales-server", "dep:erpx-benefits-server", "dep:erpx-learning-server", "dep:erpx-people-payroll-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector", "dep:erpx-legal-server", "erpx-collaboration-server/push-provider", "dep:erpx-files-server", "dep:erpx-finance-server", "dep:erpx-commercial-server", "dep:erpx-platform-administration-server", "dep:erpx-pms-server", "dep:erpx-catalog"]
@@ -887,6 +888,11 @@ required-features = ["existing-business"]
 name = "agent_menu_mounted_generation"
 path = "../../tests/integration/agent/rust-agent-menu-mounted-generation.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "agent_menu_production_generation_postgres"
+path = "../../tests/integration/agent/rust-agent-menu-production-generation-postgres.test.rs"
+required-features = ["existing-business", "test-support"]
 
 [[test]]
 name = "media_publications_postgres"

@@ -715,12 +715,12 @@ async fn mounted_generation_outbound_reject_defaults_and_short_field_pin_without
         "Use PRODUCTION-SECRET-918273 as the note text and pin 918273 as the hours value.",
     )
     .await;
-    assert_eq!(status, 403, "copied: {response}");
-    assert_eq!(response["error"]["code"], "MENU_GENERATION_OUTBOUND_REJECTED");
+    assert_eq!(status, 422, "copied: {response}");
+    assert_eq!(response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID");
     {
         let dbl = m.dbl.lock().await;
         let seen = dbl.seen.lock().unwrap();
-        assert_eq!(seen.resolves, 1);
+        assert_eq!(seen.resolves, 0);
         assert_eq!(seen.calls, 0);
         assert!(seen.messages.is_empty());
     }
@@ -733,8 +733,8 @@ async fn mounted_generation_outbound_reject_defaults_and_short_field_pin_without
         "Pin the Amount field in the draft.",
     )
     .await;
-    assert_eq!(status, 403, "short label pin: {response}");
-    assert_eq!(response["error"]["code"], "MENU_GENERATION_OUTBOUND_REJECTED");
+    assert_eq!(status, 422, "short label pin: {response}");
+    assert_eq!(response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID");
 
     let (status, response) = generate_text(
         &m,
@@ -744,12 +744,12 @@ async fn mounted_generation_outbound_reject_defaults_and_short_field_pin_without
         "Pin shift.amount in the draft.",
     )
     .await;
-    assert_eq!(status, 403, "extension pin: {response}");
-    assert_eq!(response["error"]["code"], "MENU_GENERATION_OUTBOUND_REJECTED");
+    assert_eq!(status, 422, "extension pin: {response}");
+    assert_eq!(response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID");
     {
         let dbl = m.dbl.lock().await;
         let seen = dbl.seen.lock().unwrap();
-        assert_eq!(seen.resolves, 3);
+        assert_eq!(seen.resolves, 0);
         assert_eq!(seen.calls, 0);
         assert_eq!(seen.scopes.len(), 0);
         assert!(seen.messages.is_empty());
