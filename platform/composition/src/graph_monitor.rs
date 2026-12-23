@@ -43,6 +43,14 @@ fn source_invalid() -> BusinessError {
     )
 }
 
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "GRAPH_MONITOR_UNAVAILABLE",
+        "The graph run store is unavailable.",
+    )
+}
+
 fn audit_failed() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -110,7 +118,11 @@ pub struct MonitorContext {
 }
 
 impl MonitorContext {
-    pub fn from_work(current: &AuthorizedWorkContext, product: String) -> Self {
+    pub fn from_work(
+        current: &AuthorizedWorkContext,
+        product: String,
+        workflows: Vec<String>,
+    ) -> Self {
         let iam = current.command_iam_metadata();
         let mut expires_at = current.expires_at();
         if let Some(fresh_until) = iam.fresh_until {
@@ -123,7 +135,7 @@ impl MonitorContext {
             user: current.user_id().as_str().to_owned(),
             company: current.selection().workspace().company_id.clone(),
             product,
-            workflows: Vec::new(),
+            workflows,
             permissions: iam.permissions.clone(),
             expires_at,
             fresh_until: iam.fresh_until,
@@ -367,25 +379,97 @@ fn record_denied(sink: &dyn AuditSink, context: &MonitorContext, workflow: &str,
     }
 }
 
-pub fn view(
+fn server_permission(
+    context: &MonitorContext,
+    granted: bool,
+    workflow: &str,
+    now: i64,
+    sink: &dyn AuditSink,
+) -> Result<(), BusinessError> {
+    if granted {
+        return Ok(());
+    }
+    record_denied(sink, context, workflow, now);
+    Err(denied())
+}
+
+fn nested_payload(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => !text.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().any(nested_payload),
+        serde_json::Value::Object(map) => map.iter().any(|(key, value)| {
+            let key: String = key
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|part| part.is_ascii_alphanumeric())
+                .collect();
+            if [
+                "failure",
+                "failurecode",
+                "failurereason",
+                "error",
+                "errorcode",
+                "errormessage",
+                "exception",
+                "approval",
+                "approver",
+                "approved",
+                "approvedby",
+                "permission",
+                "permissions",
+                "retry",
+                "retryreason",
+                "reason",
+                "message",
+                "detail",
+                "details",
+                "payload",
+                "token",
+                "secret",
+                "lease",
+                "finishkey",
+            ]
+            .contains(&key.as_str())
+            {
+                !matches!(value, serde_json::Value::Null)
+            } else {
+                nested_payload(value)
+            }
+        }),
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => true,
+        serde_json::Value::Null => false,
+    }
+}
+
+fn has_nested_payload(output: &str) -> bool {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(value) => nested_payload(&value),
+        Err(_) => true,
+    }
+}
+
+fn project(
     run: &GraphRun,
     context: &MonitorContext,
     now: i64,
-    sink: &dyn AuditSink,
-) -> Result<RunView, BusinessError> {
-    if let Err(error) = authorize_fields(context, &run.company, &run.product, &run.workflow, now) {
-        record_denied(sink, context, &run.workflow, now);
-        return Err(error);
+) -> Result<(RunView, ReadAudit), BusinessError> {
+    authorize_fields(context, &run.company, &run.product, &run.workflow, now)?;
+    let mut stored = run.clone();
+    if stored.lease_token.is_none() && stored.lease_until.is_some() {
+        if stored.lease_until.is_some_and(|until| until <= 0) {
+            return Err(source_invalid());
+        }
+        stored.lease_until = None;
     }
-    let source_fail = || {
-        record_denied(sink, context, &run.workflow, now);
-        source_invalid()
-    };
-    if run.validate().is_err() {
-        return Err(source_fail());
+    if stored.validate().is_err() {
+        return Err(source_invalid());
     }
-    let version = u64::try_from(run.version).map_err(|_| source_fail())?;
-    let revision = u64::try_from(run.cursor_seq).map_err(|_| source_fail())?;
+    let version = u64::try_from(run.version).map_err(|_| source_invalid())?;
+    let revision = u64::try_from(run.cursor_seq).map_err(|_| source_invalid())?;
     let checkpoint = &run.checkpoint;
     let cursor_coherent = if checkpoint.revision() == 0 {
         run.cursor_node.is_none()
@@ -411,7 +495,7 @@ pub fn view(
         && cursor_coherent
         && u64::try_from(run.lease_fence).ok() == Some(checkpoint.lease_generation());
     if !coherent {
-        return Err(source_fail());
+        return Err(source_invalid());
     }
     let lease_held = run.lease_until.is_some_and(|until| until > now);
     let base_sensitivity = Sensitivity::for_checkpoint(checkpoint.status(), &run.status);
@@ -420,15 +504,34 @@ pub fn view(
         && checkpoint.current_node().is_none()
         && checkpoint.finish_key().is_some_and(ok_id)
         && !lease_held
-        && run.lease_token.is_none();
+        && run.lease_token.is_none()
+        && checkpoint.loops().is_empty()
+        && checkpoint
+            .steps()
+            .iter()
+            .all(|step| step.key().is_empty() && !has_nested_payload(step.output()));
     let pending_operational = run.status == "pending"
         && !lease_held
         && run.lease_token.is_none()
         && checkpoint.lease_generation() == 0
-        && checkpoint.revision() <= 1;
+        && checkpoint.revision() <= 1
+        && checkpoint.finish_key().is_none()
+        && checkpoint
+            .steps()
+            .iter()
+            .all(|step| step.key().is_empty() && !has_nested_payload(step.output()))
+        && checkpoint.loops().is_empty();
     let resting_operational = matches!(run.status.as_str(), "paused" | "cancelled")
         && !lease_held
-        && run.lease_token.is_none();
+        && run.lease_token.is_none()
+        && checkpoint.lease_generation() == 0
+        && checkpoint.revision() <= 1
+        && checkpoint.finish_key().is_none()
+        && checkpoint
+            .steps()
+            .iter()
+            .all(|step| step.key().is_empty() && !has_nested_payload(step.output()))
+        && checkpoint.loops().is_empty();
     let sensitivity = if matches!(base_sensitivity, Sensitivity::Operational)
         && !finished_operational
         && !pending_operational
@@ -469,7 +572,23 @@ pub fn view(
         sensitivity,
         at: now,
     };
-    audit.validate().map_err(|_| source_fail())?;
+    audit.validate().map_err(|_| source_invalid())?;
+    Ok((view, audit))
+}
+
+pub fn view(
+    run: &GraphRun,
+    context: &MonitorContext,
+    now: i64,
+    sink: &dyn AuditSink,
+) -> Result<RunView, BusinessError> {
+    let (view, audit) = match project(run, context, now) {
+        Ok(pair) => pair,
+        Err(error) => {
+            record_denied(sink, context, &run.workflow, now);
+            return Err(error);
+        }
+    };
     if audit.audit_required() {
         let receipt = sink.record(&audit).map_err(|_| audit_failed())?;
         receipt.validate(&audit)?;
@@ -482,6 +601,13 @@ fn matches_scope(run: &GraphRun, scope: &GraphRunScope) -> bool {
         && run.product == scope.product
         && run.workflow == scope.workflow
         && run.run_key == scope.run_key
+}
+
+fn load_error(error: Error) -> BusinessError {
+    match error {
+        Error::Business(_) => source_invalid(),
+        Error::Persistence(_) => unavailable(),
+    }
 }
 
 pub async fn load(
@@ -498,11 +624,7 @@ pub async fn load(
     }
     let run = match store.load(connection, scope).await {
         Ok(run) => run,
-        Err(Error::Business(_)) => {
-            record_denied(sink, context, &scope.workflow, now);
-            return Err(source_invalid().into());
-        }
-        Err(error) => return Err(error),
+        Err(error) => return Err(load_error(error).into()),
     };
     let Some(run) = run else {
         return Ok(None);
@@ -512,6 +634,244 @@ pub async fn load(
         return Err(source_invalid().into());
     }
     Ok(Some(view(&run, context, now, sink)?))
+}
+
+pub fn read_run(
+    current: &AuthorizedWorkContext,
+    product: String,
+    workflows: Vec<String>,
+    run: &GraphRun,
+    now: i64,
+    sink: &dyn AuditSink,
+) -> Result<RunView, BusinessError> {
+    let context = MonitorContext::from_work(current, product, workflows);
+    server_permission(
+        &context,
+        current.has_permission(READ_PERMISSION),
+        &run.workflow,
+        now,
+        sink,
+    )?;
+    view(run, &context, now, sink)
+}
+
+pub async fn load_scoped(
+    store: &PgGraphRunStore,
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    product: String,
+    workflows: Vec<String>,
+    scope: &GraphRunScope,
+    now: i64,
+    sink: &dyn AuditSink,
+) -> Result<Option<RunView>, Error> {
+    let context = MonitorContext::from_work(current, product, workflows);
+    server_permission(
+        &context,
+        current.has_permission(READ_PERMISSION),
+        &scope.workflow,
+        now,
+        sink,
+    )?;
+    load(store, connection, &context, scope, now, sink).await
+}
+
+const AUDIT_INSERT: &str = "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES(gen_random_uuid()::text,gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7,$8,$9)";
+
+fn audit_action(outcome: AuditOutcome) -> &'static str {
+    match outcome {
+        AuditOutcome::Granted => READ_PERMISSION,
+        AuditOutcome::Denied => "workflow.graph.read.denied",
+    }
+}
+
+async fn record_projection(
+    connection: &mut PgConnection,
+    assignment: &str,
+    projection: &AuditProjection,
+    record_id: &str,
+    record_version: i64,
+) -> Result<(), BusinessError> {
+    projection.validate()?;
+    if !ok_id(assignment) || !ok_id(record_id) {
+        return Err(audit_failed());
+    }
+    let purpose = serde_json::json!({
+        "companyId": projection.company.as_str(),
+        "product": &projection.product,
+        "workflow": &projection.workflow,
+        "sensitivity": projection.sensitivity.as_str(),
+        "outcome": projection.outcome.as_str(),
+    })
+    .to_string();
+    let authority = serde_json::json!({
+        "kind": "trusted_work_context",
+        "companyId": projection.company.as_str(),
+        "assignmentId": assignment,
+    })
+    .to_string();
+    let inserted = sqlx::query(AUDIT_INSERT)
+        .bind(&projection.actor)
+        .bind(assignment)
+        .bind(audit_action(projection.outcome))
+        .bind("workflow_graph_run")
+        .bind(record_id)
+        .bind(record_version)
+        .bind(purpose)
+        .bind(projection.at)
+        .bind(authority)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| audit_failed())?;
+    if inserted.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(audit_failed())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MonitorDecision {
+    Granted(Option<RunView>),
+    Denied {
+        error: BusinessError,
+        projection: Option<AuditProjection>,
+        assignment: String,
+    },
+}
+
+impl MonitorDecision {
+    fn denied(
+        context: &MonitorContext,
+        assignment: &str,
+        workflow: &str,
+        now: i64,
+        error: BusinessError,
+    ) -> Self {
+        Self::Denied {
+            error,
+            projection: context.denied_projection(workflow, now),
+            assignment: assignment.to_owned(),
+        }
+    }
+
+    pub fn error(&self) -> Option<&BusinessError> {
+        match self {
+            Self::Granted(_) => None,
+            Self::Denied { error, .. } => Some(error),
+        }
+    }
+
+    pub async fn record_denied(
+        &self,
+        connection: &mut PgConnection,
+    ) -> Result<(), BusinessError> {
+        match self {
+            Self::Granted(_) => Ok(()),
+            Self::Denied {
+                projection: Some(projection),
+                assignment,
+                ..
+            } => {
+                let record_id = projection.workflow.clone();
+                record_projection(connection, assignment, projection, &record_id, 0).await
+            }
+            Self::Denied {
+                projection: None, ..
+            } => Ok(()),
+        }
+    }
+}
+
+pub async fn load_decision(
+    store: &PgGraphRunStore,
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    product: String,
+    workflows: Vec<String>,
+    scope: &GraphRunScope,
+    now: i64,
+) -> Result<MonitorDecision, Error> {
+    let context = MonitorContext::from_work(current, product, workflows);
+    let assignment = current.selection().assignment().id.as_str().to_owned();
+    if !current.has_permission(READ_PERMISSION) {
+        return Ok(MonitorDecision::denied(
+            &context,
+            &assignment,
+            &scope.workflow,
+            now,
+            denied(),
+        ));
+    }
+    if let Err(error) = authorize(&context, scope, now) {
+        return Ok(MonitorDecision::denied(
+            &context,
+            &assignment,
+            &scope.workflow,
+            now,
+            error,
+        ));
+    }
+    let run = match store.load(connection, scope).await {
+        Ok(run) => run,
+        Err(error) => return Err(load_error(error).into()),
+    };
+    let Some(run) = run else {
+        return Ok(MonitorDecision::Granted(None));
+    };
+    if !matches_scope(&run, scope) {
+        return Ok(MonitorDecision::denied(
+            &context,
+            &assignment,
+            &scope.workflow,
+            now,
+            source_invalid(),
+        ));
+    }
+    let (view, audit) = match project(&run, &context, now) {
+        Ok(pair) => pair,
+        Err(error) => {
+            return Ok(MonitorDecision::denied(
+                &context,
+                &assignment,
+                &run.workflow,
+                now,
+                error,
+            ));
+        }
+    };
+    if audit.audit_required() {
+        let projection = audit.projection();
+        let version = view.version;
+        record_projection(connection, &assignment, &projection, &audit.run_key, version).await?;
+    }
+    Ok(MonitorDecision::Granted(Some(view)))
+}
+
+fn granted(decision: &MonitorDecision) -> Result<Option<RunView>, BusinessError> {
+    match decision {
+        MonitorDecision::Granted(run) => Ok(run.clone()),
+        MonitorDecision::Denied { error, .. } => Err(error.clone()),
+    }
+}
+
+pub async fn load_scoped_durable(
+    store: &PgGraphRunStore,
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    product: String,
+    workflows: Vec<String>,
+    scope: &GraphRunScope,
+    now: i64,
+) -> Result<Option<RunView>, Error> {
+    let decision = load_decision(store, connection, current, product, workflows, scope, now).await?;
+    match granted(&decision) {
+        Ok(run) => Ok(run),
+        Err(error) => {
+            decision.record_denied(connection).await?;
+            Err(error.into())
+        }
+    }
 }
 
 pub const MAX_PAGE_SIZE: usize = 100;
@@ -541,7 +901,7 @@ pub struct HistoryPage {
     pub total: usize,
 }
 
-fn cursor_for(context: &MonitorContext, run_key: &str) -> String {
+fn cursor_for(context: &MonitorContext, workflow: &str, run_key: &str) -> String {
     let mut first: u64 = 0xcbf2_9ce4_8422_2325;
     let mut second: u64 = 0x9e37_79b9_7f4a_7c15;
     for byte in context
@@ -550,6 +910,8 @@ fn cursor_for(context: &MonitorContext, run_key: &str) -> String {
         .bytes()
         .chain([0])
         .chain(context.product.bytes())
+        .chain([0])
+        .chain(workflow.bytes())
         .chain([0])
         .chain(run_key.bytes())
     {
@@ -589,13 +951,14 @@ pub fn history(
         b.updated_at
             .cmp(&a.updated_at)
             .then_with(|| b.run_key.cmp(&a.run_key))
+            .then_with(|| b.workflow.cmp(&a.workflow))
     });
     let total = scoped.len();
     let start = match &page.after {
         None => 0,
         Some(after) => match scoped
             .iter()
-            .position(|run| cursor_for(context, &run.run_key) == *after)
+            .position(|run| cursor_for(context, &run.workflow, &run.run_key) == *after)
         {
             Some(index) => index + 1,
             None => return Err(invalid()),
@@ -607,7 +970,9 @@ pub fn history(
         items.push(view(run, context, now, sink)?);
     }
     let next_cursor = if end < total {
-        items.last().map(|item| cursor_for(context, &item.run_key))
+        items
+            .last()
+            .map(|item| cursor_for(context, &item.workflow, &item.run_key))
     } else {
         None
     };
@@ -1032,7 +1397,7 @@ mod tests {
     #[test]
     fn view_operational_result_does_not_require_audit_record() {
         let sink = Sink::failing();
-        let settled = run_at("run-1", "completed", 950);
+        let settled = genesis("a");
         let view = view(&settled, &context(), 1_000, &sink).unwrap();
         assert_eq!(view.sensitivity, Sensitivity::Operational);
         assert!(sink.seen().is_empty());
@@ -1079,8 +1444,10 @@ mod tests {
         assert!(!cursor.contains("run-2"));
         assert!(!cursor.contains("company-1"));
         assert!(!cursor.contains("finance"));
-        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen().len(), 2);
         assert_eq!(sink.seen()[0].run_key, "run-1");
+        assert_eq!(sink.seen()[1].run_key, "run-2");
+        assert_eq!(sink.seen()[1].sensitivity, Sensitivity::Sensitive);
         let second = history(
             &runs,
             &context(),
@@ -1108,7 +1475,7 @@ mod tests {
                 .iter()
                 .map(|audit| audit.run_key.as_str())
                 .collect::<Vec<_>>(),
-            vec!["run-1", "run-3"]
+            vec!["run-1", "run-2", "run-3"]
         );
         let shown = format!("{first:?}{second:?}");
         assert!(!shown.contains("lease-token-secret-123456"));
@@ -1117,6 +1484,52 @@ mod tests {
         assert!(!shown.contains("run-9"));
         assert!(!shown.contains("run-8"));
         assert!(!shown.contains("run-7"));
+    }
+
+    #[test]
+    fn history_paginates_same_run_key_across_workflows() {
+        let sink = Sink::ok();
+        let mut scoped = context();
+        scoped.workflows = vec!["approve".into(), "settle".into()];
+        let mut settle = run_at("run-1", "running", 900);
+        settle.workflow = "settle".into();
+        settle.checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"settle","graphRevision":1,"graphSchemaVersion":1},"status":"running","revision":1,"leaseGeneration":1,"currentNode":"b","steps":[{"nodeId":"a","key":"step-secret-key","output":"payload-secret"}],"loops":[],"finishKey":null}"#,
+        )
+        .unwrap();
+        let runs = vec![run_at("run-1", "running", 900), settle, run_at("run-2", "running", 800)];
+        assert_ne!(
+            cursor_for(&scoped, "approve", "run-1"),
+            cursor_for(&scoped, "settle", "run-1")
+        );
+        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = history(
+                &runs,
+                &scoped,
+                1_000,
+                &PageRequest { limit: 1, after },
+                &sink,
+            )
+            .unwrap();
+            assert_eq!(page.total, 3);
+            assert_eq!(page.items.len(), 1);
+            seen.push((page.items[0].workflow.clone(), page.items[0].run_key.clone()));
+            after = page.next_cursor.clone();
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![
+                ("settle".to_owned(), "run-1".to_owned()),
+                ("approve".to_owned(), "run-1".to_owned()),
+                ("approve".to_owned(), "run-2".to_owned()),
+            ]
+        );
+        assert_eq!(sink.seen().len(), 3);
     }
 
     #[test]
@@ -1146,7 +1559,9 @@ mod tests {
             vec!["run-2"]
         );
         assert_eq!(page.next_cursor, None);
-        assert!(sink.seen().is_empty());
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].run_key, "run-2");
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
         let shown = format!("{page:?}");
         assert!(!shown.contains("run-9"));
         assert!(!shown.contains("run-8"));
@@ -1168,7 +1583,7 @@ mod tests {
         assert_eq!(empty.total, 0);
         assert!(empty.items.is_empty());
         assert_eq!(empty.next_cursor, None);
-        assert!(sink.seen().is_empty());
+        assert_eq!(sink.seen().len(), 1);
         let shown = format!("{empty:?}");
         assert!(!shown.contains("run-9"));
         assert!(!shown.contains("run-8"));
@@ -1194,7 +1609,7 @@ mod tests {
         assert!(!shown.contains("lease-token-secret-123456"));
         assert!(!shown.contains("payload-secret"));
         assert!(!shown.contains("step-secret-key"));
-        assert!(sink.seen().is_empty());
+        assert_eq!(sink.seen().len(), 1);
     }
 
     #[test]
@@ -1682,7 +2097,7 @@ mod tests {
         assert_eq!(denied[0], denied[1]);
         let mut other_context = context();
         other_context.company = company("company-2");
-        let foreign_cursor = cursor_for(&other_context, "run-2");
+        let foreign_cursor = cursor_for(&other_context, "approve", "run-2");
         for after in [Some("run-2".to_owned()), Some(foreign_cursor)] {
             let error = history(
                 &[run_at("run-2", "completed", 900)],
@@ -1774,5 +2189,705 @@ mod tests {
         ] {
             assert!(!shown.contains(secret));
         }
+    }
+
+    #[test]
+    fn completed_run_with_loop_detail_requires_audit() {
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"finished","revision":1,"leaseGeneration":1,"currentNode":null,"steps":[{"nodeId":"a","key":"step-secret-key","output":"payload-secret"}],"loops":[{"version":1,"loopId":"loop-secret-id","iteration":0,"limit":3,"revision":0,"status":"active","lastKey":"loop-secret-key","lastOperation":"advance"}],"finishKey":"finish-key-secret-1"}"#,
+        )
+        .unwrap();
+        let mut completed = run();
+        completed.checkpoint = checkpoint;
+        completed.status = "completed".into();
+        completed.cursor_node = None;
+        completed.lease_token = None;
+        completed.lease_until = None;
+        let sink = Sink::ok();
+        let shown = view(&completed, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(shown.steps, vec!["a".to_owned()]);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let failing = Sink::failing();
+        let error = view(&completed, &context(), 1_000, &failing).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        let text = format!("{shown:?}{error:?}{:?}", sink.seen());
+        for secret in [
+            "loop-secret-id",
+            "loop-secret-key",
+            "finish-key-secret-1",
+            "payload-secret",
+            "step-secret-key",
+            "lease-token-secret-123456",
+        ] {
+            assert!(!text.contains(secret));
+        }
+    }
+
+    #[test]
+    fn sensitivity_matrix_and_resting_lease_gate() {
+        assert_eq!(
+            Sensitivity::for_checkpoint(CheckpointStatus::Finished, "completed"),
+            Sensitivity::Operational
+        );
+        for status in ["pending", "running", "paused", "failed", "cancelled"] {
+            assert_eq!(
+                Sensitivity::for_checkpoint(CheckpointStatus::Finished, status),
+                Sensitivity::Sensitive
+            );
+        }
+        for status in ["pending", "paused", "cancelled"] {
+            assert_eq!(
+                Sensitivity::for_checkpoint(CheckpointStatus::Waiting, status),
+                Sensitivity::Operational
+            );
+        }
+        for status in ["running", "completed", "failed"] {
+            assert_eq!(
+                Sensitivity::for_checkpoint(CheckpointStatus::Waiting, status),
+                Sensitivity::Sensitive
+            );
+        }
+        for status in ["pending", "running", "paused", "completed", "failed", "cancelled"] {
+            assert_eq!(
+                Sensitivity::for_checkpoint(CheckpointStatus::Running, status),
+                Sensitivity::Sensitive
+            );
+        }
+        let sink = Sink::ok();
+        let mut resting = genesis("a");
+        resting.status = "paused".into();
+        let resting_view = view(&resting, &context(), 1_000, &sink).unwrap();
+        assert_eq!(resting_view.sensitivity, Sensitivity::Operational);
+        assert!(sink.seen().is_empty());
+        let mut leased = genesis("a");
+        leased.status = "paused".into();
+        leased.lease_token = Some("lease-token-secret-123456".into());
+        leased.lease_until = Some(1_500);
+        let leased_view = view(&leased, &context(), 1_000, &sink).unwrap();
+        assert_eq!(leased_view.sensitivity, Sensitivity::Sensitive);
+        assert!(leased_view.lease_held);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let shown = format!("{leased_view:?}{:?}", sink.seen());
+        assert!(!shown.contains("lease-token-secret-123456"));
+    }
+
+    #[test]
+    fn history_sensitive_sink_failure_redacts_error() {
+        let sink = Sink::failing();
+        let error = history(
+            &[run()],
+            &context(),
+            1_000,
+            &PageRequest {
+                limit: 10,
+                after: None,
+            },
+            &sink,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let shown = format!("{error:?}");
+        for secret in [
+            "run-1",
+            "lease-token-secret-123456",
+            "payload-secret",
+            "step-secret-key",
+        ] {
+            assert!(!shown.contains(secret));
+        }
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        assert!(sink.seen_denied().is_empty());
+    }
+
+    #[test]
+    fn view_accepts_store_redacted_lease_without_token() {
+        let sink = Sink::ok();
+        let mut redacted = run();
+        redacted.lease_token = None;
+        let shown = view(&redacted, &context(), 1_000, &sink).unwrap();
+        assert!(shown.lease_held);
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let mut expired = run();
+        expired.lease_token = None;
+        expired.lease_until = Some(500);
+        let shown = view(&expired, &context(), 1_000, &sink).unwrap();
+        assert!(!shown.lease_held);
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(sink.seen().len(), 2);
+        let mut bad_expiry = run();
+        bad_expiry.lease_token = None;
+        bad_expiry.lease_until = Some(0);
+        let error = view(&bad_expiry, &context(), 1_000, &sink).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_SOURCE_INVALID");
+        assert_eq!(sink.seen().len(), 2);
+        assert_eq!(sink.seen_denied().len(), 1);
+        let shown = format!("{shown:?}{error:?}{:?}", sink.seen());
+        for secret in [
+            "lease-token-secret-123456",
+            "payload-secret",
+            "step-secret-key",
+        ] {
+            assert!(!shown.contains(secret));
+        }
+    }
+
+    #[test]
+    fn view_redacted_lease_expiry_blocks_operational_downgrade() {
+        let sink = Sink::ok();
+        let mut resting = genesis("a");
+        resting.status = "paused".into();
+        resting.lease_until = Some(1_500);
+        let shown = view(&resting, &context(), 1_000, &sink).unwrap();
+        assert!(shown.lease_held);
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(sink.seen().len(), 1);
+        let mut pending = genesis("a");
+        pending.lease_until = Some(1_500);
+        let shown = view(&pending, &context(), 1_000, &sink).unwrap();
+        assert!(shown.lease_held);
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(sink.seen().len(), 2);
+        let mut finished = run_at("run-1", "completed", 950);
+        finished.lease_until = Some(1_500);
+        let shown = view(&finished, &context(), 1_000, &sink).unwrap();
+        assert!(shown.lease_held);
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(sink.seen().len(), 3);
+        for audit in sink.seen() {
+            assert_eq!(audit.sensitivity, Sensitivity::Sensitive);
+        }
+        assert!(sink.seen_denied().is_empty());
+    }
+
+    #[test]
+    fn view_progressed_resting_and_pending_runs_require_audit() {
+        let sink = Sink::ok();
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"waiting","revision":2,"leaseGeneration":1,"currentNode":"b","steps":[{"nodeId":"a","key":"step-secret-key","output":"payload-secret"}],"loops":[],"finishKey":null}"#,
+        )
+        .unwrap();
+        let mut progressed = run();
+        progressed.checkpoint = checkpoint;
+        progressed.status = "paused".into();
+        progressed.cursor_seq = 2;
+        progressed.lease_token = None;
+        progressed.lease_until = None;
+        let shown = view(&progressed, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(shown.steps, vec!["a".to_owned()]);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let failing = Sink::failing();
+        let error = view(&progressed, &context(), 1_000, &failing).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"waiting","revision":1,"leaseGeneration":0,"currentNode":"b","steps":[{"nodeId":"a","key":"step-secret-key","output":"payload-secret"}],"loops":[],"finishKey":null}"#,
+        )
+        .unwrap();
+        let mut pending = run();
+        pending.checkpoint = checkpoint;
+        pending.status = "pending".into();
+        pending.lease_fence = 0;
+        pending.lease_token = None;
+        pending.lease_until = None;
+        let shown = view(&pending, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(sink.seen().len(), 2);
+        let mut resting = genesis("a");
+        resting.status = "paused".into();
+        let shown = view(&resting, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Operational);
+        assert_eq!(sink.seen().len(), 2);
+        let text = format!("{shown:?}{error:?}{:?}", sink.seen());
+        for secret in ["payload-secret", "step-secret-key"] {
+            assert!(!text.contains(secret));
+        }
+    }
+
+    #[test]
+    fn completed_run_with_payload_output_requires_audit_and_redacts() {
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"finished","revision":1,"leaseGeneration":1,"currentNode":null,"steps":[{"nodeId":"a","key":"step-secret-key","output":"payload-secret"}],"loops":[],"finishKey":"finish-key-secret-1"}"#,
+        )
+        .unwrap();
+        let mut completed = run();
+        completed.checkpoint = checkpoint;
+        completed.status = "completed".into();
+        completed.cursor_node = None;
+        completed.lease_token = None;
+        completed.lease_until = None;
+        let sink = Sink::ok();
+        let shown = view(&completed, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(shown.steps, vec!["a".to_owned()]);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let failing = Sink::failing();
+        let error = view(&completed, &context(), 1_000, &failing).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let mut unprivileged = context();
+        unprivileged.permissions = vec!["workflow.graph.start".into()];
+        let denied_error = view(&completed, &unprivileged, 1_000, &sink).unwrap_err();
+        assert_eq!(denied_error.code, "GRAPH_MONITOR_DENIED");
+        assert_eq!(denied_error.kind, FailureKind::Forbidden);
+        let denied = sink.seen_denied();
+        assert_eq!(denied.len(), 1);
+        let text = format!(
+            "{shown:?}{error:?}{denied_error:?}{:?}{denied:?}",
+            sink.seen()
+        );
+        for secret in [
+            "payload-secret",
+            "step-secret-key",
+            "finish-key-secret-1",
+            "lease-token-secret-123456",
+        ] {
+            assert!(!text.contains(secret));
+        }
+        let restricted = format!("{denied_error:?}{denied:?}");
+        assert!(!restricted.contains("run-1"));
+        assert!(!restricted.contains("completed"));
+    }
+
+    #[test]
+    fn completed_run_with_step_key_requires_audit() {
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"finished","revision":1,"leaseGeneration":1,"currentNode":null,"steps":[{"nodeId":"a","key":"step-secret-key","output":""}],"loops":[],"finishKey":"finish-key-secret-1"}"#,
+        )
+        .unwrap();
+        let mut completed = run();
+        completed.checkpoint = checkpoint;
+        completed.status = "completed".into();
+        completed.cursor_node = None;
+        completed.lease_token = None;
+        completed.lease_until = None;
+        let sink = Sink::ok();
+        let shown = view(&completed, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(shown.steps, vec!["a".to_owned()]);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let failing = Sink::failing();
+        let error = view(&completed, &context(), 1_000, &failing).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        let text = format!("{shown:?}{error:?}{:?}", sink.seen());
+        for secret in [
+            "step-secret-key",
+            "finish-key-secret-1",
+            "lease-token-secret-123456",
+        ] {
+            assert!(!text.contains(secret));
+        }
+    }
+
+    #[test]
+    fn load_error_redacts_provider_failure() {
+        let provider = load_error(Error::Persistence(
+            erpx_platform_runtime_server::public::postgres::PersistenceError::serialization_failure(
+                "RAW_PROVIDER_SECRET",
+            ),
+        ));
+        assert_eq!(provider.code, "GRAPH_MONITOR_UNAVAILABLE");
+        assert_eq!(provider.kind, FailureKind::Unavailable);
+        let shown = format!("{provider:?}");
+        assert!(!shown.contains("RAW_PROVIDER_SECRET"));
+        assert!(!shown.contains("40001"));
+        assert!(!shown.contains("payload-secret"));
+        let business = load_error(Error::Business(BusinessError::new(
+            FailureKind::InvalidInput,
+            "RAW_PROVIDER_SECRET",
+            "raw payload-secret failure",
+        )));
+        assert_eq!(business.code, "GRAPH_MONITOR_SOURCE_INVALID");
+        assert_eq!(business.kind, FailureKind::Unavailable);
+        let shown = format!("{business:?}");
+        assert!(!shown.contains("RAW_PROVIDER_SECRET"));
+        assert!(!shown.contains("payload-secret"));
+    }
+
+    #[test]
+    fn server_permission_denies_despite_copied_permission_until_sealed_grant() {
+        let sink = Sink::ok();
+        let forged = context();
+        assert!(forged.permissions.iter().any(|permission| permission == READ_PERMISSION));
+        let error = server_permission(&forged, false, "approve", 1_000, &sink).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_DENIED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(sink.seen().is_empty());
+        let denied = sink.seen_denied();
+        assert_eq!(denied.len(), 1);
+        assert_eq!(denied[0].workflow, "approve");
+        assert_eq!(denied[0].outcome, AuditOutcome::Denied);
+        assert!(!format!("{error:?}{denied:?}").contains("run-1"));
+        assert!(server_permission(&forged, true, "approve", 1_000, &sink).is_ok());
+        assert_eq!(sink.seen_denied().len(), 1);
+    }
+
+    #[test]
+    fn project_sensitive_run_returns_audit_without_secrets() {
+        let (shown, audit) = project(&run(), &context(), 1_000).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert!(audit.audit_required());
+        let projection = audit.projection();
+        assert!(projection.audit_required());
+        assert_eq!(projection.outcome, AuditOutcome::Granted);
+        assert_eq!(projection.outcome.as_str(), "granted");
+        let text = format!("{projection:?}");
+        for secret in [
+            "run-1",
+            "running",
+            "lease-token-secret-123456",
+            "payload-secret",
+            "step-secret-key",
+        ] {
+            assert!(!text.contains(secret));
+        }
+        let insert = AUDIT_INSERT;
+        for column in [
+            "INSERT INTO audit_events",
+            "actor_id",
+            "assignment_id",
+            "record_type",
+            "record_id",
+            "purpose",
+            "authority_json",
+        ] {
+            assert!(insert.contains(column));
+        }
+        let shown = format!("{projection:?}{audit:?}");
+        assert!(!shown.contains("lease-token-secret-123456"));
+        assert!(!shown.contains("payload-secret"));
+        assert!(!shown.contains("step-secret-key"));
+    }
+
+    #[test]
+    fn project_operational_run_skips_durable_audit() {
+        let (shown, audit) = project(&genesis("a"), &context(), 1_000).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Operational);
+        assert!(!audit.audit_required());
+        assert!(!audit.projection().audit_required());
+    }
+
+    #[test]
+    fn project_denied_and_incoherent_keep_typed_errors() {
+        let mut foreign = run();
+        foreign.company = company("company-2");
+        let denied_error = project(&foreign, &context(), 1_000).unwrap_err();
+        assert_eq!(denied_error.code, "GRAPH_MONITOR_DENIED");
+        assert_eq!(denied_error.kind, FailureKind::Forbidden);
+        let mut unprivileged = context();
+        unprivileged.permissions = vec!["workflow.graph.start".into()];
+        let own = project(&run(), &unprivileged, 1_000).unwrap_err();
+        let other = project(&foreign, &unprivileged, 1_000).unwrap_err();
+        assert_eq!(format!("{own:?}"), format!("{other:?}"));
+        assert!(!format!("{own:?}{other:?}").contains("run-1"));
+        assert!(!format!("{own:?}{other:?}").contains("company-2"));
+        let sink = Sink::ok();
+        assert_eq!(
+            code(view(&foreign, &context(), 1_000, &sink)),
+            "GRAPH_MONITOR_DENIED"
+        );
+        assert_eq!(sink.seen_denied().len(), 1);
+        assert!(sink.seen().is_empty());
+    }
+
+    #[test]
+    fn decision_denial_carries_auditable_projection_without_secrets() {
+        let mut unprivileged = context();
+        unprivileged.permissions = vec!["workflow.graph.start".into()];
+        let decision = MonitorDecision::denied(
+            &unprivileged,
+            "assignment-1",
+            "approve",
+            1_000,
+            denied(),
+        );
+        let MonitorDecision::Denied {
+            error,
+            projection,
+            assignment,
+        } = &decision
+        else {
+            panic!("denied decision expected");
+        };
+        assert_eq!(error.code, "GRAPH_MONITOR_DENIED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(assignment, "assignment-1");
+        let projection = projection.as_ref().expect("denied projection");
+        assert_eq!(projection.actor, "user-1");
+        assert_eq!(projection.company, company("company-1"));
+        assert_eq!(projection.product, "finance");
+        assert_eq!(projection.workflow, "approve");
+        assert_eq!(projection.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(projection.outcome, AuditOutcome::Denied);
+        assert!(projection.audit_required());
+        assert_eq!(decision.error().map(|error| error.code), Some(error.code));
+        let shown = format!("{decision:?}");
+        for secret in [
+            "run-1",
+            "lease-token-secret-123456",
+            "payload-secret",
+            "step-secret-key",
+            "running",
+            "failed",
+        ] {
+            assert!(!shown.contains(secret));
+        }
+    }
+
+    #[test]
+    fn decision_denial_without_projection_and_granted_carry_no_error() {
+        let mut unapproved = context();
+        unapproved.workflows = vec!["settle".into()];
+        let decision = MonitorDecision::denied(
+            &unapproved,
+            "assignment-1",
+            "approve",
+            1_000,
+            denied(),
+        );
+        assert!(matches!(
+            decision,
+            MonitorDecision::Denied {
+                projection: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            decision.error().map(|error| error.code),
+            Some("GRAPH_MONITOR_DENIED")
+        );
+        let mut stale_ctx = context();
+        stale_ctx.expires_at = 500;
+        let decision = MonitorDecision::denied(
+            &stale_ctx,
+            "assignment-1",
+            "approve",
+            1_000,
+            expired(),
+        );
+        assert!(matches!(
+            decision,
+            MonitorDecision::Denied {
+                projection: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            decision.error().map(|error| error.code),
+            Some("GRAPH_MONITOR_CONTEXT_EXPIRED")
+        );
+        assert!(MonitorDecision::Granted(None).error().is_none());
+        let shown = format!("{decision:?}");
+        for secret in ["run-1", "lease-token-secret-123456", "payload-secret"] {
+            assert!(!shown.contains(secret));
+        }
+    }
+
+    #[test]
+    fn durable_wrapper_keeps_denied_obligation() {
+        assert_eq!(granted(&MonitorDecision::Granted(None)).unwrap(), None);
+        let sink = Sink::ok();
+        let shown = view(&run(), &context(), 1_000, &sink).unwrap();
+        assert_eq!(
+            granted(&MonitorDecision::Granted(Some(shown.clone()))).unwrap(),
+            Some(shown)
+        );
+        let mut unprivileged = context();
+        unprivileged.permissions = vec!["workflow.graph.start".into()];
+        let decision = MonitorDecision::denied(
+            &unprivileged,
+            "assignment-1",
+            "approve",
+            1_000,
+            denied(),
+        );
+        let error = granted(&decision).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_DENIED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(
+            error.code,
+            decision.error().map(|denied| denied.code).unwrap()
+        );
+        let MonitorDecision::Denied {
+            projection,
+            assignment,
+            ..
+        } = &decision
+        else {
+            panic!("denied decision expected");
+        };
+        assert!(projection.is_some());
+        assert_eq!(assignment, "assignment-1");
+        let shown = format!("{error:?}{decision:?}");
+        for secret in [
+            "run-1",
+            "lease-token-secret-123456",
+            "payload-secret",
+            "step-secret-key",
+        ] {
+            assert!(!shown.contains(secret));
+        }
+    }
+
+    #[test]
+    fn nested_failure_and_retry_reason_payloads_require_audit_and_redact() {
+        let output = r#"{"failure":{"code":"STEP_FAILED","message":"nested-failure-secret"},"retryReason":"retry-reason-secret"}"#;
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"finished","revision":1,"leaseGeneration":1,"currentNode":null,"steps":[{"nodeId":"a","key":"step-secret-key","output":"{\"failure\":{\"code\":\"STEP_FAILED\",\"message\":\"nested-failure-secret\"},\"retryReason\":\"retry-reason-secret\"}"}],"loops":[],"finishKey":"finish-key-secret-1"}"#,
+        )
+        .unwrap();
+        let mut completed = run();
+        completed.checkpoint = checkpoint;
+        completed.status = "completed".into();
+        completed.cursor_node = None;
+        completed.lease_token = None;
+        completed.lease_until = None;
+        let sink = Sink::ok();
+        let shown = view(&completed, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(shown.steps, vec!["a".to_owned()]);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let failing = Sink::failing();
+        let error = view(&completed, &context(), 1_000, &failing).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        assert!(has_nested_payload(output));
+        assert!(!has_nested_payload(""));
+        assert!(!has_nested_payload("null"));
+        assert!(!has_nested_payload("{}"));
+        let text = format!("{shown:?}{error:?}{:?}", sink.seen());
+        for secret in [
+            "nested-failure-secret",
+            "retry-reason-secret",
+            "STEP_FAILED",
+            "step-secret-key",
+            "finish-key-secret-1",
+            "lease-token-secret-123456",
+        ] {
+            assert!(!text.contains(secret));
+        }
+        let waiting = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"waiting","revision":1,"leaseGeneration":0,"currentNode":"b","steps":[{"nodeId":"a","key":"step-secret-key","output":"{\"failure\":{\"message\":\"nested-failure-secret\"},\"retryReason\":\"retry-reason-secret\"}"}],"loops":[],"finishKey":null}"#,
+        )
+        .unwrap();
+        for status in ["pending", "paused"] {
+            let mut resting = run();
+            resting.checkpoint = waiting.clone();
+            resting.status = status.into();
+            resting.lease_token = None;
+            resting.lease_until = None;
+            resting.lease_fence = 0;
+            let shown = view(&resting, &context(), 1_000, &sink).unwrap();
+            assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+            assert_eq!(shown.steps, vec!["a".to_owned()]);
+        }
+        assert_eq!(sink.seen().len(), 3);
+        for audit in sink.seen().iter().skip(1) {
+            assert_eq!(audit.sensitivity, Sensitivity::Sensitive);
+        }
+        let text = format!("{:?}", sink.seen());
+        for secret in [
+            "nested-failure-secret",
+            "retry-reason-secret",
+            "step-secret-key",
+            "lease-token-secret-123456",
+        ] {
+            assert!(!text.contains(secret));
+        }
+    }
+
+    #[test]
+    fn pending_run_with_loop_retry_key_requires_audit_and_redacts() {
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-0"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"waiting","revision":1,"leaseGeneration":0,"currentNode":"a","steps":[],"loops":[{"version":1,"loopId":"loop-secret-id","iteration":1,"limit":3,"revision":1,"status":"active","lastKey":"retry-secret-key","lastOperation":"advance"}],"finishKey":null}"#,
+        )
+        .unwrap();
+        let mut pending = genesis("a");
+        pending.checkpoint = checkpoint;
+        pending.cursor_seq = 1;
+        pending.cursor_node = Some("a".into());
+        let sink = Sink::ok();
+        let shown = view(&pending, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert!(shown.steps.is_empty());
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let failing = Sink::failing();
+        let error = view(&pending, &context(), 1_000, &failing).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        let text = format!("{shown:?}{error:?}{:?}", sink.seen());
+        for secret in [
+            "retry-secret-key",
+            "loop-secret-id",
+            "lease-token-secret-123456",
+        ] {
+            assert!(!text.contains(secret));
+        }
+    }
+
+    #[test]
+    fn nested_approval_and_error_code_payloads_require_audit_and_redact() {
+        let output = r#"{"approval":{"approved":true,"approver":"approver-secret","level":2},"errorCode":500,"permissions":"unavailable"}"#;
+        assert!(has_nested_payload(output));
+        assert!(has_nested_payload(r#"{"error_code":500}"#));
+        assert!(has_nested_payload(r#"{"errorMessage":""}"#));
+        assert!(has_nested_payload(r#"{"approval":{"permissions":""}}"#));
+        assert!(has_nested_payload(r#"{"approved":true}"#));
+        assert!(!has_nested_payload(r#"{"approval":null}"#));
+        assert!(!has_nested_payload(r#"{"error":null}"#));
+        let checkpoint = CheckpointState::parse(
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1"},"pin":{"graphId":"approve","graphRevision":1,"graphSchemaVersion":1},"status":"finished","revision":1,"leaseGeneration":1,"currentNode":null,"steps":[{"nodeId":"a","key":"step-secret-key","output":"{\"approval\":{\"approved\":true,\"approver\":\"approver-secret\",\"level\":2},\"errorCode\":500,\"permissions\":\"unavailable\"}"}],"loops":[],"finishKey":"finish-key-secret-1"}"#,
+        )
+        .unwrap();
+        let mut completed = run();
+        completed.checkpoint = checkpoint;
+        completed.status = "completed".into();
+        completed.cursor_node = None;
+        completed.lease_token = None;
+        completed.lease_until = None;
+        let sink = Sink::ok();
+        let shown = view(&completed, &context(), 1_000, &sink).unwrap();
+        assert_eq!(shown.status, "completed");
+        assert_eq!(shown.steps, vec!["a".to_owned()]);
+        assert_eq!(shown.sensitivity, Sensitivity::Sensitive);
+        assert_eq!(sink.seen().len(), 1);
+        assert_eq!(sink.seen()[0].sensitivity, Sensitivity::Sensitive);
+        let failing = Sink::failing();
+        let error = view(&completed, &context(), 1_000, &failing).unwrap_err();
+        assert_eq!(error.code, "GRAPH_MONITOR_AUDIT_FAILED");
+        let mut unprivileged = context();
+        unprivileged.permissions = vec!["workflow.graph.start".into()];
+        let denied_error = view(&completed, &unprivileged, 1_000, &sink).unwrap_err();
+        assert_eq!(denied_error.code, "GRAPH_MONITOR_DENIED");
+        assert_eq!(denied_error.kind, FailureKind::Forbidden);
+        let denied = sink.seen_denied();
+        assert_eq!(denied.len(), 1);
+        let text = format!(
+            "{shown:?}{error:?}{denied_error:?}{:?}{denied:?}",
+            sink.seen()
+        );
+        for secret in [
+            "approver-secret",
+            "errorCode",
+            "500",
+            "step-secret-key",
+            "finish-key-secret-1",
+            "lease-token-secret-123456",
+        ] {
+            assert!(!text.contains(secret));
+        }
+        let restricted = format!("{denied_error:?}{denied:?}");
+        assert!(!restricted.contains("run-1"));
+        assert!(!restricted.contains("completed"));
+        assert!(!restricted.contains("approver-secret"));
     }
 }
