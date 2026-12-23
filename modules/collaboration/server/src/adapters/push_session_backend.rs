@@ -37,7 +37,7 @@
 //! - `witness`: current Account/Holding witness for the preferences lock.
 //!   [`QueuedPushPreferenceAuthority`] is the real identity-access queued
 //!   permission check over [`PushActor`] facts plus configured queued
-//!   facts; [`UnavailablePushPreferenceAuthority`] stays fail-closed.
+//!   facts; a missing combined resolution stays fail-closed.
 use crate::adapters::http_ingress::unique_header;
 use crate::adapters::push_session_http::{
     PushSessionCurrentRequest, PushSessionHttpBackend, PushSessionHttpFuture,
@@ -209,8 +209,8 @@ pub trait PushActorPort: Send + Sync {
     }
     /// Combined actor + queued witness facts from one real session
     /// resolution. `None` (the default) keeps the legacy split: the actor
-    /// comes from [`Self::work_actor`] and the preferences witness is the
-    /// backend's configured [`PushPreferenceAuthorityPort`].
+    /// comes from [`Self::work_actor`] and the preferences save stays
+    /// fail-closed without a combined resolution.
     fn resolved_actor<'a>(
         &'a self,
         _headers: &'a HeaderMap,
@@ -902,7 +902,7 @@ impl PushPreferenceAuthorityPort for QueuedPushPreferenceAuthority {
 /// authority the preferences adapter consumes.
 struct ActorPreferenceAuthority {
     actor: PushActor,
-    witness: Arc<dyn PushPreferenceAuthorityPort>,
+    witness: Option<Arc<dyn PushPreferenceAuthorityPort>>,
 }
 
 impl CurrentPushPreferenceAuthority for ActorPreferenceAuthority {
@@ -916,7 +916,10 @@ impl CurrentPushPreferenceAuthority for ActorPreferenceAuthority {
         &self,
         connection: &mut PgConnection,
     ) -> Result<(), PgTransactionError<BusinessError>> {
-        self.witness.require_current(connection, &self.actor).await
+        match &self.witness {
+            Some(witness) => witness.require_current(connection, &self.actor).await,
+            None => Err(unavailable().into()),
+        }
     }
 }
 
@@ -927,7 +930,6 @@ pub struct LocalPushSessionBackend {
     actors: Arc<dyn PushActorPort>,
     landing: Arc<dyn PushLandingPort>,
     seal: Option<Arc<dyn PushSealPort>>,
-    witness: Arc<dyn PushPreferenceAuthorityPort>,
     clock: Arc<dyn Clock + Send + Sync>,
     ids: Arc<dyn PushIdPort>,
 }
@@ -939,7 +941,7 @@ impl LocalPushSessionBackend {
         actors: Arc<dyn PushActorPort>,
         landing: Arc<dyn PushLandingPort>,
         seal: Option<Arc<dyn PushSealPort>>,
-        witness: Arc<dyn PushPreferenceAuthorityPort>,
+        _witness: Arc<dyn PushPreferenceAuthorityPort>,
         clock: Arc<dyn Clock + Send + Sync>,
         ids: Arc<dyn PushIdPort>,
     ) -> Self {
@@ -948,7 +950,6 @@ impl LocalPushSessionBackend {
             actors,
             landing,
             seal,
-            witness,
             clock,
             ids,
         }
@@ -963,7 +964,6 @@ impl LocalPushSessionBackend {
             actors: Arc::new(UnavailablePushActorPort),
             landing: Arc::new(UnavailablePushLandingPort),
             seal: None,
-            witness: Arc::new(UnavailablePushPreferenceAuthority),
             clock: Arc::new(SystemPushClock),
             ids: Arc::new(AtomicPushIdPort::default()),
         }
@@ -1154,8 +1154,9 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
             // A session-backed actor port supplies the queued facts it
             // verified for this request; the witness then re-checks those
             // exact facts on the unit connection. Ports without a combined
-            // resolution keep the configured static witness.
-            let (actor, witness): (PushActor, Arc<dyn PushPreferenceAuthorityPort>) = match self
+            // resolution stay fail-closed.
+            let (actor, witness): (PushActor, Option<Arc<dyn PushPreferenceAuthorityPort>>) =
+                match self
                 .actors
                 .resolved_actor(request.headers, request.host, request.holding_slug)
                 .await?
@@ -1173,12 +1174,12 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
                     let witness: Arc<dyn PushPreferenceAuthorityPort> = Arc::new(
                         QueuedPushPreferenceAuthority::new(resolved.queued, self.clock.clone())?,
                     );
-                    (resolved.actor, witness)
+                    (resolved.actor, Some(witness))
                 }
                 None => (
                     self.resolve_actor(request.headers, request.host, request.holding_slug)
                         .await?,
-                    self.witness.clone(),
+                    None,
                 ),
             };
             let preferences = request.preferences.to_value_lossy();
@@ -1295,7 +1296,6 @@ mod tests {
                 StaticPushLandingPort::new("/holdings/acme/inbox?tab=updates").unwrap(),
             ),
             seal,
-            witness: Arc::new(UnavailablePushPreferenceAuthority),
             clock: Arc::new(FixedClock(10)),
             ids: Arc::new(FixedIds),
         }
