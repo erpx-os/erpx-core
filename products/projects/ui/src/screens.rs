@@ -208,6 +208,43 @@ pub fn milestones_visible(
     }
 }
 
+pub fn wbs_visible(
+    project_id: &str,
+    value: Option<&Result<Option<Wbs>, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() {
+        return false;
+    }
+    let Some(Ok(Some(wbs))) = value else {
+        return false;
+    };
+    if wbs.project.id != project_id || wbs.milestones.len() > 1000 {
+        return false;
+    }
+    wbs.milestones.iter().all(|milestone| {
+        !milestone.id.is_empty()
+            && milestone.project_id == project_id
+            && wbs
+                .milestones
+                .iter()
+                .filter(|found| found.id == milestone.id)
+                .count()
+                == 1
+            && milestone
+                .depends_on
+                .iter()
+                .all(|title| {
+                    wbs.milestones
+                        .iter()
+                        .any(|found| found.id != milestone.id && &found.title == title)
+                })
+            && milestone
+                .blocked_by
+                .iter()
+                .all(|title| milestone.depends_on.iter().any(|found| found == title))
+    })
+}
+
 pub fn handoffs_visible(
     project_id: &str,
     record: Option<&Result<Option<Project>, ProjectsError>>,
@@ -250,9 +287,13 @@ pub fn attachments_visible(
 
 pub fn work_logs_visible(
     project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
     list: Option<&Result<WorkLogPage, ProjectsError>>,
 ) -> bool {
     if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    if !matches!(record, Some(Ok(Some(project))) if project.id == project_id) {
         return false;
     }
     match list {
@@ -266,9 +307,13 @@ pub fn work_logs_visible(
 
 pub fn cost_allocations_visible(
     project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
     list: Option<&Result<CostAllocationPage, ProjectsError>>,
 ) -> bool {
     if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    if !matches!(record, Some(Ok(Some(project))) if project.id == project_id) {
         return false;
     }
     match list {
@@ -278,6 +323,20 @@ pub fn cost_allocations_visible(
             .all(|alloc| alloc.project_id == project_id),
         _ => false,
     }
+}
+
+pub fn cost_sources_visible(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+    list: Option<&Result<CostSourcePage, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    if !matches!(record, Some(Ok(Some(project))) if project.id == project_id) {
+        return false;
+    }
+    matches!(list, Some(Ok(_)))
 }
 
 pub fn owner_locked_visible(
@@ -306,6 +365,52 @@ pub fn worker_denied<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
     list_denied(value)
 }
 
+pub fn worker_searches_visible(
+    value: Option<&Result<WorkerStartupView, ProjectsError>>,
+) -> bool {
+    matches!(value, Some(Ok(view)) if view.available)
+}
+
+pub fn worker_view_matches(
+    view: &WorkerStartupView,
+    account_id: Option<&str>,
+    person_id: Option<&str>,
+) -> bool {
+    if let Some(person_id) = person_id {
+        match &view.person {
+            Some(found) if found.id == person_id => {}
+            Some(_) => return false,
+            None
+                if matches!(
+                    view.readiness.as_str(),
+                    "account-required"
+                        | "schema-required"
+                        | "person-required"
+                        | "authority-required"
+                        | "purchase-required"
+                ) => {}
+            None => return false,
+        }
+    }
+    if let Some(account_id) = account_id {
+        match &view.account {
+            Some(found) if found.id == account_id => {}
+            Some(_) => return false,
+            None
+                if matches!(
+                    view.readiness.as_str(),
+                    "account-required" | "authority-required" | "purchase-required"
+                ) => {}
+            None => return false,
+        }
+    }
+    true
+}
+
+pub fn worker_mismatch_error() -> ProjectsError {
+    ProjectsError::Unavailable("malformed worker startup row in projects response".to_owned())
+}
+
 pub fn project_edit_denied(
     can_write: Option<bool>,
     members: Option<&Result<MemberPage, ProjectsError>>,
@@ -330,6 +435,33 @@ pub fn retryable(error: &ProjectsError) -> bool {
 
 pub fn outcome_unknown(error: &ProjectsError) -> bool {
     matches!(error, ProjectsError::Unavailable(_))
+}
+
+pub fn submit_held(held: bool) -> bool {
+    held
+}
+
+pub fn held_after(held: bool, error: Option<&ProjectsError>) -> bool {
+    held && !matches!(
+        error,
+        Some(ProjectsError::Invalid(_))
+            | Some(ProjectsError::Forbidden(_))
+            | Some(ProjectsError::NotFound)
+    )
+}
+
+pub fn held_stale(held_stamp: Option<String>, now: &str) -> bool {
+    held_stamp.as_deref().is_some_and(|stamp| stamp != now)
+}
+
+pub fn receipt_mismatch_error() -> ProjectsError {
+    ProjectsError::Invalid(
+        "Project save receipt mismatch. Reload and check the current state.".to_owned(),
+    )
+}
+
+pub fn create_clears_on_reload(has_receipt: bool) -> bool {
+    has_receipt
 }
 
 pub fn project_row(project: &Project) -> Row {
@@ -431,10 +563,15 @@ pub struct ProjectLink {
 }
 
 pub fn project_link(slug: &str, id: &str) -> Option<ProjectLink> {
-    if slug.is_empty() || slug.contains('/') || slug.chars().any(char::is_control) {
+    if slug.is_empty()
+        || slug == "."
+        || slug == ".."
+        || slug.contains('/')
+        || slug.chars().any(char::is_control)
+    {
         return None;
     }
-    if id.is_empty() || id.chars().any(char::is_control) {
+    if id.is_empty() || id == "." || id == ".." || id.chars().any(char::is_control) {
         return None;
     }
     Some(ProjectLink {
@@ -560,11 +697,34 @@ pub fn record_link_href(link: &ProjectRecordLink) -> String {
     )
 }
 
-pub fn record_link_of(href: &str) -> Option<ProjectRecordLink> {
-    if href.contains('?') || href.contains('#') {
-        return None;
+fn record_section_query(query: Option<&str>) -> Option<Option<&'static str>> {
+    let Some(query) = query else {
+        return Some(None);
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if unescape(key)? != "recordSection" {
+            continue;
+        }
+        if section.is_some() || value.is_empty() {
+            return None;
+        }
+        section = Some(record_section_of(&unescape(value)?)?);
     }
-    let parts: Vec<&str> = href.split('/').collect();
+    Some(section)
+}
+
+pub fn record_link_of(href: &str) -> Option<ProjectRecordLink> {
+    let bare = href.split('#').next().unwrap_or_default();
+    let (path, query) = match bare.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (bare, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
     if parts.len() != 6 && parts.len() != 7 {
         return None;
     }
@@ -575,14 +735,23 @@ pub fn record_link_of(href: &str) -> Option<ProjectRecordLink> {
     {
         return None;
     }
-    let section = if parts.len() == 6 {
-        default_record_section()
+    let path_section = if parts.len() == 6 {
+        None
     } else {
         if parts[6].is_empty() {
             return None;
         }
-        record_section_of(&unescape(parts[6])?)?
+        Some(record_section_of(&unescape(parts[6])?)?)
     };
+    let query_section = record_section_query(query)?;
+    if let (Some(path_section), Some(query_section)) = (path_section, query_section) {
+        if path_section != query_section {
+            return None;
+        }
+    }
+    let section = path_section
+        .or(query_section)
+        .unwrap_or_else(default_record_section);
     let link = project_link(&unescape(parts[2])?, &unescape(parts[5])?)?;
     Some(ProjectRecordLink {
         slug: link.slug,
@@ -604,6 +773,17 @@ pub fn record_section_href(
     Some(record_link_href(&link))
 }
 
+pub fn task_new_back_href(
+    slug: &str,
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> Option<String> {
+    if record.is_none() {
+        return None;
+    }
+    record_section_href(slug, project_id, "tasks", record).or_else(|| projects_root_href(slug))
+}
+
 pub const ROOT_UNAVAILABLE_TEXT: &str =
     "This area is unavailable in your current work scope.";
 
@@ -616,7 +796,12 @@ pub fn root_visible<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
 }
 
 pub fn projects_root_href(slug: &str) -> Option<String> {
-    if slug.is_empty() || slug.contains('/') || slug.chars().any(char::is_control) {
+    if slug.is_empty()
+        || slug == "."
+        || slug == ".."
+        || slug.contains('/')
+        || slug.chars().any(char::is_control)
+    {
         return None;
     }
     Some(format!(
@@ -641,6 +826,44 @@ pub fn projects_root_of(href: &str) -> Option<String> {
     let slug = unescape(parts[2])?;
     projects_root_href(&slug)?;
     Some(slug)
+}
+
+pub fn root_entry_href(
+    slug: &str,
+    value: Option<&Result<ProjectPage, ProjectsError>>,
+) -> Option<String> {
+    if !root_visible(value) {
+        return None;
+    }
+    projects_root_href(slug)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RootGate<'a> {
+    Fail(&'a ProjectsError),
+    Unavailable,
+    Show,
+}
+
+pub fn root_gate<'a, T>(slug: &str, value: Option<&'a Result<T, ProjectsError>>) -> RootGate<'a> {
+    if let Some(Err(error)) = value {
+        if !root_denied(value) {
+            return RootGate::Fail(error);
+        }
+    }
+    if projects_root_href(slug).is_none() || root_denied(value) {
+        return RootGate::Unavailable;
+    }
+    RootGate::Show
+}
+
+pub fn root_unavailable_error<'a, T>(
+    value: Option<&'a Result<T, ProjectsError>>,
+) -> Option<&'a ProjectsError> {
+    match value {
+        Some(Err(error)) if root_denied(value) => Some(error),
+        _ => None,
+    }
 }
 
 pub const WORK_ROLE_CHANGED_TEXT: &str =
@@ -3470,6 +3693,11 @@ fn write_fail_block(error: &ProjectsError, retry: Callback<()>, check: Callback<
                 }
                 button {
                     class: "proj-btn proj-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Retry same request"
+                }
+                button {
+                    class: "proj-btn proj-btn-ghost",
                     onclick: move |_| check.call(()),
                     "Reload and check current state"
                 }
@@ -3504,6 +3732,13 @@ fn root_unavailable() -> Element {
             p { class: "proj-empty-title", "Projects unavailable" }
             p { class: "proj-muted", "{ROOT_UNAVAILABLE_TEXT}" }
         }
+    }
+}
+
+fn root_block(error: Option<&ProjectsError>, retry: Callback<()>) -> Element {
+    match error {
+        Some(error) => fail_block(error, retry),
+        None => root_unavailable(),
     }
 }
 
@@ -3971,14 +4206,35 @@ fn ProjectEditor(
     let mut description = use_signal(|| seed_description.clone());
     let mut members_text = use_signal(|| seed_members.clone());
     let mut intent = use_signal(|| None::<SaveProject>);
+    let mut held_port = use_signal(|| None::<Arc<dyn ProjectsPort>>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+        let held_stamp = held_port.read().clone().map(|held| held.scope_stamp());
+        if held_stale(held_stamp, &port.scope_stamp()) {
+            intent.set(None);
+            held_port.set(None);
+            validation.set(None);
+        }
+    }
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let now = bound.read().scope_stamp();
+        let held = held_port.read().clone();
+        let stale = held_stale(held.as_ref().map(|held| held.scope_stamp()), &now);
+        let p = if stale {
+            bound.read().clone()
+        } else {
+            held.unwrap_or_else(|| bound.read().clone())
+        };
+        let stamp = p.scope_stamp();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.save_project(&draft).await.map(Some),
-                None => Ok(None),
+                Some(draft) if !stale => {
+                    let outcome = p.save_project(&draft).await.map(Some);
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
+                _ => Ok(None),
             }
         }
     });
@@ -3987,12 +4243,7 @@ fn ProjectEditor(
         (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
             (Some(done.clone()), None)
         }
-        (Some(Ok(Some(_))), Some(_)) => (
-            None,
-            Some(ProjectsError::Unavailable(
-                "project save receipt mismatch".to_owned(),
-            )),
-        ),
+        (Some(Ok(Some(_))), Some(_)) => (None, Some(receipt_mismatch_error())),
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
@@ -4007,6 +4258,7 @@ fn ProjectEditor(
     });
     let reload = Callback::new(move |_: ()| {
         intent.set(None);
+        held_port.set(None);
         validation.set(None);
         let mut s = submit;
         s.restart();
@@ -4016,8 +4268,10 @@ fn ProjectEditor(
     let save_id = project_id.clone();
     let expected_version = project.version;
     let frozen = project_frozen(&project.state);
+    let held_now = held_after(intent.read().is_some(), submit_error.as_ref());
+    let held_scope = port.clone();
     let save_blocked =
-        submitting || intent.read().is_some() || !members_ready || receipt.is_some() || frozen;
+        submitting || held_now || !members_ready || receipt.is_some() || frozen;
     rsx! {
         div { class: "proj-editor", aria_label: "Edit project",
             h3 { class: "proj-h3", "Edit project" }
@@ -4081,7 +4335,7 @@ fn ProjectEditor(
                     type: "button",
                     disabled: save_blocked,
                     onclick: move |_| {
-                        if intent.read().is_some() {
+                        if held_now {
                             return;
                         }
                         match save_draft(
@@ -4093,12 +4347,14 @@ fn ProjectEditor(
                         ) {
                             Ok(draft) => {
                                 validation.set(None);
+                                held_port.set(Some(held_scope.clone()));
                                 intent.set(Some(draft));
                                 let mut s = submit;
                                 s.restart();
                             }
                             Err(message) => {
                                 intent.set(None);
+                                held_port.set(None);
                                 validation.set(Some(message));
                             }
                         }
@@ -4121,14 +4377,35 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
     let mut description = use_signal(String::new);
     let mut members_text = use_signal(String::new);
     let mut intent = use_signal(|| None::<SaveProject>);
+    let mut held_port = use_signal(|| None::<Arc<dyn ProjectsPort>>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+        let held_stamp = held_port.read().clone().map(|held| held.scope_stamp());
+        if held_stale(held_stamp, &port.scope_stamp()) {
+            intent.set(None);
+            held_port.set(None);
+            validation.set(None);
+        }
+    }
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let now = bound.read().scope_stamp();
+        let held = held_port.read().clone();
+        let stale = held_stale(held.as_ref().map(|held| held.scope_stamp()), &now);
+        let p = if stale {
+            bound.read().clone()
+        } else {
+            held.unwrap_or_else(|| bound.read().clone())
+        };
+        let stamp = p.scope_stamp();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.save_project(&draft).await.map(Some),
-                None => Ok(None),
+                Some(draft) if !stale => {
+                    let outcome = p.save_project(&draft).await.map(Some);
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
+                _ => Ok(None),
             }
         }
     });
@@ -4137,12 +4414,7 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
             (Some(done.clone()), None)
         }
-        (Some(Ok(Some(_))), Some(_)) => (
-            None,
-            Some(ProjectsError::Unavailable(
-                "project save receipt mismatch".to_owned(),
-            )),
-        ),
+        (Some(Ok(Some(_))), Some(_)) => (None, Some(receipt_mismatch_error())),
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
@@ -4151,7 +4423,9 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         receipt.is_some(),
         submit_error.is_some(),
     );
-    let held = intent.read().is_some();
+    let held = held_after(intent.read().is_some(), submit_error.as_ref());
+    let held_now = held;
+    let held_scope = port.clone();
     let title_now = title.read().clone();
     let description_now = description.read().clone();
     let members_now = members_text.read().clone();
@@ -4164,12 +4438,16 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         let mut s = submit;
         s.restart();
     });
+    let has_receipt = receipt.is_some();
     let reload = Callback::new(move |_: ()| {
         intent.set(None);
+        held_port.set(None);
         validation.set(None);
-        title.set(String::new());
-        description.set(String::new());
-        members_text.set(String::new());
+        if create_clears_on_reload(has_receipt) {
+            title.set(String::new());
+            description.set(String::new());
+            members_text.set(String::new());
+        }
         let mut s = submit;
         s.restart();
         on_saved.call(());
@@ -4238,7 +4516,7 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                     type: "button",
                     disabled: fields_blocked,
                     onclick: move |_| {
-                        if intent.read().is_some() {
+                        if held_now {
                             return;
                         }
                         match create_project_draft(
@@ -4248,12 +4526,14 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                         ) {
                             Ok(draft) => {
                                 validation.set(None);
+                                held_port.set(Some(held_scope.clone()));
                                 intent.set(Some(draft));
                                 let mut s = submit;
                                 s.restart();
                             }
                             Err(message) => {
                                 intent.set(None);
+                                held_port.set(None);
                                 validation.set(Some(message));
                             }
                         }
@@ -6359,9 +6639,7 @@ fn TaskTransition(
                     type: "button",
                     disabled: fields_blocked,
                     onclick: move |_| {
-                        if intent.read().is_some() {
-                            let mut s = submit;
-                            s.restart();
+                        if submit_held(intent.read().is_some()) {
                             return;
                         }
                         match transition_nonce() {
@@ -6601,9 +6879,7 @@ fn TaskEdit(
                     type: "button",
                     disabled: fields_blocked,
                     onclick: move |_| {
-                        if intent.read().is_some() {
-                            let mut s = submit;
-                            s.restart();
+                        if submit_held(intent.read().is_some()) {
                             return;
                         }
                         if !draft_options.iter().any(|seen| seen == &assignee.read().clone()) {
@@ -9605,9 +9881,24 @@ fn Actuals(
             }
         }
     });
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = bound.read().clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
     let mut picked_log = use_signal(|| None::<String>);
     let mut picked_cost = use_signal(|| None::<String>);
     let mut picked_source = use_signal(|| None::<String>);
+    let got_record = record.read();
     let got_logs = logs.read();
     let got_costs = costs.read();
     let got_sources = sources.read();
@@ -9626,6 +9917,10 @@ fn Actuals(
         let mut r = sources;
         r.restart();
     });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
     let reload_actuals = Callback::new(move |_: ()| {
         let mut l = logs;
         l.restart();
@@ -9633,15 +9928,40 @@ fn Actuals(
         c.restart();
         let mut s = sources;
         s.restart();
+        let mut r = record;
+        r.restart();
         on_saved.call(());
     });
+    let record_error = match (*got_record).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record_fail_visible = section_fail_visible((*got_record).as_ref());
     let time_denied = list_denied((*got_logs).as_ref());
     let costs_denied = list_denied((*got_costs).as_ref());
     let sources_denied = list_denied((*got_sources).as_ref());
-    let show_logs = work_logs_visible(&project_id, (*got_logs).as_ref());
-    let show_costs = cost_allocations_visible(&project_id, (*got_costs).as_ref());
+    let show_logs = work_logs_visible(
+        &project_id,
+        (*got_record).as_ref(),
+        (*got_logs).as_ref(),
+    );
+    let show_costs = cost_allocations_visible(
+        &project_id,
+        (*got_record).as_ref(),
+        (*got_costs).as_ref(),
+    );
+    let show_sources = cost_sources_visible(
+        &project_id,
+        (*got_record).as_ref(),
+        (*got_sources).as_ref(),
+    );
     rsx! {
         div {
+            if record_fail_visible {
+                if let Some(error) = &record_error {
+                    {fail_block(error, retry_record)}
+                }
+            }
             if time_denied {
                 p { class: "proj-muted", role: "status", "{TIME_LOCKED_TEXT}" }
             }
@@ -9795,6 +10115,7 @@ fn Actuals(
                     }
                 },
                 View::Ready(page) => rsx! {
+                    if show_sources {
                     if page.items.is_empty() {
                         div { class: "proj-empty",
                             p { class: "proj-empty-title", "No posted expense lines" }
@@ -9833,6 +10154,7 @@ fn Actuals(
                             None => not_found("Posted expense line not found"),
                         }
                     }
+                    }
                 },
             }
         }
@@ -9840,8 +10162,17 @@ fn Actuals(
 }
 
 pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
+    let mut picked_milestone = use_signal(|| None::<String>);
+    let mut picked_member = use_signal(|| None::<String>);
     let mut bound = use_signal(|| port.clone());
-    if bound.read().scope_stamp() != port.scope_stamp() {
+    let mut seen = use_signal(|| format!("{}\u{1f}{}", holding_slug, port.scope_stamp()));
+    let now = format!("{}\u{1f}{}", holding_slug, port.scope_stamp());
+    if *seen.read() != now {
+        seen.set(now);
+        bound.set(port.clone());
+        picked_milestone.set(None);
+        picked_member.set(None);
+    } else if bound.read().scope_stamp() != port.scope_stamp() {
         bound.set(port.clone());
     }
     let projects = use_resource(move || {
@@ -9928,8 +10259,6 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             }
         }
     });
-    let mut picked_milestone = use_signal(|| None::<String>);
-    let mut picked_member = use_signal(|| None::<String>);
     let got_projects = projects.read();
     let projects_waiting = (*got_projects).is_none();
     let (proj_value, proj_caption) = tile(
@@ -10040,28 +10369,31 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         let mut r = record;
         r.restart();
     });
-    let root_ok = root_visible((*got_projects).as_ref());
-    if root_denied((*got_projects).as_ref()) {
-        return rsx! {
-            div { class: "proj-root",
-                style { "{CSS}" }
-                {head("Projects home", &holding_slug)}
-                section { class: "proj-card", aria_label: "Projects unavailable",
-                    {root_unavailable()}
+    let root_ok = root_entry_href(&holding_slug, (*got_projects).as_ref()).is_some();
+    match root_gate(&holding_slug, (*got_projects).as_ref()) {
+        RootGate::Fail(error) => {
+            return rsx! {
+                div { class: "proj-root",
+                    style { "{CSS}" }
+                    {head("Projects home", &holding_slug)}
+                    section { class: "proj-card", aria_label: "Projects",
+                        {fail_block(error, reload_home)}
+                    }
                 }
-            }
-        };
-    }
-    if let Some(Err(error)) = (*got_projects).as_ref() {
-        return rsx! {
-            div { class: "proj-root",
-                style { "{CSS}" }
-                {head("Projects home", &holding_slug)}
-                section { class: "proj-card", aria_label: "Projects",
-                    {fail_block(error, reload_home)}
+            };
+        }
+        RootGate::Unavailable => {
+            return rsx! {
+                div { class: "proj-root",
+                    style { "{CSS}" }
+                    {head("Projects home", &holding_slug)}
+                    section { class: "proj-card", aria_label: "Projects unavailable",
+                        {root_block(root_unavailable_error((*got_projects).as_ref()), reload_home)}
+                    }
                 }
-            }
-        };
+            };
+        }
+        RootGate::Show => {}
     }
     rsx! {
         div { class: "proj-root",
@@ -10087,7 +10419,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             if root_ok {
             section { class: "proj-card", aria_label: "New project",
                 ProjectCreatePanel {
-                    key: "new-project",
+                    key: "new-project-{port.scope_stamp()}",
                     port: EditorPort(port.clone()),
                     on_saved: reload_home,
                 }
@@ -10107,7 +10439,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                             }
                             if !edit_denied {
                                 ProjectEditorPanel {
-                                    key: "edit-{project.id}-v{project.version}-{roster_key}",
+                                    key: "edit-{project.id}-v{project.version}-{roster_key}-{port.scope_stamp()}",
                                     port: EditorPort(port.clone()),
                                     project: project.clone(),
                                     members: roster_ids.clone(),
@@ -10463,6 +10795,32 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         let mut ms = milestones;
         ms.restart();
     });
+    let root_ok = root_entry_href(&holding_slug, (*got).as_ref()).is_some();
+    match root_gate(&holding_slug, (*got).as_ref()) {
+        RootGate::Fail(error) => {
+            return rsx! {
+                div { class: "proj-root",
+                    style { "{CSS}" }
+                    {head("Projects", &holding_slug)}
+                    section { class: "proj-card", aria_label: "Projects",
+                        {fail_block(error, retry_list)}
+                    }
+                }
+            };
+        }
+        RootGate::Unavailable => {
+            return rsx! {
+                div { class: "proj-root",
+                    style { "{CSS}" }
+                    {head("Projects", &holding_slug)}
+                    section { class: "proj-card", aria_label: "Projects unavailable",
+                        {root_block(root_unavailable_error((*got).as_ref()), retry_list)}
+                    }
+                }
+            };
+        }
+        RootGate::Show => {}
+    }
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -10540,12 +10898,14 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     }
                 }
             }
+            if root_ok {
             section { class: "proj-card", aria_label: "New project",
                 ProjectCreatePanel {
-                    key: "new-project",
+                    key: "new-project-{port.scope_stamp()}",
                     port: EditorPort(port.clone()),
                     on_saved: reload_project,
                 }
+            }
             }
             if let Some(id) = &want {
                 section { class: "proj-card", aria_label: "Project record",
@@ -10595,7 +10955,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                 }
                                 if !edit_denied {
                                     ProjectEditorPanel {
-                                        key: "edit-{project.id}-v{project.version}-{roster_key}",
+                                        key: "edit-{project.id}-v{project.version}-{roster_key}-{port.scope_stamp()}",
                                         port: EditorPort(port.clone()),
                                         project: project.clone(),
                                         members: roster_ids.clone(),
@@ -10903,7 +11263,7 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                         }
                         if !edit_denied {
                             ProjectEditorPanel {
-                                key: "edit-{project.id}-v{project.version}-{roster_key}",
+                                key: "edit-{project.id}-v{project.version}-{roster_key}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 project: project.clone(),
                                 members: roster_ids.clone(),
@@ -10976,7 +11336,7 @@ pub fn ProjectRecordSection(
         View::Ready(_) if !record_ok => record_shell(&holding_slug, record_unavailable()),
         View::Ready(_) => rsx! {
             ProjectRecordSectionPanel {
-                key: "record-{known}-{id}",
+                key: "record-{known}-{id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 holding_slug: holding_slug.clone(),
                 id: id.clone(),
@@ -11261,8 +11621,27 @@ pub fn ProjectMembers(
     holding_slug: String,
     project_id: String,
 ) -> Element {
+    let mut picked = use_signal(|| None::<String>);
     let mut bound = use_signal(|| port.clone());
-    if bound.read().scope_stamp() != port.scope_stamp() {
+    let mut seen = use_signal(|| {
+        format!(
+            "{}\u{1f}{}\u{1f}{}",
+            holding_slug,
+            port.scope_stamp(),
+            project_id
+        )
+    });
+    let now = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        holding_slug,
+        port.scope_stamp(),
+        project_id
+    );
+    if *seen.read() != now {
+        seen.set(now);
+        bound.set(port.clone());
+        picked.set(None);
+    } else if bound.read().scope_stamp() != port.scope_stamp() {
         bound.set(port.clone());
     }
     let want_project = project_id.clone();
@@ -11293,7 +11672,6 @@ pub fn ProjectMembers(
             }
         }
     });
-    let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), member_rows(page), None),
@@ -11386,7 +11764,7 @@ pub fn WbsRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: 
         }
     });
     let got = record.read();
-    let wbs_ok = matches!((*got).as_ref(), Some(Ok(Some(wbs))) if wbs.project.id == project_id && wbs.milestones.iter().all(|milestone| milestone.project_id == project_id));
+    let wbs_ok = wbs_visible(&project_id, (*got).as_ref());
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -12219,19 +12597,15 @@ fn TaskNew(
     let waiting = (*got).is_none() || (*got_members).is_none() || (*got_record).is_none();
     let record_unavailable_visible =
         (*got_record).is_some() && !record_ok && !record_fail_visible;
-    let back_href = record_section_href(
-        &holding_slug,
-        &project_id,
-        "tasks",
-        (*got_record).as_ref(),
-    );
+    let back_href = task_new_back_href(&holding_slug, &project_id, (*got_record).as_ref());
+    let back_label = project_title
+        .clone()
+        .unwrap_or_else(|| "All projects".to_owned());
     let due_seed = task_new_due_seed(initial_due_date.as_deref());
     rsx! {
         section { class: "proj-card", aria_label: "Create a Project task",
             if let Some(href) = &back_href {
-                if let Some(title) = &project_title {
-                    a { class: "proj-muted", href: "{href}", "← {title}" }
-                }
+                a { class: "proj-muted", href: "{href}", "← {back_label}" }
             }
             p { class: "proj-muted", "{intro}" }
             if waiting {
@@ -12892,10 +13266,19 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
     let got = record.read();
     let got_accounts = accounts.read();
     let got_people = people.read();
+    let want_account = account_pick.read().clone();
+    let want_person = person_pick.read().clone();
+    let mismatch = match (*got).as_ref() {
+        Some(Ok(current)) => {
+            !worker_view_matches(current, want_account.as_deref(), want_person.as_deref())
+        }
+        _ => false,
+    };
+    let mismatch_error = worker_mismatch_error();
     let denied = worker_denied((*got).as_ref());
-    let searches_visible = !denied && (*got).is_some();
+    let searches_visible = !mismatch && worker_searches_visible((*got).as_ref());
     let view_ready = match (*got).as_ref() {
-        Some(Ok(view)) => Some(view.clone()),
+        Some(Ok(view)) if !mismatch => Some(view.clone()),
         _ => None,
     };
     let actions = view_ready.as_ref().map(worker_actions).unwrap_or_default();
@@ -12915,8 +13298,6 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
         let mut r = people;
         r.restart();
     });
-    let want_account = account_pick.read().clone();
-    let want_person = person_pick.read().clone();
     let account_query_now = account_query.read().clone();
     let people_query_now = people_query.read().clone();
     rsx! {
@@ -13046,6 +13427,9 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
                             {fail_block(error, retry_view)}
                         }
                     },
+                    View::Ready(_) if mismatch => rsx! {
+                        {fail_block(&mismatch_error, retry_view)}
+                    },
                     View::Ready(view) => rsx! {
                         {worker_startup_detail(view)}
                         div { class: "proj-tabs", role: "group", aria_label: "Available worker actions",
@@ -13053,7 +13437,7 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
                                 span { key: "{action}", class: "proj-tab proj-tab-active", "{worker_action_label(action)}" }
                             }
                         }
-                        if view.can_prepare {
+                        if actions.contains(&"create-worker") {
                             WorkerCreatePanel {
                                 key: "worker-create-{view.company_id}-{view.context_key.as_deref().unwrap_or_default()}",
                                 port: EditorPort(port.clone()),
@@ -13061,7 +13445,7 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
                                 on_saved: reload_view,
                             }
                         }
-                        if view.can_link {
+                        if actions.contains(&"link-worker") {
                             WorkerLinkPanel {
                                 key: "worker-link-{view.company_id}-{view.person.as_ref().map(|seen| seen.id.clone()).unwrap_or_default()}-v{view.person.as_ref().map(|seen| seen.version).unwrap_or(0)}",
                                 port: EditorPort(port.clone()),
@@ -13069,7 +13453,7 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
                                 on_saved: reload_view,
                             }
                         }
-                        if view.can_preview_placement {
+                        if actions.contains(&"preview-placement") {
                             WorkerPlacementPanel {
                                 key: "worker-placement-{view.company_id}-{view.person.as_ref().map(|seen| seen.id.clone()).unwrap_or_default()}-v{view.person.as_ref().map(|seen| seen.version).unwrap_or(0)}-{view.context_key.as_deref().unwrap_or_default()}",
                                 port: EditorPort(port.clone()),
@@ -13077,7 +13461,7 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
                                 on_saved: reload_view,
                             }
                         }
-                        if view.can_cancel_placement {
+                        if actions.contains(&"cancel-placement") {
                             WorkerCancelPanel {
                                 key: "worker-cancel-{view.placement.as_ref().map(|seen| seen.id.clone()).unwrap_or_default()}-v{view.placement.as_ref().map(|seen| seen.version).unwrap_or(0)}",
                                 port: EditorPort(port.clone()),
@@ -13303,6 +13687,61 @@ mod tests {
         assert!(retryable(&ProjectsError::Conflict(
             "changed since loaded".to_owned()
         )));
+    }
+
+    #[test]
+    fn held_task_submit_blocks_second_activation() {
+        assert!(submit_held(true));
+        assert!(!submit_held(false));
+    }
+
+    #[test]
+    fn held_after_releases_only_definitive_rejection() {
+        assert!(held_after(true, None));
+        assert!(held_after(
+            true,
+            Some(&ProjectsError::Unavailable("connection failed".to_owned()))
+        ));
+        assert!(held_after(true, Some(&ProjectsError::Unauthorized)));
+        assert!(held_after(
+            true,
+            Some(&ProjectsError::Conflict("changed since loaded".to_owned()))
+        ));
+        assert!(!held_after(
+            true,
+            Some(&ProjectsError::Invalid("bad title".to_owned()))
+        ));
+        assert!(!held_after(
+            true,
+            Some(&ProjectsError::Forbidden("denied".to_owned()))
+        ));
+        assert!(!held_after(true, Some(&ProjectsError::NotFound)));
+        assert!(!held_after(false, None));
+    }
+
+    #[test]
+    fn held_port_from_prior_scope_is_stale_and_never_replayed() {
+        assert!(held_stale(Some("scope-a".to_owned()), "scope-b"));
+        assert!(!held_stale(Some("scope-a".to_owned()), "scope-a"));
+        assert!(!held_stale(None, "scope-b"));
+    }
+
+    #[test]
+    fn receipt_mismatch_releases_held_and_offers_no_retry() {
+        let error = receipt_mismatch_error();
+        assert!(!held_after(true, Some(&error)));
+        assert!(!retryable(&error));
+        assert!(!outcome_unknown(&error));
+        assert_eq!(
+            error_line(&error),
+            "Project save receipt mismatch. Reload and check the current state."
+        );
+    }
+
+    #[test]
+    fn create_reload_clears_fields_only_after_matched_receipt() {
+        assert!(create_clears_on_reload(true));
+        assert!(!create_clears_on_reload(false));
     }
 
     #[test]
@@ -13801,6 +14240,31 @@ mod tests {
     }
 
     #[test]
+    fn task_new_back_href_keeps_list_exit_when_record_unavailable() {
+        let root = "/holdings/acme/projects-routines/projects";
+        let found: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        assert_eq!(
+            task_new_back_href("acme", "project-1", Some(&found)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/tasks")
+        );
+        let denied: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert_eq!(task_new_back_href("acme", "project-1", Some(&denied)).as_deref(), Some(root));
+        let missing: Result<Option<Project>, ProjectsError> = Err(ProjectsError::NotFound);
+        assert_eq!(task_new_back_href("acme", "project-1", Some(&missing)).as_deref(), Some(root));
+        let gone: Result<Option<Project>, ProjectsError> = Ok(None);
+        assert_eq!(task_new_back_href("acme", "project-1", Some(&gone)).as_deref(), Some(root));
+        let down: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert_eq!(task_new_back_href("acme", "project-1", Some(&down)).as_deref(), Some(root));
+        assert_eq!(task_new_back_href("acme", "project-2", Some(&found)).as_deref(), Some(root));
+        assert_eq!(task_new_back_href("acme", "project-1", None), None);
+        assert_eq!(task_new_back_href("a/b", "project-1", Some(&denied)), None);
+        assert_eq!(task_new_back_href("", "project-1", Some(&denied)), None);
+        assert_eq!(record_section_href("acme", "project-1", "tasks", Some(&denied)), None);
+    }
+
+    #[test]
     fn owner_locked_visible_requires_settled_inputs_and_explicit_refusal() {
         let allowed: Result<ProjectAccess, ProjectsError> = Ok(ProjectAccess {
             is_owner: true,
@@ -13945,6 +14409,18 @@ mod tests {
             project_link_of("/holdings/acme/projects-routines/projects/project-1"),
             project_link("acme", "project-1")
         );
+        assert_eq!(project_link(".", "project-1"), None);
+        assert_eq!(project_link("..", "project-1"), None);
+        assert_eq!(project_link("acme", "."), None);
+        assert_eq!(project_link("acme", ".."), None);
+        assert_eq!(
+            project_link_of("/holdings/../projects-routines/projects/project-1"),
+            None
+        );
+        assert_eq!(
+            project_link_of("/holdings/acme/projects-routines/projects/.."),
+            None
+        );
     }
 
     #[test]
@@ -14007,8 +14483,49 @@ mod tests {
             record_link_of("/holdings/acme/projects-routines/projects/project-1/"),
             None
         );
+        let tasks_link = ProjectRecordLink {
+            slug: "acme".to_owned(),
+            id: "project-1".to_owned(),
+            section: "tasks",
+        };
         assert_eq!(
             record_link_of("/holdings/acme/projects-routines/projects/project-1/tasks?view=tasks"),
+            Some(tasks_link.clone())
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/project-1?recordSection=tasks"),
+            Some(tasks_link.clone())
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/projects-routines/projects/project-1/tasks?recordSection=tasks"
+            ),
+            Some(tasks_link.clone())
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/project-1/tasks#top"),
+            Some(tasks_link)
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/projects-routines/projects/project-1/tasks?recordSection=documents"
+            ),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/project-1?recordSection="),
+            None
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/projects-routines/projects/project-1?recordSection=tasks&recordSection=tasks"
+            ),
+            None
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/projects-routines/projects/project-1?recordSection=bogus"
+            ),
             None
         );
         assert_eq!(
@@ -14093,6 +14610,8 @@ mod tests {
             Some("/holdings/acme/projects-routines/projects")
         );
         assert_eq!(projects_root_href(""), None);
+        assert_eq!(projects_root_href("."), None);
+        assert_eq!(projects_root_href(".."), None);
         assert_eq!(projects_root_href("a/b"), None);
         assert_eq!(
             projects_root_of("/holdings/acme/projects-routines/projects"),
@@ -14120,12 +14639,120 @@ mod tests {
         );
         assert_eq!(projects_root_of("/holdings//projects-routines/projects"), None);
         assert_eq!(
+            projects_root_of("/holdings/./projects-routines/projects"),
+            None
+        );
+        assert_eq!(
+            projects_root_of("/holdings/../projects-routines/projects"),
+            None
+        );
+        assert_eq!(
             projects_root_of("holdings/acme/projects-routines/projects"),
             None
         );
         assert_eq!(default_record_section(), "overview");
         assert_eq!(record_section_of("tasks"), Some("tasks"));
         assert_eq!(record_section_of("bogus"), None);
+    }
+
+    #[test]
+    fn root_entry_onward_only_for_signed_in_valid_slug() {
+        let ok: Result<ProjectPage, ProjectsError> = Ok(ProjectPage { items: Vec::new() });
+        let expired: Result<ProjectPage, ProjectsError> = Err(ProjectsError::Unauthorized);
+        let denied: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing: Result<ProjectPage, ProjectsError> = Err(ProjectsError::NotFound);
+        let down: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert_eq!(
+            root_entry_href("acme", Some(&ok)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects")
+        );
+        assert_eq!(root_entry_href("acme", Some(&expired)), None);
+        assert_eq!(root_entry_href("acme", Some(&denied)), None);
+        assert_eq!(root_entry_href("acme", Some(&missing)), None);
+        assert_eq!(root_entry_href("acme", Some(&down)), None);
+        assert_eq!(root_entry_href("acme", None), None);
+        assert_eq!(root_entry_href("", Some(&ok)), None);
+        assert_eq!(root_entry_href(".", Some(&ok)), None);
+        assert_eq!(root_entry_href("..", Some(&ok)), None);
+        assert_eq!(root_entry_href("a/b", Some(&ok)), None);
+        assert_eq!(root_entry_href("a\u{1f}b", Some(&ok)), None);
+        assert_eq!(root_entry_href("a/b", Some(&expired)), None);
+    }
+
+    #[test]
+    fn root_gate_fail_precedes_invalid_slug() {
+        let ok: Result<ProjectPage, ProjectsError> = Ok(ProjectPage { items: Vec::new() });
+        let expired: Result<ProjectPage, ProjectsError> = Err(ProjectsError::Unauthorized);
+        let denied: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing: Result<ProjectPage, ProjectsError> = Err(ProjectsError::NotFound);
+        let down: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert_eq!(
+            root_gate("", Some(&expired)),
+            RootGate::Fail(&ProjectsError::Unauthorized)
+        );
+        assert_eq!(
+            root_gate("a/b", Some(&expired)),
+            RootGate::Fail(&ProjectsError::Unauthorized)
+        );
+        assert_eq!(
+            root_gate(".", Some(&expired)),
+            RootGate::Fail(&ProjectsError::Unauthorized)
+        );
+        assert_eq!(
+            root_gate("..", Some(&down)),
+            RootGate::Fail(&ProjectsError::Unavailable("down".to_owned()))
+        );
+        assert_eq!(root_gate("", Some(&ok)), RootGate::Unavailable);
+        assert_eq!(root_gate(".", Some(&ok)), RootGate::Unavailable);
+        assert_eq!(root_gate("..", Some(&ok)), RootGate::Unavailable);
+        assert_eq!(root_gate("acme", Some(&denied)), RootGate::Unavailable);
+        assert_eq!(root_gate("acme", Some(&missing)), RootGate::Unavailable);
+        assert_eq!(root_gate("acme", Some(&ok)), RootGate::Show);
+        assert_eq!(
+            root_gate("acme", None::<&Result<ProjectPage, ProjectsError>>),
+            RootGate::Show
+        );
+        assert_eq!(
+            root_gate("", None::<&Result<ProjectPage, ProjectsError>>),
+            RootGate::Unavailable
+        );
+    }
+
+    #[test]
+    fn root_unavailable_error_only_for_denied() {
+        let ok: Result<ProjectPage, ProjectsError> = Ok(ProjectPage { items: Vec::new() });
+        let denied: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing: Result<ProjectPage, ProjectsError> = Err(ProjectsError::NotFound);
+        let expired: Result<ProjectPage, ProjectsError> = Err(ProjectsError::Unauthorized);
+        let down: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert_eq!(root_gate("acme", Some(&denied)), RootGate::Unavailable);
+        assert_eq!(
+            root_unavailable_error(Some(&denied)),
+            Some(&ProjectsError::Forbidden("no".to_owned()))
+        );
+        assert_eq!(root_gate("acme", Some(&missing)), RootGate::Unavailable);
+        assert_eq!(
+            root_unavailable_error(Some(&missing)),
+            Some(&ProjectsError::NotFound)
+        );
+        assert_eq!(root_gate("", Some(&ok)), RootGate::Unavailable);
+        assert_eq!(root_unavailable_error(Some(&ok)), None);
+        assert_eq!(
+            root_gate("", None::<&Result<ProjectPage, ProjectsError>>),
+            RootGate::Unavailable
+        );
+        assert_eq!(
+            root_unavailable_error(None::<&Result<ProjectPage, ProjectsError>>),
+            None
+        );
+        assert_eq!(root_unavailable_error(Some(&expired)), None);
+        assert_eq!(root_unavailable_error(Some(&down)), None);
     }
 
     #[test]
@@ -14203,6 +14830,72 @@ mod tests {
         ));
         assert!(!milestones_visible("project-1", None, Some(&ok_list)));
         assert!(!milestones_visible("", Some(&ok_record), Some(&ok_list)));
+    }
+
+    #[test]
+    fn wbs_visible_rejects_foreign_duplicate_or_dangling_milestones() {
+        fn wbs_of(milestones: Vec<Milestone>) -> Result<Option<Wbs>, ProjectsError> {
+            Ok(Some(Wbs {
+                project: proj("active", 1),
+                milestones,
+            }))
+        }
+        let mut frame = mile("planned", 1);
+        frame.id = "milestone-2".to_owned();
+        frame.title = "Frame".to_owned();
+        let mut dependent = mile("planned", 1);
+        dependent.depends_on = vec!["Frame".to_owned()];
+        dependent.blocked_by = vec!["Frame".to_owned()];
+        let mut foreign = mile("planned", 1);
+        foreign.id = "milestone-9".to_owned();
+        foreign.project_id = "project-2".to_owned();
+        let mut dangling = mile("planned", 1);
+        dangling.id = "milestone-3".to_owned();
+        dangling.depends_on = vec!["Ghost".to_owned()];
+        let mut unblocked = mile("planned", 1);
+        unblocked.id = "milestone-4".to_owned();
+        unblocked.depends_on = vec!["Frame".to_owned()];
+        unblocked.blocked_by = vec!["Ghost".to_owned()];
+        let mut self_dependent = mile("planned", 1);
+        self_dependent.depends_on = vec![self_dependent.title.clone()];
+        let mut twin = mile("planned", 1);
+        twin.id = "milestone-5".to_owned();
+        let oversized: Vec<Milestone> = (0..1001)
+            .map(|index| {
+                let mut row = mile("planned", 1);
+                row.id = format!("milestone-{index}");
+                row
+            })
+            .collect();
+        let ok = wbs_of(vec![dependent, frame.clone()]);
+        let empty = wbs_of(Vec::new());
+        let foreign_wbs = wbs_of(vec![foreign]);
+        let duplicate = wbs_of(vec![mile("planned", 1), mile("planned", 1)]);
+        let dangling_wbs = wbs_of(vec![dangling, frame.clone()]);
+        let unblocked_wbs = wbs_of(vec![unblocked, frame]);
+        let self_wbs = wbs_of(vec![self_dependent.clone()]);
+        let twin_wbs = wbs_of(vec![self_dependent, twin]);
+        let oversized_wbs = wbs_of(oversized);
+        let missing: Result<Option<Wbs>, ProjectsError> = Ok(None);
+        let denied: Result<Option<Wbs>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let failed: Result<Option<Wbs>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(wbs_visible("project-1", Some(&ok)));
+        assert!(wbs_visible("project-1", Some(&twin_wbs)));
+        assert!(wbs_visible("project-1", Some(&empty)));
+        assert!(!wbs_visible("project-1", Some(&foreign_wbs)));
+        assert!(!wbs_visible("project-2", Some(&ok)));
+        assert!(!wbs_visible("project-1", Some(&duplicate)));
+        assert!(!wbs_visible("project-1", Some(&dangling_wbs)));
+        assert!(!wbs_visible("project-1", Some(&self_wbs)));
+        assert!(!wbs_visible("project-1", Some(&unblocked_wbs)));
+        assert!(!wbs_visible("project-1", Some(&oversized_wbs)));
+        assert!(!wbs_visible("project-1", Some(&missing)));
+        assert!(!wbs_visible("project-1", Some(&denied)));
+        assert!(!wbs_visible("project-1", Some(&failed)));
+        assert!(!wbs_visible("project-1", None));
+        assert!(!wbs_visible("", Some(&ok)));
     }
 
     #[test]
@@ -14298,13 +14991,64 @@ mod tests {
         });
         let denied_logs: Result<WorkLogPage, ProjectsError> =
             Err(ProjectsError::Forbidden("no".to_owned()));
-        assert!(work_logs_visible("project-1", Some(&own_logs)));
-        assert!(!work_logs_visible("project-1", Some(&foreign_logs)));
-        assert!(!work_logs_visible("project-1", Some(&mixed_logs)));
-        assert!(!work_logs_visible("project-2", Some(&own_logs)));
-        assert!(!work_logs_visible("project-1", Some(&denied_logs)));
-        assert!(!work_logs_visible("project-1", None));
-        assert!(!work_logs_visible("", Some(&own_logs)));
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let failed_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let stale_record: Result<Option<Project>, ProjectsError> = Ok(Some(Project {
+            id: "project-2".to_owned(),
+            ..proj("active", 1)
+        }));
+        assert!(work_logs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&own_logs)
+        ));
+        assert!(!work_logs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&foreign_logs)
+        ));
+        assert!(!work_logs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&mixed_logs)
+        ));
+        assert!(!work_logs_visible(
+            "project-2",
+            Some(&ok_record),
+            Some(&own_logs)
+        ));
+        assert!(!work_logs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_logs)
+        ));
+        assert!(!work_logs_visible("project-1", Some(&ok_record), None));
+        assert!(!work_logs_visible("", Some(&ok_record), Some(&own_logs)));
+        assert!(!work_logs_visible(
+            "project-1",
+            Some(&missing_record),
+            Some(&own_logs)
+        ));
+        assert!(!work_logs_visible(
+            "project-1",
+            Some(&failed_record),
+            Some(&own_logs)
+        ));
+        assert!(!work_logs_visible(
+            "project-1",
+            Some(&denied_record),
+            Some(&own_logs)
+        ));
+        assert!(!work_logs_visible(
+            "project-1",
+            Some(&stale_record),
+            Some(&own_logs)
+        ));
+        assert!(!work_logs_visible("project-1", None, Some(&own_logs)));
         let mut foreign_alloc = alloc("100");
         foreign_alloc.id = "alloc-2".to_owned();
         foreign_alloc.project_id = "project-2".to_owned();
@@ -14319,13 +15063,112 @@ mod tests {
         });
         let denied_costs: Result<CostAllocationPage, ProjectsError> =
             Err(ProjectsError::Forbidden("no".to_owned()));
-        assert!(cost_allocations_visible("project-1", Some(&own_costs)));
-        assert!(!cost_allocations_visible("project-1", Some(&foreign_costs)));
-        assert!(!cost_allocations_visible("project-1", Some(&mixed_costs)));
-        assert!(!cost_allocations_visible("project-2", Some(&own_costs)));
-        assert!(!cost_allocations_visible("project-1", Some(&denied_costs)));
-        assert!(!cost_allocations_visible("project-1", None));
-        assert!(!cost_allocations_visible("", Some(&own_costs)));
+        assert!(cost_allocations_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&own_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&foreign_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&mixed_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-2",
+            Some(&ok_record),
+            Some(&own_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&ok_record),
+            None
+        ));
+        assert!(!cost_allocations_visible(
+            "",
+            Some(&ok_record),
+            Some(&own_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&missing_record),
+            Some(&own_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&failed_record),
+            Some(&own_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&denied_record),
+            Some(&own_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            Some(&stale_record),
+            Some(&own_costs)
+        ));
+        assert!(!cost_allocations_visible(
+            "project-1",
+            None,
+            Some(&own_costs)
+        ));
+        let own_sources: Result<CostSourcePage, ProjectsError> = Ok(CostSourcePage {
+            items: vec![source("9000", "90")],
+        });
+        let denied_sources: Result<CostSourcePage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert!(cost_sources_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&own_sources)
+        ));
+        assert!(!cost_sources_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_sources)
+        ));
+        assert!(!cost_sources_visible("project-1", Some(&ok_record), None));
+        assert!(!cost_sources_visible(
+            "",
+            Some(&ok_record),
+            Some(&own_sources)
+        ));
+        assert!(!cost_sources_visible(
+            "project-1",
+            Some(&missing_record),
+            Some(&own_sources)
+        ));
+        assert!(!cost_sources_visible(
+            "project-1",
+            Some(&failed_record),
+            Some(&own_sources)
+        ));
+        assert!(!cost_sources_visible(
+            "project-1",
+            Some(&denied_record),
+            Some(&own_sources)
+        ));
+        assert!(!cost_sources_visible(
+            "project-1",
+            Some(&stale_record),
+            Some(&own_sources)
+        ));
+        assert!(!cost_sources_visible(
+            "project-1",
+            None,
+            Some(&own_sources)
+        ));
     }
 
     #[test]
@@ -14350,6 +15193,129 @@ mod tests {
         assert!(!worker_denied(Some(&down)));
         assert!(!worker_denied(Some(&invalid)));
         assert!(!worker_denied::<Vec<String>>(None));
+    }
+
+    #[test]
+    fn worker_searches_hidden_for_unavailable_and_refused() {
+        let mut unavailable = worker_view();
+        unavailable.available = false;
+        unavailable.can_prepare = false;
+        unavailable.can_link = false;
+        unavailable.can_preview_placement = false;
+        unavailable.can_submit_placement = false;
+        unavailable.can_cancel_placement = false;
+        unavailable.readiness = "schema-required".to_owned();
+        let ready: Result<WorkerStartupView, ProjectsError> = Ok(worker_view());
+        let locked: Result<WorkerStartupView, ProjectsError> = Ok(unavailable.clone());
+        let refused: Result<WorkerStartupView, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let down: Result<WorkerStartupView, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(worker_searches_visible(Some(&ready)));
+        assert!(!worker_searches_visible(Some(&locked)));
+        assert!(!worker_searches_visible(Some(&refused)));
+        assert!(!worker_searches_visible(Some(&down)));
+        assert!(!worker_searches_visible(None));
+        assert!(unavailable.account.is_some());
+        assert!(worker_actions(&unavailable).is_empty());
+        let mut flagged = unavailable.clone();
+        flagged.can_prepare = true;
+        flagged.can_link = true;
+        flagged.can_preview_placement = true;
+        flagged.can_submit_placement = true;
+        flagged.can_cancel_placement = true;
+        assert!(worker_actions(&flagged).is_empty());
+        assert!(!worker_searches_visible(Some(&Ok(flagged))));
+        assert_eq!(
+            worker_readiness_text(&unavailable.readiness),
+            "Worker preparation is not ready. Contact your administrator to finish setup."
+        );
+    }
+
+    #[test]
+    fn worker_view_matches_only_the_requested_selection() {
+        let view = worker_view();
+        assert!(worker_view_matches(&view, None, None));
+        assert!(worker_view_matches(
+            &view,
+            Some("account-1"),
+            Some("person-1")
+        ));
+        assert!(worker_view_matches(&view, Some("account-1"), None));
+        assert!(worker_view_matches(&view, None, Some("person-1")));
+        assert!(!worker_view_matches(
+            &view,
+            Some("account-9"),
+            Some("person-1")
+        ));
+        assert!(!worker_view_matches(
+            &view,
+            Some("account-1"),
+            Some("person-9")
+        ));
+        assert!(!worker_view_matches(
+            &view,
+            Some("account-9"),
+            Some("person-9")
+        ));
+        let mut missing_person = worker_view();
+        missing_person.person = None;
+        missing_person.readiness = "person-required".to_owned();
+        assert!(worker_view_matches(
+            &missing_person,
+            None,
+            Some("person-9")
+        ));
+        assert!(worker_view_matches(
+            &missing_person,
+            Some("account-1"),
+            Some("person-9")
+        ));
+        missing_person.readiness = "ready".to_owned();
+        assert!(!worker_view_matches(
+            &missing_person,
+            None,
+            Some("person-9")
+        ));
+        missing_person.readiness = "link-required".to_owned();
+        assert!(!worker_view_matches(
+            &missing_person,
+            None,
+            Some("person-9")
+        ));
+        let mut missing_account = worker_view();
+        missing_account.account = None;
+        missing_account.person = None;
+        missing_account.readiness = "account-required".to_owned();
+        assert!(worker_view_matches(
+            &missing_account,
+            Some("account-9"),
+            Some("person-9")
+        ));
+        missing_account.readiness = "schema-required".to_owned();
+        assert!(worker_view_matches(
+            &missing_account,
+            None,
+            Some("person-9")
+        ));
+        assert!(!worker_view_matches(
+            &missing_account,
+            Some("account-9"),
+            None
+        ));
+        missing_account.readiness = "person-required".to_owned();
+        assert!(!worker_view_matches(
+            &missing_account,
+            Some("account-9"),
+            None
+        ));
+        let failure = worker_mismatch_error();
+        assert!(retryable(&failure));
+        assert!(outcome_unknown(&failure));
+        assert_eq!(
+            error_line(&failure),
+            "malformed worker startup row in projects response"
+        );
     }
 
     #[test]

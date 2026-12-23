@@ -4,7 +4,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::legal_wire::scoped_headers;
-use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
+use erpx_client::wire::{
+    command_key, data_envelope, error_code, error_message, escape, valid_command_key,
+};
 use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -392,6 +394,13 @@ pub struct CreateProjectTaskReceipt {
     pub id: String,
     pub version: i64,
     pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskCreationWorkspace {
+    pub project: Project,
+    pub can_create: bool,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1141,6 +1150,19 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
+    fn get_project_task_creation_workspace<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, TaskCreationWorkspace> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            Err(ProjectsError::Unavailable(
+                "project task creation workspace is unavailable".to_owned(),
+            ))
+        })
+    }
     fn get_project_task<'a>(
         &'a self,
         _task_id: &'a str,
@@ -1453,6 +1475,22 @@ impl<T: Transport> HttpProjectsPort<T> {
         )
     }
 
+    fn tenant_row(&self, row: &Value, kind: &str) -> Result<(), ProjectsError> {
+        tenant_ok(
+            row,
+            kind,
+            self.context.as_ref().map(|found| found.company()),
+        )
+    }
+
+    fn tenant_row_opt(&self, row: &Value, kind: &str) -> Result<(), ProjectsError> {
+        tenant_ok_opt(
+            row,
+            kind,
+            self.context.as_ref().map(|found| found.company()),
+        )
+    }
+
     fn send_headers(&self) -> Vec<(String, String)> {
         let mut out = scoped_headers(
             &self.headers,
@@ -1465,6 +1503,105 @@ impl<T: Transport> HttpProjectsPort<T> {
                 .any(|seen| seen.eq_ignore_ascii_case(name))
         });
         out
+    }
+
+    fn check_envelope(&self, body: &str) -> Result<(), ProjectsError> {
+        let stale = || {
+            ProjectsError::Unavailable("stale work context in projects response".to_owned())
+        };
+        let bad = || {
+            ProjectsError::Unavailable("malformed context in projects response".to_owned())
+        };
+        let Ok(root) = serde_json::from_str::<Value>(body) else {
+            return Ok(());
+        };
+        let Some(context) = root.get("context").filter(|value| !value.is_null()) else {
+            return Ok(());
+        };
+        if !context.is_object() {
+            return Err(bad());
+        }
+        if let Some(held) = &self.context {
+            match context.get("companyId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if claimed.as_str() != held.company() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+            match context.get("assignmentId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if claimed.as_str() != held.assignment() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+            match context.get("assignmentVersion") {
+                None | Some(Value::Null) => {}
+                Some(value) => match value.as_u64() {
+                    Some(claimed) if claimed == held.assignment_version() => {}
+                    Some(_) => return Err(stale()),
+                    None => return Err(bad()),
+                },
+            }
+            match context.get("revision") {
+                None | Some(Value::Null) => {}
+                Some(value) => match value.as_u64() {
+                    Some(claimed) if claimed == held.revision() => {}
+                    Some(_) => return Err(stale()),
+                    None => return Err(bad()),
+                },
+            }
+            match context.get("branchSlug") {
+                None => {}
+                Some(Value::Null) => {
+                    if held.branch().is_some() {
+                        return Err(stale());
+                    }
+                }
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if Some(claimed.as_str()) != held.branch() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+            match context.get("departmentSlug") {
+                None => {}
+                Some(Value::Null) => {
+                    if held.department().is_some() {
+                        return Err(stale());
+                    }
+                }
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if Some(claimed.as_str()) != held.department() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        if let Some(user) = &self.context_user {
+            match context.get("userId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if claimed.as_str() != user.as_str() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        Ok(())
+    }
+
+    fn checked(&self, reply: TransportResponse) -> Result<TransportResponse, ProjectsError> {
+        self.check_envelope(&reply.body)?;
+        Ok(reply)
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -1485,7 +1622,7 @@ impl<T: Transport> HttpProjectsPort<T> {
             .get(&self.url(suffix), &self.send_headers())
             .map_err(ProjectsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            return Ok(reply);
+            return self.checked(reply);
         }
         Err(map_status(reply.status, &reply.body))
     }
@@ -1552,7 +1689,7 @@ impl<T: Transport> HttpProjectsPort<T> {
             .get(url, &self.send_headers())
             .map_err(ProjectsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            return Ok(reply);
+            return self.checked(reply);
         }
         Err(map_status(reply.status, &reply.body))
     }
@@ -1570,7 +1707,7 @@ impl<T: Transport> HttpProjectsPort<T> {
             .post(url, &headers, body)
             .map_err(ProjectsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            return Ok(reply);
+            return self.checked(reply);
         }
         Err(map_status(reply.status, &reply.body))
     }
@@ -1595,7 +1732,7 @@ impl<T: Transport> HttpProjectsPort<T> {
             .put_bytes(url, &headers, body)
             .map_err(ProjectsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            return Ok(reply);
+            return self.checked(reply);
         }
         Err(map_status(reply.status, &reply.body))
     }
@@ -1619,7 +1756,7 @@ impl<T: Transport> HttpProjectsPort<T> {
             .post(url, &headers, body)
             .map_err(ProjectsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            return Ok(reply);
+            return self.checked(reply);
         }
         Err(map_status(reply.status, &reply.body))
     }
@@ -1651,7 +1788,7 @@ impl<T: Transport> HttpProjectsPort<T> {
             .post(url, &headers, body)
             .map_err(ProjectsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            return Ok(reply);
+            return self.checked(reply);
         }
         Err(map_status(reply.status, &reply.body))
     }
@@ -1733,6 +1870,23 @@ fn req_nonempty(row: &Value, key: &str, kind: &str) -> Result<String, ProjectsEr
     } else {
         Ok(found)
     }
+}
+
+fn tenant_ok(row: &Value, kind: &str, company_id: Option<&str>) -> Result<(), ProjectsError> {
+    let Some(want) = company_id else {
+        return Ok(());
+    };
+    if req_nonempty(row, "company_id", kind)? != want {
+        return Err(malformed(kind));
+    }
+    Ok(())
+}
+
+fn tenant_ok_opt(row: &Value, kind: &str, company_id: Option<&str>) -> Result<(), ProjectsError> {
+    if company_id.is_some() && row.get("company_id").is_some() {
+        return tenant_ok(row, kind, company_id);
+    }
+    Ok(())
 }
 
 fn req_num(row: &Value, key: &str, kind: &str) -> Result<i64, ProjectsError> {
@@ -2231,7 +2385,11 @@ fn access_pair(row: &Value) -> Option<ProjectAccess> {
     })
 }
 
-fn project_access_of(body: &str, project_id: &str) -> Result<ProjectAccess, ProjectsError> {
+fn project_access_of(
+    body: &str,
+    project_id: &str,
+    company_id: Option<&str>,
+) -> Result<ProjectAccess, ProjectsError> {
     let root: Value = serde_json::from_str(body)
         .map_err(|error| ProjectsError::Unavailable(error.to_string()))?;
     let data = root
@@ -2240,6 +2398,7 @@ fn project_access_of(body: &str, project_id: &str) -> Result<ProjectAccess, Proj
     if req_nonempty(data, "id", "project access")? != project_id {
         return Err(malformed("project access"));
     }
+    tenant_ok(data, "project", company_id)?;
     let envelope = access_pair(&root);
     let row = access_pair(data);
     let found = match (envelope, row) {
@@ -2418,9 +2577,15 @@ fn graph_totals_of(row: &Value) -> Result<GraphTotals, ProjectsError> {
     })
 }
 
-fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, ProjectsError> {
+fn project_graph_of(
+    data: &Value,
+    project_id: &str,
+    company_id: Option<&str>,
+) -> Result<ProjectGraph, ProjectsError> {
     let kind = "project graph";
-    let project = project_of(data.get("project").ok_or_else(|| malformed(kind))?)?;
+    let project_row = data.get("project").ok_or_else(|| malformed(kind))?;
+    tenant_ok(project_row, "project", company_id)?;
+    let project = project_of(project_row)?;
     if project.id != project_id {
         return Err(malformed("project"));
     }
@@ -2432,6 +2597,7 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
     let mut package_ids: BTreeSet<String> = BTreeSet::new();
     let mut wbs_codes: BTreeSet<String> = BTreeSet::new();
     for row in package_rows {
+        tenant_ok(row, "milestone", company_id)?;
         let milestone = milestone_of(row)?;
         if milestone.project_id != project_id || !package_ids.insert(milestone.id.clone()) {
             return Err(malformed(kind));
@@ -2449,6 +2615,9 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
             .get("tasks")
             .and_then(Value::as_array)
             .ok_or_else(|| malformed(kind))?;
+        for task_row in task_rows {
+            tenant_ok_opt(task_row, "graph task", company_id)?;
+        }
         let tasks = task_rows
             .iter()
             .map(graph_task_of)
@@ -2472,6 +2641,9 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
         .get("tasks")
         .and_then(Value::as_array)
         .ok_or_else(|| malformed(kind))?;
+    for task_row in task_rows {
+        tenant_ok_opt(task_row, "graph task", company_id)?;
+    }
     let tasks = task_rows
         .iter()
         .map(graph_task_of)
@@ -2503,6 +2675,9 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
         .get("unassignedTasks")
         .and_then(Value::as_array)
         .ok_or_else(|| malformed(kind))?;
+    for task_row in unassigned_rows {
+        tenant_ok_opt(task_row, "graph task", company_id)?;
+    }
     let unassigned_tasks = unassigned_rows
         .iter()
         .map(graph_task_of)
@@ -2527,6 +2702,9 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
         .get("actuals")
         .and_then(Value::as_array)
         .ok_or_else(|| malformed(kind))?;
+    for actual_row in actual_rows {
+        tenant_ok_opt(actual_row, "graph actual", company_id)?;
+    }
     let actuals = actual_rows
         .iter()
         .map(graph_actual_of)
@@ -2596,11 +2774,7 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
 }
 
 fn data_of(body: &str) -> Result<Value, ProjectsError> {
-    let root: Value = serde_json::from_str(body)
-        .map_err(|error| ProjectsError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| ProjectsError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(ProjectsError::Unavailable)
 }
 
 fn rows_of<'a>(data: &'a Value, kind: &str) -> Result<&'a [Value], ProjectsError> {
@@ -4968,7 +5142,7 @@ fn worker_date_ok(value: &str) -> bool {
 }
 
 fn worker_reason_len(value: &str) -> usize {
-    js_trim(value).len()
+    js_trim(value).encode_utf16().count()
 }
 
 pub fn validate_worker_selection(selection: &WorkerSelection) -> Result<(), ProjectsError> {
@@ -4987,7 +5161,7 @@ pub fn validate_worker_selection(selection: &WorkerSelection) -> Result<(), Proj
 }
 
 pub fn validate_worker_query(query: &str) -> Result<(), ProjectsError> {
-    if query.trim().len() > 120 {
+    if js_trim(query).encode_utf16().count() > 120 {
         return Err(worker_invalid("Use one bounded query."));
     }
     Ok(())
@@ -5323,7 +5497,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         Box::pin(async move {
             let reply = self.get("")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "project")?
+            let rows = rows_of(&data, "project")?;
+            for row in rows {
+                self.tenant_row(row, "project")?;
+            }
+            let items = rows
                 .iter()
                 .map(project_of)
                 .collect::<Result<Vec<Project>, ProjectsError>>()?;
@@ -5341,6 +5519,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
+            self.tenant_row(&data, "project")?;
             let project = project_of(&data)?;
             if project.id != id {
                 return Err(malformed("project"));
@@ -5358,7 +5537,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let Some(reply) = self.get_opt(&suffix)? else {
                 return Err(ProjectsError::NotFound);
             };
-            project_access_of(&reply.body, project_id)
+            project_access_of(
+                &reply.body,
+                project_id,
+                self.context.as_ref().map(|found| found.company()),
+            )
         })
     }
 
@@ -5370,7 +5553,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let suffix = format!("/{}/milestones", escape(project_id));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "milestone")?
+            let rows = rows_of(&data, "milestone")?;
+            for row in rows {
+                self.tenant_row(row, "milestone")?;
+            }
+            let items = rows
                 .iter()
                 .map(milestone_of)
                 .collect::<Result<Vec<Milestone>, ProjectsError>>()?;
@@ -5446,7 +5633,15 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 escape(&input.project_id),
                 escape(&input.milestone_id)
             );
-            let reply = self.post(&suffix, &transition_body(input), &input.key)?;
+            let reply = match self.post(&suffix, &transition_body(input), &input.key) {
+                Ok(reply) => reply,
+                Err(ProjectsError::Unavailable(message)) => {
+                    return Err(ProjectsError::Unavailable(format!(
+                        "{message}; milestone transition outcome unknown; retry with the same idempotency key"
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
             let data = data_of(&reply.body)?;
             transition_receipt_of(&data, input)
         })
@@ -5518,7 +5713,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let suffix = format!("/{}/work-logs", escape(project_id));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "work log")?
+            let rows = rows_of(&data, "work log")?;
+            for row in rows {
+                self.tenant_row_opt(row, "work log")?;
+            }
+            let items = rows
                 .iter()
                 .map(work_log_of)
                 .collect::<Result<Vec<WorkLog>, ProjectsError>>()?;
@@ -5541,7 +5740,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let suffix = format!("/{}/cost-allocations", escape(project_id));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "cost allocation")?
+            let rows = rows_of(&data, "cost allocation")?;
+            for row in rows {
+                self.tenant_row_opt(row, "cost allocation")?;
+            }
+            let items = rows
                 .iter()
                 .map(cost_allocation_of)
                 .collect::<Result<Vec<CostAllocation>, ProjectsError>>()?;
@@ -5639,7 +5842,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             );
             let reply = self.get_at(&url)?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "project task")?
+            let rows = rows_of(&data, "project task")?;
+            for row in rows {
+                self.tenant_row(row, "project task")?;
+            }
+            let items = rows
                 .iter()
                 .map(project_task_of)
                 .collect::<Result<Vec<ProjectTask>, ProjectsError>>()?;
@@ -5683,6 +5890,8 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 Err(error) => return Err(error),
             };
             let data = data_of(&reply.body)?;
+            let row = data.get("task").ok_or_else(|| malformed("project task"))?;
+            self.tenant_row(row, "project task")?;
             Ok(Some(project_task_detail_of(&data, task_id)?))
         })
     }
@@ -5865,7 +6074,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let suffix = format!("/{}/handoffs", escape(project_id));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "handoff")?
+            let rows = rows_of(&data, "handoff")?;
+            for row in rows {
+                self.tenant_row(row, "handoff")?;
+            }
+            let items = rows
                 .iter()
                 .map(handoff_of)
                 .collect::<Result<Vec<HandoffView>, ProjectsError>>()?;
@@ -6100,6 +6313,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             };
             let data = data_of(&reply.body)?;
             let row = data.get("project").ok_or_else(|| malformed("wbs"))?;
+            self.tenant_row(row, "project")?;
             let project = project_of(row)?;
             if project.id != project_id {
                 return Err(malformed("project"));
@@ -6108,6 +6322,9 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 .get("milestones")
                 .and_then(Value::as_array)
                 .ok_or_else(|| malformed("wbs"))?;
+            for row in rows {
+                self.tenant_row(row, "milestone")?;
+            }
             let milestones = rows
                 .iter()
                 .map(milestone_of)
@@ -6135,7 +6352,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(project_graph_of(&data, project_id)?))
+            Ok(Some(project_graph_of(
+                &data,
+                project_id,
+                self.context.as_ref().map(|found| found.company()),
+            )?))
         })
     }
 
@@ -6159,15 +6380,37 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let reply = self.get_at(&url)?;
             let data = data_of(&reply.body)?;
             let view = worker_startup_of(&data)?;
-            if let Some(person_id) = &selection.person_id {
-                if view.person.as_ref().map(|found| found.id.as_str()) != Some(person_id.as_str()) {
+            if let Some(company) = self.context.as_ref().map(|found| found.company()) {
+                if view.company_id != company {
                     return Err(malformed("worker startup"));
                 }
             }
+            if let Some(person_id) = &selection.person_id {
+                match &view.person {
+                    Some(found) if found.id == *person_id => {}
+                    Some(_) => return Err(malformed("worker startup")),
+                    None
+                        if matches!(
+                            view.readiness.as_str(),
+                            "account-required"
+                                | "schema-required"
+                                | "person-required"
+                                | "authority-required"
+                                | "purchase-required"
+                        ) => {}
+                    None => return Err(malformed("worker startup")),
+                }
+            }
             if let Some(account_id) = &selection.account_id {
-                if view.account.as_ref().map(|found| found.id.as_str()) != Some(account_id.as_str())
-                {
-                    return Err(malformed("worker startup"));
+                match &view.account {
+                    Some(found) if found.id == *account_id => {}
+                    Some(_) => return Err(malformed("worker startup")),
+                    None
+                        if matches!(
+                            view.readiness.as_str(),
+                            "account-required" | "authority-required" | "purchase-required"
+                        ) => {}
+                    None => return Err(malformed("worker startup")),
                 }
             }
             Ok(view)
@@ -6186,7 +6429,13 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let url = self.startup_url(&format!("/accounts{suffix}"));
             let reply = self.get_at(&url)?;
             let data = data_of(&reply.body)?;
-            worker_accounts_of(&data)
+            let page = worker_accounts_of(&data)?;
+            if let Some(company) = self.context.as_ref().map(|found| found.company()) {
+                if page.company_id != company {
+                    return Err(malformed("worker account"));
+                }
+            }
+            Ok(page)
         })
     }
 
@@ -6202,7 +6451,13 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let url = self.startup_url(&format!("/people{suffix}"));
             let reply = self.get_at(&url)?;
             let data = data_of(&reply.body)?;
-            worker_people_of(&data)
+            let page = worker_people_of(&data)?;
+            if let Some(company) = self.context.as_ref().map(|found| found.company()) {
+                if page.company_id != company {
+                    return Err(malformed("worker profile"));
+                }
+            }
+            Ok(page)
         })
     }
 
@@ -6385,6 +6640,50 @@ mod tests {
                 status: self.status,
                 body: self.body.clone(),
             })
+        }
+    }
+
+    struct FailPost {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Transport for FailPost {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let head = headers
+                .iter()
+                .map(|(name, value)| format!("{name}:{value}"))
+                .collect::<Vec<String>>()
+                .join(",");
+            self.log
+                .lock()
+                .expect("log lock")
+                .push(format!("POST {url} | {body} | {head}"));
+            Err("connection dropped".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("connection dropped".to_owned())
         }
     }
 
@@ -6819,6 +7118,102 @@ mod tests {
         .with_context_user("user-1");
         assert_eq!(with_raw.scope_stamp(), without_raw.scope_stamp());
         assert_ne!(with_raw.scope_stamp(), plain(None).scope_stamp());
+    }
+
+    #[test]
+    fn envelope_context_rejects_stale_company_branch_assignment_and_user() {
+        let context = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let scoped = |body: String| {
+            http(mk_rec(200, &body))
+                .with_context(context.clone())
+                .with_context_user("user-1")
+        };
+        let owned = r#"{"data":[],"context":{"userId":"user-1","holdingId":"holding-1","companyId":"co1","branchId":"branch-1","departmentId":"dept-1","branchSlug":"bkk","departmentSlug":"ops","assignmentId":"asg1","assignmentVersion":3,"revision":7,"role":"projects_admin"}}"#;
+        assert!(
+            run(scoped(owned.to_owned()).list_projects())
+                .expect("owned envelope")
+                .items
+                .is_empty()
+        );
+        let stale =
+            ProjectsError::Unavailable("stale work context in projects response".to_owned());
+        for body in [
+            owned.replace(r#""companyId":"co1""#, r#""companyId":"co2""#),
+            owned.replace(r#""assignmentId":"asg1""#, r#""assignmentId":"asg9""#),
+            owned.replace(r#""assignmentVersion":3"#, r#""assignmentVersion":4"#),
+            owned.replace(r#""revision":7"#, r#""revision":8"#),
+            owned.replace(r#""branchSlug":"bkk""#, r#""branchSlug":"other""#),
+            owned.replace(r#""branchSlug":"bkk""#, r#""branchSlug":null"#),
+            owned.replace(r#""departmentSlug":"ops""#, r#""departmentSlug":"sales""#),
+            owned.replace(r#""departmentSlug":"ops""#, r#""departmentSlug":null"#),
+            owned.replace(r#""userId":"user-1""#, r#""userId":"user-2""#),
+        ] {
+            assert_eq!(
+                run(scoped(body.clone()).list_projects()).expect_err("stale envelope must fail"),
+                stale,
+                "{body}"
+            );
+        }
+        let bad =
+            ProjectsError::Unavailable("malformed context in projects response".to_owned());
+        for body in [
+            owned.replace(r#""companyId":"co1""#, r#""companyId":1"#),
+            owned.replace(r#""branchSlug":"bkk""#, r#""branchSlug":2"#),
+            owned.replace(r#""assignmentVersion":3"#, r#""assignmentVersion":"3""#),
+            r#"{"data":[],"context":"stale"}"#.to_owned(),
+        ] {
+            assert_eq!(
+                run(scoped(body.clone()).list_projects()).expect_err("malformed envelope must fail"),
+                bad,
+                "{body}"
+            );
+        }
+        for body in [
+            r#"{"data":[]}"#,
+            r#"{"data":[],"context":null}"#,
+            r#"{"data":[],"context":{}}"#,
+        ] {
+            assert!(
+                run(scoped(body.to_owned()).list_projects())
+                    .expect("absent envelope fields stay readable")
+                    .items
+                    .is_empty(),
+                "{body}"
+            );
+        }
+        assert!(
+            run(http(mk_rec(200, owned)).list_projects())
+                .expect("unscoped port reads any envelope")
+                .items
+                .is_empty()
+        );
+        let row = project_detail_json().replace(
+            r#""id":"project-1""#,
+            r#""id":"project-1","company_id":"co1""#,
+        );
+        let stale_branch = format!(
+            r#"{{"data":{row},"context":{{"companyId":"co1","branchSlug":"other"}}}}"#
+        );
+        assert_eq!(
+            run(scoped(stale_branch).get_project("project-1"))
+                .expect_err("stale branch detail must fail"),
+            stale
+        );
+        let stale_write =
+            r#"{"data":{"id":"project-1","version":3},"context":{"companyId":"co1","revision":8}}"#;
+        assert_eq!(
+            run(scoped(stale_write.to_owned()).save_project(&sample_save()))
+                .expect_err("stale write receipt must fail"),
+            stale
+        );
     }
 
     #[test]
@@ -7833,6 +8228,37 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn transition_transport_failure_is_unknown_outcome_same_key() {
+        let rec = FailPost {
+            log: Arc::new(Mutex::new(Vec::new())),
+        };
+        let log = rec.log.clone();
+        let port = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        );
+        let err = run(port.transition_milestone(&sample_transition()))
+            .expect_err("transport failure");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "connection dropped; milestone transition outcome unknown; retry with the same idempotency key"
+                    .to_owned()
+            )
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0]
+                .contains("idempotency-key:mile-trans-0123456789abcdef0123456789abcdef-v2"),
+            "{}",
+            seen[0]
+        );
     }
 
     #[test]
@@ -9280,6 +9706,184 @@ mod tests {
         assert!(log.lock().expect("log lock").is_empty());
     }
 
+    #[test]
+    fn project_reads_reject_foreign_tenant_rows() {
+        let context = Context::new("co1", "as1", 7, 3, None, None).expect("context");
+        let with_company = |company: &str| {
+            project_detail_json().replace(
+                r#""id":"project-1""#,
+                &format!(r#""id":"project-1","company_id":"{company}""#),
+            )
+        };
+        let scoped = |body: String| http(mk_rec(200, &body)).with_context(context.clone());
+        let owned = run(
+            scoped(format!(r#"{{"data":{}}}"#, with_company("co1"))).get_project("project-1"),
+        )
+        .expect("owned project")
+        .expect("some project");
+        assert_eq!(owned.id, "project-1");
+        for body in [
+            format!(r#"{{"data":{}}}"#, with_company("co2")),
+            format!(r#"{{"data":{}}}"#, project_detail_json()),
+        ] {
+            let err = run(scoped(body).get_project("project-1"))
+                .expect_err("foreign project must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed project row in projects response".to_owned()
+                )
+            );
+        }
+        let list = format!(r#"{{"data":[{}]}}"#, with_company("co2"));
+        let err = run(scoped(list).list_projects()).expect_err("foreign list row must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("malformed project row in projects response".to_owned())
+        );
+        let wbs = wbs_detail_json()
+            .replace(r#""id":"project-1""#, r#""id":"project-1","company_id":"co1""#)
+            .replace(r#""id":"ms-1""#, r#""id":"ms-1","company_id":"co2""#);
+        let err = run(scoped(wbs).get_wbs("project-1")).expect_err("foreign milestone must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("malformed milestone row in projects response".to_owned())
+        );
+        let graph = graph_json().replacen(r#""company_id":"co1""#, r#""company_id":"co2""#, 1);
+        let err = run(scoped(graph).get_project_graph("project-1"))
+            .expect_err("foreign graph project must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("malformed project row in projects response".to_owned())
+        );
+    }
+
+    #[test]
+    fn sibling_reads_reject_foreign_tenant_rows() {
+        let context = Context::new("co1", "as1", 7, 3, None, None).expect("context");
+        let scoped = |body: String| http(mk_rec(200, &body)).with_context(context.clone());
+        let bad = |kind: &str| {
+            ProjectsError::Unavailable(format!("malformed {kind} row in projects response"))
+        };
+        let owned_task = project_task_json("task-1", "ready", "null", "\"project-1\"");
+        let tasks = format!(r#"{{"data":[{owned_task}]}}"#);
+        assert_eq!(
+            run(scoped(tasks).list_project_tasks("project-1"))
+                .expect("owned tasks")
+                .items
+                .len(),
+            1
+        );
+        for row in [
+            owned_task.replace(r#""company_id":"co1""#, r#""company_id":"co2""#),
+            owned_task.replace(r#""company_id":"co1","#, ""),
+        ] {
+            let err = run(
+                scoped(format!(r#"{{"data":[{row}]}}"#)).list_project_tasks("project-1"),
+            )
+            .expect_err("foreign task must fail");
+            assert_eq!(err, bad("project task"));
+        }
+        let detail = task_detail_body(r#"["start"]"#, "null")
+            .replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+        let err = run(scoped(detail).get_project_task("task-1"))
+            .expect_err("foreign detail task must fail");
+        assert_eq!(err, bad("project task"));
+        let sha = "a".repeat(64);
+        let handoff = format!(
+            r#"{{"id":"handoff-1","company_id":"co1","project_id":"project-1","source_project_version":2,"recipient_id":"user-2","status":"pending","version":1,"snapshot_sha256":"{sha}","evidence":"Ready to hand over","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":null,"decided_at":null,"decision_reason":null,"snapshot":{{"packages":[],"actuals":[],"canReadCosts":false,"isProjectOwner":true,"totals":{{"approvedMinutes":0,"costByCurrency":{{}}}}}}}}"#
+        );
+        let handoffs = format!(r#"{{"data":[{handoff}]}}"#);
+        assert_eq!(
+            run(scoped(handoffs).list_handoffs("project-1"))
+                .expect("owned handoffs")
+                .items
+                .len(),
+            1
+        );
+        for row in [
+            handoff.replace(r#""company_id":"co1""#, r#""company_id":"co2""#),
+            handoff.replace(r#""company_id":"co1","#, ""),
+        ] {
+            let err =
+                run(scoped(format!(r#"{{"data":[{row}]}}"#)).list_handoffs("project-1"))
+                    .expect_err("foreign handoff must fail");
+            assert_eq!(err, bad("handoff"));
+        }
+        assert_eq!(
+            run(scoped(format!(r#"{{"data":[{LOG_ROW}]}}"#)).list_work_logs("project-1"))
+                .expect("unscoped-field work logs")
+                .items
+                .len(),
+            1
+        );
+        for (body, kind) in [
+            (
+                format!(
+                    r#"{{"data":[{}]}}"#,
+                    LOG_ROW.replace(
+                        r#""id":"log-1""#,
+                        r#""id":"log-1","company_id":"co2""#
+                    )
+                ),
+                "work log",
+            ),
+            (
+                format!(
+                    r#"{{"data":[{}]}}"#,
+                    COST_ROW.replace(
+                        r#""id":"alloc-1""#,
+                        r#""id":"alloc-1","company_id":"co2""#
+                    )
+                ),
+                "cost allocation",
+            ),
+        ] {
+            let err = if kind == "work log" {
+                run(scoped(body).list_work_logs("project-1")).map(|_| ())
+            } else {
+                run(scoped(body).list_cost_allocations("project-1")).map(|_| ())
+            }
+            .expect_err("foreign row must fail");
+            assert_eq!(err, bad(kind));
+        }
+        assert!(
+            run(scoped(graph_json()).get_project_graph("project-1"))
+                .expect("owned graph")
+                .is_some()
+        );
+        for (body, kind) in [
+            (
+                graph_json().replacen(
+                    r#"{"id":"task-1","title""#,
+                    r#"{"id":"task-1","company_id":"co2","title""#,
+                    1,
+                ),
+                "graph task",
+            ),
+            (
+                graph_json().replacen(
+                    r#"{"id":"task-2","title""#,
+                    r#"{"id":"task-2","company_id":"co2","title""#,
+                    1,
+                ),
+                "graph task",
+            ),
+            (
+                graph_json().replacen(
+                    r#"{"id":"ga-1""#,
+                    r#"{"id":"ga-1","company_id":"co2""#,
+                    1,
+                ),
+                "graph actual",
+            ),
+        ] {
+            let err = run(scoped(body).get_project_graph("project-1"))
+                .expect_err("foreign graph row must fail");
+            assert_eq!(err, bad(kind));
+        }
+    }
+
     fn worker_view_json() -> String {
         let key = "a".repeat(64);
         format!(
@@ -9387,6 +9991,48 @@ mod tests {
             ProjectsError::Unavailable(
                 "malformed worker startup row in projects response".to_owned()
             )
+        );
+        let by_person = WorkerSelection {
+            account_id: None,
+            person_id: Some("person-9".to_owned()),
+        };
+        let missing_person = worker_view_json()
+            .replace(
+                r#""person":{"id":"person-1","legalName":"Ada Lovelace","version":2}"#,
+                r#""person":null"#,
+            )
+            .replace("link-required", "person-required")
+            .replace(r#""canLink":true"#, r#""canLink":false"#);
+        let view = run(http(mk_rec(200, &missing_person)).get_worker_startup(&by_person))
+            .expect("person-required view");
+        assert_eq!(view.readiness, "person-required");
+        assert!(view.person.is_none());
+        let absent_account = missing_person
+            .replace(
+                r#""account":{"id":"account-1","name":"Ada Lovelace","email":"ada@example.com"}"#,
+                r#""account":null"#,
+            )
+            .replace("person-required", "account-required");
+        let by_both = WorkerSelection {
+            account_id: Some("account-9".to_owned()),
+            person_id: Some("person-9".to_owned()),
+        };
+        let view = run(http(mk_rec(200, &absent_account)).get_worker_startup(&by_both))
+            .expect("account-required view");
+        assert_eq!(view.readiness, "account-required");
+        assert!(view.account.is_none() && view.person.is_none());
+        let denied = r#"{"data":{"companyId":"company-1","available":false,"schemaAvailable":false,"contextKey":null,"account":null,"person":null,"engagement":null,"placement":null,"readiness":"authority-required","canPrepare":false,"canLink":false,"canPreviewPlacement":false,"canSubmitPlacement":false,"canCancelPlacement":false,"branches":[],"departments":[],"levels":[],"positions":[],"managers":[]}}"#;
+        let view = run(http(mk_rec(200, denied)).get_worker_startup(&by_person))
+            .expect("authority-required view");
+        assert!(!view.available && view.person.is_none());
+        let ready_without_person = worker_view_json()
+            .replace(
+                r#""person":{"id":"person-1","legalName":"Ada Lovelace","version":2}"#,
+                r#""person":null"#,
+            )
+            .replace("link-required", "ready");
+        assert!(
+            run(http(mk_rec(200, &ready_without_person)).get_worker_startup(&by_person)).is_err()
         );
         let bad = worker_view_json().replace("link-required", "mystery");
         assert!(matches!(
@@ -9605,6 +10251,37 @@ mod tests {
             .expect("blocked preview");
         assert!(!preview.ready);
         assert_eq!(preview.blockers, vec!["Assign a manager.".to_owned()]);
+    }
+
+    #[test]
+    fn worker_reads_reject_foreign_company_and_count_utf16_lengths() {
+        let context = Context::new("co1", "as1", 7, 3, None, None).expect("context");
+        let scoped = |body: String| http(mk_rec(200, &body)).with_context(context.clone());
+        let owned = worker_view_json().replace("company-1", "co1");
+        assert!(run(scoped(owned).get_worker_startup(&WorkerSelection::default())).is_ok());
+        let err = run(scoped(worker_view_json()).get_worker_startup(&WorkerSelection::default()))
+            .expect_err("foreign worker view must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed worker startup row in projects response".to_owned()
+            )
+        );
+        let accounts = r#"{"data":{"companyId":"company-1","accounts":[]}}"#;
+        assert!(matches!(
+            run(scoped(accounts.to_owned()).list_worker_accounts("")).expect_err("foreign accounts"),
+            ProjectsError::Unavailable(_)
+        ));
+        let people = r#"{"data":{"companyId":"company-1","people":[]}}"#;
+        assert!(matches!(
+            run(scoped(people.to_owned()).list_worker_people("")).expect_err("foreign people"),
+            ProjectsError::Unavailable(_)
+        ));
+        let mut profile = worker_profile_w();
+        profile.legal_name = "ก".repeat(100);
+        assert!(validate_worker_profile(&profile).is_ok());
+        assert!(validate_worker_query(&"ก".repeat(100)).is_ok());
+        assert!(validate_worker_query(&"ก".repeat(121)).is_err());
     }
 
     fn project_task_json(id: &str, state: &str, due_at: &str, project_id: &str) -> String {
@@ -9842,6 +10519,137 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct TaskCreationFake {
+        project: Option<Project>,
+        members: Result<MemberPage, ProjectsError>,
+        tasks: Result<ProjectTaskPage, ProjectsError>,
+    }
+
+    impl ProjectsPort for TaskCreationFake {
+        fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
+            Box::pin(async move { Ok(ProjectPage { items: Vec::new() }) })
+        }
+        fn get_project<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Project>> {
+            Box::pin(async move { Ok(self.project.clone()) })
+        }
+        fn list_milestones<'a>(&'a self, _project_id: &'a str) -> Fut<'a, MilestonePage> {
+            Box::pin(async move { Ok(MilestonePage { items: Vec::new() }) })
+        }
+        fn get_wbs<'a>(&'a self, _project_id: &'a str) -> Fut<'a, Option<Wbs>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn list_members<'a>(&'a self, _project_id: &'a str) -> Fut<'a, MemberPage> {
+            Box::pin(async move { self.members.clone() })
+        }
+        fn list_project_tasks<'a>(&'a self, _project_id: &'a str) -> Fut<'a, ProjectTaskPage> {
+            Box::pin(async move { self.tasks.clone() })
+        }
+    }
+
+    fn task_creation_project(state: &str) -> Project {
+        Project {
+            id: "project-1".to_owned(),
+            title: "Alpha".to_owned(),
+            description: String::new(),
+            owner: "user-1".to_owned(),
+            state: state.to_owned(),
+            version: 1,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn task_creation_workspace_unavailable_for_active_and_retained() {
+        let unavailable = ProjectsError::Unavailable(
+            "project task creation workspace is unavailable".to_owned(),
+        );
+        let fake = TaskCreationFake {
+            project: Some(task_creation_project("active")),
+            members: Ok(MemberPage {
+                items: vec![
+                    ProjectMember {
+                        user_id: "user-1".to_owned(),
+                    },
+                    ProjectMember {
+                        user_id: "user-2".to_owned(),
+                    },
+                ],
+            }),
+            tasks: Ok(ProjectTaskPage { items: Vec::new() }),
+        };
+        assert_eq!(
+            run(fake.clone().get_project_task_creation_workspace("project-1")),
+            Err(unavailable.clone())
+        );
+        let completed = TaskCreationFake {
+            project: Some(task_creation_project("completed")),
+            ..fake
+        };
+        assert_eq!(
+            run(completed.get_project_task_creation_workspace("project-1")),
+            Err(unavailable)
+        );
+    }
+
+    #[test]
+    fn task_creation_workspace_never_composes_member_or_task_reads() {
+        let unavailable = ProjectsError::Unavailable(
+            "project task creation workspace is unavailable".to_owned(),
+        );
+        let empty_members = MemberPage { items: Vec::new() };
+        let empty_tasks = ProjectTaskPage { items: Vec::new() };
+        let missing = TaskCreationFake {
+            project: None,
+            members: Ok(empty_members.clone()),
+            tasks: Ok(empty_tasks.clone()),
+        };
+        assert_eq!(
+            run(missing.clone().get_project_task_creation_workspace("project-1")),
+            Err(unavailable.clone())
+        );
+        assert_eq!(
+            run(missing.get_project_task_creation_workspace("")),
+            Err(ProjectsError::Invalid("project id is required".to_owned()))
+        );
+        let denied_members = TaskCreationFake {
+            project: Some(task_creation_project("active")),
+            members: Err(ProjectsError::Forbidden("No access".to_owned())),
+            tasks: Ok(empty_tasks.clone()),
+        };
+        assert_eq!(
+            run(denied_members.get_project_task_creation_workspace("project-1")),
+            Err(unavailable.clone())
+        );
+        let denied_tasks = TaskCreationFake {
+            project: Some(task_creation_project("active")),
+            members: Ok(empty_members.clone()),
+            tasks: Err(ProjectsError::Forbidden("No access".to_owned())),
+        };
+        assert_eq!(
+            run(denied_tasks.get_project_task_creation_workspace("project-1")),
+            Err(unavailable.clone())
+        );
+        let mut mismatched = task_creation_project("active");
+        mismatched.id = "project-2".to_owned();
+        let wrong = TaskCreationFake {
+            project: Some(mismatched),
+            members: Ok(empty_members),
+            tasks: Ok(empty_tasks),
+        };
+        assert_eq!(
+            run(wrong.get_project_task_creation_workspace("project-1")),
+            Err(unavailable.clone())
+        );
+        let idle = mk_rec(200, "{}");
+        let log = idle.log.clone();
+        assert_eq!(
+            run(http(idle).get_project_task_creation_workspace("project-1")),
+            Err(unavailable)
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
     fn task_detail_body(permitted: &str, delegation: &str) -> String {
         let task = project_task_json("task-1", "in_progress", "null", "\"project-1\"");
         format!(
@@ -10020,6 +10828,24 @@ mod tests {
         .transition_project_task(&transition_task_w()))
         .expect_err("conflict transition must fail");
         assert_eq!(conflict, ProjectsError::Conflict("Changed".to_owned()));
+    }
+
+    #[test]
+    fn revise_and_transition_reject_duplicate_receipt_keys() {
+        let revise = run(http(mk_rec(
+            200,
+            r#"{"data":{"id":"task-1","state":"in_progress","state":"ready","version":4}}"#,
+        ))
+        .revise_project_task(&revise_task_w()))
+        .expect_err("duplicate revise state must fail");
+        assert!(matches!(revise, ProjectsError::Unavailable(_)));
+        let complete = run(http(mk_rec(
+            200,
+            r#"{"data":{"id":"task-2","id":"task-1","state":"completed","version":4}}"#,
+        ))
+        .transition_project_task(&transition_task_w()))
+        .expect_err("duplicate completion id must fail");
+        assert!(matches!(complete, ProjectsError::Unavailable(_)));
     }
 
     #[test]
@@ -10363,6 +11189,41 @@ mod tests {
         .project_access("project-1"))
         .expect_err("write without owner must fail");
         assert!(matches!(impossible, ProjectsError::Unavailable(_)));
+    }
+
+    #[test]
+    fn access_rejects_foreign_or_missing_tenant_when_context_set() {
+        let context = Context::new("co1", "as1", 7, 3, None, None).expect("context");
+        let scoped = |body: &str| {
+            http(access_rec(200, body)).with_context(context.clone())
+        };
+        let owned = run(scoped(
+            r#"{"data":{"id":"project-1","company_id":"co1"},"is_owner":true,"can_write":true}"#,
+        )
+        .project_access("project-1"))
+        .expect("owned access proof");
+        assert_eq!(
+            owned,
+            ProjectAccess {
+                is_owner: true,
+                can_write: true
+            }
+        );
+        for body in [
+            r#"{"data":{"id":"project-1","company_id":"co2"},"is_owner":true,"can_write":true}"#,
+            r#"{"data":{"id":"project-1"},"is_owner":true,"can_write":true}"#,
+            r#"{"data":{"id":"project-1","company_id":"co2","is_owner":true,"can_write":true}}"#,
+            r#"{"data":{"id":"project-1","is_owner":true,"can_write":true}}"#,
+        ] {
+            let err = run(scoped(body).project_access("project-1"))
+                .expect_err("foreign or company-less access proof must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed project row in projects response".to_owned()
+                )
+            );
+        }
     }
 
     #[test]

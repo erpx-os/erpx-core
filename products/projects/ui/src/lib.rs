@@ -1,6 +1,10 @@
 pub mod port;
 pub mod screens;
 
+use std::sync::Arc;
+
+use dioxus::prelude::*;
+
 pub use port::{
     AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
     BindAttachment, BindReceipt, BytesTransport, CancelWorkerReceipt, CompleteAttachmentUpload,
@@ -78,5 +82,30 @@ pub use screens::{
     worker_action_label, worker_actions, worker_person_row, worker_person_rows,
     worker_denied, worker_readiness_text, access_owner, access_write, link_panel_visible,
     linkable_actual_options, list_denied, owner_write_visible, project_edit_denied,
-    section_fail_visible, write_denied,
+    section_fail_visible, write_denied, ROOT_UNAVAILABLE_TEXT, root_denied, root_visible,
+    projects_root_href, projects_root_of,
 };
+
+#[derive(Clone)]
+struct RootPort(Arc<dyn ProjectsPort>);
+
+impl PartialEq for RootPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProjectsRoot(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}{}", holding_slug, port.scope_stamp());
+    rsx! {
+        div { key: "{scope}",
+            ProjectsRootBodyView { port: RootPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn ProjectsRootBodyView(port: RootPort, holding_slug: String) -> Element {
+    ProjectsHome(port.0, holding_slug)
+}

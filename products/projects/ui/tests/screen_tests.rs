@@ -10,26 +10,34 @@ use erpx_projects_product_ui::port::{
     CreateMilestone, DecideCost, DecideHandoff, DecideWorkLog, Fut, GraphActual, GraphEdge,
     GraphPackage, GraphTask, GraphTotals, HandoffPage, HandoffReceipt, HandoffView,
     HttpProjectsPort, LinkActual, Milestone, MilestonePage, PrepareHandoff, Project, ProjectGraph,
-    ProjectPage, ProjectsError, ProjectsPort, ReserveAttachmentFile, ReserveReceipt,
-    ReviseMilestone, SaveProject, SaveWorkLog, StructureReceipt, TransitionMilestone,
-    UnassignTask, UploadStatus, Wbs, WorkLog, WorkLogPage, filter_projects, handoff_next_state,
-    save_command_key,
+    ProjectTask, ProjectTaskDetail, ProjectPage, ProjectsError, ProjectsPort,
+    ReserveAttachmentFile, ReserveReceipt,
+    ReviseMilestone, ReviseProjectTask, SaveProject, SaveWorkLog, StructureReceipt,
+    TransitionMilestone, TransitionProjectTask, UnassignTask, UploadStatus, Wbs, WorkLog,
+    WorkLogPage, WorkerAccount, WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption,
+    WorkerPersonRef, WorkerStartupView, filter_projects, handoff_next_state, save_command_key,
 };
 use erpx_projects_product_ui::screens::{
-    ActualOption, Opened, Pick, UploadFile, actual_label, actual_options, assign_task_draft,
-    assign_task_key, attachment_set_rows, bind_attachment_draft, bind_attachment_key,
-    complete_upload_draft, cost_source_rows, create_cost_draft, create_cost_key, create_set_draft,
-    create_set_key, day_text, decide_handoff_draft, decide_handoff_key, error_line, find_actual,
-    find_attachment_set, find_cost_source, find_handoff, find_milestone, find_project,
-    find_graph_package, first_project_id, graph_actual_row, graph_cost_line, graph_edge_label,
-    graph_edge_rows, graph_package_rows, graph_task_row, graph_totals_line, graph_visible_actuals,
-    handoff_actions, handoff_label, handoff_rows, link_actual_draft, link_actual_key,
-    milestone_rows, open_project, pick_attachment_set, pick_cost_source, pick_graph_package,
-    pick_handoff, pick_milestone, pick_project, prepare_handoff_draft, prepare_handoff_key,
-    project_href, project_link, project_link_of, project_rows, record_href, reserve_file_draft,
-    reserve_file_key, retryable, revise_cost_draft, revise_cost_key, set_bindable,
-    unassign_task_draft, unassign_task_key, upload_file_ok, upload_media_type, upload_status_row,
-    wbs_milestone_sub,
+    ActualOption, Opened, Pick, ProjectRecordLink, UploadFile, actual_label, actual_options,
+    assign_task_draft, assign_task_key, attachment_set_rows, bind_attachment_draft,
+    bind_attachment_key, complete_upload_draft, cost_source_rows, create_cost_draft,
+    create_cost_key, create_set_draft, create_set_key, day_text, decide_handoff_draft,
+    decide_handoff_key, default_record_section, error_line, find_actual, find_attachment_set,
+    find_cost_source, find_handoff, find_milestone, find_project, find_graph_package,
+    find_worker_account, find_worker_person, first_project_id, graph_actual_row, graph_cost_line,
+    graph_edge_label, graph_edge_rows, graph_package_rows, graph_task_row, graph_totals_line,
+    graph_visible_actuals, handoff_actions, handoff_label, handoff_rows, link_actual_draft,
+    link_actual_key, milestone_rows, open_project, outcome_unknown, pick_attachment_set,
+    pick_cost_source,
+    pick_graph_package, pick_handoff, pick_milestone, pick_project, pick_record_section,
+    pick_worker_account, pick_worker_person, prepare_handoff_draft, prepare_handoff_key,
+    project_href, project_link, project_link_of, project_record_link, project_record_visible,
+    project_rows, record_denied, record_href, record_link_href, record_link_of,
+    record_section_href, record_sections, reserve_file_draft, reserve_file_key, retryable,
+    revise_cost_draft, revise_cost_key, set_bindable, transition_task_draft_with_evidence,
+    transition_task_key, unassign_task_draft, unassign_task_key,
+    upload_file_ok, upload_media_type, upload_status_row, wbs_milestone_sub, worker_denied,
+    worker_searches_visible, worker_view_matches,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1018,6 +1026,222 @@ fn record_href_opens_only_the_loaded_matching_project() {
 }
 
 #[test]
+fn record_section_link_keeps_project_identity_across_navigation() {
+    let mock = Mock::sample();
+    let loaded_one: Result<Option<Project>, ProjectsError> =
+        Ok(Some(sample_project("project-1", "Alpha")));
+    let href = record_section_href("acme", "project-1", "tasks", Some(&loaded_one))
+        .expect("matching section href");
+    let link = record_link_of(&href).expect("section href restores a typed link");
+    assert_eq!(link.slug, "acme");
+    assert_eq!(link.id, "project-1");
+    assert_eq!(link.section, "tasks");
+    let project = project_link(&link.slug, &link.id).expect("project link");
+    match run(open_project(&mock, &project)) {
+        Opened::Show(found) => assert_eq!(found.title, "Alpha"),
+        other => panic!("expected show, got {other:?}"),
+    }
+    assert_eq!(
+        record_section_href("acme", "project-2", "tasks", Some(&loaded_one)),
+        None
+    );
+    assert_eq!(record_href("acme", "project-2", Some(&loaded_one)), None);
+    let loaded_two: Result<Option<Project>, ProjectsError> =
+        Ok(Some(sample_project("project-2", "Beta")));
+    let href_two = record_section_href("acme", "project-2", "tasks", Some(&loaded_two))
+        .expect("navigated section href");
+    let link_two = record_link_of(&href_two).expect("navigated link");
+    assert_eq!(link_two.id, "project-2");
+    assert_ne!(link_two, link);
+    let project_two = project_link(&link_two.slug, &link_two.id).expect("project two link");
+    match run(open_project(&mock, &project_two)) {
+        Opened::Show(found) => assert_eq!(found.title, "Beta"),
+        other => panic!("expected show, got {other:?}"),
+    }
+}
+
+#[test]
+fn record_sections_visible_only_for_matching_loaded_record() {
+    let loaded: Result<Option<Project>, ProjectsError> =
+        Ok(Some(sample_project("project-1", "Alpha")));
+    let missing: Result<Option<Project>, ProjectsError> = Ok(None);
+    for section in record_sections() {
+        assert_eq!(
+            pick_record_section(section),
+            Pick::Show(section.to_owned())
+        );
+        let link = project_record_link("acme", "project-1", section)
+            .expect("supported record section");
+        assert_eq!(record_link_of(&record_link_href(&link)), Some(link));
+        assert!(
+            record_section_href("acme", "project-1", section, Some(&loaded)).is_some(),
+            "section {section} must be visible for the loaded record"
+        );
+        assert_eq!(
+            record_section_href("acme", "project-1", section, Some(&missing)),
+            None
+        );
+        assert_eq!(record_section_href("acme", "project-1", section, None), None);
+    }
+    assert_eq!(default_record_section(), "overview");
+    assert_eq!(
+        pick_record_section(""),
+        Pick::Show(default_record_section().to_owned())
+    );
+    assert_eq!(
+        pick_record_section("bogus"),
+        Pick::Missing("bogus".to_owned())
+    );
+    assert_eq!(
+        pick_record_section("Tasks"),
+        Pick::Missing("Tasks".to_owned())
+    );
+    assert_eq!(
+        record_link_of("/holdings/acme/projects-routines/projects/project-1"),
+        Some(ProjectRecordLink {
+            slug: "acme".to_owned(),
+            id: "project-1".to_owned(),
+            section: default_record_section(),
+        })
+    );
+    assert_eq!(
+        record_link_of("/holdings/acme/projects-routines/projects/project-1/bogus"),
+        None
+    );
+}
+
+#[test]
+fn record_forbidden_fallback_never_exposes_detail_or_section() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ProjectsError::Forbidden("No access".to_owned()));
+    let denied: Result<Option<Project>, ProjectsError> =
+        Err(ProjectsError::Forbidden("No access".to_owned()));
+    assert!(record_denied(&ProjectsError::Forbidden("No access".to_owned())));
+    assert!(record_denied(&ProjectsError::NotFound));
+    assert!(!record_denied(&ProjectsError::Unauthorized));
+    assert!(!record_denied(&ProjectsError::Unavailable("down".to_owned())));
+    assert!(!project_record_visible("project-1", Some(&denied)));
+    assert_eq!(record_href("acme", "project-1", Some(&denied)), None);
+    assert_eq!(
+        record_section_href("acme", "project-1", "tasks", Some(&denied)),
+        None
+    );
+    let link = project_link("acme", "project-1").expect("link");
+    assert_eq!(
+        run(open_project(&mock, &link)),
+        Opened::Denied(ProjectsError::Forbidden("No access".to_owned()))
+    );
+}
+
+fn worker_view(person: Option<WorkerPersonRef>, readiness: &str) -> WorkerStartupView {
+    WorkerStartupView {
+        company_id: "co1".to_owned(),
+        available: true,
+        schema_available: true,
+        context_key: None,
+        account: None,
+        person,
+        engagement: None,
+        placement: None,
+        readiness: readiness.to_owned(),
+        can_prepare: false,
+        can_link: false,
+        can_preview_placement: false,
+        can_submit_placement: false,
+        can_cancel_placement: false,
+        branches: Vec::new(),
+        departments: Vec::new(),
+        levels: Vec::new(),
+        positions: Vec::new(),
+        managers: Vec::new(),
+    }
+}
+
+#[test]
+fn worker_person_identity_rejects_stale_person_after_navigation() {
+    let alice = WorkerPersonRef {
+        id: "person-1".to_owned(),
+        legal_name: "Ada".to_owned(),
+        version: 1,
+    };
+    let view = worker_view(Some(alice), "ready");
+    assert!(worker_view_matches(&view, None, Some("person-1")));
+    assert!(!worker_view_matches(&view, None, Some("person-2")));
+    assert!(worker_view_matches(&view, None, None));
+    let pending = worker_view(None, "person-required");
+    assert!(worker_view_matches(&pending, None, Some("person-9")));
+    let ready_none = worker_view(None, "ready");
+    assert!(!worker_view_matches(&ready_none, None, Some("person-9")));
+}
+
+#[test]
+fn worker_settings_searches_visible_only_when_available_and_not_denied() {
+    let ok: Result<WorkerStartupView, ProjectsError> = Ok(worker_view(None, "ready"));
+    assert!(worker_searches_visible(Some(&ok)));
+    assert!(!worker_denied(Some(&ok)));
+    let denied: Result<WorkerStartupView, ProjectsError> =
+        Err(ProjectsError::Forbidden("No access".to_owned()));
+    assert!(worker_denied(Some(&denied)));
+    assert!(!worker_searches_visible(Some(&denied)));
+    let mut unavailable_view = worker_view(None, "schema-required");
+    unavailable_view.available = false;
+    let unavailable: Result<WorkerStartupView, ProjectsError> = Ok(unavailable_view);
+    assert!(!worker_searches_visible(Some(&unavailable)));
+    assert!(!worker_searches_visible(None));
+    let people = WorkerPeoplePage {
+        company_id: "co1".to_owned(),
+        items: vec![
+            WorkerPersonOption {
+                id: "person-1".to_owned(),
+                legal_name: "Ada".to_owned(),
+                version: 1,
+                engagement_id: "eng-1".to_owned(),
+                engagement_version: 2,
+            },
+            WorkerPersonOption {
+                id: "person-2".to_owned(),
+                legal_name: "Ben".to_owned(),
+                version: 1,
+                engagement_id: "eng-2".to_owned(),
+                engagement_version: 1,
+            },
+        ],
+    };
+    assert_eq!(
+        pick_worker_person(&people, "person-2"),
+        Pick::Show("person-2".to_owned())
+    );
+    assert_eq!(
+        pick_worker_person(&people, "person-9"),
+        Pick::Missing("person-9".to_owned())
+    );
+    assert_eq!(
+        find_worker_person(&people, "person-1").map(|person| person.legal_name.as_str()),
+        Some("Ada")
+    );
+    let accounts = WorkerAccountsPage {
+        company_id: "co1".to_owned(),
+        items: vec![WorkerAccount {
+            id: "acct-1".to_owned(),
+            name: "Ada".to_owned(),
+            email: "ada@example.com".to_owned(),
+        }],
+    };
+    assert_eq!(
+        pick_worker_account(&accounts, "acct-1"),
+        Pick::Show("acct-1".to_owned())
+    );
+    assert_eq!(
+        pick_worker_account(&accounts, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    assert_eq!(
+        find_worker_account(&accounts, "acct-1").map(|account| account.email.as_str()),
+        Some("ada@example.com")
+    );
+}
+
+#[test]
 fn project_link_of_preserves_slug_identity_and_decodes_once() {
     let spaced = project_link("ac me", "project-1").expect("link");
     let href = project_href(&spaced);
@@ -1734,6 +1958,72 @@ fn http_malformed_milestone_rows_are_unavailable() {
             .expect_err("must fail");
         assert_eq!(err, bad_milestone(), "{body}");
     }
+}
+
+#[test]
+fn http_list_milestones_scoped_request_and_foreign_company_denied() {
+    let rec = Rec::new(200, &format!(r#"{{"data":[{MS}]}}"#));
+    let port = http(rec.clone());
+    let page = run(port.list_milestones("project-1")).expect("owned page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "ms-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/milestones"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-1"));
+    for row in [
+        MS.replace(r#""company_id":"co1""#, r#""company_id":"co2""#),
+        MS.replace(r#""company_id":"co1","#, ""),
+    ] {
+        let body = format!(r#"{{"data":[{row}]}}"#);
+        let err = run(http(Rec::new(200, &body)).list_milestones("project-1"))
+            .expect_err("foreign or company-less milestone must fail");
+        assert_eq!(err, bad_milestone(), "{body}");
+    }
+}
+
+#[test]
+fn http_stale_envelope_context_is_denied_not_empty_page() {
+    let stale =
+        ProjectsError::Unavailable("stale work context in projects response".to_owned());
+    for body in [
+        r#"{"data":[],"context":{"companyId":"co2","assignmentId":"asg1","assignmentVersion":3,"revision":7,"branchSlug":"bkk","userId":"user-1"}}"#,
+        r#"{"data":[],"context":{"companyId":"co1","assignmentId":"asg1","assignmentVersion":3,"revision":8,"branchSlug":"bkk","userId":"user-1"}}"#,
+        r#"{"data":[],"context":{"companyId":"co1","assignmentId":"asg1","assignmentVersion":3,"revision":7,"branchSlug":null,"userId":"user-1"}}"#,
+        r#"{"data":[],"context":{"companyId":"co1","assignmentId":"asg1","assignmentVersion":3,"revision":7,"branchSlug":"bkk","userId":"user-2"}}"#,
+    ] {
+        assert_eq!(
+            run(http(Rec::new(200, body)).list_projects()).expect_err("stale envelope"),
+            stale,
+            "{body}"
+        );
+    }
+    let bad =
+        ProjectsError::Unavailable("malformed context in projects response".to_owned());
+    assert_eq!(
+        run(http(Rec::new(200, r#"{"data":[],"context":"stale"}"#)).list_projects())
+            .expect_err("malformed envelope"),
+        bad
+    );
+    let owned = r#"{"data":[],"context":{"companyId":"co1","assignmentId":"asg1","assignmentVersion":3,"revision":7,"branchSlug":"bkk","userId":"user-1"}}"#;
+    assert!(
+        run(http(Rec::new(200, owned)).list_projects())
+            .expect("owned envelope")
+            .items
+            .is_empty()
+    );
 }
 
 #[test]
@@ -2883,7 +3173,10 @@ fn http_transition_result_unknown_retries_with_same_key() {
         .expect_err("lost reply must fail");
     assert_eq!(
         err,
-        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+        ProjectsError::Unavailable(
+            "connection dropped mid-write; milestone transition outcome unknown; retry with the same idempotency key"
+                .to_owned()
+        )
     );
     assert!(retryable(&err));
     let calls = rec.calls();
@@ -5463,6 +5756,149 @@ fn http_link_actual_forbidden_conflict_and_replay_same_key() {
     assert_eq!(
         err,
         ProjectsError::Unavailable("malformed structure row in projects response".to_owned())
+    );
+}
+
+fn revise_w() -> ReviseProjectTask {
+    ReviseProjectTask {
+        task_id: "task-1".to_owned(),
+        project_id: "project-1".to_owned(),
+        title: "Pour slab level two".to_owned(),
+        description: "Site build".to_owned(),
+        assignee_user_id: "user-2".to_owned(),
+        due_at: Some("2026-01-20T00:00:00Z".to_owned()),
+        start_approvers: Vec::new(),
+        completion_approvers: Vec::new(),
+        expected_version: 3,
+        reason: String::new(),
+        key: "proj-task-revise-nonce1234-v3".to_owned(),
+    }
+}
+
+fn transition_w() -> TransitionProjectTask {
+    TransitionProjectTask {
+        task_id: "task-1".to_owned(),
+        action: "complete".to_owned(),
+        expected_version: 3,
+        note: "Done".to_owned(),
+        attachment_set_id: None,
+        from_state: "in_progress".to_owned(),
+        has_start_approvers: false,
+        has_completion_approvers: false,
+        key: "proj-task-move-nonce1234-v3".to_owned(),
+    }
+}
+
+#[test]
+fn http_revise_and_transition_reject_duplicate_receipt_keys() {
+    let receipt = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"task-1","state":"ready","version":4}}"#,
+    ))
+    .revise_project_task(&revise_w()))
+    .expect("revise receipt");
+    assert_eq!(receipt.id, "task-1");
+    assert_eq!(receipt.state, "ready");
+    assert_eq!(receipt.version, 4);
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"task-1","state":"in_progress","state":"ready","version":4}}"#,
+    ))
+    .revise_project_task(&revise_w()))
+    .expect_err("duplicate revise state must fail");
+    assert_eq!(err, ProjectsError::Unavailable("duplicate key".to_owned()));
+    let receipt = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"task-1","state":"completed","version":4}}"#,
+    ))
+    .transition_project_task(&transition_w()))
+    .expect("transition receipt");
+    assert_eq!(receipt.id, "task-1");
+    assert_eq!(receipt.state, "completed");
+    assert_eq!(receipt.version, 4);
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"task-2","id":"task-1","state":"completed","version":4}}"#,
+    ))
+    .transition_project_task(&transition_w()))
+    .expect_err("duplicate completion id must fail");
+    assert_eq!(err, ProjectsError::Unavailable("duplicate key".to_owned()));
+}
+
+fn task_detail_w(permitted: &[&str]) -> ProjectTaskDetail {
+    ProjectTaskDetail {
+        task: ProjectTask {
+            id: "task-1".to_owned(),
+            title: "Pour slab".to_owned(),
+            description: "Site build".to_owned(),
+            creator_user_id: "user-1".to_owned(),
+            assignee_user_id: "user-2".to_owned(),
+            due_at: None,
+            project_id: Some("project-1".to_owned()),
+            state: "in_progress".to_owned(),
+            version: 3,
+            created_at: 1,
+            updated_at: 1,
+        },
+        permitted_actions: permitted.iter().map(|seen| seen.to_string()).collect(),
+        blocked_reason: None,
+        can_decide: false,
+        has_start_approvers: false,
+        has_completion_approvers: false,
+        start_approvers: Vec::new(),
+        completion_approvers: Vec::new(),
+        active_delegation: None,
+    }
+}
+
+#[test]
+fn http_task_transition_result_unknown_retries_with_same_key() {
+    let detail = task_detail_w(&["complete", "cancel"]);
+    let mut set = sample_attachment_set("set-1", "draft", 4);
+    set.links[1].source_id = Some("source-2".to_owned());
+    let key = transition_task_key("nonce1234", 3);
+    let draft = transition_task_draft_with_evidence(&detail, "complete", "Done", Some(&set), &key)
+        .expect("transition draft");
+    assert_eq!(draft.action, "complete");
+    assert_eq!(draft.attachment_set_id.as_deref(), Some("set-1"));
+    let down = Rec::post_down("connection dropped mid-write");
+    let err = run(http(down.clone()).transition_project_task(&draft))
+        .expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(outcome_unknown(&err));
+    let first = down.calls();
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        header(&first[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"task-1","state":"completed","version":4}}"#,
+    );
+    let receipt = run(http(rec.clone()).transition_project_task(&draft)).expect("retry receipt");
+    assert_eq!(receipt.id, "task-1");
+    assert_eq!(receipt.state, "completed");
+    assert_eq!(receipt.version, 4);
+    let retry_calls = rec.calls();
+    assert_eq!(retry_calls.len(), 1);
+    assert_eq!(retry_calls[0].0, first[0].0);
+    assert_eq!(
+        header(&retry_calls[0].2, "idempotency-key"),
+        Some(key.as_str())
     );
 }
 

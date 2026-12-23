@@ -229,6 +229,23 @@ fn sample_milestone() -> Milestone {
     }
 }
 
+fn sample_prerequisite() -> Milestone {
+    Milestone {
+        id: "ms-0".to_owned(),
+        project_id: "project-1".to_owned(),
+        title: "Site prep".to_owned(),
+        description: "Clear site".to_owned(),
+        state: "planned".to_owned(),
+        version: 1,
+        due_at: 1_768_435_200_000,
+        owner: "Ada".to_owned(),
+        owner_user_id: "user-1".to_owned(),
+        overdue: false,
+        depends_on: Vec::new(),
+        blocked_by: Vec::new(),
+    }
+}
+
 fn sample_log() -> WorkLog {
     WorkLog {
         id: "log-1".to_owned(),
@@ -473,8 +490,13 @@ struct Fake {
     fail: Option<ProjectsError>,
     fail_lists: Option<ProjectsError>,
     fail_record: Option<ProjectsError>,
+    fail_record_first: Option<ProjectsError>,
+    record_first_failed: Arc<AtomicBool>,
     record_override: Option<Project>,
     record_missing: bool,
+    deny_record_id: Option<String>,
+    record_gate: Option<Arc<Gate>>,
+    stale_after_first: bool,
     save_calls: Arc<AtomicUsize>,
     save_error: Option<ProjectsError>,
     save_pending: bool,
@@ -492,7 +514,7 @@ impl Fake {
                 sample_project("project-1", "Alpha"),
                 sample_project("project-2", "Beta"),
             ],
-            milestones: vec![sample_milestone()],
+            milestones: vec![sample_prerequisite(), sample_milestone()],
             members: vec![
                 ProjectMember {
                     user_id: "user-1".to_owned(),
@@ -516,8 +538,13 @@ impl Fake {
             fail: None,
             fail_lists: None,
             fail_record: None,
+            fail_record_first: None,
+            record_first_failed: Arc::new(AtomicBool::new(false)),
             record_override: None,
             record_missing: false,
+            deny_record_id: None,
+            record_gate: None,
+            stale_after_first: false,
             save_calls: Arc::new(AtomicUsize::new(0)),
             save_error: None,
             save_pending: false,
@@ -604,9 +631,42 @@ impl Fake {
         fake
     }
 
+    fn second_record_denied() -> Self {
+        let mut fake = Self::sample();
+        fake.deny_record_id = Some("project-2".to_owned());
+        fake
+    }
+
+    fn record_transient_failure(error: ProjectsError) -> Self {
+        let mut fake = Self::with_task();
+        fake.fail_record_first = Some(error);
+        fake
+    }
+
     fn stale_record() -> Self {
         let mut fake = Self::sample();
         fake.record_missing = true;
+        fake
+    }
+
+    fn inner_stale_record() -> Self {
+        let mut fake = Self::sample();
+        fake.stale_after_first = true;
+        fake
+    }
+
+    fn worker_unavailable() -> Self {
+        let mut fake = Self::sample();
+        let mut view = sample_worker_view();
+        view.available = false;
+        view.schema_available = false;
+        view.readiness = "schema-required".to_owned();
+        view.can_prepare = true;
+        view.can_link = true;
+        view.can_preview_placement = true;
+        view.can_submit_placement = true;
+        view.can_cancel_placement = true;
+        fake.worker = view;
         fake
     }
 
@@ -688,8 +748,8 @@ impl ProjectsPort for Fake {
     }
 
     fn get_project<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Project>> {
-        self.get_calls.fetch_add(1, Ordering::SeqCst);
-        let found = if self.record_missing {
+        let call = self.get_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let found = if self.record_missing || (self.stale_after_first && call > 1) {
             None
         } else {
             match &self.record_override {
@@ -697,8 +757,29 @@ impl ProjectsPort for Fake {
                 None => self.projects.iter().find(|pro| pro.id == id).cloned(),
             }
         };
-        let fail = self.fail_record.clone().or_else(|| self.fail.clone());
+        let transient = match &self.fail_record_first {
+            Some(error) if !self.record_first_failed.swap(true, Ordering::SeqCst) => {
+                Some(error.clone())
+            }
+            _ => None,
+        };
+        let fail = match &self.deny_record_id {
+            Some(denied_id) if denied_id == id => Some(ProjectsError::Forbidden(
+                "Projects access is denied for your role".to_owned(),
+            )),
+            _ => transient
+                .or_else(|| self.fail_record.clone())
+                .or_else(|| self.fail.clone()),
+        };
+        let gate = if call > 1 {
+            self.record_gate.clone()
+        } else {
+            None
+        };
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
@@ -975,6 +1056,7 @@ fn wbs_record_renders_project_and_milestones() {
     assert_has(&rendered, "Alpha");
     assert_has(&rendered, "Site build");
     assert_has(&rendered, "Foundation");
+    assert_has(&rendered, "Site prep");
     assert_has(&rendered, "planned · Ada");
 }
 
@@ -1064,6 +1146,56 @@ fn project_actuals_loading_hides_log_time_until_permission_resolves() {
 }
 
 #[test]
+fn project_actuals_record_loading_hides_lists_until_record_resolves() {
+    let gate = Arc::new(Gate::new());
+    let mut fake = Fake::sample();
+    fake.record_gate = Some(gate.clone());
+    let mut live = Live::start_with(actuals_root, props(fake, "project-1"));
+    assert!(live.showing("Time entries"));
+    assert!(live.showing("Cost allocations"));
+    assert!(live.showing("Posted expense lines"));
+    assert!(!live.showing("Log time"));
+    assert!(!has_button(&live.tree, "Log time"));
+    assert!(!live.showing("90 min"));
+    assert!(!live.showing("120.50"));
+    assert!(!live.showing("90 · THB"));
+    gate.release();
+    live.settle();
+    assert!(live.showing("Log time"));
+    assert!(live.showing("90 min"));
+    assert!(live.showing("120.50"));
+    assert!(live.showing("90 · THB"));
+}
+
+#[test]
+fn project_actuals_stale_record_hides_lists() {
+    let rendered = render(actuals_root, props(Fake::inner_stale_record(), "project-1"));
+    assert_has(&rendered, "Time entries");
+    assert_has(&rendered, "Cost allocations");
+    assert_has(&rendered, "Posted expense lines");
+    assert_lacks(&rendered, "Log time");
+    assert_lacks(&rendered, "90 min");
+    assert_lacks(&rendered, "120.50");
+    assert_lacks(&rendered, "90 · THB");
+    assert_lacks(&rendered, "No time entries yet");
+    assert_lacks(&rendered, "No cost allocations yet");
+    assert_lacks(&rendered, "No posted expense lines");
+    assert_lacks(&rendered, "Project not found");
+    assert_lacks(&rendered, "Try again");
+}
+
+#[test]
+fn project_actuals_denied_record_shows_denied_message() {
+    let rendered = render(actuals_root, props(Fake::denied_record(), "project-1"));
+    assert_has(&rendered, "Projects access is denied for your role");
+    assert_lacks(&rendered, "Time entries");
+    assert_lacks(&rendered, "Log time");
+    assert_lacks(&rendered, "90 min");
+    assert_lacks(&rendered, "120.50");
+    assert_lacks(&rendered, "90 · THB");
+}
+
+#[test]
 fn project_list_denied_shows_denied_message() {
     let fake = Fake::failing(ProjectsError::Forbidden(
         "Projects access is denied for your role".to_owned(),
@@ -1085,17 +1217,17 @@ fn project_record_denied_shows_denied_message() {
 
 #[test]
 fn record_section_denied_shows_unavailable() {
-    let fake = Fake::denied_record();
-    let rendered = render(
+    let live = Live::start_with(
         record_section_root,
-        section_props(fake, "project-1", "tasks"),
+        section_props(Fake::denied_record(), "project-1", "tasks"),
     );
-    assert_has(&rendered, "Record unavailable");
-    assert_has(&rendered, "This record is unavailable in your current work scope.");
-    assert_lacks(&rendered, "Projects access is denied for your role");
-    assert_lacks(&rendered, "Alpha");
-    assert_lacks(&rendered, "Site build");
-    assert_lacks(&rendered, "Project tasks");
+    assert!(live.showing("Record unavailable"));
+    assert!(live.showing("This record is unavailable in your current work scope."));
+    assert!(!live.showing("Projects access is denied for your role"));
+    assert!(!live.showing("Alpha"));
+    assert!(!live.showing("Site build"));
+    assert!(!live.showing("Project tasks"));
+    assert!(!has_button(&live.tree, "Try again"));
 }
 
 #[test]
@@ -1103,17 +1235,58 @@ fn record_section_unsupported_shows_unavailable_without_request() {
     let fake = Fake::sample();
     let gets = fake.get_calls.clone();
     let lists = fake.list_calls.clone();
-    let rendered = render(
+    let live = Live::start_with(
         record_section_root,
         section_props(fake, "project-1", "handoffs"),
     );
-    assert_has(&rendered, "Record unavailable");
-    assert_has(&rendered, "This record is unavailable in your current work scope.");
-    assert_lacks(&rendered, "Alpha");
-    assert_lacks(&rendered, "Site build");
-    assert_lacks(&rendered, "Project handoffs");
+    assert!(live.showing("Record unavailable"));
+    assert!(live.showing("This record is unavailable in your current work scope."));
+    assert!(!live.showing("Alpha"));
+    assert!(!live.showing("Site build"));
+    assert!(!live.showing("Project handoffs"));
+    assert!(!has_button(&live.tree, "Try again"));
     assert_eq!(gets.load(Ordering::SeqCst), 0);
     assert_eq!(lists.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn record_section_transient_failure_recovers_on_retry() {
+    let fake = Fake::record_transient_failure(ProjectsError::Unavailable(
+        "RECORD-SECTION-TRANSIENT-UNAVAILABLE".to_owned(),
+    ));
+    let gets = fake.get_calls.clone();
+    let mut live = Live::start_with(
+        record_section_root,
+        section_props(fake, "project-1", "tasks"),
+    );
+    assert!(live.showing("RECORD-SECTION-TRANSIENT-UNAVAILABLE"));
+    assert!(has_button(&live.tree, "Try again"));
+    assert!(!live.showing("Record unavailable"));
+    assert!(!live.showing("Project tasks"));
+    assert!(!live.showing("Pour slab task"));
+    assert!(gets.load(Ordering::SeqCst) >= 1);
+    live.click("Try again");
+    assert!(live.showing("Project tasks"));
+    assert!(live.showing("Pour slab task"));
+    assert!(!live.showing("RECORD-SECTION-TRANSIENT-UNAVAILABLE"));
+    assert!(!live.showing("Record unavailable"));
+    assert!(!has_button(&live.tree, "Try again"));
+    assert!(gets.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn record_section_missing_shows_unavailable_without_panel() {
+    let live = Live::start_with(
+        record_section_root,
+        section_props(Fake::sample(), "gone", "tasks"),
+    );
+    assert!(live.showing("Record unavailable"));
+    assert!(live.showing("This record is unavailable in your current work scope."));
+    assert!(!live.showing("Alpha"));
+    assert!(!live.showing("Site build"));
+    assert!(!live.showing("Project tasks"));
+    assert!(!live.showing("Pour slab task"));
+    assert!(!has_button(&live.tree, "Try again"));
 }
 
 #[test]
@@ -1304,6 +1477,24 @@ fn project_workers_denied_shows_locked_message() {
     let rendered = render(workers_root, props(fake, ""));
     assert_has(&rendered, "Worker preparation needs Company-HR authority.");
     assert_lacks(&rendered, "Search Company accounts");
+}
+
+#[test]
+fn project_workers_unavailable_hides_searches_and_actions() {
+    let rendered = render(workers_root, props(Fake::worker_unavailable(), ""));
+    assert_has(&rendered, "Prepare a Project worker");
+    assert_has(&rendered, "Worker status");
+    assert_has(
+        &rendered,
+        "Worker preparation is not ready. Contact your administrator to finish setup.",
+    );
+    assert_lacks(&rendered, "Search Company accounts");
+    assert_lacks(&rendered, "Search eligible accounts");
+    assert_lacks(&rendered, "Search employee profiles");
+    assert_lacks(&rendered, "Search to list eligible accounts");
+    assert_lacks(&rendered, "Prepare employee profile");
+    assert_lacks(&rendered, "Link original employee profile");
+    assert_lacks(&rendered, "Worker preparation needs Company-HR authority.");
 }
 
 struct El {
@@ -2205,4 +2396,63 @@ fn deferred_old_session_list_content_after_port_switch_never_presents() {
     assert!(!live.showing("OldScopeSecret"));
     assert!(new_gets.load(Ordering::SeqCst) >= 1);
     assert_eq!(old_gets.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn project_list_search_submit_closes_detail_and_retains_filter() {
+    let mut live = Live::start(Fake::sample());
+    live.fill("proj-search", "Alpha");
+    live.click("Search");
+    assert!(live.showing("Alpha"));
+    assert!(!live.showing("Beta"));
+    live.click("Alpha");
+    assert!(live.showing("Site build"));
+    assert_eq!(
+        link_href(&live.tree, "Open project record").as_deref(),
+        Some("/holdings/acme/projects-routines/projects/project-1")
+    );
+    live.click("Search");
+    assert!(!live.showing("Site build"));
+    assert!(!live.showing("Open project record"));
+    assert_eq!(link_href(&live.tree, "Open project record"), None);
+    assert!(live.showing("Alpha"));
+    assert!(!live.showing("Beta"));
+    assert!(live.showing("Clear"));
+    live.click("Clear");
+    assert!(live.showing("Alpha"));
+    assert!(live.showing("Beta"));
+    assert!(!live.showing("Site build"));
+}
+
+#[test]
+fn project_list_denied_second_record_after_success_hides_first_and_recovers() {
+    let fake = Fake::second_record_denied();
+    let saves = fake.save_calls.clone();
+    let mut live = Live::start(fake);
+    live.click("Alpha");
+    assert!(live.showing("Project project-1"));
+    assert!(live.showing("Site build"));
+    assert!(has_button(&live.tree, "Save project"));
+    assert_eq!(
+        link_href(&live.tree, "Open project record").as_deref(),
+        Some("/holdings/acme/projects-routines/projects/project-1")
+    );
+    live.click("Beta");
+    assert!(live.showing("Project project-2"));
+    assert!(live.showing("Projects access is denied for your role"));
+    assert!(!live.showing("Site build"));
+    assert!(!live.showing("Open project record"));
+    assert!(!has_button(&live.tree, "Save project"));
+    assert_eq!(link_href(&live.tree, "Open project record"), None);
+    assert_eq!(saves.load(Ordering::SeqCst), 0);
+    live.click("Alpha");
+    assert!(live.showing("Project project-1"));
+    assert!(live.showing("Site build"));
+    assert!(has_button(&live.tree, "Save project"));
+    assert!(!live.showing("Projects access is denied for your role"));
+    assert_eq!(
+        link_href(&live.tree, "Open project record").as_deref(),
+        Some("/holdings/acme/projects-routines/projects/project-1")
+    );
+    assert_eq!(saves.load(Ordering::SeqCst), 0);
 }
