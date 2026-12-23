@@ -13,6 +13,7 @@ use crate::domain::quota::FundingSource;
 use crate::domain::schema_projection::ProjectedSchema;
 use crate::domain::transport::{
     AiContentPart, AiEndpoint, AiGatewayScope, AiMessage, AiMessageContent, AiRole, host_of,
+    loopback_base_url,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -178,6 +179,14 @@ fn measured_tokens(input_tokens: i64, output_tokens: i64) -> Option<(i64, i64)> 
     } else {
         None
     }
+}
+
+fn endpoint_rejected() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_GENERATION_ENDPOINT_MISMATCH",
+        "The AI provider endpoint does not match the selected provider funding.",
+    )
 }
 
 fn outbound_rejected() -> BusinessError {
@@ -868,6 +877,20 @@ impl MenuGenerationPorts for PgMenuGeneration {
                 return Err(unavailable());
             }
         }
+        if let Some(snapshot) = self.snapshot.as_ref() {
+            let funding =
+                menu_provider_snapshot(snapshot, host_of(&endpoint.base_url).to_owned()).funding;
+            let mismatch = match funding {
+                MenuGenerationFunding::Local => loopback_base_url(&endpoint.base_url).is_err(),
+                MenuGenerationFunding::Byok | MenuGenerationFunding::Erpx => {
+                    loopback_base_url(&endpoint.base_url).is_ok()
+                }
+                MenuGenerationFunding::Simulation => false,
+            };
+            if mismatch {
+                return Err(endpoint_rejected());
+            }
+        }
         validate_outbound(endpoint, messages)?;
         let generated = self.transport.generate(endpoint, messages, 2_000).await;
         match generated {
@@ -1307,6 +1330,82 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             &[("https://provider.example/v1".to_owned(), 2, 2_000)]
         );
+    }
+
+    #[tokio::test]
+    async fn generate_local_lan_endpoint_denied_without_transport() {
+        let seen = calls();
+        let mut value = generation(
+            seen.clone(),
+            Some(snapshot(
+                "company",
+                Some("conn-2"),
+                AiProviderFunding::Local,
+                None,
+            )),
+        );
+        let endpoint = AiEndpoint::new("http://192.168.1.20:11434/v1", "fixture-model");
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_ENDPOINT_MISMATCH");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_local_loopback_endpoint_reaches_transport() {
+        let seen = calls();
+        let mut value = generation(
+            seen.clone(),
+            Some(snapshot(
+                "company",
+                Some("conn-2"),
+                AiProviderFunding::Local,
+                None,
+            )),
+        );
+        let endpoint = AiEndpoint::new("http://127.0.0.1:11434/v1", "fixture-model");
+        let generated = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(generated.result, json!({"id": "menu-shift-record"}));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[("http://127.0.0.1:11434/v1".to_owned(), 2, 2_000)]
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_byok_loopback_endpoint_denied_without_transport() {
+        let seen = calls();
+        let mut value = generation(seen.clone(), Some(byok_snapshot()));
+        let endpoint = AiEndpoint::new("http://127.0.0.1:11434/v1", "fixture-model");
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_ENDPOINT_MISMATCH");
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -6328,6 +6328,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generate_unapproved_source_field_rejected_before_provider_call() {
+        let mut input = generation_input(false);
+        input.source.fields[0].extension_field = "shift.sneaky".to_owned();
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], provider_draft());
+        let mut store = store();
+        let error = generate_menu_draft(&mut generation, &mut store, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+        assert_eq!(generation.holds_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn generate_core_source_field_rejected_before_provider_call() {
+        let mut input = generation_input(false);
+        input.source.fields[0].extension_field = "core.shift.note".to_owned();
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], provider_draft());
+        let mut store = store();
+        let error = generate_menu_draft(&mut generation, &mut store, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+        assert_eq!(generation.holds_calls, 0);
+    }
+
+    #[tokio::test]
     async fn generate_rejects_kind_mismatch_against_projected_schema() {
         let mut mismatched = provider_draft();
         mismatched["fields"][0]["kind"] = json!("number");
