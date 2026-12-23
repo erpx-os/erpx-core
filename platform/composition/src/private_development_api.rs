@@ -9197,6 +9197,7 @@ mod pos_room_charge_reply_tests {
             stay_id: "stay-1".to_owned(),
             account_id: "account-1".to_owned(),
             sale_operation_id: operation.map(str::to_owned),
+            currency: String::new(),
         }
     }
 

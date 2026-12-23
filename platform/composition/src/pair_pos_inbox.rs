@@ -35,15 +35,6 @@ pub fn submit_scope(authority: &PosPairSubmitAuthority) -> CaseScope {
     }
 }
 
-pub fn status_actor(actor: &PosPairVerifyActor, now: i64) -> Actor {
-    Actor {
-        user: actor.user_id.clone(),
-        company: actor.company_id.clone(),
-        assignment: actor.assignment_id.clone(),
-        now,
-    }
-}
-
 pub fn status_scope(binding: &CommandCallerBinding) -> CaseScope {
     CaseScope {
         branch_id: Some(binding.branch_id.as_str().to_owned()),
@@ -66,7 +57,7 @@ fn classify_sync(
                 InboxSyncOutcome::skipped_invalid_at_creation(command_id)
             } else if error.code == conflict.as_str() {
                 InboxSyncOutcome::skipped_policy_conflict(command_id)
-            } else if error.code == FACTS_INVALID {
+            } else if error.code == FACTS_INVALID || error.kind == FailureKind::Unavailable {
                 InboxSyncOutcome::skipped_facts_unavailable(command_id, error.code)
             } else {
                 InboxSyncOutcome::failed(command_id, error.code)
@@ -84,9 +75,7 @@ fn status_binding_matches(
     actor.require_current(now).is_ok()
         && binding.command_id == command_id
         && binding.user_id == actor.user_id
-        && binding.company_id == actor.company_id
         && binding.holding_id == actor.holding_id
-        && actor.branch_id.as_ref() == Some(&binding.branch_id)
 }
 
 fn status_stored_matches(
@@ -97,13 +86,6 @@ fn status_stored_matches(
     now: i64,
 ) -> bool {
     supplied == stored && status_binding_matches(actor, stored, command_id, now)
-}
-
-fn status_assignment_current(
-    actor: &PosPairVerifyActor,
-    current: Option<&AssignmentId>,
-) -> bool {
-    current == Some(&actor.assignment_id)
 }
 
 fn outcome_verified(
@@ -132,6 +114,14 @@ fn outcome_verified(
     }
 }
 
+fn case_owner_matches(binding: &CommandCallerBinding, case: &Case) -> bool {
+    case.command_id == binding.command_id
+        && case.pair_id == binding.pair_id.as_str()
+        && case.company_id == binding.company_id.as_str()
+        && case.branch_id.as_deref() == Some(binding.branch_id.as_str())
+        && case.assignee == binding.user_id.as_str()
+}
+
 fn case_carries_confirmed(case: Option<&Case>, stored: &CommandReceipt) -> bool {
     case.is_some_and(|case| {
         case.receipt_outcome.as_deref() == Some(ReceiptOutcome::Confirmed.as_str())
@@ -152,15 +142,13 @@ fn stale_after_newer_confirmed(
     if stored.outcome.status() != CommandStatus::Confirmed {
         return false;
     };
-    if !case_carries_confirmed(case, stored) {
-        return false;
-    }
     match receipt {
         Some(incoming) => {
             incoming.checked_at < stored.checked_at
                 || (incoming.checked_at == stored.checked_at
                     && incoming.outcome.status() == CommandStatus::Confirmed
-                    && incoming.reason == stored.reason)
+                    && incoming.reason == stored.reason
+                    && case_carries_confirmed(case, stored))
         }
         None => matches!(
             status,
@@ -169,6 +157,91 @@ fn stale_after_newer_confirmed(
                 | CommandStatus::Conflicted
         ),
     }
+}
+
+fn submit_stored_matches(
+    authority: &PosPairSubmitAuthority,
+    binding: &CommandCallerBinding,
+    command_id: &str,
+) -> bool {
+    binding.command_id == command_id
+        && binding.company_id == authority.company_id
+        && binding.holding_id == authority.holding_id
+        && binding.branch_id == authority.branch_id
+        && binding.user_id == authority.user_id
+}
+
+fn submit_assignment_current(
+    assignment: &AssignmentId,
+    current: Option<&AssignmentId>,
+) -> bool {
+    current == Some(assignment)
+}
+
+fn submit_agreement_matches(
+    binding: &CommandCallerBinding,
+    outcome: &CommandTransportOutcome,
+) -> bool {
+    outcome_verified(
+        binding,
+        &outcome.command_id,
+        &outcome.payload_hash,
+        outcome.status,
+        outcome.receipt.as_ref(),
+    )
+}
+
+fn submit_foreign_case(binding: &CommandCallerBinding, case: Option<&Case>) -> bool {
+    case.is_some_and(|case| !case_owner_matches(binding, case))
+}
+
+fn duplicate_unresolved(
+    case: Option<&Case>,
+    status: CommandStatus,
+    receipt: Option<&CommandReceipt>,
+) -> bool {
+    receipt.is_none()
+        && matches!(
+            status,
+            CommandStatus::NotYetSent
+                | CommandStatus::AwaitingOutcome
+                | CommandStatus::Conflicted
+        )
+        && case.is_some_and(|case| case.receipt_outcome.is_none())
+}
+
+fn submit_duplicate_unresolved(
+    authority: &PosPairSubmitAuthority,
+    assignment: &AssignmentId,
+    current: Option<&AssignmentId>,
+    binding: &CommandCallerBinding,
+    outcome: &CommandTransportOutcome,
+    case: Option<&Case>,
+) -> bool {
+    submit_assignment_current(assignment, current)
+        && !submit_foreign_case(binding, case)
+        && submit_stored_matches(authority, binding, &outcome.command_id)
+        && duplicate_unresolved(case, outcome.status, outcome.receipt.as_ref())
+}
+
+fn submit_stale_after_posted(
+    authority: &PosPairSubmitAuthority,
+    assignment: &AssignmentId,
+    current: Option<&AssignmentId>,
+    binding: &CommandCallerBinding,
+    stored_receipt: Option<&CommandReceipt>,
+    outcome: &CommandTransportOutcome,
+    case: Option<&Case>,
+) -> bool {
+    submit_assignment_current(assignment, current)
+        && !submit_foreign_case(binding, case)
+        && submit_stored_matches(authority, binding, &outcome.command_id)
+        && stale_after_newer_confirmed(
+            stored_receipt,
+            outcome.status,
+            outcome.receipt.as_ref(),
+            case,
+        )
 }
 
 async fn sync(
@@ -191,6 +264,44 @@ pub async fn sync_submit(
     assignment: &AssignmentId,
     now: i64,
 ) -> InboxSyncOutcome {
+    match load_drain_facts(&pool, &outcome.command_id, now).await {
+        Ok(Some((binding, current, stored_receipt, inbox_case))) => {
+            if !submit_agreement_matches(&binding, outcome) {
+                return InboxSyncOutcome::skipped_policy_conflict(&outcome.command_id);
+            }
+            if !submit_stored_matches(authority, &binding, &outcome.command_id) {
+                return InboxSyncOutcome::skipped_no_caller_binding(&outcome.command_id);
+            }
+            if submit_foreign_case(&binding, inbox_case.as_ref()) {
+                return InboxSyncOutcome::skipped_policy_conflict(&outcome.command_id);
+            }
+            if submit_stale_after_posted(
+                authority,
+                assignment,
+                current.as_ref(),
+                &binding,
+                stored_receipt.as_ref(),
+                outcome,
+                inbox_case.as_ref(),
+            ) {
+                return InboxSyncOutcome::synced(&outcome.command_id, false);
+            }
+            if submit_duplicate_unresolved(
+                authority,
+                assignment,
+                current.as_ref(),
+                &binding,
+                outcome,
+                inbox_case.as_ref(),
+            ) {
+                return InboxSyncOutcome::synced(&outcome.command_id, false);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            return InboxSyncOutcome::skipped_facts_unavailable(&outcome.command_id, &error.code);
+        }
+    }
     let actor = submit_actor(authority, assignment, now);
     let scope = submit_scope(authority);
     sync(pool, outcome, &actor, &scope, now).await
@@ -219,9 +330,9 @@ pub async fn sync_status(
     if !status_stored_matches(actor, binding, &stored, &outcome.command_id, now) {
         return InboxSyncOutcome::skipped_no_caller_binding(&outcome.command_id);
     }
-    if !status_assignment_current(actor, current.as_ref()) {
+    let Some(source_assignment) = current.as_ref() else {
         return InboxSyncOutcome::skipped_no_unique_assignment(&outcome.command_id);
-    }
+    };
     if !outcome_verified(
         &stored,
         &outcome.command_id,
@@ -229,6 +340,12 @@ pub async fn sync_status(
         outcome.status,
         outcome.receipt.as_ref(),
     ) {
+        return InboxSyncOutcome::skipped_policy_conflict(&outcome.command_id);
+    }
+    if inbox_case
+        .as_ref()
+        .is_some_and(|case| !case_owner_matches(&stored, case))
+    {
         return InboxSyncOutcome::skipped_policy_conflict(&outcome.command_id);
     }
     if stale_after_newer_confirmed(
@@ -239,7 +356,14 @@ pub async fn sync_status(
     ) {
         return InboxSyncOutcome::synced(&outcome.command_id, false);
     }
-    let inbox_actor = status_actor(actor, now);
+    if duplicate_unresolved(
+        inbox_case.as_ref(),
+        outcome.status,
+        outcome.receipt.as_ref(),
+    ) {
+        return InboxSyncOutcome::synced(&outcome.command_id, false);
+    }
+    let inbox_actor = drain_actor(&stored, source_assignment, now);
     let scope = status_scope(&stored);
     sync(pool, outcome, &inbox_actor, &scope, now).await
 }
@@ -359,11 +483,24 @@ pub async fn sync_drain_outcome(
     let Some(assignment) = assignment else {
         return InboxSyncOutcome::skipped_no_unique_assignment(&outcome.command_id);
     };
+    if inbox_case
+        .as_ref()
+        .is_some_and(|case| !case_owner_matches(&binding, case))
+    {
+        return InboxSyncOutcome::skipped_policy_conflict(&outcome.command_id);
+    }
     if stale_after_newer_confirmed(
         stored_receipt.as_ref(),
         outcome.status,
         outcome.receipt.as_ref(),
         inbox_case.as_ref(),
+    ) {
+        return InboxSyncOutcome::synced(&outcome.command_id, false);
+    }
+    if duplicate_unresolved(
+        inbox_case.as_ref(),
+        outcome.status,
+        outcome.receipt.as_ref(),
     ) {
         return InboxSyncOutcome::synced(&outcome.command_id, false);
     }
@@ -436,18 +573,17 @@ mod tests {
     }
 
     #[test]
-    fn status_builders_bind_verified_actor_and_stored_binding() {
-        let actor = verify_actor();
-        let binding = binding();
-        let inbox_actor = status_actor(&actor, 300);
-        assert_eq!(inbox_actor.user, actor.user_id);
-        assert_eq!(inbox_actor.company, actor.company_id);
-        assert_eq!(inbox_actor.assignment, actor.assignment_id);
+    fn status_builders_bind_stored_binding_and_source_assignment() {
+        let stored = binding();
+        let assignment = AssignmentId::new("assignment-1").unwrap();
+        let inbox_actor = drain_actor(&stored, &assignment, 300);
+        assert_eq!(inbox_actor.user, stored.user_id);
+        assert_eq!(inbox_actor.company, stored.company_id);
+        assert_eq!(inbox_actor.assignment, assignment);
         assert_eq!(inbox_actor.now, 300);
-        let scope = status_scope(&binding);
+        let scope = status_scope(&stored);
         assert_eq!(scope.branch_id.as_deref(), Some("branch-1"));
-        assert_eq!(scope.assignee, binding.user_id);
-        assert_eq!(scope.assignee, actor.user_id);
+        assert_eq!(scope.assignee, stored.user_id);
     }
 
     #[test]
@@ -563,6 +699,21 @@ mod tests {
         );
         assert_eq!(failed.outcome_str(), "failed");
         assert_eq!(failed.code(), "PAIR_OUTCOME_CASE_CONFLICT");
+        let unavailable = classify_sync(
+            "cmd-1",
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PAIR_INBOX_UNAVAILABLE",
+                "sync unavailable",
+            )),
+        );
+        assert_eq!(
+            unavailable,
+            InboxSyncOutcome::skipped_facts_unavailable("cmd-1", "PAIR_INBOX_UNAVAILABLE")
+        );
+        assert_eq!(unavailable.outcome_str(), "skipped");
+        assert!(!unavailable.is_isolated());
+        assert!(!unavailable.is_synced());
     }
 
     #[test]
@@ -574,18 +725,9 @@ mod tests {
         let mut other_user = binding();
         other_user.user_id = UserId::new("user-other").unwrap();
         assert!(!status_binding_matches(&actor, &other_user, "cmd-1", 300));
-        let mut other_company = binding();
-        other_company.company_id = CompanyId::new("company-2").unwrap();
-        assert!(!status_binding_matches(&actor, &other_company, "cmd-1", 300));
         let mut other_holding = binding();
         other_holding.holding_id = HoldingId::new("holding-2").unwrap();
         assert!(!status_binding_matches(&actor, &other_holding, "cmd-1", 300));
-        let mut other_branch = binding();
-        other_branch.branch_id = RecordId::new("branch-2").unwrap();
-        assert!(!status_binding_matches(&actor, &other_branch, "cmd-1", 300));
-        let mut unbranched = verify_actor();
-        unbranched.branch_id = None;
-        assert!(!status_binding_matches(&unbranched, &stored, "cmd-1", 300));
     }
 
     #[test]
@@ -668,13 +810,40 @@ mod tests {
     }
 
     #[test]
-    fn status_action_denies_revoked_or_reassigned_assignment() {
-        let actor = verify_actor();
-        let same = AssignmentId::new("assignment-1").unwrap();
-        let other = AssignmentId::new("assignment-2").unwrap();
-        assert!(status_assignment_current(&actor, Some(&same)));
-        assert!(!status_assignment_current(&actor, None));
-        assert!(!status_assignment_current(&actor, Some(&other)));
+    fn status_reconciles_original_attempt_under_source_company_on_role_change() {
+        let mut actor = verify_actor();
+        actor.company_id = CompanyId::new("company-2").unwrap();
+        actor.branch_id = Some(RecordId::new("branch-2").unwrap());
+        actor.assignment_id = AssignmentId::new("assignment-2").unwrap();
+        actor.assignment_company_id = CompanyId::new("company-2").unwrap();
+        let stored = binding();
+        assert!(status_binding_matches(&actor, &stored, "cmd-1", 300));
+        assert!(status_stored_matches(&actor, &stored, &stored, "cmd-1", 300));
+        let source_assignment = AssignmentId::new("assignment-3").unwrap();
+        let inbox_actor = drain_actor(&stored, &source_assignment, 300);
+        assert_eq!(inbox_actor.company, stored.company_id);
+        assert_eq!(inbox_actor.company.as_str(), "company-1");
+        assert_eq!(inbox_actor.user, stored.user_id);
+        assert_eq!(inbox_actor.assignment, source_assignment);
+        let scope = status_scope(&stored);
+        assert_eq!(scope.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(scope.assignee, stored.user_id);
+        let mut other_user_actor = actor.clone();
+        other_user_actor.user_id = UserId::new("user-other").unwrap();
+        assert!(!status_binding_matches(
+            &other_user_actor,
+            &stored,
+            "cmd-1",
+            300
+        ));
+        let mut other_holding_actor = actor;
+        other_holding_actor.holding_id = HoldingId::new("holding-2").unwrap();
+        assert!(!status_binding_matches(
+            &other_holding_actor,
+            &stored,
+            "cmd-1",
+            300
+        ));
     }
 
     fn receipt() -> CommandReceipt {
@@ -895,24 +1064,10 @@ mod tests {
         let mut stored = receipt();
         stored.checked_at = 200;
         let identical = stored.clone();
-        let mut older = receipt();
-        older.checked_at = 110;
         assert!(!stale_after_newer_confirmed(
             Some(&stored),
             CommandStatus::Confirmed,
             Some(&identical),
-            None
-        ));
-        assert!(!stale_after_newer_confirmed(
-            Some(&stored),
-            CommandStatus::Confirmed,
-            Some(&older),
-            None
-        ));
-        assert!(!stale_after_newer_confirmed(
-            Some(&stored),
-            CommandStatus::AwaitingOutcome,
-            None,
             None
         ));
         assert!(!stale_after_newer_confirmed(
@@ -943,6 +1098,187 @@ mod tests {
         ));
         assert!(!case_carries_confirmed(None, &stored));
         assert!(!case_carries_confirmed(Some(&case()), &stored));
+    }
+
+    #[test]
+    fn stale_unknown_and_older_receipt_noop_after_posted_before_case_carries_it() {
+        let mut stored = receipt();
+        stored.checked_at = 200;
+        let mut older = receipt();
+        older.checked_at = 110;
+        let mut older_denied = receipt();
+        older_denied.outcome = ReceiptOutcome::Denied;
+        older_denied.checked_at = 110;
+        assert!(stale_after_newer_confirmed(
+            Some(&stored),
+            CommandStatus::AwaitingOutcome,
+            None,
+            None
+        ));
+        assert!(stale_after_newer_confirmed(
+            Some(&stored),
+            CommandStatus::AwaitingOutcome,
+            None,
+            Some(&case())
+        ));
+        assert!(stale_after_newer_confirmed(
+            Some(&stored),
+            CommandStatus::Conflicted,
+            None,
+            None
+        ));
+        assert!(stale_after_newer_confirmed(
+            Some(&stored),
+            CommandStatus::Confirmed,
+            Some(&older),
+            None
+        ));
+        assert!(stale_after_newer_confirmed(
+            Some(&stored),
+            CommandStatus::Denied,
+            Some(&older_denied),
+            Some(&case())
+        ));
+        assert!(!stale_after_newer_confirmed(
+            Some(&stored),
+            CommandStatus::Confirmed,
+            Some(&stored),
+            None
+        ));
+    }
+
+    #[test]
+    fn submit_stale_unknown_and_older_noop_after_posted_before_case_carries_it() {
+        let authority = authority();
+        let assignment = AssignmentId::new("assignment-1").unwrap();
+        let current = Some(AssignmentId::new("assignment-1").unwrap());
+        let stored_binding = binding();
+        let mut stored_receipt = receipt();
+        stored_receipt.checked_at = 200;
+        let unknown = transport(CommandStatus::AwaitingOutcome, None);
+        assert!(submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            None
+        ));
+        assert!(submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            Some(&case())
+        ));
+        let mut older = receipt();
+        older.checked_at = 110;
+        assert!(submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &transport(CommandStatus::Confirmed, Some(older)),
+            None
+        ));
+        assert!(!submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &transport(CommandStatus::Confirmed, Some(stored_receipt.clone())),
+            None
+        ));
+        let mut other_authority = authority.clone();
+        other_authority.user_id = UserId::new("user-other").unwrap();
+        assert!(!submit_stale_after_posted(
+            &other_authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            None
+        ));
+        let mut other_binding = binding();
+        other_binding.branch_id = RecordId::new("branch-2").unwrap();
+        assert!(!submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &other_binding,
+            Some(&stored_receipt),
+            &unknown,
+            None
+        ));
+    }
+
+    #[test]
+    fn submit_stale_denies_revoked_assignment_and_foreign_case_receipt() {
+        let authority = authority();
+        let assignment = AssignmentId::new("assignment-1").unwrap();
+        let current = Some(AssignmentId::new("assignment-1").unwrap());
+        let stored_binding = binding();
+        let mut stored_receipt = receipt();
+        stored_receipt.checked_at = 200;
+        let unknown = transport(CommandStatus::AwaitingOutcome, None);
+        assert!(submit_assignment_current(&assignment, current.as_ref()));
+        assert!(!submit_assignment_current(&assignment, None));
+        assert!(submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            Some(&confirmed_case(&stored_receipt))
+        ));
+        assert!(!submit_stale_after_posted(
+            &authority,
+            &assignment,
+            None,
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            None
+        ));
+        let reassigned = AssignmentId::new("assignment-2").unwrap();
+        assert!(!submit_stale_after_posted(
+            &authority,
+            &assignment,
+            Some(&reassigned),
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            None
+        ));
+        let mut foreign_case = confirmed_case(&stored_receipt);
+        foreign_case.branch_id = Some("branch-2".to_owned());
+        assert!(!submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            Some(&foreign_case)
+        ));
+        let mut foreign_assignee = confirmed_case(&stored_receipt);
+        foreign_assignee.assignee = "user-other".to_owned();
+        assert!(!submit_stale_after_posted(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            Some(&stored_receipt),
+            &unknown,
+            Some(&foreign_assignee)
+        ));
     }
 
     #[test]
@@ -1015,11 +1351,256 @@ mod tests {
             None,
             Some(&confirmed_case(&confirmed))
         ));
-        assert!(!stale_after_newer_confirmed(
-            Some(&confirmed),
+    }
+
+    #[test]
+    fn case_owner_scope_matches_only_binding_owner() {
+        let stored = binding();
+        assert!(case_owner_matches(&stored, &case()));
+        let mut other_branch = case();
+        other_branch.branch_id = Some("branch-2".to_owned());
+        assert!(!case_owner_matches(&stored, &other_branch));
+        let mut unbranched = case();
+        unbranched.branch_id = None;
+        assert!(!case_owner_matches(&stored, &unbranched));
+        let mut other_assignee = case();
+        other_assignee.assignee = "user-other".to_owned();
+        assert!(!case_owner_matches(&stored, &other_assignee));
+        let mut other_company = case();
+        other_company.company_id = "company-2".to_owned();
+        assert!(!case_owner_matches(&stored, &other_company));
+        let mut other_pair = case();
+        other_pair.pair_id = "pair-2".to_owned();
+        assert!(!case_owner_matches(&stored, &other_pair));
+        let mut other_command = case();
+        other_command.command_id = "cmd-2".to_owned();
+        assert!(!case_owner_matches(&stored, &other_command));
+    }
+
+    #[test]
+    fn submit_agreement_accepts_matching_late_reply_and_open_uncertainty() {
+        let stored = binding();
+        assert!(submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Confirmed, Some(receipt()))
+        ));
+        assert!(submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::AwaitingOutcome, None)
+        ));
+        assert!(submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Conflicted, None)
+        ));
+    }
+
+    #[test]
+    fn submit_agreement_rejects_mismatched_late_reply_before_stale_noop() {
+        let stored = binding();
+        let mut disagreed = receipt();
+        disagreed.outcome = ReceiptOutcome::Denied;
+        assert!(!submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Confirmed, Some(disagreed))
+        ));
+        let mut stale_pair = receipt();
+        stale_pair.pair_id = RecordId::new("pair-2").unwrap();
+        assert!(!submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Confirmed, Some(stale_pair))
+        ));
+        let mut other_command = receipt();
+        other_command.command_id = "cmd-2".to_owned();
+        assert!(!submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Confirmed, Some(other_command))
+        ));
+        let mut changed_receipt_hash = receipt();
+        changed_receipt_hash.payload_hash = "hash-pos-2".to_owned();
+        assert!(!submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Confirmed, Some(changed_receipt_hash))
+        ));
+        let mut changed_outcome = transport(CommandStatus::Confirmed, Some(receipt()));
+        changed_outcome.payload_hash = "hash-pos-2".to_owned();
+        assert!(!submit_agreement_matches(&stored, &changed_outcome));
+        assert!(!submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Confirmed, None)
+        ));
+        assert!(!submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Denied, None)
+        ));
+        let mut posted = receipt();
+        posted.checked_at = 200;
+        let mut late = receipt();
+        late.pair_id = RecordId::new("pair-2").unwrap();
+        late.checked_at = 110;
+        assert!(stale_after_newer_confirmed(
+            Some(&posted),
+            CommandStatus::Confirmed,
+            Some(&late),
+            Some(&confirmed_case(&posted))
+        ));
+        assert!(!submit_agreement_matches(
+            &stored,
+            &transport(CommandStatus::Confirmed, Some(late))
+        ));
+    }
+
+    #[test]
+    fn submit_gate_blocks_foreign_case_and_non_original_caller() {
+        let stored = binding();
+        assert!(!submit_foreign_case(&stored, None));
+        assert!(!submit_foreign_case(&stored, Some(&case())));
+        let mut foreign_branch = case();
+        foreign_branch.branch_id = Some("branch-2".to_owned());
+        assert!(submit_foreign_case(&stored, Some(&foreign_branch)));
+        let mut foreign_assignee = case();
+        foreign_assignee.assignee = "user-other".to_owned();
+        assert!(submit_foreign_case(&stored, Some(&foreign_assignee)));
+        let mut foreign_company = case();
+        foreign_company.company_id = "company-2".to_owned();
+        assert!(submit_foreign_case(&stored, Some(&foreign_company)));
+        let authority = authority();
+        assert!(submit_stored_matches(&authority, &stored, "cmd-1"));
+        assert!(!submit_stored_matches(&authority, &stored, "cmd-2"));
+        let mut other_authority = authority.clone();
+        other_authority.user_id = UserId::new("user-other").unwrap();
+        assert!(!submit_stored_matches(&other_authority, &stored, "cmd-1"));
+        let mut other_branch_authority = authority.clone();
+        other_branch_authority.branch_id = RecordId::new("branch-2").unwrap();
+        assert!(!submit_stored_matches(
+            &other_branch_authority,
+            &stored,
+            "cmd-1"
+        ));
+        let mut other_holding_authority = authority;
+        other_holding_authority.holding_id = HoldingId::new("holding-2").unwrap();
+        assert!(!submit_stored_matches(
+            &other_holding_authority,
+            &stored,
+            "cmd-1"
+        ));
+    }
+
+    #[test]
+    fn duplicate_unresolved_noops_only_when_case_open_and_outcome_unresolved() {
+        assert!(duplicate_unresolved(
+            Some(&case()),
             CommandStatus::AwaitingOutcome,
-            None,
             None
+        ));
+        assert!(duplicate_unresolved(
+            Some(&case()),
+            CommandStatus::Conflicted,
+            None
+        ));
+        assert!(duplicate_unresolved(
+            Some(&case()),
+            CommandStatus::NotYetSent,
+            None
+        ));
+        assert!(!duplicate_unresolved(
+            None,
+            CommandStatus::AwaitingOutcome,
+            None
+        ));
+        assert!(!duplicate_unresolved(
+            Some(&confirmed_case(&receipt())),
+            CommandStatus::AwaitingOutcome,
+            None
+        ));
+        assert!(!duplicate_unresolved(
+            Some(&case()),
+            CommandStatus::Confirmed,
+            Some(&receipt())
+        ));
+        assert!(!duplicate_unresolved(
+            Some(&case()),
+            CommandStatus::Denied,
+            Some(&receipt())
+        ));
+        assert!(!duplicate_unresolved(
+            Some(&case()),
+            CommandStatus::Confirmed,
+            None
+        ));
+        assert!(!duplicate_unresolved(
+            Some(&case()),
+            CommandStatus::Denied,
+            None
+        ));
+    }
+
+    #[test]
+    fn submit_duplicate_unresolved_gated_by_current_assignment_and_owner() {
+        let authority = authority();
+        let assignment = AssignmentId::new("assignment-1").unwrap();
+        let current = Some(AssignmentId::new("assignment-1").unwrap());
+        let stored_binding = binding();
+        let unknown = transport(CommandStatus::AwaitingOutcome, None);
+        assert!(submit_duplicate_unresolved(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            &unknown,
+            Some(&case())
+        ));
+        assert!(!submit_duplicate_unresolved(
+            &authority,
+            &assignment,
+            None,
+            &stored_binding,
+            &unknown,
+            Some(&case())
+        ));
+        let reassigned = AssignmentId::new("assignment-2").unwrap();
+        assert!(!submit_duplicate_unresolved(
+            &authority,
+            &assignment,
+            Some(&reassigned),
+            &stored_binding,
+            &unknown,
+            Some(&case())
+        ));
+        let mut other_authority = authority.clone();
+        other_authority.user_id = UserId::new("user-other").unwrap();
+        assert!(!submit_duplicate_unresolved(
+            &other_authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            &unknown,
+            Some(&case())
+        ));
+        let mut foreign_case = case();
+        foreign_case.branch_id = Some("branch-2".to_owned());
+        assert!(!submit_duplicate_unresolved(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            &unknown,
+            Some(&foreign_case)
+        ));
+        assert!(!submit_duplicate_unresolved(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            &unknown,
+            None
+        ));
+        assert!(!submit_duplicate_unresolved(
+            &authority,
+            &assignment,
+            current.as_ref(),
+            &stored_binding,
+            &transport(CommandStatus::Confirmed, Some(receipt())),
+            Some(&case())
         ));
     }
 }

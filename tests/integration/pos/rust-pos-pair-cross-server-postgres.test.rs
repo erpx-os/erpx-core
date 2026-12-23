@@ -27,7 +27,6 @@ use erpx_platform_composition::pair_command_transport::{
 use erpx_platform_composition::pair_pms_owner::{PmsPairCommandOwner, PmsPairTenant};
 use erpx_platform_composition::pair_pos_submit::{
     PosPairSubmitAuthority, PosRoomChargeSubmitRequest, submit_pos_room_charge,
-    submit_pos_room_charge_first_send,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
@@ -610,40 +609,16 @@ fn submit_request(command_id: &str, amount: i64) -> PosRoomChargeSubmitRequest {
         stay_id: "stay-1".to_owned(),
         account_id: "account-1".to_owned(),
         sale_operation_id: None,
+        currency: String::new(),
     }
 }
 
-async fn run_submit<T>(
+async fn run_submit(
     pool: &DatabasePool,
-    transport: &mut T,
+    transport: &mut HttpPairCommandTransport,
     request: PosRoomChargeSubmitRequest,
-    now: i64,
-) -> Result<CommandTransportOutcome, FieldSharingError>
-where
-    T: PairCommandTransport<Error = FieldSharingError> + Send + 'static,
-{
-    let authority = submit_authority();
-    PgUnitOfWork::new(pool.clone())
-        .run_with_context::<CommandTransportOutcome, BusinessError, T, _>(
-            TransactionOptions::default(),
-            transport,
-            move |connection, transport| {
-                let authority = authority.clone();
-                let request = request.clone();
-                Box::pin(async move {
-                    let mut repository = PgFieldSharing::new(connection);
-                    submit_pos_room_charge_first_send(
-                        &mut repository,
-                        transport,
-                        &authority,
-                        &request,
-                        now,
-                    )
-                    .await
-                })
-            },
-        )
-        .await
+) -> Result<CommandTransportOutcome, BusinessError> {
+    submit_pos_room_charge(pool, transport, &submit_authority(), &request).await
 }
 
 async fn count(pool: &DatabasePool, sql: &'static str, id: &str) -> i64 {
@@ -922,6 +897,55 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
 }
 
 type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+#[derive(Default)]
+struct DropNext {
+    post: bool,
+    get: bool,
+}
+
+type Drops = Arc<std::sync::Mutex<DropNext>>;
+
+fn arm_drops(drops: &Drops, post: bool, get: bool) {
+    let mut flags = drops.lock().unwrap();
+    flags.post = post;
+    flags.get = get;
+}
+
+fn dropped_reply() -> axum::response::Response {
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::BAD_GATEWAY)
+        .body(axum::body::Body::empty())
+        .unwrap()
+}
+
+async fn drop_reply(
+    axum::extract::State(drops): axum::extract::State<Drops>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let (post, get) = {
+        let mut flags = drops.lock().unwrap();
+        let post = flags.post && request.method() == axum::http::Method::POST;
+        if post {
+            flags.post = false;
+        }
+        let get = flags.get && request.method() == axum::http::Method::GET;
+        if get {
+            flags.get = false;
+        }
+        (post, get)
+    };
+    if get {
+        return dropped_reply();
+    }
+    let response = next.run(request).await;
+    if post {
+        dropped_reply()
+    } else {
+        response
+    }
+}
 
 async fn record(
     axum::extract::State(seen): axum::extract::State<Seen>,
@@ -1842,6 +1866,16 @@ async fn assert_a0001pms_entry(pool: &DatabasePool, command_id: &str, amount: i6
     assert_eq!(entry["net"], json!(amount));
 }
 
+async fn stored_receipt_outcome(pool: &DatabasePool, command_id: &str) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT outcome FROM installation_pair_command_receipts WHERE command_id=$1",
+    )
+    .bind(command_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn pos_pair_lost_ack_same_command_retry_one_charge_a0001pms() {
     fixture::with_database(6, |pos| async move {
@@ -1959,8 +1993,10 @@ async fn pos_pair_submit_lost_ack_restart_one_charge_postgres() {
             )
             .with_charge_verifier(seal_key().verifying_key());
             let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let drops: Drops = Arc::new(std::sync::Mutex::new(DropNext::default()));
             let app = pair_command_router(destination)
-                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record))
+                .layer(axum::middleware::from_fn_with_state(drops.clone(), drop_reply));
             let addr = serve(app).await;
             let port = addr.port();
             let receipts =
@@ -1973,15 +2009,12 @@ async fn pos_pair_submit_lost_ack_restart_one_charge_postgres() {
             let get2 =
                 "GET /internal/installation-pairs/pair-1/commands/pair-submit-0002".to_owned();
 
-            let mut dropping = DropReply {
-                inner: sealed_transport(port),
-                armed: true,
-            };
+            arm_drops(&drops, true, false);
+            let mut lost_transport = sealed_transport(port);
             let lost = run_submit(
                 &pos,
-                &mut dropping,
+                &mut lost_transport,
                 submit_request("pair-submit-0001", 1500),
-                300,
             )
             .await
             .unwrap();
@@ -2001,13 +2034,13 @@ async fn pos_pair_submit_lost_ack_restart_one_charge_postgres() {
             assert_eq!(count(&pms, entries, "pair-submit-0001").await, 1);
             assert_eq!(count(&pos, intents, "pair-submit-0001").await, 1);
             assert_eq!(due(&pms).await, 1500);
+            assert_a0001pms_entry(&pms, "pair-submit-0001", 1500).await;
 
             let mut fresh = sealed_transport(port);
             let repeat = run_submit(
                 &pos,
                 &mut fresh,
                 submit_request("pair-submit-0001", 1500),
-                400,
             )
             .await
             .unwrap();
@@ -2015,19 +2048,17 @@ async fn pos_pair_submit_lost_ack_restart_one_charge_postgres() {
             assert_eq!(repeat.receipt, lost.receipt);
             assert_eq!(seen_log(&seen), vec![post.clone(), get1.clone()]);
             assert_eq!(count(&pos, receipts, "pair-submit-0001").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-submit-0001").await, 1);
             assert_eq!(count(&pms, entries, "pair-submit-0001").await, 1);
             assert_eq!(due(&pms).await, 1500);
+            assert_a0001pms_entry(&pms, "pair-submit-0001", 1500).await;
 
-            let mut drop_ack = DropAck {
-                inner: sealed_transport(port),
-                ack: true,
-                lookup: true,
-            };
+            arm_drops(&drops, true, true);
+            let mut lost2_transport = sealed_transport(port);
             let lost2 = run_submit(
                 &pos,
-                &mut drop_ack,
+                &mut lost2_transport,
                 submit_request("pair-submit-0002", 2500),
-                900,
             )
             .await
             .unwrap();
@@ -2039,12 +2070,16 @@ async fn pos_pair_submit_lost_ack_restart_one_charge_postgres() {
             assert_eq!(count(&pms, entries, "pair-submit-0002").await, 1);
             assert_eq!(count(&pos, intents, "pair-submit-0002").await, 1);
             assert_eq!(due(&pms).await, 4000);
+            assert_a0001pms_entry(&pms, "pair-submit-0001", 1500).await;
+            assert_a0001pms_entry(&pms, "pair-submit-0002", 2500).await;
 
+            let verify_now = pg_now(&pos).await;
             let verified = sender_backend(&pos, port, true)
-                .verify_pair_command("pair-1", "pair-submit-0002", 1000)
+                .verify_pair_command("pair-1", "pair-submit-0002", verify_now)
                 .await
                 .unwrap();
             assert_eq!(verified.status, CommandStatus::Confirmed, "{verified:?}");
+            assert_eq!(verified.held, None, "{verified:?}");
             assert_eq!(
                 verified.receipt.as_ref().unwrap().outcome,
                 ReceiptOutcome::Confirmed
@@ -2061,13 +2096,14 @@ async fn pos_pair_submit_lost_ack_restart_one_charge_postgres() {
             assert_eq!(count(&pms, receipts, "pair-submit-0002").await, 1);
             assert_eq!(count(&pms, entries, "pair-submit-0002").await, 1);
             assert_eq!(due(&pms).await, 4000);
+            assert_a0001pms_entry(&pms, "pair-submit-0001", 1500).await;
+            assert_a0001pms_entry(&pms, "pair-submit-0002", 2500).await;
 
             let mut fresh = sealed_transport(port);
             let repeat2 = run_submit(
                 &pos,
                 &mut fresh,
                 submit_request("pair-submit-0002", 2500),
-                1100,
             )
             .await
             .unwrap();
@@ -2078,9 +2114,53 @@ async fn pos_pair_submit_lost_ack_restart_one_charge_postgres() {
                 vec![post.clone(), get1.clone(), post.clone(), get2.clone()]
             );
             assert_eq!(count(&pos, receipts, "pair-submit-0002").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-submit-0002").await, 1);
+            assert_eq!(count(&pos, receipts, "pair-submit-0001").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-submit-0001").await, 1);
             assert_eq!(count(&pos, intents, "pair-submit-0002").await, 1);
             assert_eq!(count(&pms, entries, "pair-submit-0002").await, 1);
             assert_eq!(due(&pms).await, 4000);
+            assert_a0001pms_entry(&pms, "pair-submit-0001", 1500).await;
+            assert_a0001pms_entry(&pms, "pair-submit-0002", 2500).await;
+
+            let restarted = sender_backend(&pos, port, true);
+            let again_now = pg_now(&pos).await;
+            let again = restarted
+                .verify_pair_command("pair-1", "pair-submit-0002", again_now)
+                .await
+                .unwrap();
+            assert_eq!(again.status, CommandStatus::Confirmed, "{again:?}");
+            assert_eq!(again.held, None, "{again:?}");
+            assert_eq!(again.receipt, verified.receipt);
+            assert_eq!(
+                seen_log(&seen),
+                vec![post.clone(), get1.clone(), post.clone(), get2.clone()]
+            );
+            assert_eq!(count(&pos, receipts, "pair-submit-0002").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-submit-0002").await, 1);
+            assert_eq!(count(&pos, receipts, "pair-submit-0001").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-submit-0001").await, 1);
+            assert_eq!(count(&pms, entries, "pair-submit-0001").await, 1);
+            assert_eq!(count(&pms, entries, "pair-submit-0002").await, 1);
+            assert_eq!(due(&pms).await, 4000);
+            assert_a0001pms_entry(&pms, "pair-submit-0001", 1500).await;
+            assert_a0001pms_entry(&pms, "pair-submit-0002", 2500).await;
+            assert_eq!(
+                stored_receipt_outcome(&pos, "pair-submit-0001").await,
+                "confirmed"
+            );
+            assert_eq!(
+                stored_receipt_outcome(&pms, "pair-submit-0001").await,
+                "confirmed"
+            );
+            assert_eq!(
+                stored_receipt_outcome(&pos, "pair-submit-0002").await,
+                "confirmed"
+            );
+            assert_eq!(
+                stored_receipt_outcome(&pms, "pair-submit-0002").await,
+                "confirmed"
+            );
         })
         .await
     })
@@ -2106,8 +2186,10 @@ async fn pos_pair_fresh_http_replay_awaiting_get_only_postgres() {
             )
             .with_charge_verifier(seal_key().verifying_key());
             let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let drops: Drops = Arc::new(std::sync::Mutex::new(DropNext::default()));
             let app = pair_command_router(destination)
-                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record))
+                .layer(axum::middleware::from_fn_with_state(drops.clone(), drop_reply));
             let addr = serve(app).await;
             let port = addr.port();
             let receipts =
@@ -2118,16 +2200,12 @@ async fn pos_pair_fresh_http_replay_awaiting_get_only_postgres() {
             let get =
                 "GET /internal/installation-pairs/pair-1/commands/exit-next-0001".to_owned();
 
-            let mut drop_ack = DropAck {
-                inner: sealed_transport(port),
-                ack: true,
-                lookup: true,
-            };
+            arm_drops(&drops, true, true);
+            let mut lost_transport = sealed_transport(port);
             let lost = run_submit(
                 &pos,
-                &mut drop_ack,
+                &mut lost_transport,
                 submit_request("exit-next-0001", 1500),
-                300,
             )
             .await
             .unwrap();
@@ -2198,6 +2276,532 @@ async fn pos_pair_fresh_http_replay_awaiting_get_only_postgres() {
             assert_eq!(count(&pos, receipts, "exit-next-0001").await, 1);
             assert_eq!(count(&pms, entries, "exit-next-0001").await, 1);
             assert_eq!(due(&pms).await, 1500);
+        })
+        .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pos_pair_out_of_order_receipts_preserve_terminal_charges_postgres() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pms(&pms).await;
+            seed_stays(&pms).await;
+            let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            )
+            .with_charge_verifier(seal_key().verifying_key());
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let app = pair_command_router(destination)
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+            let addr = serve(app).await;
+            let port = addr.port();
+            let receipts =
+                "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1";
+            let entries =
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
+            let intents = "SELECT count(*) FROM installation_pair_commands WHERE command_id=$1";
+            let post = "POST /internal/installation-pairs/pair-1/commands".to_owned();
+            let get_a =
+                "GET /internal/installation-pairs/pair-1/commands/ooo-0001".to_owned();
+            let get_b =
+                "GET /internal/installation-pairs/pair-1/commands/ooo-0002".to_owned();
+
+            let mut dropping_a = DropReply {
+                inner: sealed_transport(port),
+                armed: true,
+            };
+            let lost_a = run_prepare(
+                &pos,
+                &mut dropping_a,
+                targeted_input("ooo-0001", 1500, "stay-1"),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost_a.status, CommandStatus::AwaitingOutcome, "{lost_a:?}");
+            assert!(lost_a.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "ooo-0001").await, 0);
+            assert_eq!(count(&pms, receipts, "ooo-0001").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+
+            let mut dropping_b = DropReply {
+                inner: sealed_transport(port),
+                armed: true,
+            };
+            let lost_b = run_prepare(
+                &pos,
+                &mut dropping_b,
+                targeted_input("ooo-0002", 2500, "stay-1"),
+                400,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost_b.status, CommandStatus::AwaitingOutcome, "{lost_b:?}");
+            assert!(lost_b.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "ooo-0001").await, 0);
+            assert_eq!(count(&pos, receipts, "ooo-0002").await, 0);
+            assert_eq!(count(&pms, receipts, "ooo-0002").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0002").await, 1);
+            assert_eq!(due(&pms).await, 4000);
+            assert_eq!(seen_log(&seen), vec![post.clone(), post.clone()]);
+
+            let verified_b = sender_backend(&pos, port, true)
+                .verify_pair_command("pair-1", "ooo-0002", 500)
+                .await
+                .unwrap();
+            assert_eq!(verified_b.status, CommandStatus::Confirmed, "{verified_b:?}");
+            assert_eq!(
+                verified_b.receipt.as_ref().unwrap().command_id,
+                "ooo-0002"
+            );
+            assert_eq!(
+                verified_b.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(count(&pos, receipts, "ooo-0002").await, 1);
+            assert_eq!(count(&pos, receipts, "ooo-0001").await, 0);
+            assert_eq!(count(&pos, intents, "ooo-0001").await, 1);
+            assert_eq!(count(&pos, intents, "ooo-0002").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0001").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0002").await, 1);
+            assert_eq!(due(&pms).await, 4000);
+            assert_eq!(seen_log(&seen), vec![post.clone(), post.clone(), get_b.clone()]);
+
+            let verified_a = sender_backend(&pos, port, true)
+                .verify_pair_command("pair-1", "ooo-0001", 600)
+                .await
+                .unwrap();
+            assert_eq!(verified_a.status, CommandStatus::Confirmed, "{verified_a:?}");
+            assert_eq!(
+                verified_a.receipt.as_ref().unwrap().command_id,
+                "ooo-0001"
+            );
+            assert_eq!(
+                verified_a.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(count(&pos, receipts, "ooo-0001").await, 1);
+            assert_eq!(count(&pos, receipts, "ooo-0002").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0001").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0002").await, 1);
+            assert_a0001pms_entry(&pms, "ooo-0001", 1500).await;
+            assert_a0001pms_entry(&pms, "ooo-0002", 2500).await;
+            assert_eq!(due(&pms).await, 4000);
+            assert_eq!(
+                seen_log(&seen),
+                vec![post.clone(), post.clone(), get_b.clone(), get_a.clone()]
+            );
+
+            let again_b = sender_backend(&pos, port, true)
+                .verify_pair_command("pair-1", "ooo-0002", 700)
+                .await
+                .unwrap();
+            assert_eq!(again_b.status, CommandStatus::Confirmed, "{again_b:?}");
+            assert_eq!(
+                again_b.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(
+                seen_log(&seen),
+                vec![post.clone(), post.clone(), get_b.clone(), get_a.clone()]
+            );
+            assert_eq!(count(&pos, receipts, "ooo-0002").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0002").await, 1);
+            assert_eq!(due(&pms).await, 4000);
+
+            let mut fresh = sealed_transport(port);
+            let mismatch = run_prepare(
+                &pos,
+                &mut fresh,
+                targeted_input("ooo-0001", 1400, "stay-1"),
+                800,
+            )
+            .await
+            .unwrap();
+            assert_eq!(mismatch.status, CommandStatus::Conflicted, "{mismatch:?}");
+            assert_eq!(
+                seen_log(&seen),
+                vec![post.clone(), post.clone(), get_b.clone(), get_a.clone()]
+            );
+            assert_eq!(count(&pos, receipts, "ooo-0001").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0001").await, 1);
+            assert_a0001pms_entry(&pms, "ooo-0001", 1500).await;
+            assert_eq!(due(&pms).await, 4000);
+
+            let mut fresh = sealed_transport(port);
+            let repeat_b = run_prepare(
+                &pos,
+                &mut fresh,
+                targeted_input("ooo-0002", 2500, "stay-1"),
+                900,
+            )
+            .await
+            .unwrap();
+            assert_eq!(repeat_b.status, CommandStatus::Confirmed, "{repeat_b:?}");
+            assert_eq!(
+                repeat_b.receipt.as_ref().unwrap().command_id,
+                "ooo-0002"
+            );
+            assert_eq!(
+                repeat_b.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(
+                seen_log(&seen),
+                vec![post.clone(), post.clone(), get_b.clone(), get_a.clone()]
+            );
+            assert_eq!(count(&pos, intents, "ooo-0001").await, 1);
+            assert_eq!(count(&pos, intents, "ooo-0002").await, 1);
+            assert_eq!(count(&pos, receipts, "ooo-0001").await, 1);
+            assert_eq!(count(&pos, receipts, "ooo-0002").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0001").await, 1);
+            assert_eq!(count(&pms, entries, "ooo-0002").await, 1);
+            assert_a0001pms_entry(&pms, "ooo-0001", 1500).await;
+            assert_a0001pms_entry(&pms, "ooo-0002", 2500).await;
+            assert_eq!(due(&pms).await, 4000);
+
+            let stored_a: String = sqlx::query_scalar(
+                "SELECT outcome FROM installation_pair_command_receipts WHERE command_id='ooo-0001'",
+            )
+            .fetch_one(pos.raw())
+            .await
+            .unwrap();
+            assert_eq!(stored_a, "confirmed");
+            let stored_b: String = sqlx::query_scalar(
+                "SELECT outcome FROM installation_pair_command_receipts WHERE command_id='ooo-0002'",
+            )
+            .fetch_one(pos.raw())
+            .await
+            .unwrap();
+            assert_eq!(stored_b, "confirmed");
+            let peer_a: String = sqlx::query_scalar(
+                "SELECT outcome FROM installation_pair_command_receipts WHERE command_id='ooo-0001'",
+            )
+            .fetch_one(pms.raw())
+            .await
+            .unwrap();
+            assert_eq!(peer_a, "confirmed");
+        })
+        .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pos_pair_foreign_issuer_cannot_resolve_pending_receipt_via_another_server_postgres() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pms(&pms).await;
+            seed_stays(&pms).await;
+            let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            )
+            .with_charge_verifier(seal_key().verifying_key());
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let app = pair_command_router(destination)
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+            let addr = serve(app).await;
+            let port = addr.port();
+            let receipts =
+                "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1";
+            let entries =
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
+            let post = "POST /internal/installation-pairs/pair-1/commands".to_owned();
+            let get =
+                "GET /internal/installation-pairs/pair-1/commands/foreign-0001".to_owned();
+
+            let mut dropping = DropReply {
+                inner: sealed_transport(port),
+                armed: true,
+            };
+            let lost = run_prepare(
+                &pos,
+                &mut dropping,
+                targeted_input("foreign-0001", 1500, "stay-1"),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome, "{lost:?}");
+            assert!(lost.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "foreign-0001").await, 0);
+            assert_eq!(count(&pms, receipts, "foreign-0001").await, 1);
+            assert_eq!(count(&pms, entries, "foreign-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+
+            let foreign_identity = PairInstallationIdentity {
+                installation_id: "install-z".to_owned(),
+                ..source_identity()
+            };
+            let foreign = PairCommandBackend::new(
+                [("holding-1".to_owned(), pos.clone())],
+                Arc::new(DeniedPairCommandOwner),
+                Some(foreign_identity),
+                BTreeMap::from([(
+                    "pair-1".to_owned(),
+                    PairPeerDestination::new(format!("http://127.0.0.1:{port}")),
+                )]),
+            )
+            .with_charge_sealant(PairEnvelopeSealant { key: seal_key() })
+            .with_source_registry(source_registry());
+            let unresolved = foreign
+                .verify_pair_command("pair-1", "foreign-0001", 400)
+                .await
+                .unwrap();
+            assert_eq!(
+                unresolved.status,
+                CommandStatus::AwaitingOutcome,
+                "{unresolved:?}"
+            );
+            assert!(unresolved.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "foreign-0001").await, 0);
+            assert_eq!(count(&pms, receipts, "foreign-0001").await, 1);
+            assert_eq!(count(&pms, entries, "foreign-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen), vec![post.clone(), get.clone()]);
+
+            let verified = sender_backend(&pos, port, true)
+                .verify_pair_command("pair-1", "foreign-0001", 500)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed, "{verified:?}");
+            assert_eq!(
+                verified.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(
+                verified.receipt.as_ref().unwrap().command_id,
+                "foreign-0001"
+            );
+            assert_eq!(count(&pos, receipts, "foreign-0001").await, 1);
+            assert_eq!(count(&pms, entries, "foreign-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen), vec![post.clone(), get.clone(), get]);
+        })
+        .await
+    })
+    .await;
+}
+
+fn historical_legacy_id(operation: &str) -> String {
+    use sha2::Digest;
+    let preimage = format!(
+        "pair-1\ncompany-1\nholding-1\nnorth\nuser-1\ninstall-a\npos\ncharge_to_room\ncharge\n{operation}"
+    );
+    format!(
+        "pos-room-charge-{}",
+        sha2::Sha256::digest(preimage.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+#[tokio::test]
+async fn pos_pair_historical_legacy_id_restart_lost_ack_no_second_send_postgres() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pms(&pms).await;
+            seed_stays(&pms).await;
+            let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            )
+            .with_charge_verifier(seal_key().verifying_key());
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let app = pair_command_router(destination)
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+            let addr = serve(app).await;
+            let port = addr.port();
+            let receipts =
+                "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1";
+            let entries =
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
+            let intents = "SELECT count(*) FROM installation_pair_commands WHERE command_id=$1";
+            let operation = "sale-op-hist-0001";
+            let legacy = historical_legacy_id(operation);
+            let post = "POST /internal/installation-pairs/pair-1/commands".to_owned();
+            let get = format!("GET /internal/installation-pairs/pair-1/commands/{legacy}");
+
+            let mut dropping = DropReply {
+                inner: sealed_transport(port),
+                armed: true,
+            };
+            let lost = run_prepare(
+                &pos,
+                &mut dropping,
+                targeted_input(&legacy, 1500, "stay-1"),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome, "{lost:?}");
+            assert!(lost.receipt.is_none());
+            assert_eq!(count(&pos, receipts, &legacy).await, 0);
+            assert_eq!(count(&pms, receipts, &legacy).await, 1);
+            assert_eq!(count(&pms, entries, &legacy).await, 1);
+            assert_eq!(count(&pos, intents, &legacy).await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_a0001pms_entry(&pms, &legacy, 1500).await;
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+
+            seed_binding(&pos, &legacy).await;
+
+            let mut request = submit_request("hist-retry-0001", 1500);
+            request.sale_operation_id = Some(operation.to_owned());
+            let mut fresh = sealed_transport(port);
+            let adopted = submit_pos_room_charge(
+                &pos,
+                &mut fresh,
+                &submit_authority(),
+                &request,
+            )
+            .await
+            .unwrap();
+            assert_eq!(adopted.status, CommandStatus::Confirmed, "{adopted:?}");
+            assert_eq!(adopted.command_id, legacy);
+            assert_eq!(
+                adopted.receipt.as_ref().unwrap().command_id,
+                legacy
+            );
+            assert_eq!(
+                adopted.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(adopted.receipt.as_ref().unwrap().kind, "charge_to_room");
+            assert_eq!(seen_log(&seen), vec![post.clone(), get.clone()]);
+            assert_eq!(count(&pos, receipts, &legacy).await, 1);
+            assert_eq!(count(&pms, receipts, &legacy).await, 1);
+            assert_eq!(count(&pms, entries, &legacy).await, 1);
+            assert_eq!(count(&pos, intents, &legacy).await, 1);
+            assert_eq!(count(&pos, intents, "hist-retry-0001").await, 0);
+            assert_eq!(due(&pms).await, 1500);
+            assert_a0001pms_entry(&pms, &legacy, 1500).await;
+            assert_eq!(
+                stored_receipt_outcome(&pos, &legacy).await,
+                "confirmed"
+            );
+
+            let mut again_transport = sealed_transport(port);
+            let repeat = submit_pos_room_charge(
+                &pos,
+                &mut again_transport,
+                &submit_authority(),
+                &request,
+            )
+            .await
+            .unwrap();
+            assert_eq!(repeat.status, CommandStatus::Confirmed, "{repeat:?}");
+            assert_eq!(repeat.command_id, legacy);
+            assert_eq!(repeat.receipt, adopted.receipt);
+            assert_eq!(seen_log(&seen), vec![post.clone(), get.clone()]);
+            assert_eq!(count(&pos, receipts, &legacy).await, 1);
+            assert_eq!(count(&pms, entries, &legacy).await, 1);
+            assert_eq!(count(&pos, intents, &legacy).await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_a0001pms_entry(&pms, &legacy, 1500).await;
+
+            let mut rotated_authority = submit_authority();
+            rotated_authority.branch_id = RecordId::new("south").unwrap();
+            rotated_authority.user_id = UserId::new("user-2").unwrap();
+            let mut rotated_request = submit_request("hist-retry-rotated-0001", 1500);
+            rotated_request.sale_operation_id = Some(operation.to_owned());
+            let mut rotated_transport = sealed_transport(port);
+            let rotated = submit_pos_room_charge(
+                &pos,
+                &mut rotated_transport,
+                &rotated_authority,
+                &rotated_request,
+            )
+            .await
+            .unwrap();
+            assert_eq!(rotated.status, CommandStatus::Confirmed, "{rotated:?}");
+            assert_eq!(rotated.command_id, legacy);
+            assert_eq!(rotated.receipt, adopted.receipt);
+            assert_eq!(
+                rotated.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(seen_log(&seen), vec![post.clone(), get.clone()]);
+            assert_eq!(count(&pos, receipts, &legacy).await, 1);
+            assert_eq!(count(&pms, receipts, &legacy).await, 1);
+            assert_eq!(count(&pms, entries, &legacy).await, 1);
+            assert_eq!(count(&pos, intents, &legacy).await, 1);
+            assert_eq!(count(&pos, intents, "hist-retry-rotated-0001").await, 0);
+            let total_intents: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM installation_pair_commands")
+                    .fetch_one(pos.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(total_intents, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_a0001pms_entry(&pms, &legacy, 1500).await;
+
+            let mut distinct_request = submit_request("hist-distinct-0001", 1500);
+            distinct_request.sale_operation_id = Some("sale-op-hist-0002".to_owned());
+            let mut distinct_transport = sealed_transport(port);
+            let distinct = submit_pos_room_charge(
+                &pos,
+                &mut distinct_transport,
+                &rotated_authority,
+                &distinct_request,
+            )
+            .await
+            .unwrap();
+            assert_eq!(distinct.status, CommandStatus::Confirmed, "{distinct:?}");
+            assert_ne!(distinct.command_id, legacy);
+            assert_eq!(
+                distinct.receipt.as_ref().unwrap().command_id,
+                distinct.command_id
+            );
+            assert_eq!(
+                distinct.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(distinct.receipt.as_ref().unwrap().kind, "charge_to_room");
+            assert_eq!(seen_log(&seen), vec![post.clone(), get.clone(), post.clone()]);
+            assert_eq!(count(&pos, receipts, &distinct.command_id).await, 1);
+            assert_eq!(count(&pms, receipts, &distinct.command_id).await, 1);
+            assert_eq!(count(&pms, entries, &legacy).await, 1);
+            assert_eq!(count(&pms, entries, &distinct.command_id).await, 1);
+            assert_eq!(count(&pos, intents, &distinct.command_id).await, 1);
+            let total_intents: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM installation_pair_commands")
+                    .fetch_one(pos.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(total_intents, 2);
+            assert_eq!(due(&pms).await, 3000);
+            assert_a0001pms_entry(&pms, &legacy, 1500).await;
+            assert_a0001pms_entry(&pms, &distinct.command_id, 1500).await;
         })
         .await
     })

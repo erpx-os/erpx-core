@@ -16,10 +16,8 @@ use erpx_identity_access_server::public::{
         command_payload_hash_targeted, transport_command_not_found, verify_pair_command,
         CommandCallerBinding, CommandIntent,
         CommandReceipt,
-        CommandStatus, CommandTransportOutcome, FieldAccessGrant, FieldRevocationTombstone,
-        FieldSharingError, FieldSharingPolicy, InstallationPair, InstallationPairRepository,
-        PairAppGrant, PairCommandRepository, PairCommandTransport, PairFuture, PgFieldSharing,
-        PublicationRegistry, TransportReply,
+        CommandStatus, CommandTransportOutcome, FieldSharingError, InstallationPair,
+        InstallationPairRepository, PairCommandRepository, PairCommandTransport, PgFieldSharing,
     },
     work_context::{assignment_applies, HoldingWorkspaceRequest},
     AccountPolicy, RequestAudience,
@@ -137,6 +135,9 @@ impl PosPairVerifyActor {
                 "Your selected role does not grant this permission.",
             ));
         }
+        if !self.modules.iter().any(|value| value == "pos") {
+            return Err(scope_mismatch());
+        }
         if !self.assignment_applies || self.assignment_company_id != self.company_id {
             return Err(scope_mismatch());
         }
@@ -229,6 +230,13 @@ fn scoped_receipt(
     }
 }
 
+fn require_intent_identity(intent: &CommandIntent) -> Result<(), BusinessError> {
+    if expected_hash(intent).as_deref() != Some(intent.payload_hash.as_str()) {
+        return Err(scope_mismatch());
+    }
+    Ok(())
+}
+
 fn require_outcome_identity(
     intent: &CommandIntent,
     outcome: &CommandTransportOutcome,
@@ -243,6 +251,79 @@ fn require_outcome_identity(
         if receipt.command_id != intent.command_id || receipt.pair_id != intent.pair_id {
             return Err(pair_not_found());
         }
+    }
+    Ok(())
+}
+
+fn intent_snapshot_matches(original: &CommandIntent, reloaded: &CommandIntent) -> bool {
+    original.command_id == reloaded.command_id
+        && original.pair_id == reloaded.pair_id
+        && original.company_id == reloaded.company_id
+        && original.package_id == reloaded.package_id
+        && original.kind == reloaded.kind
+        && original.purpose == reloaded.purpose
+        && original.payload_hash == reloaded.payload_hash
+        && original.grant_revision == reloaded.grant_revision
+        && original.prepared_at == reloaded.prepared_at
+        && (original.sent_at == reloaded.sent_at
+            || (original.sent_at.is_none() && reloaded.sent_at.is_some()))
+        && original.fields == reloaded.fields
+        && original.target == reloaded.target
+}
+
+fn pair_snapshot_matches(original: &InstallationPair, reloaded: &InstallationPair) -> bool {
+    original.id == reloaded.id
+        && original.holding_id == reloaded.holding_id
+        && original.company_id == reloaded.company_id
+        && original.initiator_company_id == reloaded.initiator_company_id
+        && original.peer_company_id == reloaded.peer_company_id
+        && original.initiator_installation_id == reloaded.initiator_installation_id
+        && original.peer_installation_id == reloaded.peer_installation_id
+        && original.peer_fingerprint == reloaded.peer_fingerprint
+        && original.agreement_ref == reloaded.agreement_ref
+        && original.grant_revision == reloaded.grant_revision
+        && original.state == reloaded.state
+        && original.version == reloaded.version
+        && original.initiator_person_id == reloaded.initiator_person_id
+        && original.initiator_user_id == reloaded.initiator_user_id
+        && original.peer_approver_person_id == reloaded.peer_approver_person_id
+        && original.peer_approver_user_id == reloaded.peer_approver_user_id
+        && original.proposed_at == reloaded.proposed_at
+        && original.effective_at == reloaded.effective_at
+        && original.expires_at == reloaded.expires_at
+        && original.decided_at == reloaded.decided_at
+        && original.terminal_at == reloaded.terminal_at
+}
+
+fn binding_snapshot_matches(
+    original: &CommandCallerBinding,
+    reloaded: &CommandCallerBinding,
+) -> bool {
+    original.command_id == reloaded.command_id
+        && original.pair_id == reloaded.pair_id
+        && original.company_id == reloaded.company_id
+        && original.holding_id == reloaded.holding_id
+        && original.branch_id == reloaded.branch_id
+        && original.user_id == reloaded.user_id
+        && original.submitted_at == reloaded.submitted_at
+}
+
+fn require_original_identity(
+    original_intent: &CommandIntent,
+    original_pair: &InstallationPair,
+    original_binding: &CommandCallerBinding,
+    reloaded_intent: &CommandIntent,
+    reloaded_pair: &InstallationPair,
+    reloaded_binding: &CommandCallerBinding,
+) -> Result<(), BusinessError> {
+    if !intent_snapshot_matches(original_intent, reloaded_intent) {
+        return Err(scope_mismatch());
+    }
+    if !pair_snapshot_matches(original_pair, reloaded_pair) {
+        return Err(pair_not_found());
+    }
+    if !binding_snapshot_matches(original_binding, reloaded_binding) {
+        return Err(pair_not_found());
     }
     Ok(())
 }
@@ -271,7 +352,9 @@ fn scoped_outcome(
         if matched {
             return outcome.clone();
         }
-        if let Some(receipt) = scoped_receipt(intent, stored) {
+        if let Some(receipt) = scoped_receipt(intent, stored)
+            .filter(|receipt| receipt.status() == CommandStatus::Conflicted)
+        {
             return CommandTransportOutcome {
                 command_id: intent.command_id.clone(),
                 status: receipt.status(),
@@ -288,7 +371,39 @@ fn scoped_outcome(
             held: outcome.held.clone(),
         };
     }
-    outcome.clone()
+    match outcome.status {
+        CommandStatus::NotYetSent
+        | CommandStatus::AwaitingOutcome
+        | CommandStatus::Conflicted => outcome.clone(),
+        _ => CommandTransportOutcome {
+            command_id: intent.command_id.clone(),
+            status: CommandStatus::Conflicted,
+            payload_hash: intent.payload_hash.clone(),
+            receipt: None,
+            held: outcome.held.clone(),
+        },
+    }
+}
+
+fn unknown_outcome(
+    intent: &CommandIntent,
+    stored: Option<&CommandReceipt>,
+    error: &BusinessError,
+) -> Option<CommandTransportOutcome> {
+    if error.kind != FailureKind::Unavailable {
+        return None;
+    }
+    let receipt = scoped_receipt(intent, stored);
+    let status = receipt
+        .as_ref()
+        .map_or_else(|| intent.status_without_receipt(), CommandReceipt::status);
+    Some(CommandTransportOutcome {
+        command_id: intent.command_id.clone(),
+        status,
+        payload_hash: intent.payload_hash.clone(),
+        receipt,
+        held: Some(error.code.to_owned()),
+    })
 }
 
 fn status_from_outcome(
@@ -316,6 +431,7 @@ fn status_from_outcome(
             } else {
                 status = CommandStatus::Conflicted;
                 scoped_receipt(intent, stored)
+                    .filter(|receipt| receipt.status() == CommandStatus::Conflicted)
             }
         }
         None => {
@@ -388,9 +504,20 @@ where
         .map_err(business)?
         .ok_or_else(pair_not_found)?;
     require_pair_status_access(actor, pair_id, &intent, &pair, &binding, receipt.as_ref())?;
-    let outcome = verify_pair_command(repository, transport, command_id, now)
-        .await
-        .map_err(business)?;
+    require_intent_identity(&intent)?;
+    let original_intent = intent.clone();
+    let original_pair = pair.clone();
+    let original_binding = binding.clone();
+    let outcome = match verify_pair_command(repository, transport, command_id, now).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let error = business(error);
+            match unknown_outcome(&intent, receipt.as_ref(), &error) {
+                Some(outcome) => outcome,
+                None => return Err(error),
+            }
+        }
+    };
     let intent = repository
         .load_command_intent(command_id)
         .await
@@ -410,6 +537,14 @@ where
         .load_command_receipt(command_id)
         .await
         .map_err(business)?;
+    require_original_identity(
+        &original_intent,
+        &original_pair,
+        &original_binding,
+        &intent,
+        &pair,
+        &binding,
+    )?;
     require_reloaded_access(
         actor,
         pair_id,
@@ -530,15 +665,34 @@ impl PosPairVerifyBackend {
         let pair = pair.ok_or_else(pair_not_found)?;
         let binding = binding.ok_or_else(pair_not_found)?;
         require_pair_status_access(actor, pair_id, &intent, &pair, &binding, receipt.as_ref())?;
-        let outcome = self
+        require_intent_identity(&intent)?;
+        let original_intent = intent.clone();
+        let original_pair = pair.clone();
+        let original_binding = binding.clone();
+        let verified = self
             .bridge
             .backend()
             .verify_pair_command(pair_id, command_id, now)
-            .await?;
+            .await;
+        let outcome = match verified {
+            Ok(outcome) => outcome,
+            Err(error) => match unknown_outcome(&intent, receipt.as_ref(), &error) {
+                Some(outcome) => outcome,
+                None => return Err(error),
+            },
+        };
         let (intent, pair, stored, binding) = load_status_facts(&pool, command_id).await?;
         let intent = intent.ok_or_else(transport_command_not_found)?;
         let pair = pair.ok_or_else(pair_not_found)?;
         let binding = binding.ok_or_else(pair_not_found)?;
+        require_original_identity(
+            &original_intent,
+            &original_pair,
+            &original_binding,
+            &intent,
+            &pair,
+            &binding,
+        )?;
         require_reloaded_access(
             actor,
             pair_id,
@@ -735,8 +889,10 @@ fn error_response(error: BusinessError) -> Response {
 mod tests {
     use super::*;
     use erpx_identity_access_server::public::field_sharing::{
-        CommandEnvelope, CommandStatus, FieldSharingKey, InstallationId, PairState, ProjectedField,
-        ReceiptOutcome, SharingDisposition,
+        CommandEnvelope, CommandStatus, CommandTarget, FieldAccessGrant, FieldClass,
+        FieldRevocationTombstone,
+        FieldSharingKey, FieldSharingPolicy, InstallationId, PairAppGrant, PairFuture, PairState,
+        ProjectedField, PublicationRegistry, ReceiptOutcome, SharingDisposition, TransportReply,
     };
     use erpx_platform_shared_server::public::UserId;
 
@@ -792,7 +948,7 @@ mod tests {
             effective_at: 150,
             grant_revision: revision(),
             version: 1,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: Some(i64::MAX / 2),
         }
     }
@@ -809,6 +965,30 @@ mod tests {
                 masked: false,
             }],
             None,
+        )
+        .unwrap()
+    }
+
+    fn stay_target(stay_id: &str) -> CommandTarget {
+        CommandTarget {
+            property_id: "property-1".to_owned(),
+            account_id: "account-1".to_owned(),
+            stay_id: stay_id.to_owned(),
+        }
+    }
+
+    fn stay_hash(amount: i64, stay_id: &str) -> String {
+        command_payload_hash_targeted(
+            &RecordId::new("pair-1").unwrap(),
+            "pos",
+            "charge_to_room",
+            "charge",
+            &[ProjectedField {
+                key: key(),
+                value: amount,
+                masked: false,
+            }],
+            Some(&stay_target(stay_id)),
         )
         .unwrap()
     }
@@ -1145,6 +1325,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verify_unclassified_shareable_field_is_not_held() {
+        let mut repo = repo();
+        repo.policies[0].field_class = None;
+        let mut transport = FakeTransport {
+            receipt: Some(receipt()),
+            ..FakeTransport::default()
+        };
+        let status = verify_pos_pair_status(
+            &mut repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::Confirmed);
+        assert_eq!(status.held, None);
+        assert_eq!(repo.receipts.len(), 1);
+        assert!(transport.sent.is_empty());
+        assert_eq!(transport.lookups, vec!["cmd-0001".to_owned()]);
+        assert!(status_json(&status)["held"].is_null());
+    }
+
+    #[tokio::test]
     async fn verify_awaiting_when_peer_has_no_receipt() {
         let mut repo = repo();
         let mut transport = FakeTransport::default();
@@ -1342,6 +1548,26 @@ mod tests {
         assert_eq!(error.code, "PERMISSION_REQUIRED");
         assert!(transport.sent.is_empty());
         assert!(transport.lookups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn verify_rejects_actor_without_pos_module_without_transport() {
+        let mut repo = repo();
+        let mut transport = FakeTransport {
+            receipt: Some(receipt()),
+            ..FakeTransport::default()
+        };
+        let mut actor = actor();
+        actor.modules = vec!["finance".to_owned()];
+        let error =
+            verify_pos_pair_status(&mut repo, &mut transport, &actor, "pair-1", "cmd-0001", 400)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "PAIR_VERIFY_SCOPE_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(transport.sent.is_empty());
+        assert!(transport.lookups.is_empty());
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]
@@ -1723,7 +1949,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verify_rejects_drifted_intent_hash_for_other_amount() {
+    async fn verify_rejects_drifted_intent_hash_before_settling_other_amount() {
         let mut repo = repo();
         repo.intents[0].payload_hash = amount_hash(9999);
         let mut drifted = receipt();
@@ -1745,7 +1971,8 @@ mod tests {
         assert_eq!(error.code, "PAIR_VERIFY_SCOPE_MISMATCH");
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert!(transport.sent.is_empty());
-        assert_eq!(transport.lookups, vec!["cmd-0001".to_owned()]);
+        assert!(transport.lookups.is_empty());
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]
@@ -2116,5 +2343,705 @@ mod tests {
         );
         assert!(transport.sent.is_empty());
         assert!(repo2.receipts.is_empty());
+    }
+
+    #[test]
+    fn scoped_outcome_rejects_terminal_remote_status_without_receipt() {
+        let outcome = CommandTransportOutcome {
+            command_id: "cmd-0001".to_owned(),
+            status: CommandStatus::Confirmed,
+            payload_hash: amount_hash(1500),
+            receipt: None,
+            held: Some("PAIR_COMMAND_INVALID".to_owned()),
+        };
+        let scoped = scoped_outcome(&intent(), &outcome, None);
+        assert_eq!(scoped.command_id, "cmd-0001");
+        assert_eq!(scoped.status, CommandStatus::Conflicted);
+        assert_eq!(scoped.payload_hash, amount_hash(1500));
+        assert!(scoped.receipt.is_none());
+        assert_eq!(scoped.held.as_deref(), Some("PAIR_COMMAND_INVALID"));
+    }
+
+    #[test]
+    fn status_from_outcome_rejects_receiptless_confirmed_remote_status() {
+        let outcome = CommandTransportOutcome {
+            command_id: "cmd-0001".to_owned(),
+            status: CommandStatus::Confirmed,
+            payload_hash: amount_hash(1500),
+            receipt: None,
+            held: None,
+        };
+        let status = status_from_outcome(
+            &binding(),
+            &intent(),
+            outcome,
+            None,
+            InboxSyncOutcome::not_attempted("cmd-0001"),
+            400,
+        )
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::Conflicted);
+        assert!(status.receipt.is_none());
+        assert_eq!(status.payload_hash, amount_hash(1500));
+        assert_eq!(status.checked_at, 400);
+    }
+
+    #[test]
+    fn scoped_outcome_passes_receiptless_awaiting_remote_status() {
+        let outcome = CommandTransportOutcome {
+            command_id: "cmd-0001".to_owned(),
+            status: CommandStatus::AwaitingOutcome,
+            payload_hash: amount_hash(1500),
+            receipt: None,
+            held: None,
+        };
+        assert_eq!(scoped_outcome(&intent(), &outcome, None), outcome);
+    }
+
+    struct ForeignReceiptTransport {
+        shared: std::sync::Arc<std::sync::Mutex<FakeRepo>>,
+        foreign: Option<CommandReceipt>,
+        sent: Vec<CommandEnvelope>,
+        swapped: bool,
+    }
+
+    impl PairCommandTransport for ForeignReceiptTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            Box::pin(async move {
+                self.sent.push(envelope.clone());
+                Ok(TransportReply::Unknown)
+            })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            _command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            Box::pin(async move {
+                if !self.swapped {
+                    self.swapped = true;
+                    self.shared.lock().unwrap().receipts.push(receipt());
+                }
+                Ok(self.foreign.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_mismatched_remote_receipt_cannot_complete_different_charge() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(repo()));
+        let mut shared_repo = SharedRepo(shared.clone());
+        let mut foreign = receipt();
+        foreign.payload_hash = amount_hash(9999);
+        let mut transport = ForeignReceiptTransport {
+            shared,
+            foreign: Some(foreign),
+            sent: Vec::new(),
+            swapped: false,
+        };
+        let status = verify_pos_pair_status(
+            &mut shared_repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::Conflicted);
+        assert!(status.receipt.is_none());
+        assert!(transport.sent.is_empty());
+    }
+
+    #[test]
+    fn scoped_outcome_mismatched_remote_receipt_cannot_complete_different_charge() {
+        let mut foreign = receipt();
+        foreign.payload_hash = amount_hash(9999);
+        let outcome = CommandTransportOutcome {
+            command_id: "cmd-0001".to_owned(),
+            status: CommandStatus::Confirmed,
+            payload_hash: amount_hash(1500),
+            receipt: Some(foreign),
+            held: Some("PAIR_COMMAND_INVALID".to_owned()),
+        };
+        let scoped = scoped_outcome(&intent(), &outcome, Some(&receipt()));
+        assert_eq!(scoped.status, CommandStatus::Conflicted);
+        assert_eq!(scoped.payload_hash, amount_hash(1500));
+        assert!(scoped.receipt.is_none());
+        assert_eq!(scoped.held.as_deref(), Some("PAIR_COMMAND_INVALID"));
+    }
+
+    struct PairSwapTransport {
+        shared: std::sync::Arc<std::sync::Mutex<FakeRepo>>,
+        receipt: Option<CommandReceipt>,
+        sent: Vec<CommandEnvelope>,
+        swapped: bool,
+    }
+
+    impl PairCommandTransport for PairSwapTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            Box::pin(async move {
+                self.sent.push(envelope.clone());
+                Ok(TransportReply::Unknown)
+            })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            _command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            Box::pin(async move {
+                if !self.swapped {
+                    self.swapped = true;
+                    let mut guard = self.shared.lock().unwrap();
+                    let pair = guard.pair.as_mut().unwrap();
+                    pair.peer_installation_id = InstallationId::new("install-x").unwrap();
+                    pair.peer_fingerprint = "d".repeat(64);
+                }
+                Ok(self.receipt.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_rejects_pair_installation_swapped_during_lookup() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(repo()));
+        let mut shared_repo = SharedRepo(shared.clone());
+        let mut transport = PairSwapTransport {
+            shared,
+            receipt: Some(receipt()),
+            sent: Vec::new(),
+            swapped: false,
+        };
+        let error = verify_pos_pair_status(
+            &mut shared_repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert!(transport.sent.is_empty());
+    }
+
+    struct RevokeSwapTransport {
+        shared: std::sync::Arc<std::sync::Mutex<FakeRepo>>,
+        receipt: Option<CommandReceipt>,
+        sent: Vec<CommandEnvelope>,
+        swapped: bool,
+    }
+
+    impl PairCommandTransport for RevokeSwapTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            Box::pin(async move {
+                self.sent.push(envelope.clone());
+                Ok(TransportReply::Unknown)
+            })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            _command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            Box::pin(async move {
+                if !self.swapped {
+                    self.swapped = true;
+                    let mut guard = self.shared.lock().unwrap();
+                    let pair = guard.pair.as_mut().unwrap();
+                    pair.state = PairState::Revoked;
+                    pair.version += 1;
+                    pair.terminal_at = Some(350);
+                }
+                Ok(self.receipt.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_rejects_pair_revoked_during_lookup() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(repo()));
+        let mut shared_repo = SharedRepo(shared.clone());
+        let mut transport = RevokeSwapTransport {
+            shared,
+            receipt: Some(receipt()),
+            sent: Vec::new(),
+            swapped: false,
+        };
+        let error = verify_pos_pair_status(
+            &mut shared_repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert!(transport.sent.is_empty());
+    }
+
+    struct IntentSwapTransport {
+        shared: std::sync::Arc<std::sync::Mutex<FakeRepo>>,
+        receipt: Option<CommandReceipt>,
+        sent: Vec<CommandEnvelope>,
+        swapped: bool,
+    }
+
+    impl PairCommandTransport for IntentSwapTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            Box::pin(async move {
+                self.sent.push(envelope.clone());
+                Ok(TransportReply::Unknown)
+            })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            _command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            Box::pin(async move {
+                if !self.swapped {
+                    self.swapped = true;
+                    let intent = &mut self.shared.lock().unwrap().intents[0];
+                    intent.fields[0].value = 9999;
+                    intent.payload_hash = amount_hash(9999);
+                }
+                Ok(self.receipt.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_rejects_intent_amount_swapped_during_lookup() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(repo()));
+        let mut shared_repo = SharedRepo(shared.clone());
+        let mut transport = IntentSwapTransport {
+            shared,
+            receipt: Some(receipt()),
+            sent: Vec::new(),
+            swapped: false,
+        };
+        let error = verify_pos_pair_status(
+            &mut shared_repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_VERIFY_SCOPE_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(transport.sent.is_empty());
+    }
+
+    struct BindingSwapTransport {
+        shared: std::sync::Arc<std::sync::Mutex<FakeRepo>>,
+        receipt: Option<CommandReceipt>,
+        sent: Vec<CommandEnvelope>,
+        swapped: bool,
+    }
+
+    impl PairCommandTransport for BindingSwapTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            Box::pin(async move {
+                self.sent.push(envelope.clone());
+                Ok(TransportReply::Unknown)
+            })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            _command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            Box::pin(async move {
+                if !self.swapped {
+                    self.swapped = true;
+                    self.shared.lock().unwrap().bindings[0].submitted_at = 201;
+                }
+                Ok(self.receipt.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_rejects_binding_submitted_at_swapped_during_lookup() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(repo()));
+        let mut shared_repo = SharedRepo(shared.clone());
+        let mut transport = BindingSwapTransport {
+            shared,
+            receipt: Some(receipt()),
+            sent: Vec::new(),
+            swapped: false,
+        };
+        let error = verify_pos_pair_status(
+            &mut shared_repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert!(transport.sent.is_empty());
+    }
+
+    struct SentSwapTransport {
+        shared: std::sync::Arc<std::sync::Mutex<FakeRepo>>,
+        receipt: Option<CommandReceipt>,
+        sent: Vec<CommandEnvelope>,
+        swapped: bool,
+        sent_at: Option<i64>,
+    }
+
+    impl PairCommandTransport for SentSwapTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            Box::pin(async move {
+                self.sent.push(envelope.clone());
+                Ok(TransportReply::Unknown)
+            })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            _command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            Box::pin(async move {
+                if !self.swapped {
+                    self.swapped = true;
+                    let sent_at = self.sent_at;
+                    self.shared.lock().unwrap().intents[0].sent_at = sent_at;
+                }
+                Ok(self.receipt.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_rejects_intent_sent_at_swapped_during_lookup() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(repo()));
+        let mut shared_repo = SharedRepo(shared.clone());
+        let mut transport = SentSwapTransport {
+            shared,
+            receipt: Some(receipt()),
+            sent: Vec::new(),
+            swapped: false,
+            sent_at: None,
+        };
+        let error = verify_pos_pair_status(
+            &mut shared_repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_VERIFY_SCOPE_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(transport.sent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn verify_allows_intent_sent_at_progression_during_lookup() {
+        let mut base = repo();
+        base.intents[0].sent_at = None;
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(base));
+        let mut shared_repo = SharedRepo(shared.clone());
+        let mut transport = SentSwapTransport {
+            shared,
+            receipt: None,
+            sent: Vec::new(),
+            swapped: false,
+            sent_at: Some(201),
+        };
+        let status = verify_pos_pair_status(
+            &mut shared_repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::NotYetSent);
+        assert!(transport.sent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn verify_conflicted_when_peer_receipt_guest_stay_mismatches() {
+        let mut repo = repo();
+        repo.intents[0].target = Some(stay_target("stay-1"));
+        repo.intents[0].payload_hash = stay_hash(1500, "stay-1");
+        let mut drifted = receipt();
+        drifted.payload_hash = stay_hash(1500, "stay-2");
+        let mut transport = FakeTransport {
+            receipt: Some(drifted),
+            ..FakeTransport::default()
+        };
+        let status = verify_pos_pair_status(
+            &mut repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::Conflicted);
+        let receipt = status.receipt.as_ref().unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(receipt.payload_hash, stay_hash(1500, "stay-1"));
+        assert!(transport.sent.is_empty());
+        assert_eq!(transport.lookups, vec!["cmd-0001".to_owned()]);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(repo.receipts[0].payload_hash, stay_hash(1500, "stay-1"));
+    }
+
+    #[tokio::test]
+    async fn verify_rejects_peer_receipt_for_other_currency_command() {
+        let thb = format!("pos-room-charge-{}", "a".repeat(64));
+        let usd = format!("pos-room-charge-{}", "b".repeat(64));
+        let mut repo = repo();
+        repo.intents[0].command_id = thb.clone();
+        repo.bindings[0].command_id = thb.clone();
+        let mut foreign = receipt();
+        foreign.command_id = usd;
+        let mut transport = FakeTransport {
+            receipt: Some(foreign),
+            ..FakeTransport::default()
+        };
+        let error = verify_pos_pair_status(
+            &mut repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            &thb,
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert!(transport.sent.is_empty());
+        assert_eq!(transport.lookups, vec![thb.clone()]);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].command_id, thb);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Conflicted);
+    }
+
+    #[test]
+    fn unknown_outcome_only_for_unavailable_errors() {
+        let outcome = unknown_outcome(&intent(), None, &business_error()).unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert!(outcome.receipt.is_none());
+        assert_eq!(outcome.held.as_deref(), Some("PAIR_TRANSPORT_UNAVAILABLE"));
+        assert_eq!(outcome.payload_hash, amount_hash(1500));
+        assert!(unknown_outcome(&intent(), None, &scope_mismatch()).is_none());
+        let stored = unknown_outcome(&intent(), Some(&receipt()), &business_error()).unwrap();
+        assert_eq!(stored.status, CommandStatus::Confirmed);
+        assert_eq!(stored.receipt.as_ref().unwrap().payload_hash, amount_hash(1500));
+    }
+
+    struct FlakyRepo {
+        inner: FakeRepo,
+        receipt_loads: usize,
+        fail_receipt_load: usize,
+    }
+
+    impl PairCommandRepository for FlakyRepo {
+        type Error = FieldSharingError;
+
+        fn load_pair<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Option<InstallationPair>, Self::Error> {
+            Box::pin(async move { self.inner.load_pair(pair_id).await })
+        }
+
+        fn load_app_grants<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<PairAppGrant>, Self::Error> {
+            Box::pin(async move { self.inner.load_app_grants(pair_id).await })
+        }
+
+        fn load_policies<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
+            Box::pin(async move { self.inner.load_policies(pair_id).await })
+        }
+
+        fn load_publication_registry<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Option<PublicationRegistry>, Self::Error> {
+            Box::pin(async move { self.inner.load_publication_registry(pair_id).await })
+        }
+
+        fn load_field_access<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldAccessGrant>, Self::Error> {
+            Box::pin(async move { self.inner.load_field_access(pair_id).await })
+        }
+
+        fn load_revocation_tombstones<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+            Box::pin(async move { self.inner.load_revocation_tombstones(pair_id).await })
+        }
+
+        fn load_command_intent<'a>(
+            &'a mut self,
+            command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandIntent>, Self::Error> {
+            Box::pin(async move { self.inner.load_command_intent(command_id).await })
+        }
+
+        fn save_command_intent<'a>(
+            &'a mut self,
+            intent: &'a CommandIntent,
+        ) -> PairFuture<'a, (), Self::Error> {
+            Box::pin(async move { self.inner.save_command_intent(intent).await })
+        }
+
+        fn load_command_caller_binding<'a>(
+            &'a mut self,
+            command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandCallerBinding>, Self::Error> {
+            Box::pin(async move { self.inner.load_command_caller_binding(command_id).await })
+        }
+
+        fn load_command_receipt<'a>(
+            &'a mut self,
+            command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            Box::pin(async move {
+                self.receipt_loads += 1;
+                if self.receipt_loads == self.fail_receipt_load {
+                    return Err(business_error().into());
+                }
+                self.inner.load_command_receipt(command_id).await
+            })
+        }
+
+        fn save_command_receipt<'a>(
+            &'a mut self,
+            receipt: &'a CommandReceipt,
+        ) -> PairFuture<'a, (), Self::Error> {
+            Box::pin(async move { self.inner.save_command_receipt(receipt).await })
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_unavailable_during_verify_is_awaiting_unknown() {
+        let mut repo = FlakyRepo {
+            inner: repo(),
+            receipt_loads: 0,
+            fail_receipt_load: 2,
+        };
+        let mut transport = FakeTransport::default();
+        let status = verify_pos_pair_status(
+            &mut repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::AwaitingOutcome);
+        assert!(status.receipt.is_none());
+        assert_eq!(
+            status.held.as_deref(),
+            Some("PAIR_TRANSPORT_UNAVAILABLE")
+        );
+        assert_eq!(status.checked_at, 400);
+        assert!(transport.sent.is_empty());
+        assert!(transport.lookups.is_empty());
+        assert!(repo.inner.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn verify_unavailable_during_verify_keeps_stored_confirmation() {
+        let mut inner = repo();
+        inner.receipts = vec![receipt()];
+        let mut repo = FlakyRepo {
+            inner,
+            receipt_loads: 0,
+            fail_receipt_load: 2,
+        };
+        let mut transport = FakeTransport::default();
+        let status = verify_pos_pair_status(
+            &mut repo,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::Confirmed);
+        assert_eq!(status.checked_at, 300);
+        assert_eq!(
+            status.receipt.as_ref().unwrap().payload_hash,
+            amount_hash(1500)
+        );
+        assert_eq!(
+            status.held.as_deref(),
+            Some("PAIR_TRANSPORT_UNAVAILABLE")
+        );
+        assert!(transport.sent.is_empty());
+        assert!(transport.lookups.is_empty());
     }
 }

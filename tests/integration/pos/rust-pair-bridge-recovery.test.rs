@@ -6,13 +6,16 @@ use erpx_identity_access_server::public::field_sharing::{
     AppGrantBatch, AppGrantChange, CommandCallerBinding, CommandEnvelope, CommandInput,
     CommandReceipt, CommandStatus, CommandTransportOutcome, DecidePair, FieldAccess,
     FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError, FieldSharingKey,
-    FieldSharingPolicy, InstallationId, PairCommandRepository, PairCommandTransport,
+    FieldSharingPolicy, InstallationId, PairAppGrant, PairAppGrantState, PairCommandRepository,
+    PairCommandTransport,
     PairDirection, PairFuture, PgFieldSharing, ProposePair,
     PublicationRegistry, PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
     TransportReply, apply_pair_app_grant_batch, decide_installation_pair,
     pair_app_grant_revision, prepare_and_send_pair_command, propose_installation_pair,
 };
-use erpx_identity_access_server::public::field_sharing_replay::QueuedReplayOutcome;
+use erpx_identity_access_server::public::field_sharing_replay::{
+    QueuedReplayOutcome, QueuedReplayTrigger,
+};
 use erpx_identity_access_server::public::permission_catalog::{
     PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
     PermissionNamespace,
@@ -37,6 +40,22 @@ use std::sync::Arc;
 
 fn revision() -> String {
     "a".repeat(64)
+}
+
+fn seeded_grant_revision() -> String {
+    pair_app_grant_revision(
+        &pair_id(),
+        &[PairAppGrant {
+            pair_id: pair_id(),
+            package_id: "pos".to_owned(),
+            directions: vec![PairDirection::Transact],
+            permission_ids: vec!["pos.sell".to_owned()],
+            grant_revision: "0".repeat(64),
+            state: PairAppGrantState::Active,
+            version: 1,
+        }],
+    )
+    .unwrap()
 }
 
 fn pair_id() -> RecordId {
@@ -71,7 +90,7 @@ fn propose(stored_fingerprint: String) -> ProposePair {
         peer_fingerprint: stored_fingerprint.clone(),
         confirmed_fingerprint: stored_fingerprint,
         agreement_ref: "agreement-1".to_owned(),
-        grant_revision: revision(),
+        grant_revision: seeded_grant_revision(),
         initiator_person_id: "person-initiator".to_owned(),
         initiator_user_id: UserId::new("user-initiator").unwrap(),
         proposed_at: 100,
@@ -85,7 +104,7 @@ fn decide(stored_fingerprint: String) -> DecidePair {
         approver_person_id: "person-peer".to_owned(),
         approver_user_id: UserId::new("user-peer").unwrap(),
         peer_fingerprint: stored_fingerprint,
-        peer_grant_revision: revision(),
+        peer_grant_revision: seeded_grant_revision(),
         expected_version: 1,
     }
 }
@@ -122,7 +141,7 @@ fn source_registry() -> PublicationRegistry {
         company_id: CompanyId::new("company-1").unwrap(),
         source_installation_id: InstallationId::new("install-a").unwrap(),
         target_installation_id: InstallationId::new("install-b").unwrap(),
-        grant_revision: revision(),
+        grant_revision: seeded_grant_revision(),
         freshness: SnapshotFreshness {
             source_installation_id: InstallationId::new("install-a").unwrap(),
             version: 1,
@@ -206,7 +225,7 @@ async fn seed_pair(pool: &DatabasePool, stored_fingerprint: &str) {
         purpose: "charge".to_owned(),
         approver_person_id: "person-peer".to_owned(),
         effective_at: 150,
-        grant_revision: revision(),
+        grant_revision: seeded_grant_revision(),
         version: 1,
         field_class: Some(FieldClass::Normal),
         fresh_until: Some(i64::MAX / 2),
@@ -428,6 +447,22 @@ async fn text(pool: &DatabasePool, sql: &'static str, id: &str) -> String {
         .unwrap()
 }
 
+async fn opt_text(pool: &DatabasePool, sql: &'static str, id: &str) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(sql)
+        .bind(id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn opt_num(pool: &DatabasePool, sql: &'static str, id: &str) -> Option<i64> {
+    sqlx::query_scalar::<_, Option<i64>>(sql)
+        .bind(id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
 type Seen = Arc<std::sync::Mutex<Vec<String>>>;
 
 async fn record(
@@ -564,11 +599,146 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(still.status, CommandStatus::AwaitingOutcome, "{still:?}");
             assert_eq!(still.held, None, "{still:?}");
             let still_case = still.case.as_ref().unwrap();
+            assert_eq!(still_case.command_id, "bridge-cmd-0001");
+            assert_eq!(still_case.status, "open");
             assert_eq!(still_case.latest_query_at, 1100);
-            assert_eq!(still_case.receipt_outcome, None);
             assert_eq!(still_case.sent_at, 300);
+            assert_eq!(still_case.receipt_outcome, None);
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                1100
+            );
+            assert_eq!(
+                opt_text(
+                    &pos,
+                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT sent_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                300
+            );
             assert_eq!(count(&pos, cases, "bridge-cmd-0001").await, 1);
             assert_eq!(count(&pos, receipts, "bridge-cmd-0001").await, 0);
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+
+            let restarted_replay = PairInboxBridge::new(std::sync::Arc::new(sender_backend(
+                &pos,
+                dead_port,
+                true,
+            )));
+            let (replay_report, replay_syncs) = restarted_replay
+                .replay_and_sync(
+                    pos.clone(),
+                    "pair-1",
+                    QueuedReplayTrigger::NetworkRecovered,
+                    1150,
+                    &who("user-actor", "company-1", "a-actor", 1150),
+                    &scope(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                replay_report.trigger,
+                QueuedReplayTrigger::NetworkRecovered,
+                "{replay_report:?}"
+            );
+            assert_eq!(replay_report.outcomes.len(), 1, "{replay_report:?}");
+            let retried = &replay_report.outcomes[0];
+            assert_eq!(retried.command_id, "bridge-cmd-0001");
+            assert_eq!(
+                retried.status,
+                CommandStatus::AwaitingOutcome,
+                "{retried:?}"
+            );
+            assert!(retried.receipt.is_none(), "{retried:?}");
+            assert!(!retried.resent, "{retried:?}");
+            assert!(
+                retried
+                    .held
+                    .as_deref()
+                    .is_some_and(|held| held.contains("PAIR_TRANSPORT_UNAVAILABLE")),
+                "{retried:?}"
+            );
+            assert_eq!(replay_syncs.len(), 1, "{replay_syncs:?}");
+            let retried_sync = &replay_syncs[0];
+            assert_eq!(retried_sync.command_id, "bridge-cmd-0001");
+            assert_eq!(
+                retried_sync.status,
+                CommandStatus::AwaitingOutcome,
+                "{retried_sync:?}"
+            );
+            let retried_case = retried_sync.case.as_ref().unwrap();
+            assert_eq!(retried_case.status, "open");
+            assert_eq!(retried_case.latest_query_at, 1150);
+            assert_eq!(retried_case.sent_at, 300);
+            assert_eq!(retried_case.receipt_outcome, None);
+            assert_eq!(
+                text(
+                    &pos,
+                    "SELECT status FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                "open"
+            );
+            assert_eq!(
+                opt_text(
+                    &pos,
+                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                opt_num(
+                    &pos,
+                    "SELECT receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT sent_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                300
+            );
+            let retried_query_at = count(
+                &pos,
+                "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                "bridge-cmd-0001",
+            )
+            .await;
+            assert!(retried_query_at >= 1150, "{retried_query_at}");
+            let retried_payload = text(
+                &pos,
+                "SELECT payload FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                "bridge-cmd-0001",
+            )
+            .await;
+            assert!(retried_payload.contains("1500"), "{retried_payload}");
+            assert_eq!(count(&pos, cases, "bridge-cmd-0001").await, 1);
+            assert_eq!(count(&pos, receipts, "bridge-cmd-0001").await, 0);
+            assert_eq!(count(&pms, receipts, "bridge-cmd-0001").await, 1);
             assert_eq!(seen_log(&seen), vec![post.clone()]);
 
             let recovered = PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, true)));
@@ -616,10 +786,34 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 .unwrap();
             assert_eq!(dup.status, CommandStatus::Confirmed, "{dup:?}");
             assert_eq!(dup.held, None, "{dup:?}");
-            let dup_case = dup.case.as_ref().unwrap();
-            assert_eq!(dup_case.receipt_at, Some(checked));
-            assert_eq!(dup_case.latest_query_at, checked);
-            assert_eq!(dup_case.receipt_reason.as_deref(), Some("bridge_receipt"));
+            assert!(dup.case.is_none(), "{dup:?}");
+            assert_eq!(
+                opt_num(
+                    &pos,
+                    "SELECT receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                Some(checked)
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                checked
+            );
+            assert_eq!(
+                text(
+                    &pos,
+                    "SELECT receipt_reason FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                "bridge_receipt"
+            );
             assert_eq!(count(&pos, cases, "bridge-cmd-0001").await, 1);
             assert_eq!(count(&pos, receipts, "bridge-cmd-0001").await, 1);
             assert_eq!(seen_log(&seen), vec![post.clone(), get1.clone()]);
@@ -737,7 +931,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 }),
                 held: None,
             };
-            let conflicted = sync_transport_outcome(
+            let conflict_error = sync_transport_outcome(
                 pos.clone(),
                 &stale,
                 &who("user-actor", "company-1", "a-actor", 1700),
@@ -745,12 +939,26 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 1700,
             )
             .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(conflicted.receipt_outcome.as_deref(), Some("conflicted"));
-            assert_eq!(conflicted.receipt_reason.as_deref(), Some("stale_receipt"));
-            assert_eq!(conflicted.receipt_at, Some(2100));
-            assert_eq!(conflicted.latest_query_at, 2100);
+            .unwrap_err();
+            assert_eq!(conflict_error.code, "PAIR_INBOX_OUTCOME_INVALID");
+            assert_eq!(
+                opt_text(
+                    &pos,
+                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0002",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0002",
+                )
+                .await,
+                1600
+            );
             assert_eq!(count(&pos, cases, "bridge-cmd-0002").await, 1);
             assert_eq!(count(&pos, total, "company-1").await, 2);
             assert_eq!(count(&pos, receipts, "bridge-cmd-0002").await, 0);
@@ -851,7 +1059,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
 
             let bridge_off =
                 PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, true)));
-            let held = bridge_off
+            let held_error = bridge_off
                 .verify_and_sync(
                     pos.clone(),
                     "pair-1",
@@ -861,16 +1069,26 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     2600,
                 )
                 .await
-                .unwrap();
-            assert_eq!(held.status, CommandStatus::Conflicted, "{held:?}");
-            assert_eq!(held.held, None, "{held:?}");
-            let held_case = held.case.as_ref().unwrap();
-            assert_eq!(held_case.status, "open");
-            assert_eq!(held_case.receipt_outcome.as_deref(), Some("conflicted"));
-            assert_eq!(held_case.receipt_reason.as_deref(), Some("bridge_receipt"));
-            assert!(held_case.receipt_at.is_some());
-            assert!(held_case.latest_query_at >= 2500);
-            assert_eq!(held_case.sent_at, 2400);
+                .unwrap_err();
+            assert_eq!(held_error.code, "PAIR_INBOX_OUTCOME_INVALID");
+            assert_eq!(
+                opt_text(
+                    &pos,
+                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                2500
+            );
             assert_eq!(count(&pos, cases, "bridge-cmd-a0001off").await, 1);
             assert_eq!(count(&pos, total, "company-1").await, 3);
             assert_eq!(count(&pos, receipts, "bridge-cmd-a0001off").await, 1);
@@ -895,6 +1113,457 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     get_off.clone()
                 ]
             );
+
+            let pos6 = pos.clone();
+            let pms6 = pms.clone();
+            let seen6 = seen.clone();
+            let post6 = post.clone();
+            let get16 = get1.clone();
+            let get_off6 = get_off.clone();
+            let port6 = port;
+            let receipts6 = receipts;
+            let cases6 = cases;
+            let total6 = total;
+            fixture::with_database(6, move |unknown| async move {
+                let pos = pos6;
+                let pms = pms6;
+                let seen = seen6;
+                let post = post6;
+                let get1 = get16;
+                let get_off = get_off6;
+                let port = port6;
+                let receipts = receipts6;
+                let cases = cases6;
+                let total = total6;
+                migrate(&unknown).await;
+                seed_pair(&unknown, &initiator_fingerprint()).await;
+                let get_nf =
+                    "GET /internal/installation-pairs/pair-1/commands/bridge-cmd-0004".to_owned();
+                let unknown_seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let unknown_dest: Arc<dyn PairCommandDestination> =
+                    Arc::new(PairCommandBackend::new(
+                        [("holding-1".to_owned(), unknown.clone())],
+                        Arc::new(ConfirmOwner),
+                        Some(local_identity()),
+                        BTreeMap::new(),
+                    ));
+                let unknown_app = pair_command_router(unknown_dest).layer(
+                    axum::middleware::from_fn_with_state(unknown_seen.clone(), record),
+                );
+                let unknown_addr = serve(unknown_app).await;
+                let unknown_port = unknown_addr.port();
+
+                let mut dropping_nf = DropReply {
+                    inner: http_transport(port, source_identity()),
+                    armed: true,
+                };
+                let lost_nf = run_prepare(
+                    &pos,
+                    &mut dropping_nf,
+                    cmd_input("bridge-cmd-0004", 9100),
+                    2700,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    lost_nf.status,
+                    CommandStatus::AwaitingOutcome,
+                    "{lost_nf:?}"
+                );
+                assert!(lost_nf.receipt.is_none());
+                assert_eq!(count(&pos, receipts, "bridge-cmd-0004").await, 0);
+                assert_eq!(count(&pms, receipts, "bridge-cmd-0004").await, 1);
+                assert_eq!(count(&unknown, receipts, "bridge-cmd-0004").await, 0);
+                assert_eq!(seen_log(&seen).len(), 7);
+                assert!(seen_log(&unknown_seen).is_empty());
+                seed_binding(&pos, "bridge-cmd-0004", 2700).await;
+
+                let pending_nf = sync_transport_outcome(
+                    pos.clone(),
+                    &lost_nf,
+                    &who("user-actor", "company-1", "a-actor", 2800),
+                    &scope(),
+                    2800,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(pending_nf.status, "open");
+                assert_eq!(pending_nf.receipt_outcome, None);
+                assert_eq!(pending_nf.sent_at, 2700);
+                assert_eq!(pending_nf.latest_query_at, 2800);
+                assert!(pending_nf.payload.contains("9100"), "{}", pending_nf.payload);
+                assert_eq!(count(&pos, cases, "bridge-cmd-0004").await, 1);
+                assert_eq!(count(&pos, total, "company-1").await, 4);
+
+                let bridge_unknown = PairInboxBridge::new(std::sync::Arc::new(sender_backend(
+                    &pos,
+                    unknown_port,
+                    true,
+                )));
+                let not_known = bridge_unknown
+                    .verify_and_sync(
+                        pos.clone(),
+                        "pair-1",
+                        "bridge-cmd-0004",
+                        &who("user-actor", "company-1", "a-actor", 2900),
+                        &scope(),
+                        2900,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    not_known.status,
+                    CommandStatus::AwaitingOutcome,
+                    "{not_known:?}"
+                );
+                assert_eq!(not_known.held, None, "{not_known:?}");
+                let not_known_case = not_known.case.as_ref().unwrap();
+                assert_eq!(not_known_case.status, "open");
+                assert_eq!(not_known_case.latest_query_at, 2900);
+                assert_eq!(not_known_case.sent_at, 2700);
+                assert_eq!(not_known_case.receipt_outcome, None);
+                assert_eq!(
+                    text(
+                        &pos,
+                        "SELECT status FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0004",
+                    )
+                    .await,
+                    "open"
+                );
+                assert_eq!(
+                    opt_text(
+                        &pos,
+                        "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0004",
+                    )
+                    .await,
+                    None
+                );
+                assert_eq!(
+                    opt_num(
+                        &pos,
+                        "SELECT receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0004",
+                    )
+                    .await,
+                    None
+                );
+                assert_eq!(
+                    count(
+                        &pos,
+                        "SELECT sent_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0004",
+                    )
+                    .await,
+                    2700
+                );
+                assert_eq!(
+                    count(
+                        &pos,
+                        "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0004",
+                    )
+                    .await,
+                    2900
+                );
+                let nf_payload = text(
+                    &pos,
+                    "SELECT payload FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0004",
+                )
+                .await;
+                assert!(nf_payload.contains("9100"), "{nf_payload}");
+                assert_eq!(count(&pos, cases, "bridge-cmd-0004").await, 1);
+                assert_eq!(count(&pos, receipts, "bridge-cmd-0004").await, 0);
+                assert_eq!(count(&pms, receipts, "bridge-cmd-0004").await, 1);
+                assert_eq!(count(&unknown, receipts, "bridge-cmd-0004").await, 0);
+                assert_eq!(seen_log(&seen).len(), 7);
+                assert_eq!(seen_log(&unknown_seen), vec![get_nf.clone()]);
+
+                let bridge_real =
+                    PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, true)));
+                let done_nf = bridge_real
+                    .verify_and_sync(
+                        pos.clone(),
+                        "pair-1",
+                        "bridge-cmd-0004",
+                        &who("user-actor", "company-1", "a-actor", 3000),
+                        &scope(),
+                        3000,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(done_nf.status, CommandStatus::Confirmed, "{done_nf:?}");
+                assert_eq!(done_nf.held, None, "{done_nf:?}");
+                let nf_done_case = done_nf.case.as_ref().unwrap();
+                assert_eq!(
+                    nf_done_case.receipt_outcome.as_deref(),
+                    Some("confirmed")
+                );
+                assert_eq!(
+                    nf_done_case.receipt_reason.as_deref(),
+                    Some("bridge_receipt")
+                );
+                let checked_nf = count(
+                    &pos,
+                    "SELECT checked_at FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "bridge-cmd-0004",
+                )
+                .await;
+                assert_eq!(nf_done_case.receipt_at, Some(checked_nf));
+                assert_eq!(nf_done_case.latest_query_at, checked_nf);
+                assert_eq!(nf_done_case.sent_at, 2700);
+                assert_eq!(count(&pos, cases, "bridge-cmd-0004").await, 1);
+                assert_eq!(count(&pos, total, "company-1").await, 4);
+                assert_eq!(count(&pos, receipts, "bridge-cmd-0004").await, 1);
+                assert_eq!(count(&pms, receipts, "bridge-cmd-0004").await, 1);
+                assert_eq!(count(&unknown, receipts, "bridge-cmd-0004").await, 0);
+                assert_eq!(seen_log(&unknown_seen), vec![get_nf.clone()]);
+                assert_eq!(
+                    seen_log(&seen),
+                    vec![
+                        post.clone(),
+                        get1.clone(),
+                        post.clone(),
+                        post.clone(),
+                        post.clone(),
+                        get_off.clone(),
+                        post.clone(),
+                        get_nf.clone()
+                    ]
+                );
+            })
+            .await;
+
+            let get_late =
+                "GET /internal/installation-pairs/pair-1/commands/bridge-cmd-0005".to_owned();
+            let mut dropping_late = DropReply {
+                inner: http_transport(port, source_identity()),
+                armed: true,
+            };
+            let lost_late = run_prepare(
+                &pos,
+                &mut dropping_late,
+                cmd_input("bridge-cmd-0005", 3100),
+                3100,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost_late.status, CommandStatus::AwaitingOutcome, "{lost_late:?}");
+            assert!(lost_late.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "bridge-cmd-0005").await, 0);
+            assert_eq!(count(&pms, receipts, "bridge-cmd-0005").await, 1);
+            assert_eq!(seen_log(&seen).len(), 9);
+            assert_eq!(seen_log(&seen).last(), Some(&post));
+            seed_binding(&pos, "bridge-cmd-0005", 3100).await;
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                1
+            );
+
+            let pending_late = sync_transport_outcome(
+                pos.clone(),
+                &lost_late,
+                &who("user-actor", "company-1", "a-actor", 3200),
+                &scope(),
+                3200,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(pending_late.status, "open");
+            assert_eq!(pending_late.receipt_outcome, None);
+            assert_eq!(pending_late.sent_at, 3100);
+            assert_eq!(pending_late.latest_query_at, 3200);
+            assert_eq!(pending_late.branch_id.as_deref(), Some("branch-1"));
+            assert_eq!(pending_late.assignee, "user-assignee");
+            assert_eq!(pending_late.package_id, "pos");
+            assert!(pending_late.payload.contains("3100"), "{}", pending_late.payload);
+            assert!(
+                pending_late.payload.contains("room_charge"),
+                "{}",
+                pending_late.payload
+            );
+            assert_eq!(count(&pos, cases, "bridge-cmd-0005").await, 1);
+            assert_eq!(count(&pos, total, "company-1").await, 5);
+
+            let late_ack = CommandTransportOutcome {
+                command_id: "bridge-cmd-0005".to_owned(),
+                status: CommandStatus::Confirmed,
+                payload_hash: lost_late.payload_hash.clone(),
+                receipt: Some(CommandReceipt {
+                    command_id: "bridge-cmd-0005".to_owned(),
+                    pair_id: pair_id(),
+                    package_id: "pos".to_owned(),
+                    kind: "bridge_note".to_owned(),
+                    payload_hash: lost_late.payload_hash.clone(),
+                    outcome: ReceiptOutcome::Confirmed,
+                    reason: Some("bridge_receipt".to_owned()),
+                    recorded_at: 3300,
+                    checked_at: 3300,
+                }),
+                held: None,
+            };
+            let late_denied = sync_transport_outcome(
+                pos.clone(),
+                &late_ack,
+                &who("user-foreign", "company-2", "a-foreign", 3300),
+                &scope(),
+                3300,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(late_denied.kind, FailureKind::Forbidden);
+            assert_eq!(late_denied.code, "PAIR_INBOX_ACTOR_COMPANY_MISMATCH");
+            assert_eq!(
+                text(
+                    &pos,
+                    "SELECT status FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                "open"
+            );
+            assert_eq!(
+                opt_text(
+                    &pos,
+                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                opt_num(
+                    &pos,
+                    "SELECT receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                3200
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT sent_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                3100
+            );
+            let late_payload = text(
+                &pos,
+                "SELECT payload FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                "bridge-cmd-0005",
+            )
+            .await;
+            assert!(late_payload.contains("3100"), "{late_payload}");
+            assert_eq!(count(&pos, cases, "bridge-cmd-0005").await, 1);
+            assert_eq!(count(&pos, total, "company-1").await, 5);
+            assert_eq!(count(&pos, receipts, "bridge-cmd-0005").await, 0);
+            assert_eq!(count(&pms, receipts, "bridge-cmd-0005").await, 1);
+            assert_eq!(seen_log(&seen).len(), 9);
+
+            let recovered_late = PairInboxBridge::new(std::sync::Arc::new(sender_backend(
+                &pos, port, true,
+            )));
+            let done_late = recovered_late
+                .verify_and_sync(
+                    pos.clone(),
+                    "pair-1",
+                    "bridge-cmd-0005",
+                    &who("user-actor", "company-1", "a-actor", 3400),
+                    &scope(),
+                    3400,
+                )
+                .await
+                .unwrap();
+            assert_eq!(done_late.status, CommandStatus::Confirmed, "{done_late:?}");
+            assert_eq!(done_late.held, None, "{done_late:?}");
+            let late_done_case = done_late.case.as_ref().unwrap();
+            assert_eq!(late_done_case.receipt_outcome.as_deref(), Some("confirmed"));
+            assert_eq!(
+                late_done_case.receipt_reason.as_deref(),
+                Some("bridge_receipt")
+            );
+            let checked_late = count(
+                &pos,
+                "SELECT checked_at FROM installation_pair_command_receipts WHERE command_id=$1",
+                "bridge-cmd-0005",
+            )
+            .await;
+            assert_eq!(late_done_case.receipt_at, Some(checked_late));
+            assert_eq!(late_done_case.latest_query_at, checked_late);
+            assert_eq!(late_done_case.sent_at, 3100);
+            assert_eq!(count(&pos, cases, "bridge-cmd-0005").await, 1);
+            assert_eq!(count(&pos, total, "company-1").await, 5);
+            assert_eq!(count(&pos, receipts, "bridge-cmd-0005").await, 1);
+            assert_eq!(count(&pms, receipts, "bridge-cmd-0005").await, 1);
+            assert_eq!(seen_log(&seen).len(), 10);
+            assert_eq!(seen_log(&seen).last(), Some(&get_late));
+            assert_eq!(
+                seen_log(&seen)
+                    .iter()
+                    .filter(|entry| *entry == &post)
+                    .count(),
+                6
+            );
+
+            let again_late = PairInboxBridge::new(std::sync::Arc::new(sender_backend(
+                &pos, port, true,
+            )));
+            let dup_late = again_late
+                .verify_and_sync(
+                    pos.clone(),
+                    "pair-1",
+                    "bridge-cmd-0005",
+                    &who("user-actor", "company-1", "a-actor", 3500),
+                    &scope(),
+                    3500,
+                )
+                .await
+                .unwrap();
+            assert_eq!(dup_late.status, CommandStatus::Confirmed, "{dup_late:?}");
+            assert_eq!(dup_late.held, None, "{dup_late:?}");
+            assert!(dup_late.case.is_none(), "{dup_late:?}");
+            assert_eq!(
+                opt_num(
+                    &pos,
+                    "SELECT receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                Some(checked_late)
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0005",
+                )
+                .await,
+                checked_late
+            );
+            assert_eq!(count(&pos, cases, "bridge-cmd-0005").await, 1);
+            assert_eq!(count(&pos, receipts, "bridge-cmd-0005").await, 1);
+            assert_eq!(count(&pms, receipts, "bridge-cmd-0005").await, 1);
+            assert_eq!(seen_log(&seen).len(), 10);
         })
         .await
     })

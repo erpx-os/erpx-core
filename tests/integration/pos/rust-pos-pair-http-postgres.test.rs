@@ -39,7 +39,7 @@ use erpx_pms_server::public::guest_account::PmsGuestAccountActor;
 use erpx_pms_server::public::room_board::PmsBoardActor;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -373,7 +373,7 @@ async fn read_http_message(
     Ok(Some(head))
 }
 
-async fn serve_proxy(destination_port: u16, drop_next: Arc<AtomicBool>) -> u16 {
+async fn serve_proxy(destination_port: u16, drop_next: Arc<AtomicUsize>) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind proxy");
@@ -400,7 +400,8 @@ async fn serve_proxy(destination_port: u16, drop_next: Arc<AtomicBool>) -> u16 {
                     let Ok(Some(response)) = read_http_message(&mut upstream).await else {
                         return;
                     };
-                    if drop_next.swap(false, Ordering::SeqCst) {
+                    if drop_next.load(Ordering::SeqCst) > 0 {
+                        drop_next.fetch_sub(1, Ordering::SeqCst);
                         return;
                     }
                     if client.write_all(&response).await.is_err() {
@@ -604,7 +605,7 @@ async fn run_cases(system: account::System, pms: DatabasePool, checks: Arc<Mutex
     let reviewer_central = account::login(&system, "b@example.test", None).await;
     let reviewer = account::child(&system, &reviewer_central, account::ACME).await;
     sqlx::raw_sql(
-        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active'),('branch-1','branch','main','Main branch','company','company',NULL,'active'); \
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active'),('branch-1','branch','main','Main branch','company','company',NULL,'active'),('branch-2','branch','west','West branch','company','company',NULL,'active'); \
          INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','custom_pos_pair','POS pair cashier',false,1,'active'),('*','pos_read_role','POS read only',false,1,'active'); \
          INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_pos_pair',1,'[\"pos.sell\",\"pos.read\",\"module.pos.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0),('*','pos_read_role',1,'[\"pos.read\",\"module.pos.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0)",
     )
@@ -647,7 +648,7 @@ async fn run_cases(system: account::System, pms: DatabasePool, checks: Arc<Mutex
     let destination_app = pair_command_router(destination)
         .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
     let destination_port = serve(destination_app).await;
-    let drop_next = Arc::new(AtomicBool::new(false));
+    let drop_next = Arc::new(AtomicUsize::new(0));
     let proxy_port = serve_proxy(destination_port, drop_next.clone()).await;
 
     let policy = Arc::new(cred::account::policy());
@@ -855,7 +856,7 @@ async fn run_cases(system: account::System, pms: DatabasePool, checks: Arc<Mutex
     )
     .await;
 
-    drop_next.store(true, Ordering::SeqCst);
+    drop_next.store(1, Ordering::SeqCst);
     let (status, value) = http_request(
         port,
         "POST",
@@ -1110,6 +1111,167 @@ async fn run_cases(system: account::System, pms: DatabasePool, checks: Arc<Mutex
             && seen_log(&seen) == expected_c,
         format!("http={status} body={value} log={:?}", seen_log(&seen)),
     );
+
+    let mut wrong_branch_submit = submit_headers(&cashier, Some("cmd-a"));
+    for (name, value) in &mut wrong_branch_submit {
+        if *name == "x-erpx-workspace-branch" {
+            *value = "west".to_owned();
+        }
+    }
+    let (status, value) = http_request(
+        port,
+        "POST",
+        "/pos/room-charges",
+        &wrong_branch_submit,
+        &submit_body("cmd-a", 1500),
+    )
+    .await;
+    ck(
+        "s1",
+        "scope-mismatch-submit-never-finalizes",
+        status == 404
+            && value["error"]["code"] == "INSTALLATION_PAIR_NOT_FOUND"
+            && seen_log(&seen) == expected_c
+            && count(&pos, RECEIPTS, "cmd-a").await == 1
+            && count(&pms, RECEIPTS, "cmd-a").await == 1
+            && count(&pms, ENTRIES, "cmd-a").await == 1
+            && due(&pms).await == 4500,
+        format!("http={status} body={value} log={:?}", seen_log(&seen)),
+    );
+
+    let (status, value) = http_request(
+        port,
+        "POST",
+        "/pos/room-charges",
+        &submit_headers(&cashier, Some("cmd-a")),
+        &submit_body("cmd-a", 9999),
+    )
+    .await;
+    ck(
+        "s2",
+        "wrong-amount-replay-never-finalizes",
+        status == 503
+            && value["error"]["code"] == "PAIR_DESTINATION_UNAVAILABLE"
+            && value["status"] != "confirmed"
+            && seen_log(&seen) == expected_c
+            && count(&pos, RECEIPTS, "cmd-a").await == 1
+            && count(&pms, RECEIPTS, "cmd-a").await == 1
+            && count(&pms, ENTRIES, "cmd-a").await == 1
+            && due(&pms).await == 4500,
+        format!("http={status} body={value} log={:?}", seen_log(&seen)),
+    );
+
+    let mut wrong_branch_status = status_headers(&cashier);
+    for (name, value) in &mut wrong_branch_status {
+        if *name == "x-erpx-workspace-branch" {
+            *value = "west".to_owned();
+        }
+    }
+    let (status, value) = http_request(
+        port,
+        "GET",
+        "/api/v1/pos/pair-commands/pair-1/cmd-a/status",
+        &wrong_branch_status,
+        "",
+    )
+    .await;
+    ck(
+        "s3",
+        "scope-mismatch-status-never-finalizes",
+        status == 404
+            && value["error"]["code"] == "INSTALLATION_PAIR_NOT_FOUND"
+            && seen_log(&seen) == expected_c
+            && count(&pms, ENTRIES, "cmd-a").await == 1
+            && due(&pms).await == 4500,
+        format!("http={status} body={value} log={:?}", seen_log(&seen)),
+    );
+
+    let (status, value) = http_request(
+        port,
+        "GET",
+        "/api/v1/pos/pair-commands/pair-1/cmd-a/status",
+        &status_headers(&cashier),
+        "",
+    )
+    .await;
+    ck(
+        "s4",
+        "original-order-still-confirms-once",
+        status == 200
+            && value["commandId"] == "cmd-a"
+            && value["status"] == "confirmed"
+            && !value["receipt"].is_null()
+            && seen_log(&seen) == expected_c
+            && count(&pos, RECEIPTS, "cmd-a").await == 1
+            && count(&pms, ENTRIES, "cmd-a").await == 1
+            && due(&pms).await == 4500,
+        format!("http={status} body={value} log={:?}", seen_log(&seen)),
+    );
+
+    drop_next.store(2, Ordering::SeqCst);
+    let (status, value) = http_request(
+        port,
+        "POST",
+        "/pos/room-charges",
+        &submit_headers(&cashier, Some("cmd-b2")),
+        &submit_body("cmd-b2", 600),
+    )
+    .await;
+    let mut expected_b2 = expected_c.clone();
+    expected_b2.push(POST_PATH.to_owned());
+    expected_b2.push("GET /internal/installation-pairs/pair-1/commands/cmd-b2".to_owned());
+    ck(
+        "b2",
+        "lost-dispatch-and-lookup-stay-awaiting",
+        status == 200
+            && value["command_id"] == "cmd-b2"
+            && value["status"] == "awaiting_outcome"
+            && value["receipt"].is_null()
+            && count(&pos, RECEIPTS, "cmd-b2").await == 0
+            && count(&pms, RECEIPTS, "cmd-b2").await == 1
+            && count(&pms, ENTRIES, "cmd-b2").await == 1
+            && due(&pms).await == 5100
+            && seen_log(&seen) == expected_b2,
+        format!(
+            "http={status} body={value} pos_receipts={} pms_receipts={} entries={} due={} log={:?}",
+            count(&pos, RECEIPTS, "cmd-b2").await,
+            count(&pms, RECEIPTS, "cmd-b2").await,
+            count(&pms, ENTRIES, "cmd-b2").await,
+            due(&pms).await,
+            seen_log(&seen)
+        ),
+    );
+
+    let (status, value) = http_request(
+        port,
+        "GET",
+        "/api/v1/pos/pair-commands/pair-1/cmd-b2/status",
+        &status_headers(&cashier),
+        "",
+    )
+    .await;
+    expected_b2.push("GET /internal/installation-pairs/pair-1/commands/cmd-b2".to_owned());
+    ck(
+        "b2",
+        "status-reconciliation-confirms-without-second-charge",
+        status == 200
+            && value["commandId"] == "cmd-b2"
+            && value["status"] == "confirmed"
+            && !value["receipt"].is_null()
+            && count(&pos, RECEIPTS, "cmd-b2").await == 1
+            && count(&pms, RECEIPTS, "cmd-b2").await == 1
+            && count(&pms, ENTRIES, "cmd-b2").await == 1
+            && due(&pms).await == 5100
+            && seen_log(&seen) == expected_b2,
+        format!(
+            "http={status} body={value} pos_receipts={} pms_receipts={} entries={} due={} log={:?}",
+            count(&pos, RECEIPTS, "cmd-b2").await,
+            count(&pms, RECEIPTS, "cmd-b2").await,
+            count(&pms, ENTRIES, "cmd-b2").await,
+            due(&pms).await,
+            seen_log(&seen)
+        ),
+    );
 }
 
 #[tokio::test]
@@ -1133,5 +1295,5 @@ async fn pos_pair_http_gates_and_status_only_recovery() {
     .await;
     let ck = checks.lock().unwrap();
     assert_eq!(ck.failed, 0, "{:?}", ck.lines);
-    assert_eq!(ck.lines.len(), 20, "{:?}", ck.lines);
+    assert_eq!(ck.lines.len(), 26, "{:?}", ck.lines);
 }
