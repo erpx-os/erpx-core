@@ -18,8 +18,6 @@
 //! `STAFF_APPROVAL_REROUTE_UNAVAILABLE`. Session/context refusal (for
 //! example a non-Holding audience ⇒ 404 `NOT_FOUND`) stays with the
 //! composition-supplied resolver, mirroring the oversight backend
-//! context; task-reroute authority stays with the port's operations
-//! command, so this adapter does not pre-gate that arm.
 use crate::adapters::staff_approvals_http::{
     StaffApprovalHttpBackend, StaffApprovalHttpCommand, StaffApprovalHttpFuture,
     StaffApprovalHttpRequest, StaffApprovalHttpResponse,
@@ -27,7 +25,7 @@ use crate::adapters::staff_approvals_http::{
 use crate::adapters::staff_approvals_postgres::staff_approval_queue_rows;
 use crate::domain::staff_approvals::{StaffRerouteInput, staff_queue_payload};
 use crate::domain::task_reroute::TaskRerouteInput;
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
 use serde_json::Value;
@@ -43,6 +41,8 @@ pub struct StaffApprovalActor {
     pub company_id: CompanyId,
     pub beta: bool,
     pub company_authority: bool,
+    pub role: Option<String>,
+    pub assignment_id: Option<String>,
 }
 
 /// Composition-supplied actor resolution. `mutation` is `false` for
@@ -157,6 +157,38 @@ fn require_company_authority(actor: &StaffApprovalActor) -> Result<(), BusinessE
     }
 }
 
+const CONTEXT_USER_HEADER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_COMPANY_HEADER: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_HOLDING_HEADER: HeaderName = HeaderName::from_static("x-erpx-context-holding");
+const CONTEXT_ROLE_HEADER: HeaderName = HeaderName::from_static("x-erpx-context-role");
+const CONTEXT_ASSIGNMENT_HEADER: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+
+fn require_current_tenant(
+    headers: &HeaderMap,
+    holding_slug: &str,
+    actor: &StaffApprovalActor,
+) -> Result<(), BusinessError> {
+    for (name, expected) in [
+        (CONTEXT_USER_HEADER, Some(actor.user_id.as_str())),
+        (CONTEXT_COMPANY_HEADER, Some(actor.company_id.as_str())),
+        (CONTEXT_HOLDING_HEADER, Some(holding_slug)),
+        (CONTEXT_ROLE_HEADER, actor.role.as_deref()),
+        (CONTEXT_ASSIGNMENT_HEADER, actor.assignment_id.as_deref()),
+    ] {
+        let mut values = headers.get_all(name).iter();
+        let first = values.next();
+        if values.next().is_some() {
+            return Err(not_found());
+        }
+        if let Some(value) = first {
+            if Some(value.to_str().map_err(|_| not_found())?) != expected {
+                return Err(not_found());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct PgStaffApprovalBackend<P, R = ()> {
     pool: PgPool,
     port: P,
@@ -203,6 +235,7 @@ impl<P: StaffTaskReroutePort, R: StaffReroutePort> StaffApprovalHttpBackend
                 StaffApprovalHttpCommand::Queue => {
                     let actor = (self.actor_of)(request.headers, false)?;
                     require_company_authority(&actor)?;
+                    require_current_tenant(request.headers, request.holding_slug, &actor)?;
                     let mut connection =
                         self.pool.acquire().await.map_err(|_| queue_unavailable())?;
                     let rows = staff_approval_queue_rows(
@@ -217,6 +250,7 @@ impl<P: StaffTaskReroutePort, R: StaffReroutePort> StaffApprovalHttpBackend
                 StaffApprovalHttpCommand::Reroute { id, input, key } => {
                     let actor = (self.actor_of)(request.headers, true)?;
                     require_company_authority(&actor)?;
+                    require_current_tenant(request.headers, request.holding_slug, &actor)?;
                     let mut connection = self
                         .pool
                         .acquire()
@@ -239,6 +273,7 @@ impl<P: StaffTaskReroutePort, R: StaffReroutePort> StaffApprovalHttpBackend
                 }
                 StaffApprovalHttpCommand::TaskReroute { id, body, key } => {
                     let actor = (self.actor_of)(request.headers, true)?;
+                    require_current_tenant(request.headers, request.holding_slug, &actor)?;
                     // Same wire shape and bounds as the operations
                     // reroute ingress and the owner command itself;
                     // invalid bodies fail before any transaction.
@@ -295,6 +330,16 @@ mod tests {
             company_id: CompanyId::new("company-1").unwrap(),
             beta: false,
             company_authority: authority,
+            role: None,
+            assignment_id: None,
+        }
+    }
+
+    fn signed_actor() -> StaffApprovalActor {
+        StaffApprovalActor {
+            role: Some("people_manager".into()),
+            assignment_id: Some("assignment-1".into()),
+            ..actor(true)
         }
     }
 
@@ -376,6 +421,125 @@ mod tests {
         assert_eq!(error.kind, FailureKind::NotFound);
         assert_eq!(error.code, "NOT_FOUND");
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    fn context_headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        headers
+    }
+
+    #[tokio::test]
+    async fn queue_stale_context_headers_are_404_before_sql() {
+        for headers in [
+            context_headers(&[("x-erpx-context-company", "company-2")]),
+            context_headers(&[("x-erpx-context-holding", "other")]),
+            context_headers(&[("x-erpx-context-user", "user-2")]),
+            context_headers(&[
+                ("x-erpx-context-company", "company-1"),
+                ("x-erpx-context-company", "company-1"),
+            ]),
+        ] {
+            let backend = backend(
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(Vec::new())),
+                Some(actor(true)),
+            );
+            let error = backend
+                .execute(request(&headers, StaffApprovalHttpCommand::Queue))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::NotFound);
+            assert_eq!(error.code, "NOT_FOUND");
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_matching_context_headers_reach_sql() {
+        let headers = context_headers(&[
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-holding", "acme"),
+        ]);
+        let backend = backend(
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Some(actor(true)),
+        );
+        let error = backend
+            .execute(request(&headers, StaffApprovalHttpCommand::Queue))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "STAFF_APPROVAL_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn queue_stale_role_assignment_headers_are_404_before_sql() {
+        for (resolved, headers) in [
+            (
+                signed_actor(),
+                context_headers(&[("x-erpx-context-role", "hr_admin")]),
+            ),
+            (
+                signed_actor(),
+                context_headers(&[("x-erpx-context-assignment", "assignment-2")]),
+            ),
+            (
+                signed_actor(),
+                context_headers(&[
+                    ("x-erpx-context-role", "people_manager"),
+                    ("x-erpx-context-role", "people_manager"),
+                ]),
+            ),
+            (
+                actor(true),
+                context_headers(&[("x-erpx-context-role", "people_manager")]),
+            ),
+            (
+                actor(true),
+                context_headers(&[("x-erpx-context-assignment", "assignment-1")]),
+            ),
+        ] {
+            let backend = backend(
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(Vec::new())),
+                Some(resolved),
+            );
+            let error = backend
+                .execute(request(&headers, StaffApprovalHttpCommand::Queue))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::NotFound);
+            assert_eq!(error.code, "NOT_FOUND");
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_matching_role_assignment_headers_reach_sql() {
+        let headers = context_headers(&[
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-holding", "acme"),
+            ("x-erpx-context-role", "people_manager"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]);
+        let backend = backend(
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Some(signed_actor()),
+        );
+        let error = backend
+            .execute(request(&headers, StaffApprovalHttpCommand::Queue))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "STAFF_APPROVAL_UNAVAILABLE");
     }
 
     #[tokio::test]
@@ -551,5 +715,88 @@ mod tests {
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, "STAFF_APPROVAL_REROUTE_UNAVAILABLE");
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reroute_stale_context_headers_are_404_before_pool_and_port() {
+        for headers in [
+            context_headers(&[("x-erpx-context-company", "company-2")]),
+            context_headers(&[("x-erpx-context-holding", "other")]),
+            context_headers(&[("x-erpx-context-role", "people_manager")]),
+            context_headers(&[
+                ("x-erpx-context-company", "company-1"),
+                ("x-erpx-context-company", "company-1"),
+            ]),
+        ] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/erpx").unwrap();
+            let backend = PgStaffApprovalBackend::with_reroute_port(
+                pool,
+                Port {
+                    seen: Arc::new(Mutex::new(Vec::new())),
+                },
+                ReroutePort { seen: seen.clone() },
+                Arc::new(|_headers, _mutation| Ok(actor(true))),
+            );
+            let error = backend
+                .execute(request(
+                    &headers,
+                    StaffApprovalHttpCommand::Reroute {
+                        id: "inst-1".into(),
+                        input: reroute_input(),
+                        key: "key-1".into(),
+                    },
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::NotFound);
+            assert_eq!(error.code, "NOT_FOUND");
+            assert!(seen.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn task_reroute_stale_context_headers_are_404_before_parse_and_port() {
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.append(
+            CONTEXT_COMPANY_HEADER,
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        for (headers, body) in [
+            (
+                context_headers(&[("x-erpx-context-company", "company-2")]),
+                task_body(),
+            ),
+            (
+                context_headers(&[("x-erpx-context-assignment", "assignment-1")]),
+                task_body(),
+            ),
+            (
+                context_headers(&[("x-erpx-context-company", "company-2")]),
+                serde_json::json!({"reason": "x"}),
+            ),
+            (non_utf8, task_body()),
+        ] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let backend = backend(
+                seen.clone(),
+                Arc::new(Mutex::new(Vec::new())),
+                Some(actor(true)),
+            );
+            let error = backend
+                .execute(request(
+                    &headers,
+                    StaffApprovalHttpCommand::TaskReroute {
+                        id: "inst-1".into(),
+                        body,
+                        key: "key-1".into(),
+                    },
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::NotFound);
+            assert_eq!(error.code, "NOT_FOUND");
+            assert!(seen.lock().unwrap().is_empty());
+        }
     }
 }

@@ -146,6 +146,47 @@ fn input_invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("APPROVAL_OPEN_GUARD_INPUT_INVALID", message)
 }
 
+fn validate_facts(facts: &ApprovalOpenGuardFacts<'_>) -> Result<(), BusinessError> {
+    if facts.company_id.trim().is_empty() || facts.company_id.chars().count() > 200 {
+        return Err(input_invalid("The approval company is invalid."));
+    }
+    if facts.record_id.is_empty() {
+        return Err(input_invalid("The approval record is invalid."));
+    }
+    match facts.kind {
+        "expense" | "leave" | "leave_cancellation" | "overtime" => {
+            if !matches!(facts.phase, "request" | "start" | "completion") {
+                return Err(BusinessError::invalid(
+                    "OWNER_APPROVAL_PHASE_INVALID",
+                    "Use a request, start or completion approval phase.",
+                ));
+            }
+        }
+        "task" => {
+            if !matches!(facts.phase, "start" | "completion") {
+                return Err(BusinessError::invalid(
+                    "TASK_APPROVAL_PHASE_INVALID",
+                    "Use a start or completion task approval phase.",
+                ));
+            }
+        }
+        "legal" => {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "LEGAL_OWNER_REQUIRED",
+                "Use the Legal approval endpoint with record access checks.",
+            ));
+        }
+        _ => {
+            return Err(BusinessError::invalid(
+                "OWNER_APPROVAL_KIND_INVALID",
+                "Use an expense, leave, leave_cancellation or overtime approval.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn number(value: i64) -> Value {
     Value::Number(value.into())
 }
@@ -197,6 +238,7 @@ pub fn plan_open_approval_guards(
     facts: &ApprovalOpenGuardFacts<'_>,
     conditions: ApprovalGuardConditions,
 ) -> Result<Vec<WorkflowWave3Statement>, BusinessError> {
+    validate_facts(facts)?;
     let mut statements = Vec::new();
     for (index, check) in facts.checks.iter().enumerate() {
         statements.push(assertion(
@@ -281,6 +323,7 @@ pub fn plan_open_approval_notifications(
     facts: &ApprovalOpenGuardFacts<'_>,
     notification_ids: &[String],
 ) -> Result<Vec<WorkflowWave3Statement>, BusinessError> {
+    validate_facts(facts)?;
     let Some(first) = facts.steps.first() else {
         return Ok(Vec::new());
     };
@@ -694,5 +737,66 @@ mod tests {
         assert_eq!(statements[2].values[3], Value::String("company".into()));
         assert!(statements[4].sql.contains("seat.company_id=?"));
         assert_eq!(statements[4].values[2], Value::String("company".into()));
+    }
+
+    #[test]
+    fn guard_plan_refuses_foreign_company_and_unsupported_target() {
+        let steps = vec![step("named", "alice", &["alice"], None)];
+        let base = facts(&steps, &[]);
+        for company in ["", "   "] {
+            let mut bad = base.clone();
+            bad.company_id = company;
+            let error = plan_open_approval_guards(&bad, conditions()).unwrap_err();
+            assert_eq!(error.code, "APPROVAL_OPEN_GUARD_INPUT_INVALID");
+            assert_eq!(
+                plan_open_approval_notifications(&bad, &["n-1".into()]).unwrap_err().code,
+                "APPROVAL_OPEN_GUARD_INPUT_INVALID"
+            );
+        }
+        let long = "c".repeat(201);
+        let mut bad = base.clone();
+        bad.company_id = &long;
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "APPROVAL_OPEN_GUARD_INPUT_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.record_id = "";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "APPROVAL_OPEN_GUARD_INPUT_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.kind = "legal";
+        let error = plan_open_approval_guards(&bad, conditions()).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "LEGAL_OWNER_REQUIRED");
+        assert_eq!(
+            plan_open_approval_notifications(&bad, &["n-1".into()]).unwrap_err().code,
+            "LEGAL_OWNER_REQUIRED"
+        );
+        let mut bad = base.clone();
+        bad.kind = "payroll";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "OWNER_APPROVAL_KIND_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.kind = "task";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "TASK_APPROVAL_PHASE_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.phase = "bogus";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "OWNER_APPROVAL_PHASE_INVALID"
+        );
+        let mut good = base.clone();
+        good.kind = "task";
+        good.phase = "start";
+        assert!(plan_open_approval_guards(&good, conditions()).is_ok());
+        assert!(plan_open_approval_notifications(&good, &["n-1".into()]).is_ok());
     }
 }

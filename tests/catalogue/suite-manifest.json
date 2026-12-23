@@ -200458,6 +200458,82 @@
       }
     },
     {
+      "id": "workflow.rust-graph-approval-postgres.integration",
+      "lane": "integration",
+      "owner": "workflow",
+      "modules": [
+        "operations"
+      ],
+      "files": [
+        "tests/integration/workflow/rust-graph-approval-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Native workflow graph approvals persist approval state over PostgreSQL with current-authority, self-approval and replay guards."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-workflow-server",
+        "targets": [
+          "graph_approval_postgres"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/workflow/server/Cargo.toml"
+      ],
+      "apps": [
+        "apps"
+      ],
+      "packages": [
+        "@erpx/collaboration-server",
+        "@erpx/commercial-server",
+        "@erpx/files-server",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/legal-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/records-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
+    },
+    {
       "id": "workflow.rust-graph-branch-postgres.integration",
       "lane": "integration",
       "owner": "workflow",

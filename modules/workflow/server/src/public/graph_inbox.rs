@@ -1,7 +1,8 @@
 pub use crate::application::graph_inbox::{
-    AuthorityPort, Decided, InboxFuture, MAX_OPEN, decide, decide_and_resume, open, resolve,
-    resume, suspend,
+    AuthorityPort, DecideArgs, Decided, InboxFuture, MAX_OPEN, ResumeArgs, decide,
+    decide_and_resume, open, open_live, resolve, resume, suspend,
 };
+pub use crate::domain::graph_approval::EnterArgs;
 
 #[cfg(test)]
 mod tests {
@@ -86,17 +87,17 @@ mod tests {
     }
 
     fn suspended() -> ApprovalState {
-        suspend(
-            scope(),
-            &waiting(),
-            "approver-1",
-            &["pool-1"],
-            "requester-1",
-            Some("assignee-1"),
-            "start",
-            100,
-            200,
-        )
+        suspend(EnterArgs {
+            scope: scope(),
+            checkpoint: &waiting(),
+            approver_user_id: "approver-1",
+            approver_pool: &["pool-1"],
+            requester_user_id: "requester-1",
+            assignee_user_id: Some("assignee-1"),
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
         .unwrap()
     }
 
@@ -110,13 +111,15 @@ mod tests {
         let state = decide(
             &mut port,
             &suspended(),
-            0,
-            &scope(),
-            "approver-1",
-            ApprovalDecision::Approve,
-            "",
-            "k1",
-            150,
+            DecideArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                decider: "approver-1",
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            },
         )
         .await
         .unwrap();
@@ -128,13 +131,15 @@ mod tests {
                 decide(
                     &mut forged,
                     &suspended(),
-                    0,
-                    &scope(),
-                    "approver-1",
-                    ApprovalDecision::Approve,
-                    "",
-                    "k1",
-                    150,
+                    DecideArgs {
+                        expected_revision: 0,
+                        scope: &scope(),
+                        decider: "approver-1",
+                        action: ApprovalDecision::Approve,
+                        note: "",
+                        key: "k1",
+                        now: 150
+                    }
                 )
                 .await
             ),
@@ -150,15 +155,21 @@ mod tests {
         let states = vec![suspended()];
         let list = open(&states, "tenant-1", "approver-1", 150, MAX_OPEN).unwrap();
         assert_eq!(list.len(), 1);
-        assert!(open(&states, "tenant-2", "approver-1", 150, MAX_OPEN)
-            .unwrap()
-            .is_empty());
-        assert!(open(&states, "tenant-1", "stranger-1", 150, MAX_OPEN)
-            .unwrap()
-            .is_empty());
-        assert!(open(&states, "tenant-1", "requester-1", 150, MAX_OPEN)
-            .unwrap()
-            .is_empty());
+        assert!(
+            open(&states, "tenant-2", "approver-1", 150, MAX_OPEN)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            open(&states, "tenant-1", "stranger-1", 150, MAX_OPEN)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            open(&states, "tenant-1", "requester-1", 150, MAX_OPEN)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             code(open(&states, "tenant-1", "approver-1", 150, 0)),
             "GRAPH_INBOX_INVALID"
@@ -188,19 +199,23 @@ mod tests {
         let decided: Decided = decide_and_resume(
             &mut port,
             &suspended(),
-            0,
-            &scope(),
-            "pool-1",
-            ApprovalDecision::Approve,
-            "",
-            "k1",
-            150,
-            &running,
-            1,
-            &cp_scope(),
-            1,
-            "step-k",
-            Some("e"),
+            DecideArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                decider: "pool-1",
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            },
+            ResumeArgs {
+                checkpoint: &running,
+                checkpoint_revision: 1,
+                checkpoint_scope: &cp_scope(),
+                lease_generation: 1,
+                step_key: "step-k",
+                next_node: Some("e"),
+            },
         )
         .await
         .unwrap();

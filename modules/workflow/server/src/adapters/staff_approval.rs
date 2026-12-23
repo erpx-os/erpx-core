@@ -6,20 +6,24 @@
 //! the Staff Work task branch; the `*_owner_*` entry points generalize the same
 //! transaction-local SQL and guards to expense, leave, leave_cancellation and
 //! overtime. Every statement runs directly on the caller's retained
-//! `&mut sqlx::PgConnection`; there is no staged effect list, no notification
-//! row and no dependency on the Organization or People crates. `hr_people` is
-//! read only to resolve approver/actor display names.
 //!
-//! Route computation, live assignment/department/HR authority, expense pool
-//! eligibility, record state transitions and notification rows remain the
-//! owning crates' and composition's duties. This adapter never infers or
 //! fabricates an approval: it refuses missing, stale, blocked, illegal-kind or
 //! self-approving decisions with the retained policy codes.
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
+use crate::adapters::approval_decision_guards::{
+    ApprovalDecisionGuardFacts, ApprovalDecisionGuardPort, plan_and_execute_decision_notifications,
+    stage_and_execute_decision_guards,
+};
+use crate::adapters::approval_open_guards::{
+    ApprovalOpenGuardFacts, ApprovalOpenGuardPort, PgApprovalOpenGuards, RouteGuardCheck,
+    execute_approval_open_guards, map_guard_error, plan_open_approval_notifications,
+    stage_and_execute_open_guards, stage_open_approval_guards,
+};
 use crate::adapters::postgres_commands::validate_key;
+use crate::domain::workflow_wave3::WorkflowWave3Statement;
 
 const INSTANCE_CURRENT_STEP_MISSING: &str = "The current approval step is missing.";
 const CURRENT_APPROVER_MISSING: &str = "Only the named approver of the current step can decide.";
@@ -109,6 +113,13 @@ fn blocked_refusal(reason: Option<&str>) -> Option<BusinessError> {
     reason
         .filter(|reason| !reason.is_empty())
         .map(|_| route_blocked())
+}
+
+fn has_blocked_reason(instance: &InstanceRow) -> bool {
+    instance
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| !reason.is_empty())
 }
 
 #[derive(Clone, Debug)]
@@ -212,7 +223,9 @@ const CURRENT_ASSIGNMENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments \
     AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
     AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
     AND valid_from<=$3 AND valid_until>$4 \
-    AND ($5::text IS NULL OR iam_role_allows(role,company_id,'workflow.'||$5)))";
+    AND ($5::text IS NULL OR iam_role_allows(role,company_id,'workflow.'||$5)) \
+    AND ($6::text IS NULL OR scope_kind='holding' \
+    OR (scope_kind='branch' AND scope_node_id=$6)))";
 
 fn require_current_assignment(authorized: bool) -> Result<(), BusinessError> {
     if authorized {
@@ -228,6 +241,7 @@ async fn check_current_assignment(
     user_id: &str,
     now: i64,
     required_role: Option<&str>,
+    branch_id: Option<&str>,
 ) -> Result<(), BusinessError> {
     let authorized: bool = persistence(
         sqlx::query_scalar(CURRENT_ASSIGNMENT_SQL)
@@ -236,6 +250,7 @@ async fn check_current_assignment(
             .bind(now)
             .bind(now)
             .bind(required_role)
+            .bind(branch_id)
             .fetch_one(&mut *connection)
             .await,
     )?;
@@ -340,6 +355,8 @@ impl StepRow {
 #[derive(Clone, Debug)]
 struct InstanceRow {
     id: String,
+    branch_id: Option<String>,
+    department_id: Option<String>,
     phase: String,
     requester_user_id: String,
     assignee_user_id: Option<String>,
@@ -424,11 +441,11 @@ async fn read_latest_instance(
     kind: &str,
     lock: bool,
 ) -> Result<Option<InstanceRow>, BusinessError> {
-    const CURRENT: &str = "SELECT id,phase,requester_user_id,assignee_user_id,\
+    const CURRENT: &str = "SELECT id,branch_id,department_id,phase,requester_user_id,assignee_user_id,\
          state,current_step,blocked_reason,version FROM approval_instances \
          WHERE record_type=$3 AND record_id=$1 AND company_id=$2 \
          ORDER BY insertion_order DESC LIMIT 1";
-    const LOCKED: &str = "SELECT id,phase,requester_user_id,assignee_user_id,\
+    const LOCKED: &str = "SELECT id,branch_id,department_id,phase,requester_user_id,assignee_user_id,\
          state,current_step,blocked_reason,version FROM approval_instances \
          WHERE record_type=$3 AND record_id=$1 AND company_id=$2 \
          ORDER BY insertion_order DESC LIMIT 1 FOR UPDATE";
@@ -454,6 +471,8 @@ async fn read_latest_instance(
     row.map(|row| {
         Ok(InstanceRow {
             id: persistence(row.try_get("id"))?,
+            branch_id: persistence(row.try_get("branch_id"))?,
+            department_id: persistence(row.try_get("department_id"))?,
             phase: persistence(row.try_get("phase"))?,
             requester_user_id: persistence(row.try_get("requester_user_id"))?,
             assignee_user_id: persistence(row.try_get("assignee_user_id"))?,
@@ -716,6 +735,45 @@ pub async fn open_staff_approval(
             "Review the task approval request and try again.",
         ));
     }
+    open_approval_inner::<()>(
+        connection,
+        OpenParams {
+            key: request.key,
+            company_id: request.company_id,
+            branch_id: request.branch_id,
+            department_id: request.department_id,
+            record_id: request.task_id,
+            phase: request.phase,
+            requester_user_id: request.requester_user_id,
+            assignee_user_id: request.assignee_user_id,
+            record_version: request.record_version,
+            steps: request.steps,
+            now: request.now,
+            kind: "task",
+        },
+        OpenGuardStage::None,
+    )
+    .await
+}
+
+pub async fn open_staff_approval_guarded<P: ApprovalOpenGuardPort>(
+    connection: &mut PgConnection,
+    request: OpenStaffApproval<'_>,
+    checks: &[RouteGuardCheck],
+    port: &P,
+) -> Result<String, BusinessError> {
+    if let Some(error) = blocked_refusal(request.blocked_reason) {
+        return Err(error);
+    }
+    if !matches!(request.phase, "start" | "completion") {
+        return Err(phase_invalid());
+    }
+    if request.task_id.is_empty() {
+        return Err(BusinessError::invalid(
+            "TASK_APPROVAL_INPUT_INVALID",
+            "Review the task approval request and try again.",
+        ));
+    }
     open_approval_inner(
         connection,
         OpenParams {
@@ -727,12 +785,23 @@ pub async fn open_staff_approval(
             phase: request.phase,
             requester_user_id: request.requester_user_id,
             assignee_user_id: request.assignee_user_id,
+            record_version: request.record_version,
             steps: request.steps,
             now: request.now,
             kind: "task",
         },
+        OpenGuardStage::Guarded { checks, port },
     )
     .await
+}
+
+pub async fn open_staff_approval_pg_guarded(
+    connection: &mut PgConnection,
+    request: OpenStaffApproval<'_>,
+    checks: &[RouteGuardCheck],
+) -> Result<String, BusinessError> {
+    let port = PgApprovalOpenGuards;
+    open_staff_approval_guarded(connection, request, checks, &port).await
 }
 
 /// Open one owner approval cycle (expense, leave, leave_cancellation or
@@ -758,6 +827,46 @@ pub async fn open_owner_approval(
             "Review the approval request and try again.",
         ));
     }
+    open_approval_inner::<()>(
+        connection,
+        OpenParams {
+            key: request.key,
+            company_id: request.company_id,
+            branch_id: request.branch_id,
+            department_id: request.department_id,
+            record_id: request.record_id,
+            phase: request.phase,
+            requester_user_id: request.requester_user_id,
+            assignee_user_id: request.assignee_user_id,
+            record_version: request.record_version,
+            steps: request.steps,
+            now: request.now,
+            kind: request.kind,
+        },
+        OpenGuardStage::None,
+    )
+    .await
+}
+
+pub async fn open_owner_approval_guarded<P: ApprovalOpenGuardPort>(
+    connection: &mut PgConnection,
+    request: OpenOwnerApproval<'_>,
+    checks: &[RouteGuardCheck],
+    port: &P,
+) -> Result<String, BusinessError> {
+    if let Some(error) = blocked_refusal(request.blocked_reason) {
+        return Err(error);
+    }
+    validate_owner_kind(request.kind)?;
+    if request.phase.is_empty() {
+        return Err(owner_phase_invalid());
+    }
+    if request.record_id.is_empty() {
+        return Err(BusinessError::invalid(
+            "OWNER_APPROVAL_INPUT_INVALID",
+            "Review the approval request and try again.",
+        ));
+    }
     open_approval_inner(
         connection,
         OpenParams {
@@ -769,12 +878,23 @@ pub async fn open_owner_approval(
             phase: request.phase,
             requester_user_id: request.requester_user_id,
             assignee_user_id: request.assignee_user_id,
+            record_version: request.record_version,
             steps: request.steps,
             now: request.now,
             kind: request.kind,
         },
+        OpenGuardStage::Guarded { checks, port },
     )
     .await
+}
+
+pub async fn open_owner_approval_pg_guarded(
+    connection: &mut PgConnection,
+    request: OpenOwnerApproval<'_>,
+    checks: &[RouteGuardCheck],
+) -> Result<String, BusinessError> {
+    let port = PgApprovalOpenGuards;
+    open_owner_approval_guarded(connection, request, checks, &port).await
 }
 
 /// Retained pool encoding (`openApproval`, approvals.ts:244):
@@ -817,38 +937,128 @@ struct OpenParams<'a> {
     phase: &'a str,
     requester_user_id: &'a str,
     assignee_user_id: Option<&'a str>,
+    record_version: i64,
     steps: &'a [StaffApprovalStep],
     now: i64,
     kind: &'a str,
 }
 
-async fn open_approval_inner(
+enum OpenGuardStage<'a, 'p, P> {
+    None,
+    Guarded {
+        checks: &'a [RouteGuardCheck],
+        port: &'p P,
+    },
+}
+
+fn open_guard_facts<'a>(
+    params: &OpenParams<'a>,
+    company_id: &'a str,
+    checks: &'a [RouteGuardCheck],
+) -> ApprovalOpenGuardFacts<'a> {
+    ApprovalOpenGuardFacts {
+        key: params.key,
+        company_id,
+        branch_id: params.branch_id,
+        department_id: params.department_id,
+        kind: params.kind,
+        record_id: params.record_id,
+        phase: params.phase,
+        record_version: params.record_version,
+        now: params.now,
+        checks,
+        steps: params.steps,
+    }
+}
+
+fn missing_open_guards(
+    planned: Vec<WorkflowWave3Statement>,
+    staged: &[String],
+) -> Vec<WorkflowWave3Statement> {
+    planned
+        .into_iter()
+        .filter(|statement| {
+            !statement
+                .values
+                .get(1)
+                .and_then(Value::as_str)
+                .is_some_and(|step| staged.iter().any(|done| done == step))
+        })
+        .collect()
+}
+
+async fn stage_missing_open_guards(
+    connection: &mut PgConnection,
+    facts: &ApprovalOpenGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    if facts.steps.is_empty() {
+        return Ok(());
+    }
+    let planned = stage_open_approval_guards(connection, &PgApprovalOpenGuards, facts)
+        .await
+        .map_err(map_guard_error)?;
+    let staged: Vec<String> = persistence(
+        sqlx::query_scalar("SELECT step FROM command_assertions WHERE command_id=$1")
+            .bind(facts.key)
+            .fetch_all(&mut *connection)
+            .await,
+    )?;
+    let missing = missing_open_guards(planned, &staged);
+    execute_approval_open_guards(connection, &missing).await
+}
+
+async fn open_approval_inner<P: ApprovalOpenGuardPort>(
     connection: &mut PgConnection,
     params: OpenParams<'_>,
+    stage: OpenGuardStage<'_, '_, P>,
 ) -> Result<String, BusinessError> {
+    validate_key(params.key)?;
+    let company = CompanyId::new(params.company_id)?;
+    let company_id = company.as_str();
+    let instance_id = format!("approval-{}", params.key);
+
+    if let Some(existing) = read_instance_identity(connection, &instance_id).await? {
+        if existing.matches(
+            company_id,
+            params.record_id,
+            params.phase,
+            &instance_id,
+            params.kind,
+        ) {
+            return Ok(instance_id);
+        }
+        return Err(idempotency_conflict());
+    }
+
+    let guarded = match &stage {
+        OpenGuardStage::Guarded { checks, port } => Some((*checks, *port)),
+        OpenGuardStage::None => None,
+    };
+    match guarded {
+        Some((checks, port)) => {
+            let facts = open_guard_facts(&params, company_id, checks);
+            stage_and_execute_open_guards(connection, port, &facts).await?;
+        }
+        None => {
+            let facts = open_guard_facts(&params, company_id, &[]);
+            stage_missing_open_guards(connection, &facts).await?;
+        }
+    }
+
     let OpenParams {
         key,
-        company_id,
         branch_id,
         department_id,
         record_id,
         phase,
         requester_user_id,
         assignee_user_id,
+        record_version,
         steps,
         now,
         kind,
+        ..
     } = params;
-    validate_key(key)?;
-    let company = CompanyId::new(company_id)?;
-    let instance_id = format!("approval-{}", key);
-
-    if let Some(existing) = read_instance_identity(connection, &instance_id).await? {
-        if existing.matches(company.as_str(), record_id, phase, &instance_id, kind) {
-            return Ok(instance_id);
-        }
-        return Err(idempotency_conflict());
-    }
 
     // Retained previous-cycle read (registered plan
     // `wf_native_open_approval_previous`, byte-identical): no
@@ -954,6 +1164,28 @@ async fn open_approval_inner(
             .await,
         )?;
     }
+
+    let rcpts = open_rcpts(steps);
+    let ids: Vec<String> = rcpts
+        .iter()
+        .enumerate()
+        .map(|(i, user)| format!("approval-open-notify-{key}-{i}-{user}"))
+        .collect();
+    let facts = ApprovalOpenGuardFacts {
+        key,
+        company_id,
+        branch_id,
+        department_id,
+        kind,
+        record_id,
+        phase,
+        record_version,
+        now,
+        checks: &[],
+        steps,
+    };
+    let statements = plan_open_approval_notifications(&facts, &ids)?;
+    execute_approval_open_guards(connection, &statements).await?;
 
     Ok(instance_id)
 }
@@ -1304,6 +1536,7 @@ pub async fn prepare_staff_decision(
             now: request.now,
             kind: "task",
             mode: DecisionMode::Plain,
+            next_recipients: None,
         },
     )
     .await
@@ -1333,6 +1566,7 @@ pub async fn prepare_staff_decision_override(
             now: request.now,
             kind: "task",
             mode: DecisionMode::Override(&decision_override),
+            next_recipients: None,
         },
     )
     .await
@@ -1361,6 +1595,7 @@ pub async fn prepare_staff_decision_with_evidence(
             now: request.now,
             kind: "task",
             mode: DecisionMode::PlainWithEvidence(evidence_json),
+            next_recipients: None,
         },
     )
     .await
@@ -1403,6 +1638,7 @@ pub async fn prepare_owner_decision(
             now: request.now,
             kind: request.kind,
             mode: DecisionMode::Plain,
+            next_recipients: None,
         },
     )
     .await
@@ -1430,6 +1666,7 @@ pub async fn prepare_owner_decision_override(
             now: request.now,
             kind: request.kind,
             mode: DecisionMode::Override(&decision_override),
+            next_recipients: None,
         },
     )
     .await
@@ -1457,6 +1694,315 @@ pub async fn prepare_owner_decision_with_evidence(
             now: request.now,
             kind: request.kind,
             mode: DecisionMode::PlainWithEvidence(evidence_json),
+            next_recipients: None,
+        },
+    )
+    .await
+}
+
+pub async fn prepare_owner_decision_with_evidence_and_next_recipients(
+    connection: &mut PgConnection,
+    request: PrepareOwnerDecision<'_>,
+    evidence_json: &str,
+    next_recipients: &[String],
+) -> Result<StaffDecision, BusinessError> {
+    validate_owner_kind(request.kind)?;
+    prepare_decision_inner(
+        connection,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::PlainWithEvidence(evidence_json),
+            next_recipients: Some(next_recipients),
+        },
+    )
+    .await
+}
+
+pub async fn prepare_owner_decision_override_with_next_recipients(
+    connection: &mut PgConnection,
+    request: PrepareOwnerDecision<'_>,
+    decision_override: DecisionOverride<'_>,
+    next_recipients: &[String],
+) -> Result<StaffDecision, BusinessError> {
+    validate_owner_kind(request.kind)?;
+    prepare_decision_inner(
+        connection,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::Override(&decision_override),
+            next_recipients: Some(next_recipients),
+        },
+    )
+    .await
+}
+
+#[derive(Clone, Debug)]
+pub struct GuardedOwnerDecision<'a> {
+    pub request: PrepareOwnerDecision<'a>,
+    pub actor_assignment_id: &'a str,
+    pub authority_snapshot_guard: Option<WorkflowWave3Statement>,
+}
+
+enum DecisionGuardStage<'a, P, D> {
+    None,
+    Guarded {
+        actor_assignment_id: &'a str,
+        authority_snapshot_guard: Option<WorkflowWave3Statement>,
+        open: &'a P,
+        decision: &'a D,
+    },
+}
+
+fn step_pool_present(step: &StepRow) -> bool {
+    step.approver_pool_json
+        .as_deref()
+        .is_some_and(|pool| !pool.is_empty())
+}
+
+fn open_rcpts(steps: &[StaffApprovalStep]) -> Vec<String> {
+    match steps.first() {
+        None => Vec::new(),
+        Some(step) if !step.candidate_user_ids.is_empty() => step.candidate_user_ids.clone(),
+        Some(step) => vec![step.user_id.clone()],
+    }
+}
+
+fn next_rcpts(kind: &str, next: Option<&StepRow>, excluded: &[String]) -> Vec<String> {
+    match next {
+        None => Vec::new(),
+        Some(step) if kind == "expense" && step_pool_present(step) => {
+            pool_ids(step.approver_pool_json.as_deref())
+                .into_iter()
+                .filter(|candidate| !excluded.contains(candidate))
+                .collect()
+        }
+        Some(step) => vec![step.approver_user_id.clone()],
+    }
+}
+
+fn resolve_next_rcpts(
+    kind: &str,
+    next: Option<&StepRow>,
+    excluded: &[String],
+    supplied: Option<&[String]>,
+) -> Vec<String> {
+    if kind == "expense"
+        && next.is_some_and(step_pool_present)
+        && let Some(recipients) = supplied
+    {
+        return recipients.to_vec();
+    }
+    next_rcpts(kind, next, excluded)
+}
+
+fn pool_exclusions(
+    instance: &InstanceRow,
+    steps: &[StepRow],
+    next: &StepRow,
+    actor_user_id: &str,
+) -> Vec<String> {
+    let mut excluded = vec![instance.requester_user_id.clone(), actor_user_id.to_owned()];
+    excluded.extend(
+        steps
+            .iter()
+            .filter(|step| step.ordinal < next.ordinal && step.state == "approved")
+            .map(|step| step.approver_user_id.clone()),
+    );
+    excluded
+}
+
+fn guard_step(step: &StepRow) -> StaffApprovalStep {
+    StaffApprovalStep {
+        user_id: step.approver_user_id.clone(),
+        authority: step.authority.clone(),
+        candidate_user_ids: pool_ids(step.approver_pool_json.as_deref()),
+        required_role: step.required_role.clone(),
+        stage: step.stage.clone(),
+        snapshot_json: step.route_snapshot_json.clone(),
+    }
+}
+
+pub async fn prepare_owner_decision_guarded<
+    P: ApprovalOpenGuardPort,
+    D: ApprovalDecisionGuardPort,
+>(
+    connection: &mut PgConnection,
+    guarded: GuardedOwnerDecision<'_>,
+    open_port: &P,
+    decision_port: &D,
+) -> Result<StaffDecision, BusinessError> {
+    let GuardedOwnerDecision {
+        request,
+        actor_assignment_id,
+        authority_snapshot_guard,
+    } = guarded;
+    validate_owner_kind(request.kind)?;
+    prepare_decision_core(
+        connection,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::Plain,
+            next_recipients: None,
+        },
+        DecisionGuardStage::Guarded {
+            actor_assignment_id,
+            authority_snapshot_guard,
+            open: open_port,
+            decision: decision_port,
+        },
+    )
+    .await
+}
+
+pub async fn prepare_owner_decision_guarded_with_evidence<
+    P: ApprovalOpenGuardPort,
+    D: ApprovalDecisionGuardPort,
+>(
+    connection: &mut PgConnection,
+    guarded: GuardedOwnerDecision<'_>,
+    evidence_json: &str,
+    open_port: &P,
+    decision_port: &D,
+) -> Result<StaffDecision, BusinessError> {
+    let GuardedOwnerDecision {
+        request,
+        actor_assignment_id,
+        authority_snapshot_guard,
+    } = guarded;
+    validate_owner_kind(request.kind)?;
+    prepare_decision_core(
+        connection,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::PlainWithEvidence(evidence_json),
+            next_recipients: None,
+        },
+        DecisionGuardStage::Guarded {
+            actor_assignment_id,
+            authority_snapshot_guard,
+            open: open_port,
+            decision: decision_port,
+        },
+    )
+    .await
+}
+
+pub async fn prepare_owner_decision_guarded_override<
+    P: ApprovalOpenGuardPort,
+    D: ApprovalDecisionGuardPort,
+>(
+    connection: &mut PgConnection,
+    guarded: GuardedOwnerDecision<'_>,
+    decision_override: DecisionOverride<'_>,
+    open_port: &P,
+    decision_port: &D,
+) -> Result<StaffDecision, BusinessError> {
+    let GuardedOwnerDecision {
+        request,
+        actor_assignment_id,
+        authority_snapshot_guard,
+    } = guarded;
+    validate_owner_kind(request.kind)?;
+    prepare_decision_core(
+        connection,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::Override(&decision_override),
+            next_recipients: None,
+        },
+        DecisionGuardStage::Guarded {
+            actor_assignment_id,
+            authority_snapshot_guard,
+            open: open_port,
+            decision: decision_port,
+        },
+    )
+    .await
+}
+
+pub async fn prepare_owner_decision_guarded_with_evidence_and_next_recipients<
+    P: ApprovalOpenGuardPort,
+    D: ApprovalDecisionGuardPort,
+>(
+    connection: &mut PgConnection,
+    guarded: GuardedOwnerDecision<'_>,
+    evidence_json: &str,
+    next_recipients: &[String],
+    open_port: &P,
+    decision_port: &D,
+) -> Result<StaffDecision, BusinessError> {
+    let GuardedOwnerDecision {
+        request,
+        actor_assignment_id,
+        authority_snapshot_guard,
+    } = guarded;
+    validate_owner_kind(request.kind)?;
+    prepare_decision_core(
+        connection,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::PlainWithEvidence(evidence_json),
+            next_recipients: Some(next_recipients),
+        },
+        DecisionGuardStage::Guarded {
+            actor_assignment_id,
+            authority_snapshot_guard,
+            open: open_port,
+            decision: decision_port,
         },
     )
     .await
@@ -1474,11 +2020,20 @@ struct DecisionParams<'a> {
     now: i64,
     kind: &'a str,
     mode: DecisionMode<'a>,
+    next_recipients: Option<&'a [String]>,
 }
 
 async fn prepare_decision_inner(
     connection: &mut PgConnection,
     params: DecisionParams<'_>,
+) -> Result<StaffDecision, BusinessError> {
+    prepare_decision_core::<(), ()>(connection, params, DecisionGuardStage::None).await
+}
+
+async fn prepare_decision_core<P: ApprovalOpenGuardPort, D: ApprovalDecisionGuardPort>(
+    connection: &mut PgConnection,
+    params: DecisionParams<'_>,
+    guard_stage: DecisionGuardStage<'_, P, D>,
 ) -> Result<StaffDecision, BusinessError> {
     let DecisionParams {
         company_id,
@@ -1492,6 +2047,7 @@ async fn prepare_decision_inner(
         now,
         kind,
         mode,
+        next_recipients,
     } = params;
     validate_key(key)?;
     let company = CompanyId::new(company_id)?;
@@ -1521,6 +2077,9 @@ async fn prepare_decision_inner(
         })?;
     if instance.state != "pending" {
         return Err(not_pending());
+    }
+    if has_blocked_reason(&instance) {
+        return Err(current_approver_required());
     }
     if !expected_version_is_current(
         connection,
@@ -1568,7 +2127,78 @@ async fn prepare_decision_inner(
     } else {
         step.required_role.as_deref()
     };
-    check_current_assignment(connection, company.as_str(), user_id, now, required_role).await?;
+    let branch_id = if mode.is_override() {
+        None
+    } else {
+        instance.branch_id.as_deref()
+    };
+    check_current_assignment(
+        connection,
+        company.as_str(),
+        user_id,
+        now,
+        required_role,
+        branch_id,
+    )
+    .await?;
+
+    let next_step = if approve {
+        steps
+            .iter()
+            .filter(|candidate| candidate.ordinal > step.ordinal && candidate.state == "pending")
+            .min_by_key(|candidate| candidate.ordinal)
+    } else {
+        None
+    };
+    let excluded = match next_step {
+        Some(next) => pool_exclusions(&instance, &steps, next, user_id),
+        None => Vec::new(),
+    };
+    let rcpts = resolve_next_rcpts(kind, next_step, &excluded, next_recipients);
+    let assignment_id = match &guard_stage {
+        DecisionGuardStage::Guarded {
+            actor_assignment_id,
+            ..
+        } => *actor_assignment_id,
+        DecisionGuardStage::None => "",
+    };
+    let snapshot_guard = match &guard_stage {
+        DecisionGuardStage::Guarded {
+            authority_snapshot_guard,
+            ..
+        } => authority_snapshot_guard.clone(),
+        DecisionGuardStage::None => None,
+    };
+    let step_facts = guard_step(step);
+    let facts = ApprovalDecisionGuardFacts {
+        key,
+        company_id: company.as_str(),
+        kind,
+        record_id,
+        actor_user_id: user_id,
+        actor_assignment_id: assignment_id,
+        actor_role: role,
+        approve,
+        is_override: mode.is_override(),
+        instance_id: &instance.id,
+        instance_version: instance.version,
+        instance_requester_user_id: &instance.requester_user_id,
+        instance_assignee_user_id: instance.assignee_user_id.as_deref(),
+        instance_branch_id: instance.branch_id.as_deref(),
+        instance_department_id: instance.department_id.as_deref(),
+        step: &step_facts,
+        step_id: &step.id,
+        step_ordinal: step.ordinal,
+        step_pool_present: step_pool_present(step),
+        record_version: expected_version,
+        now,
+        authority_snapshot_guard: snapshot_guard,
+        has_next: approve && next_step.is_some(),
+        next_recipients: &rcpts,
+    };
+    if let DecisionGuardStage::Guarded { open, decision, .. } = guard_stage {
+        stage_and_execute_decision_guards(connection, open, decision, &facts).await?;
+    }
 
     let action = if mode.is_override() {
         "override"
@@ -1680,17 +2310,9 @@ async fn prepare_decision_inner(
         return Err(changed());
     }
 
-    let next = if approve {
-        steps
-            .iter()
-            .filter(|candidate| candidate.ordinal > step.ordinal && candidate.state == "pending")
-            .min_by_key(|candidate| candidate.ordinal)
-    } else {
-        None
-    };
     let (instance_state, current_step) = if !approve {
         ("rejected", step.ordinal)
-    } else if let Some(next) = next {
+    } else if let Some(next) = next_step {
         ("pending", next.ordinal)
     } else {
         ("approved", step.ordinal)
@@ -1711,9 +2333,17 @@ async fn prepare_decision_inner(
     if updated_instance.rows_affected() != 1 {
         return Err(changed());
     }
+    let mut ids = vec![format!("approval-decision-notify-{key}-requester")];
+    if approve && next_step.is_some() {
+        for (i, user) in rcpts.iter().enumerate() {
+            ids.push(format!("approval-decision-notify-{key}-next-{i}-{user}"));
+        }
+    }
+    plan_and_execute_decision_notifications(connection, &facts, &ids).await?;
+
     Ok(StaffDecision {
         phase: instance.phase,
-        final_decision: !approve || next.is_none(),
+        final_decision: !approve || next_step.is_none(),
     })
 }
 
@@ -1995,7 +2625,7 @@ mod tests {
             ..clear_facts()
         };
         assert_eq!(
-            approval_step_block(&instance(), &step, &[step.clone()], &facts).as_deref(),
+            approval_step_block(&instance(), &step, std::slice::from_ref(&step), &facts).as_deref(),
             Some(
                 "The selected department approver no longer occupies the saved position. \
                  Reroute with a reason."
@@ -2013,7 +2643,13 @@ mod tests {
             ..clear_facts()
         };
         assert_eq!(
-            approval_step_block(&instance(), &hr_step, &[hr_step.clone()], &facts).as_deref(),
+            approval_step_block(
+                &instance(),
+                &hr_step,
+                std::slice::from_ref(&hr_step),
+                &facts
+            )
+            .as_deref(),
             Some("The appointed HR reviewer is unavailable. Reroute with a reason.")
         );
     }
@@ -2042,7 +2678,7 @@ mod tests {
             ..clear_facts()
         };
         assert!(
-            approval_step_block(&instance(), &clean, &[clean.clone()], &facts)
+            approval_step_block(&instance(), &clean, std::slice::from_ref(&clean), &facts)
                 .unwrap()
                 .starts_with("The assigned approver is unavailable.")
         );
@@ -2056,7 +2692,8 @@ mod tests {
             ..clear_facts()
         };
         assert_eq!(
-            approval_step_block(&instance(), &clean, &[clean.clone()], &facts).as_deref(),
+            approval_step_block(&instance(), &clean, std::slice::from_ref(&clean), &facts)
+                .as_deref(),
             Some("This approval would be a self-approval.")
         );
     }
@@ -2088,7 +2725,12 @@ mod tests {
         );
         let named = step_info(0, "carol", "named", None, None);
         assert_eq!(
-            approval_step_block(&instance(), &named, &[named.clone()], &clear_facts()),
+            approval_step_block(
+                &instance(),
+                &named,
+                std::slice::from_ref(&named),
+                &clear_facts()
+            ),
             None
         );
     }
@@ -2113,5 +2755,350 @@ mod tests {
         ] {
             assert!(CURRENT_ASSIGNMENT_SQL.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn guard_step_carries_persisted_pool_and_snapshot() {
+        let row = StepRow {
+            id: "inst-0".into(),
+            ordinal: 0,
+            approver_user_id: "alice".into(),
+            authority: "department".into(),
+            state: "pending".into(),
+            approver_pool_json: Some("[\"alice\",\"bob\"]".into()),
+            required_role: Some("people_manager".into()),
+            stage: Some("department_approval".into()),
+            route_snapshot_json: Some("{\"departmentPolicyVersion\":2}".into()),
+            approver_name: None,
+            decision: None,
+        };
+        let step = guard_step(&row);
+        assert_eq!(step.user_id, "alice");
+        assert_eq!(step.authority, "department");
+        assert_eq!(step.candidate_user_ids, ["alice", "bob"]);
+        assert_eq!(step.required_role.as_deref(), Some("people_manager"));
+        assert_eq!(step.stage.as_deref(), Some("department_approval"));
+        assert_eq!(
+            step.snapshot_json.as_deref(),
+            Some("{\"departmentPolicyVersion\":2}")
+        );
+        assert!(step_pool_present(&row));
+        let mut bare = row.clone();
+        bare.approver_pool_json = None;
+        assert!(!step_pool_present(&bare));
+        assert!(guard_step(&bare).candidate_user_ids.is_empty());
+        bare.approver_pool_json = Some(String::new());
+        assert!(!step_pool_present(&bare));
+    }
+
+    #[test]
+    fn current_assignment_sql_scopes_to_instance_branch() {
+        for needle in [
+            "$6::text IS NULL",
+            "scope_kind='holding'",
+            "scope_kind='branch'",
+            "scope_node_id=$6",
+        ] {
+            assert!(CURRENT_ASSIGNMENT_SQL.contains(needle), "{needle}");
+        }
+    }
+
+    fn instance_row(blocked_reason: Option<&str>) -> InstanceRow {
+        InstanceRow {
+            id: "approval-1".into(),
+            branch_id: None,
+            department_id: None,
+            phase: "request".into(),
+            requester_user_id: "requester".into(),
+            assignee_user_id: None,
+            state: "pending".into(),
+            current_step: 0,
+            blocked_reason: blocked_reason.map(str::to_owned),
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn open_guard_facts_map_open_params_and_plan_pg_guards() {
+        let steps = vec![StaffApprovalStep {
+            user_id: "bob".into(),
+            authority: "hr_admin".into(),
+            candidate_user_ids: vec!["bob".into()],
+            required_role: None,
+            stage: None,
+            snapshot_json: Some(
+                "{\"appointmentKind\":\"hr\",\"appointedPersonId\":\"person-bob\"}".into(),
+            ),
+        }];
+        let checks = vec![RouteGuardCheck {
+            query: "EXISTS(SELECT 1 WHERE ?::text IS NOT NULL)".into(),
+            args: vec![Value::String("gate".into())],
+        }];
+        let params = OpenParams {
+            key: "key-1",
+            company_id: "company-x",
+            branch_id: Some("branch-1"),
+            department_id: Some("dept-1"),
+            record_id: "exp-1",
+            phase: "request",
+            requester_user_id: "alice",
+            assignee_user_id: None,
+            record_version: 7,
+            steps: &steps,
+            now: 100,
+            kind: "expense",
+        };
+        let facts = open_guard_facts(&params, "company-x", &checks);
+        assert_eq!(facts.key, "key-1");
+        assert_eq!(facts.company_id, "company-x");
+        assert_eq!(facts.branch_id, Some("branch-1"));
+        assert_eq!(facts.department_id, Some("dept-1"));
+        assert_eq!(facts.kind, "expense");
+        assert_eq!(facts.record_id, "exp-1");
+        assert_eq!(facts.phase, "request");
+        assert_eq!(facts.record_version, 7);
+        assert_eq!(facts.now, 100);
+        assert_eq!(facts.checks.len(), 1);
+        assert_eq!(facts.steps.len(), 1);
+        let conditions =
+            crate::adapters::approval_open_guards::approval_open_guard_conditions("company-x")
+                .unwrap();
+        let planned =
+            crate::adapters::approval_open_guards::plan_open_approval_guards(&facts, conditions)
+                .unwrap();
+        let labels: Vec<&str> = planned
+            .iter()
+            .map(|statement| statement.values[1].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            ["route-snapshot-0", "route-staff-0", "route-role-0"]
+        );
+        let error =
+            crate::adapters::approval_open_guards::approval_open_guard_conditions("").unwrap_err();
+        assert_eq!(error.code, "APPROVAL_OPEN_GUARD_UNAVAILABLE");
+    }
+
+    #[test]
+    fn blocked_reason_gate_mirrors_can_decide() {
+        assert!(!has_blocked_reason(&instance_row(None)));
+        assert!(!has_blocked_reason(&instance_row(Some(""))));
+        assert!(has_blocked_reason(&instance_row(Some("route blocked"))));
+        let blocked = instance_row(Some("route blocked"));
+        assert_eq!(
+            can_decide(&blocked, None, "alice", "people_manager"),
+            (false, Some("route blocked".into()))
+        );
+    }
+
+    fn step_row(approver: &str, pool: Option<&str>) -> StepRow {
+        StepRow {
+            id: format!("approval-k-{approver}"),
+            ordinal: 1,
+            approver_user_id: approver.into(),
+            authority: "named".into(),
+            state: "pending".into(),
+            approver_pool_json: pool.map(str::to_owned),
+            required_role: None,
+            stage: None,
+            route_snapshot_json: None,
+            approver_name: None,
+            decision: None,
+        }
+    }
+
+    #[test]
+    fn open_rcpts_mirror_first_step_candidates() {
+        let steps = vec![pool_step(&["alice", "bob"], None)];
+        assert_eq!(open_rcpts(&steps), ["alice", "bob"]);
+        let bare = vec![pool_step(&[], None)];
+        assert_eq!(open_rcpts(&bare), ["alice"]);
+        assert!(open_rcpts(&[]).is_empty());
+    }
+
+    #[test]
+    fn next_rcpts_use_stored_pool_only_for_expense() {
+        let pooled = step_row("alice", Some("[\"alice\",\"bob\"]"));
+        assert_eq!(next_rcpts("expense", Some(&pooled), &[]), ["alice", "bob"]);
+        assert_eq!(next_rcpts("leave", Some(&pooled), &[]), ["alice"]);
+        let bare = step_row("carol", None);
+        assert_eq!(next_rcpts("expense", Some(&bare), &[]), ["carol"]);
+        assert!(next_rcpts("expense", None, &[]).is_empty());
+    }
+
+    #[test]
+    fn next_rcpts_exclude_requester_actor_and_prior_deciders() {
+        let mut instance = instance_row(None);
+        instance.requester_user_id = "req".into();
+        let mut prior = step_row("prior", None);
+        prior.ordinal = 0;
+        prior.state = "approved".into();
+        let mut current = step_row("carol", None);
+        current.ordinal = 1;
+        let mut next = step_row(
+            "alice",
+            Some("[\"req\",\"carol\",\"prior\",\"alice\",\"bob\"]"),
+        );
+        next.ordinal = 2;
+        let steps = vec![prior, current, next.clone()];
+        let excluded = pool_exclusions(&instance, &steps, &next, "carol");
+        assert_eq!(
+            next_rcpts("expense", Some(&next), &excluded),
+            ["alice", "bob"]
+        );
+        assert_eq!(next_rcpts("leave", Some(&next), &excluded), ["alice"]);
+    }
+
+    #[test]
+    fn resolve_next_rcpts_prefers_supplied_expense_pool_candidates() {
+        let pooled = step_row("alice", Some("[\"alice\",\"bob\",\"req\"]"));
+        let supplied = vec!["dave".to_owned(), "bob".to_owned()];
+        assert_eq!(
+            resolve_next_rcpts(
+                "expense",
+                Some(&pooled),
+                &["req".to_owned()],
+                Some(&supplied)
+            ),
+            ["dave", "bob"]
+        );
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            resolve_next_rcpts("expense", Some(&pooled), &["req".to_owned()], Some(&none)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            resolve_next_rcpts("expense", Some(&pooled), &["req".to_owned()], None),
+            ["alice", "bob"]
+        );
+        assert_eq!(
+            resolve_next_rcpts("leave", Some(&pooled), &[], Some(&supplied)),
+            ["alice"]
+        );
+        let bare = step_row("carol", None);
+        assert_eq!(
+            resolve_next_rcpts("expense", Some(&bare), &[], Some(&supplied)),
+            ["carol"]
+        );
+        assert!(resolve_next_rcpts("expense", None, &[], Some(&supplied)).is_empty());
+    }
+
+    #[test]
+    fn missing_open_guards_skip_already_staged_steps() {
+        let statement = |step: &str| WorkflowWave3Statement {
+            sql: "x".into(),
+            values: vec![Value::String("k".into()), Value::String(step.into())],
+        };
+        let planned = vec![
+            statement("route-staff-0"),
+            statement("route-role-0"),
+            statement("route-staff-1"),
+        ];
+        let missing = missing_open_guards(planned, &["route-staff-0".to_owned()]);
+        let steps: Vec<&str> = missing
+            .iter()
+            .map(|done| done.values[1].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(steps, ["route-role-0", "route-staff-1"]);
+        assert!(
+            missing_open_guards(
+                vec![statement("route-staff-0")],
+                &["route-staff-0".to_owned()]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn notify_plans_align_ids_with_trusted_recipients() {
+        let steps = vec![pool_step(&["alice", "bob"], None)];
+        let facts = ApprovalOpenGuardFacts {
+            key: "k1",
+            company_id: "co",
+            branch_id: None,
+            department_id: None,
+            kind: "expense",
+            record_id: "exp-1",
+            phase: "request",
+            record_version: 7,
+            now: 100,
+            checks: &[],
+            steps: &steps,
+        };
+        let ids: Vec<String> = open_rcpts(&steps)
+            .iter()
+            .enumerate()
+            .map(|(i, user)| format!("approval-open-notify-k1-{i}-{user}"))
+            .collect();
+        let planned = plan_open_approval_notifications(&facts, &ids).unwrap();
+        assert_eq!(planned.len(), 2);
+        assert_eq!(planned[0].values[2].as_str(), Some("alice"));
+        assert_eq!(planned[1].values[2].as_str(), Some("bob"));
+        assert_eq!(
+            planned[0].values[6].as_str(),
+            Some("Request approval needs your decision")
+        );
+        let empty: Vec<StaffApprovalStep> = Vec::new();
+        let empty_facts = ApprovalOpenGuardFacts {
+            steps: &empty,
+            ..facts
+        };
+        assert!(
+            plan_open_approval_notifications(&empty_facts, &[])
+                .unwrap()
+                .is_empty()
+        );
+        let current = step_row("alice", None);
+        let step = guard_step(&current);
+        let rcpts = vec!["bob".to_owned(), "carol".to_owned()];
+        let facts = ApprovalDecisionGuardFacts {
+            key: "k2",
+            company_id: "co",
+            kind: "expense",
+            record_id: "exp-1",
+            actor_user_id: "alice",
+            actor_assignment_id: "",
+            actor_role: "manager",
+            approve: true,
+            is_override: false,
+            instance_id: "approval-k1",
+            instance_version: 2,
+            instance_requester_user_id: "req-1",
+            instance_assignee_user_id: None,
+            instance_branch_id: None,
+            instance_department_id: None,
+            step: &step,
+            step_id: &current.id,
+            step_ordinal: 0,
+            step_pool_present: false,
+            record_version: 7,
+            now: 100,
+            authority_snapshot_guard: None,
+            has_next: true,
+            next_recipients: &rcpts,
+        };
+        let ids = vec!["n-req".to_owned(), "n-bob".to_owned(), "n-carol".to_owned()];
+        let planned =
+            crate::adapters::approval_decision_guards::plan_decision_notifications(&facts, &ids)
+                .unwrap();
+        assert_eq!(planned.len(), 3);
+        assert_eq!(planned[0].values[2].as_str(), Some("req-1"));
+        assert_eq!(planned[0].values[5].as_i64(), Some(8));
+        assert_eq!(
+            planned[0].values[6].as_str(),
+            Some("Step approved; awaiting the next decision")
+        );
+        assert_eq!(planned[1].values[2].as_str(), Some("bob"));
+        assert_eq!(
+            planned[1].values[6].as_str(),
+            Some("Approval needs your decision")
+        );
+        assert!(
+            crate::adapters::approval_decision_guards::plan_decision_notifications(
+                &facts,
+                &ids[..2]
+            )
+            .is_err()
+        );
     }
 }

@@ -3,6 +3,7 @@
 //! The command locks the task, current approval instance/step and flow route,
 //! validates current manager/approver authority, replaces the pending approver,
 //! and records the decision, notification, receipt, audit and outbox atomically.
+use crate::adapters::flow_resolution_sql::SQL_STAFF_ACTIVE_PERSON;
 use crate::adapters::postgres_commands::{
     CommandOutcome, PgCommandLedger, PgOwnerCommandEffects, WorkflowOutput, WorkflowRequest,
 };
@@ -133,6 +134,35 @@ async fn read_step(
     })
 }
 
+async fn approver_recheck(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    user_id: &str,
+    now: i64,
+) -> Result<bool, Error> {
+    let rows = sqlx::query(SQL_STAFF_ACTIVE_PERSON)
+        .bind(company.as_str())
+        .bind(now)
+        .bind(now)
+        .bind(user_id)
+        .fetch_all(&mut *connection)
+        .await?;
+    if rows.len() == 1 {
+        return Ok(true);
+    }
+    if rows.len() > 1 {
+        return Ok(false);
+    }
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM hr_people WHERE user_id=$1) \
+         OR EXISTS(SELECT 1 FROM assignments WHERE user_id=$1)",
+    )
+    .bind(user_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(!known)
+}
+
 struct Prepared {
     plan: TaskReroutePlan,
     expected_version: i64,
@@ -195,6 +225,17 @@ impl<E: TaskRerouteEligibility, C: Clock + Sync> PgOwnerCommandEffects
             .eligibility
             .approver_eligible(connection, actor, &input.approver_user_id)
             .await?;
+        let approver_eligible = if approver_eligible {
+            approver_recheck(
+                connection,
+                &actor.company_id,
+                &input.approver_user_id,
+                self.clock.now().get(),
+            )
+            .await?
+        } else {
+            false
+        };
         let plan = plan_task_reroute(
             &input,
             &task,
@@ -389,4 +430,79 @@ where
     PgCommandLedger::new(company, connection, authority, clock, identifiers)
         .execute(command, &mut effects)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+    };
+
+    const NOW: i64 = 1_700_000_000_000;
+
+    async fn setup(pool: &DatabasePool) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+        let files = load_migrations(&root, MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','owner','Owner',true,1,'active');\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','owner',1,'[\"organization.manage\"]','[]','[\"holding\",\"branch\",\"department\"]','system',0);\
+             INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES \
+             ('p-alice','alice','company','Alice User','TH','active',1,'system',0,0),\
+             ('p-revoked','revoked','company','Revoked User','TH','active',1,'system',0,0),\
+             ('p-foreign','foreign','other-company','Foreign User','TH','active',1,'system',0,0),\
+             ('p-multi','multi','company','Multi User','TH','active',1,'system',0,0);\
+             INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at) VALUES \
+             ('e-alice','p-alice','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0),\
+             ('e-revoked','p-revoked','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0),\
+             ('e-foreign','p-foreign','other-company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0),\
+             ('e-multi-1','p-multi','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0),\
+             ('e-multi-2','p-multi','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+             ('a-alice','alice','owner','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+             ('a-revoked','revoked','owner','[]','company',NULL,0,9000000000000,1,1,'holding',NULL,NULL,'manual',NULL),\
+             ('a-foreign','foreign','owner','[]','other-company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+             ('a-multi-1','multi','owner','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+             ('a-multi-2','multi','owner','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approver_recheck_refuses_revoked_foreign_and_multi() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        crate::pg_fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let company = CompanyId::new("company").unwrap();
+            for (user, expect) in [
+                ("alice", true),
+                ("revoked", false),
+                ("foreign", false),
+                ("multi", false),
+                ("ghost", true),
+            ] {
+                assert_eq!(
+                    approver_recheck(&mut connection, &company, user, NOW)
+                        .await
+                        .unwrap(),
+                    expect,
+                    "{user}"
+                );
+            }
+        })
+        .await;
+    }
 }

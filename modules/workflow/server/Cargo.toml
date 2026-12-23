@@ -138,3 +138,7 @@ path = "../../../tests/integration/workflow/rust-graph-branch-postgres.test.rs"
 [[test]]
 name = "graph_join_postgres"
 path = "../../../tests/integration/workflow/rust-graph-join-postgres.test.rs"
+
+[[test]]
+name = "graph_approval_postgres"
+path = "../../../tests/integration/workflow/rust-graph-approval-postgres.test.rs"

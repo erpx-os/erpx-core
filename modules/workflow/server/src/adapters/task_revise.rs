@@ -83,9 +83,40 @@ async fn read_task(
     })
 }
 
+async fn read_instances(
+    connection: &mut PgConnection,
+    task_id: &str,
+    company: &CompanyId,
+) -> Result<Vec<String>, Error> {
+    let rows = sqlx::query(
+        "SELECT id FROM approval_instances WHERE record_type='task' \
+         AND record_id=$1 AND company_id=$2 \
+         AND state IN ('pending','blocked','approved') ORDER BY insertion_order FOR UPDATE",
+    )
+    .bind(task_id)
+    .bind(company.as_str())
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        ids.push(row.try_get("id")?);
+    }
+    Ok(ids)
+}
+
+fn version_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "TASK_VERSION_CHANGED",
+        "The task changed; reload before revising.",
+    )
+}
+
 struct Prepared {
     plan: TaskRevisePlan,
     expected_version: i64,
+    instances: Vec<String>,
+    reason: String,
 }
 
 pub struct TaskReviseEffects<'a, E: TaskReviseEligibility, C: Clock> {
@@ -103,7 +134,8 @@ impl<E: TaskReviseEligibility, C: Clock + Sync> PgOwnerCommandEffects
         connection: &mut PgConnection,
         command: &WorkflowRequest,
     ) -> Result<(), Error> {
-        let _ = read_task(connection, &command.record_id, &self.company).await?;
+        let task = read_task(connection, &command.record_id, &self.company).await?;
+        let _ = read_instances(connection, &task.id, &self.company).await?;
         Ok(())
     }
 
@@ -122,6 +154,7 @@ impl<E: TaskReviseEligibility, C: Clock + Sync> PgOwnerCommandEffects
             .into());
         }
         let task = read_task(connection, &command.record_id, &actor.company_id).await?;
+        let instances = read_instances(connection, &task.id, &actor.company_id).await?;
         let can_revise = self
             .eligibility
             .can_revise(connection, actor, &task)
@@ -136,6 +169,8 @@ impl<E: TaskReviseEligibility, C: Clock + Sync> PgOwnerCommandEffects
         self.prepared = Some(Prepared {
             plan,
             expected_version: input.expected_version,
+            instances,
+            reason: input.reason.clone(),
         });
         Ok(WorkflowOutput {
             version: input.expected_version + 1,
@@ -147,8 +182,8 @@ impl<E: TaskReviseEligibility, C: Clock + Sync> PgOwnerCommandEffects
     async fn apply(
         &mut self,
         connection: &mut PgConnection,
-        _actor: &CommandActor,
-        _command: &WorkflowRequest,
+        actor: &CommandActor,
+        command: &WorkflowRequest,
     ) -> Result<(), Error> {
         let prepared = self.prepared.as_ref().ok_or_else(readback_invalid)?;
         let now = self.clock.now().get();
@@ -171,12 +206,38 @@ impl<E: TaskReviseEligibility, C: Clock + Sync> PgOwnerCommandEffects
         .execute(&mut *connection)
         .await?;
         if changed.rows_affected() != 1 {
-            return Err(BusinessError::new(
-                FailureKind::Conflict,
-                "TASK_VERSION_CHANGED",
-                "The task changed; reload before revising.",
+            return Err(version_changed().into());
+        }
+        if !prepared.instances.is_empty() {
+            let closed = sqlx::query(
+                "UPDATE approval_instances SET state='superseded',version=version+1,updated_at=$1 \
+                 WHERE record_type='task' AND record_id=$2 AND company_id=$3 \
+                 AND state IN ('pending','blocked','approved')",
             )
-            .into());
+            .bind(now)
+            .bind(&prepared.plan.task_id)
+            .bind(actor.company_id.as_str())
+            .execute(&mut *connection)
+            .await?;
+            if closed.rows_affected() as usize != prepared.instances.len() {
+                return Err(version_changed().into());
+            }
+            for instance in &prepared.instances {
+                sqlx::query(
+                    "INSERT INTO approval_decisions(id,instance_id,action,actor_user_id,reason,\
+                     reviewed_version,command_id,created_at) \
+                     VALUES($1,$2,'revise',$3,$4,$5,$6,$7)",
+                )
+                .bind(format!("{}-{}", command.key, instance))
+                .bind(instance)
+                .bind(actor.user_id.as_str())
+                .bind(&prepared.reason)
+                .bind(prepared.expected_version)
+                .bind(&command.key)
+                .bind(now)
+                .execute(&mut *connection)
+                .await?;
+            }
         }
         Ok(())
     }
@@ -185,7 +246,7 @@ impl<E: TaskReviseEligibility, C: Clock + Sync> PgOwnerCommandEffects
         &mut self,
         connection: &mut PgConnection,
         _actor: &CommandActor,
-        _command: &WorkflowRequest,
+        command: &WorkflowRequest,
     ) -> Result<(), Error> {
         let prepared = self.prepared.as_ref().ok_or_else(readback_invalid)?;
         let row: (
@@ -219,6 +280,25 @@ impl<E: TaskReviseEligibility, C: Clock + Sync> PgOwnerCommandEffects
             )
         {
             return Err(readback_invalid().into());
+        }
+        let decisions: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM approval_decisions WHERE command_id=$1 AND action='revise'",
+        )
+        .bind(&command.key)
+        .fetch_one(&mut *connection)
+        .await?;
+        if decisions as usize != prepared.instances.len() {
+            return Err(readback_invalid().into());
+        }
+        for instance in &prepared.instances {
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM approval_instances WHERE id=$1")
+                    .bind(instance)
+                    .fetch_one(&mut *connection)
+                    .await?;
+            if state != "superseded" {
+                return Err(readback_invalid().into());
+            }
         }
         Ok(())
     }

@@ -112,6 +112,7 @@ struct Prepared {
     plan: TaskCancelPlan,
     expected_version: i64,
     assignee_user_id: String,
+    open_instances: Vec<(String, String)>,
 }
 
 pub struct TaskCancelEffects<'a, E: TaskCancelEligibility, C: Clock> {
@@ -167,10 +168,18 @@ impl<E: TaskCancelEligibility, C: Clock + Sync> PgOwnerCommandEffects
             "version": plan.version,
         });
         let result = CommandJson::parse(&result.to_string())?;
+        let open_instances = instances
+            .iter()
+            .filter(|instance| {
+                matches!(instance.state.as_str(), "pending" | "blocked" | "approved")
+            })
+            .map(|instance| (instance.id.clone(), instance.state.clone()))
+            .collect();
         self.prepared = Some(Prepared {
             plan,
             expected_version: input.expected_version,
             assignee_user_id: task.assignee_user_id,
+            open_instances,
         });
         Ok(WorkflowOutput {
             version: input.expected_version + 1,
@@ -189,7 +198,8 @@ impl<E: TaskCancelEligibility, C: Clock + Sync> PgOwnerCommandEffects
         let now = self.clock.now().get();
         let task = sqlx::query(
             "UPDATE staff_tasks SET state='cancelled',blocked_reason=NULL,\
-             version=version+1,updated_at=$1 WHERE id=$2 AND version=$3",
+             version=version+1,updated_at=$1 WHERE id=$2 AND version=$3 \
+             AND state NOT IN ('cancelled','completed')",
         )
         .bind(now)
         .bind(&prepared.plan.task_id)
@@ -199,18 +209,24 @@ impl<E: TaskCancelEligibility, C: Clock + Sync> PgOwnerCommandEffects
         if task.rows_affected() != 1 {
             return Err(changed().into());
         }
-        let instances = sqlx::query(
-            "UPDATE approval_instances SET state='cancelled',version=version+1,updated_at=$1 \
-             WHERE record_type='task' AND record_id=$2 AND company_id=$3 \
-             AND state IN ('pending','blocked','approved')",
-        )
-        .bind(now)
-        .bind(&prepared.plan.task_id)
-        .bind(actor.company_id.as_str())
-        .execute(&mut *connection)
-        .await?;
-        if instances.rows_affected() as usize != prepared.plan.instances.len() {
+        if prepared.open_instances.len() != prepared.plan.instances.len() {
             return Err(changed().into());
+        }
+        for (instance_id, instance_state) in &prepared.open_instances {
+            let instance = sqlx::query(
+                "UPDATE approval_instances SET state='cancelled',version=version+1,updated_at=$1 \
+                 WHERE id=$2 AND company_id=$3 AND record_type='task' AND record_id=$4 AND state=$5",
+            )
+            .bind(now)
+            .bind(instance_id)
+            .bind(actor.company_id.as_str())
+            .bind(&prepared.plan.task_id)
+            .bind(instance_state)
+            .execute(&mut *connection)
+            .await?;
+            if instance.rows_affected() != 1 {
+                return Err(changed().into());
+            }
         }
         for instance in &prepared.plan.instances {
             sqlx::query(

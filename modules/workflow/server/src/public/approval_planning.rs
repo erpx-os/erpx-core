@@ -36,8 +36,11 @@ pub use crate::adapters::staff_approval::{
     ExpenseApprovalBatchViews, OpenOwnerApproval, PrepareOwnerDecision, StaffApprovalStep,
     StaffApprovalView, StaffDecision, StepBlockFacts, ViewOwnerApproval, approval_step_block,
     close_owner_approvals, current_approval, expense_approval_batch_views, open_owner_approval,
-    owner_approval_view, prepare_owner_decision, prepare_owner_decision_override,
-    prepare_owner_decision_with_evidence, route_blocked,
+    owner_approval_view, prepare_owner_decision,
+    prepare_owner_decision_guarded_with_evidence_and_next_recipients,
+    prepare_owner_decision_override, prepare_owner_decision_override_with_next_recipients,
+    prepare_owner_decision_with_evidence, prepare_owner_decision_with_evidence_and_next_recipients,
+    route_blocked,
 };
 pub use crate::adapters::staff_override::can_override_staff_step;
 pub use crate::adapters::task_route::{

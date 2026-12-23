@@ -189,7 +189,8 @@ async fn read_steps(
 ) -> Result<Vec<TaskDecisionStepRow>, Error> {
     let rows = sqlx::query(
         "SELECT id,ordinal,approver_user_id,authority,state,approver_pool_json,\
-         required_role,stage FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal",
+         required_role,stage FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal \
+         FOR UPDATE",
     )
     .bind(instance_id)
     .fetch_all(&mut *connection)
@@ -246,9 +247,10 @@ impl<E: TaskDecisionEligibility, C: Clock + Sync> PgOwnerCommandEffects
             )
             .into());
         }
-        let task = read_task(connection, &command.record_id, &self.company).await?;
-        let instance = read_instance(connection, &task.id, &self.company).await?;
+        let instance = read_instance(connection, &command.record_id, &self.company).await?;
+        let task = read_task(connection, &instance.record_id, &self.company).await?;
         let _ = read_steps(connection, &instance.id).await?;
+        let _ = task;
         Ok(())
     }
 
@@ -337,11 +339,12 @@ impl<E: TaskDecisionEligibility, C: Clock + Sync> PgOwnerCommandEffects
         let now = self.now();
         let step = sqlx::query(
             "UPDATE approval_steps SET state=$1,approver_user_id=$2 \
-             WHERE id=$3 AND state='pending'",
+             WHERE id=$3 AND state='pending' AND approver_user_id=$4",
         )
         .bind(&prepared.plan.step_state)
         .bind(actor.user_id.as_str())
         .bind(&prepared.step.id)
+        .bind(&prepared.step.approver_user_id)
         .execute(&mut *connection)
         .await?;
         if step.rows_affected() != 1 {

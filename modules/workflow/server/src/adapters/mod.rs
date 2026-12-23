@@ -13,6 +13,7 @@ pub(crate) mod workflow_wave3_http;
 pub(crate) mod workflow_wave3_postgres;
 
 pub mod default_workflow_postgres;
+pub mod graph_approval_postgres;
 pub mod graph_revision_postgres;
 pub mod graph_run_postgres;
 pub mod graph_subflow_postgres;

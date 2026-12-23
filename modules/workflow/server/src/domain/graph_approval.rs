@@ -1,11 +1,15 @@
-use super::graph_checkpoint::{CheckpointScope, CheckpointState, GraphPin, StepArgs};
+use super::graph_checkpoint::{
+    CheckpointScope, CheckpointState, CheckpointStatus, GraphPin, StepArgs,
+    MAX_BYTES as CHECKPOINT_MAX_BYTES,
+};
 use super::graph_document::SCHEMA_VERSION as GRAPH_SCHEMA_VERSION;
 use super::task_decision::{MAX_REASON, TaskDecisionAuthority};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: u32 = 1;
-pub const MAX_BYTES: usize = 512 * 1024;
+pub const SCHEMA_VERSION: u32 = 2;
+pub const MAX_BYTES: usize = CHECKPOINT_MAX_BYTES + 64 * 1024;
+const LEGACY_SCHEMA_VERSION: u32 = 1;
 pub const MAX_ID_CHARS: usize = 128;
 pub const MAX_APPROVERS: usize = 64;
 
@@ -117,6 +121,13 @@ fn valid_phase(value: &str) -> bool {
     matches!(value, "start" | "completion")
 }
 
+fn same_activation_loops(candidate: &CheckpointState, embedded: &CheckpointState) -> bool {
+    embedded
+        .loops()
+        .iter()
+        .all(|entry| candidate.loops().contains(entry))
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ApprovalScope {
@@ -226,6 +237,7 @@ pub struct ApprovalState {
     version: u32,
     scope: ApprovalScope,
     pin: GraphPin,
+    checkpoint: CheckpointState,
     approver_user_id: String,
     approver_pool: Vec<String>,
     requester_user_id: String,
@@ -248,6 +260,8 @@ struct RawApprovalState {
     version: u32,
     scope: ApprovalScope,
     pin: GraphPin,
+    #[serde(default)]
+    checkpoint: Option<CheckpointState>,
     approver_user_id: String,
     approver_pool: Vec<String>,
     requester_user_id: String,
@@ -264,47 +278,97 @@ struct RawApprovalState {
     note: Option<String>,
 }
 
+fn from_raw(
+    raw: RawApprovalState,
+    supplied: Option<&CheckpointState>,
+) -> Result<ApprovalState, BusinessError> {
+    let checkpoint = if raw.version == SCHEMA_VERSION {
+        match (&raw.checkpoint, supplied) {
+            (Some(checkpoint), None) => checkpoint.clone(),
+            (Some(checkpoint), Some(item)) if checkpoint == item => checkpoint.clone(),
+            (Some(_), Some(_)) => return Err(corrupt()),
+            (None, Some(item)) => item.clone(),
+            (None, None) => return Err(corrupt()),
+        }
+    } else if raw.version == LEGACY_SCHEMA_VERSION {
+        match (&raw.checkpoint, supplied) {
+            (_, None) => return Err(unsupported()),
+            (Some(checkpoint), Some(item)) if checkpoint == item => item.clone(),
+            (Some(_), Some(_)) => return Err(corrupt()),
+            (None, Some(item)) => item.clone(),
+        }
+    } else {
+        return Err(unsupported());
+    };
+    let mut approver_pool = raw.approver_pool;
+    approver_pool.sort();
+    let state = ApprovalState {
+        version: SCHEMA_VERSION,
+        scope: raw.scope,
+        pin: raw.pin,
+        checkpoint,
+        approver_user_id: raw.approver_user_id,
+        approver_pool,
+        requester_user_id: raw.requester_user_id,
+        assignee_user_id: raw.assignee_user_id,
+        phase: raw.phase,
+        status: raw.status,
+        revision: raw.revision,
+        suspended_at: raw.suspended_at,
+        expires_at: raw.expires_at,
+        decision: raw.decision,
+        decided_by: raw.decided_by,
+        decision_key: raw.decision_key,
+        decided_at: raw.decided_at,
+        note: raw.note,
+    };
+    state.resume()
+}
+
 impl TryFrom<RawApprovalState> for ApprovalState {
     type Error = BusinessError;
 
     fn try_from(raw: RawApprovalState) -> Result<Self, BusinessError> {
-        let mut approver_pool = raw.approver_pool;
-        approver_pool.sort();
-        let state = Self {
-            version: raw.version,
-            scope: raw.scope,
-            pin: raw.pin,
-            approver_user_id: raw.approver_user_id,
-            approver_pool,
-            requester_user_id: raw.requester_user_id,
-            assignee_user_id: raw.assignee_user_id,
-            phase: raw.phase,
-            status: raw.status,
-            revision: raw.revision,
-            suspended_at: raw.suspended_at,
-            expires_at: raw.expires_at,
-            decision: raw.decision,
-            decided_by: raw.decided_by,
-            decision_key: raw.decision_key,
-            decided_at: raw.decided_at,
-            note: raw.note,
-        };
-        state.resume()
+        from_raw(raw, None)
     }
 }
 
+pub struct EnterArgs<'a> {
+    pub scope: ApprovalScope,
+    pub checkpoint: &'a CheckpointState,
+    pub approver_user_id: &'a str,
+    pub approver_pool: &'a [&'a str],
+    pub requester_user_id: &'a str,
+    pub assignee_user_id: Option<&'a str>,
+    pub phase: &'a str,
+    pub suspended_at: i64,
+    pub expires_at: i64,
+}
+
+pub struct ApprovalDecideArgs<'a> {
+    pub expected_revision: u64,
+    pub scope: &'a ApprovalScope,
+    pub decider_user_id: &'a str,
+    pub authority: &'a TaskDecisionAuthority,
+    pub action: ApprovalDecision,
+    pub note: &'a str,
+    pub key: &'a str,
+    pub now: i64,
+}
+
 impl ApprovalState {
-    pub fn enter(
-        scope: ApprovalScope,
-        checkpoint: &CheckpointState,
-        approver_user_id: &str,
-        approver_pool: &[&str],
-        requester_user_id: &str,
-        assignee_user_id: Option<&str>,
-        phase: &str,
-        suspended_at: i64,
-        expires_at: i64,
-    ) -> Result<Self, BusinessError> {
+    pub fn enter(args: EnterArgs<'_>) -> Result<Self, BusinessError> {
+        let EnterArgs {
+            scope,
+            checkpoint,
+            approver_user_id,
+            approver_pool,
+            requester_user_id,
+            assignee_user_id,
+            phase,
+            suspended_at,
+            expires_at,
+        } = args;
         if !scope.validate()
             || !valid_id(approver_user_id)
             || !valid_id(requester_user_id)
@@ -325,6 +389,7 @@ impl ApprovalState {
             version: SCHEMA_VERSION,
             scope,
             pin: checkpoint.pin().clone(),
+            checkpoint: checkpoint.clone(),
             approver_user_id: approver_user_id.to_owned(),
             approver_pool: pool,
             requester_user_id: requester_user_id.to_owned(),
@@ -353,6 +418,17 @@ impl ApprovalState {
         Self::try_from(raw)
     }
 
+    pub fn parse_with_checkpoint(
+        json: &str,
+        checkpoint: &CheckpointState,
+    ) -> Result<Self, BusinessError> {
+        if json.len() > MAX_BYTES {
+            return Err(corrupt());
+        }
+        let raw: RawApprovalState = serde_json::from_str(json).map_err(|_| corrupt())?;
+        from_raw(raw, Some(checkpoint))
+    }
+
     pub fn encode(&self) -> Result<String, BusinessError> {
         self.validate()?;
         let encoded = serde_json::to_string(self).map_err(|_| corrupt())?;
@@ -373,6 +449,43 @@ impl ApprovalState {
             next.status = ApprovalStatus::Expired;
         }
         Ok(next)
+    }
+
+    fn recorded_approval(&self) -> bool {
+        let pin_ok = valid_id(self.pin.graph_id())
+            && self.pin.graph_schema_version() == GRAPH_SCHEMA_VERSION;
+        let pool_ok = self.approver_pool.len() <= MAX_APPROVERS
+            && self.approver_pool.iter().all(|id| valid_id(id))
+            && self.approver_pool.windows(2).all(|pair| pair[0] < pair[1]);
+        let activation_ok = self.checkpoint.pin() == &self.pin
+            && self.checkpoint.scope().tenant_id() == self.scope.tenant_id()
+            && self.checkpoint.scope().run_id() == self.scope.run_id()
+            && self.checkpoint.current_node() == Some(self.scope.node_id())
+            && !self.checkpoint.is_finished()
+            && !self.checkpoint.is_completed(self.scope.node_id());
+        let self_decision_ok = self.decided_by.as_deref().is_some_and(|id| {
+            self.assignee_user_id.as_deref() != Some(id)
+                && (id != self.requester_user_id || self.phase == "completion")
+        });
+        self.version == SCHEMA_VERSION
+            && self.status == ApprovalStatus::Approved
+            && self.decision == Some(ApprovalDecision::Approve)
+            && self_decision_ok
+            && self.decided_by.as_deref().is_some_and(valid_id)
+            && self.decision_key.as_deref().is_some_and(valid_id)
+            && self
+                .decided_at
+                .is_some_and(|at| at >= self.suspended_at && at < self.expires_at)
+            && self.note.as_deref().is_none_or(valid_note)
+            && self.scope.validate()
+            && pin_ok
+            && activation_ok
+            && pool_ok
+            && valid_id(&self.approver_user_id)
+            && valid_id(&self.requester_user_id)
+            && self.assignee_user_id.as_deref().is_none_or(valid_id)
+            && valid_phase(&self.phase)
+            && self.expires_at > self.suspended_at
     }
 
     fn validate(&self) -> Result<(), BusinessError> {
@@ -405,7 +518,7 @@ impl ApprovalState {
                     && self
                         .decided_at
                         .is_some_and(|at| at >= self.suspended_at && at < self.expires_at)
-                    && self.note.as_deref().map_or(true, valid_note)
+                    && self.note.as_deref().is_none_or(valid_note)
             }
             ApprovalStatus::Rejected => {
                 self.decision == Some(ApprovalDecision::Reject)
@@ -421,12 +534,19 @@ impl ApprovalState {
                         .is_some_and(|note| valid_note(note) && !note.trim().is_empty())
             }
         };
+        let activation_ok = self.checkpoint.pin() == &self.pin
+            && self.checkpoint.scope().tenant_id() == self.scope.tenant_id()
+            && self.checkpoint.scope().run_id() == self.scope.run_id()
+            && self.checkpoint.current_node() == Some(self.scope.node_id())
+            && !self.checkpoint.is_finished()
+            && !self.checkpoint.is_completed(self.scope.node_id());
         let coherent = self.scope.validate()
             && pin_ok
+            && activation_ok
             && pool_ok
             && valid_id(&self.approver_user_id)
             && valid_id(&self.requester_user_id)
-            && self.assignee_user_id.as_deref().map_or(true, valid_id)
+            && self.assignee_user_id.as_deref().is_none_or(valid_id)
             && valid_phase(&self.phase)
             && self.expires_at > self.suspended_at
             && decided;
@@ -523,36 +643,43 @@ impl ApprovalState {
         if checkpoint.is_finished()
             || checkpoint.current_node() != Some(self.scope.node_id())
             || checkpoint.pin() != &self.pin
+            || !checkpoint.preserves_history_of(&self.checkpoint)
         {
             return Err(pin_mismatch());
+        }
+        if !same_activation_loops(checkpoint, &self.checkpoint) {
+            return Err(scope_mismatch());
         }
         Ok(())
     }
 
-    pub fn decide(
-        &self,
-        expected_revision: u64,
-        scope: &ApprovalScope,
-        decider_user_id: &str,
-        authority: &TaskDecisionAuthority,
-        action: ApprovalDecision,
-        note: &str,
-        key: &str,
-        now: i64,
-    ) -> Result<Self, BusinessError> {
+    pub fn decide(&self, args: ApprovalDecideArgs<'_>) -> Result<Self, BusinessError> {
+        let ApprovalDecideArgs {
+            expected_revision,
+            scope,
+            decider_user_id,
+            authority,
+            action,
+            note,
+            key,
+            now,
+        } = args;
         let replay_note = if note.trim().is_empty() {
             None
         } else {
             Some(note)
         };
-        let delegated_replay = now >= self.suspended_at
+        let exact_replay = now >= self.suspended_at
             && self.decision_key.as_deref() == Some(key)
             && self.decided_by.as_deref() == Some(decider_user_id)
             && self.decision == Some(action)
             && self.note.as_deref() == replay_note
-            && decider_user_id != self.approver_user_id
-            && self.approver_pool.iter().any(|id| id == decider_user_id);
-        if delegated_replay {
+            && (decider_user_id == self.approver_user_id
+                || self.approver_pool.iter().any(|id| id == decider_user_id));
+        if exact_replay {
+            if scope != &self.scope {
+                return Err(scope_mismatch());
+            }
             if now >= self.expires_at {
                 return Err(expired());
             }
@@ -653,7 +780,31 @@ impl ApprovalState {
         key: &str,
         next_node: Option<&str>,
     ) -> Result<CheckpointState, BusinessError> {
-        let state = self.resume()?;
+        let state = match self.resume() {
+            Ok(state) => state,
+            Err(error) => {
+                let cp_scope = checkpoint.scope();
+                if self.recorded_approval()
+                    && cp_scope.tenant_id() == self.scope.tenant_id()
+                    && cp_scope.run_id() == self.scope.run_id()
+                    && checkpoint.pin() == &self.pin
+                    && checkpoint.is_completed(self.scope.node_id())
+                    && checkpoint.preserves_history_of(&self.checkpoint)
+                    && same_activation_loops(checkpoint, &self.checkpoint)
+                {
+                    return checkpoint.complete_step(StepArgs {
+                        expected_revision,
+                        scope,
+                        lease_generation,
+                        node_id: self.scope.node_id(),
+                        key,
+                        output: "approved",
+                        next_node,
+                    });
+                }
+                return Err(error);
+            }
+        };
         let cp_scope = checkpoint.scope();
         if cp_scope.tenant_id() != state.scope.tenant_id()
             || cp_scope.run_id() != state.scope.run_id()
@@ -665,6 +816,12 @@ impl ApprovalState {
         }
         if state.status != ApprovalStatus::Approved {
             return Err(not_decided());
+        }
+        if !checkpoint.preserves_history_of(&state.checkpoint) {
+            return Err(pin_mismatch());
+        }
+        if !same_activation_loops(checkpoint, &state.checkpoint) {
+            return Err(scope_mismatch());
         }
         if checkpoint.is_completed(state.scope.node_id()) {
             return checkpoint.complete_step(StepArgs {
@@ -766,17 +923,17 @@ mod tests {
         assignee: Option<&str>,
         phase: &str,
     ) -> ApprovalState {
-        ApprovalState::enter(
-            approval_scope(),
-            &waiting(),
-            approver,
-            pool,
-            requester,
-            assignee,
+        ApprovalState::enter(EnterArgs {
+            scope: approval_scope(),
+            checkpoint: &waiting(),
+            approver_user_id: approver,
+            approver_pool: pool,
+            requester_user_id: requester,
+            assignee_user_id: assignee,
             phase,
-            100,
-            200,
-        )
+            suspended_at: 100,
+            expires_at: 200,
+        })
         .unwrap()
     }
 
@@ -844,49 +1001,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &foreign,
-                "approver-1",
-                &[],
-                "requester-1",
-                None,
-                "start",
-                100,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &foreign,
+                approver_user_id: "approver-1",
+                approver_pool: &[],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 100,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_SCOPE_MISMATCH"
         );
         let wrong_node = CheckpointState::new(checkpoint_scope(), pin(), "e").unwrap();
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &wrong_node,
-                "approver-1",
-                &[],
-                "requester-1",
-                None,
-                "start",
-                100,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &wrong_node,
+                approver_user_id: "approver-1",
+                approver_pool: &[],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 100,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_PIN_MISMATCH"
         );
         let finished = running()
             .finish(1, &checkpoint_scope(), 1, "fin-key")
             .unwrap();
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &finished,
-                "approver-1",
-                &[],
-                "requester-1",
-                None,
-                "start",
-                100,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &finished,
+                approver_user_id: "approver-1",
+                approver_pool: &[],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 100,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_PIN_MISMATCH"
         );
     }
@@ -895,73 +1052,73 @@ mod tests {
     fn enter_rejects_bad_window_phase_pool_and_ids() {
         let checkpoint = waiting();
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &checkpoint,
-                "approver-1",
-                &[],
-                "requester-1",
-                None,
-                "start",
-                200,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &checkpoint,
+                approver_user_id: "approver-1",
+                approver_pool: &[],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 200,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &checkpoint,
-                "approver-1",
-                &[],
-                "requester-1",
-                None,
-                "start",
-                300,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &checkpoint,
+                approver_user_id: "approver-1",
+                approver_pool: &[],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 300,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &checkpoint,
-                "approver-1",
-                &[],
-                "requester-1",
-                None,
-                "middle",
-                100,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &checkpoint,
+                approver_user_id: "approver-1",
+                approver_pool: &[],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "middle",
+                suspended_at: 100,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &checkpoint,
-                "approver-1",
-                &["pool-1", "pool-1"],
-                "requester-1",
-                None,
-                "start",
-                100,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &checkpoint,
+                approver_user_id: "approver-1",
+                approver_pool: &["pool-1", "pool-1"],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 100,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &checkpoint,
-                "has space",
-                &[],
-                "requester-1",
-                None,
-                "start",
-                100,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &checkpoint,
+                approver_user_id: "has space",
+                approver_pool: &[],
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 100,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         let many: Vec<String> = (0..MAX_APPROVERS + 1)
@@ -969,17 +1126,17 @@ mod tests {
             .collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
         assert_eq!(
-            code(ApprovalState::enter(
-                approval_scope(),
-                &checkpoint,
-                "approver-1",
-                &refs,
-                "requester-1",
-                None,
-                "start",
-                100,
-                200,
-            )),
+            code(ApprovalState::enter(EnterArgs {
+                scope: approval_scope(),
+                checkpoint: &checkpoint,
+                approver_user_id: "approver-1",
+                approver_pool: &refs,
+                requester_user_id: "requester-1",
+                assignee_user_id: None,
+                phase: "start",
+                suspended_at: 100,
+                expires_at: 200
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
     }
@@ -987,16 +1144,16 @@ mod tests {
     #[test]
     fn approve_decides_and_records_evidence() {
         let state = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(state.status(), ApprovalStatus::Approved);
         assert_eq!(state.revision(), 1);
@@ -1012,16 +1169,16 @@ mod tests {
     #[test]
     fn pool_member_can_reject_with_reason() {
         let state = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "pool-2",
-                &allow(),
-                ApprovalDecision::Reject,
-                "needs fixes",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "pool-2",
+                authority: &allow(),
+                action: ApprovalDecision::Reject,
+                note: "needs fixes",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(state.status(), ApprovalStatus::Rejected);
         assert_eq!(state.revision(), 1);
@@ -1034,16 +1191,16 @@ mod tests {
     fn reject_requires_reason() {
         for note in ["", "   "] {
             assert_eq!(
-                code(suspended().decide(
-                    0,
-                    &approval_scope(),
-                    "approver-1",
-                    &allow(),
-                    ApprovalDecision::Reject,
+                code(suspended().decide(ApprovalDecideArgs {
+                    expected_revision: 0,
+                    scope: &approval_scope(),
+                    decider_user_id: "approver-1",
+                    authority: &allow(),
+                    action: ApprovalDecision::Reject,
                     note,
-                    "k1",
-                    150,
-                )),
+                    key: "k1",
+                    now: 150
+                })),
                 "REASON_REQUIRED",
                 "{note:?}"
             );
@@ -1054,29 +1211,29 @@ mod tests {
     fn decide_rejects_wrong_scope_and_stale_revision() {
         let foreign = ApprovalScope::new("tenant-1", "run-1", "a", 1).unwrap();
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &foreign,
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &foreign,
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SCOPE_MISMATCH"
         );
         assert_eq!(
-            code(suspended().decide(
-                9,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 9,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_REVISION_CONFLICT"
         );
     }
@@ -1084,30 +1241,30 @@ mod tests {
     #[test]
     fn decide_requires_current_authority() {
         let denied = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap_err();
         assert_eq!(denied.code, "GRAPH_APPROVAL_NOT_CURRENT_APPROVER");
         assert_eq!(denied.kind, FailureKind::Forbidden);
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "stranger",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "stranger",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
     }
@@ -1122,86 +1279,86 @@ mod tests {
             "start",
         );
         let blocked = assignee_state
-            .decide(
-                0,
-                &approval_scope(),
-                "assignee-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "assignee-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap_err();
         assert_eq!(blocked.code, "GRAPH_APPROVAL_SELF_DECISION");
         assert_eq!(blocked.kind, FailureKind::Forbidden);
         let requester_start = enter_with("requester-1", &[], "requester-1", None, "start");
         assert_eq!(
-            code(requester_start.decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(requester_start.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SELF_DECISION"
         );
         assert_eq!(
-            code(assignee_state.decide(
-                0,
-                &approval_scope(),
-                "assignee-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(assignee_state.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "assignee-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SELF_DECISION"
         );
         assert_eq!(
-            code(requester_start.decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(requester_start.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SELF_DECISION"
         );
         let requester_completion =
             enter_with("requester-1", &[], "requester-1", None, "completion");
         let completion_approved = requester_completion
-            .decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(completion_approved.status(), ApprovalStatus::Approved);
         assert_eq!(completion_approved.decided_by(), Some("requester-1"));
         assert_eq!(
-            code(requester_completion.decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(requester_completion.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
         let requester_pool_completion = enter_with(
@@ -1212,16 +1369,16 @@ mod tests {
             "completion",
         );
         let pool_completion_rejected = requester_pool_completion
-            .decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &allow(),
-                ApprovalDecision::Reject,
-                "cancel completion",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &allow(),
+                action: ApprovalDecision::Reject,
+                note: "cancel completion",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(pool_completion_rejected.status(), ApprovalStatus::Rejected);
         assert_eq!(pool_completion_rejected.decided_by(), Some("requester-1"));
@@ -1233,16 +1390,16 @@ mod tests {
             "completion",
         );
         assert_eq!(
-            code(assignee_pool_completion.decide(
-                0,
-                &approval_scope(),
-                "assignee-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(assignee_pool_completion.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "assignee-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SELF_DECISION"
         );
         let assignee_named_completion = enter_with(
@@ -1253,16 +1410,16 @@ mod tests {
             "completion",
         );
         assert_eq!(
-            code(assignee_named_completion.decide(
-                0,
-                &approval_scope(),
-                "assignee-1",
-                &allow(),
-                ApprovalDecision::Reject,
-                "self",
-                "k1",
-                150,
-            )),
+            code(assignee_named_completion.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "assignee-1",
+                authority: &allow(),
+                action: ApprovalDecision::Reject,
+                note: "self",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SELF_DECISION"
         );
     }
@@ -1366,16 +1523,16 @@ mod tests {
             blocked_reason: Some("forged".into()),
         };
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &forged_allow,
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &forged_allow,
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
         let allow_for_other = named_authority(
@@ -1388,38 +1545,32 @@ mod tests {
         );
         assert!(allow_for_other.can_decide);
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "stranger",
-                &allow_for_other,
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "stranger",
+                authority: &allow_for_other,
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
-        let deny_for_other = named_authority(
-            "stranger",
-            "approver-1",
-            &[],
-            "requester-1",
-            None,
-            "start",
-        );
+        let deny_for_other =
+            named_authority("stranger", "approver-1", &[], "requester-1", None, "start");
         assert!(!deny_for_other.can_decide);
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "pool-1",
-                &deny_for_other,
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "pool-1",
+                authority: &deny_for_other,
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
         let deny_without_reason = TaskDecisionAuthority {
@@ -1427,16 +1578,16 @@ mod tests {
             blocked_reason: None,
         };
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &deny_without_reason,
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &deny_without_reason,
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
         let completion = enter_with(
@@ -1447,16 +1598,16 @@ mod tests {
             "completion",
         );
         assert_eq!(
-            code(completion.decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(completion.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
     }
@@ -1465,30 +1616,30 @@ mod tests {
     fn expiry_boundary_closes_the_window() {
         assert!(
             suspended()
-                .decide(
-                    0,
-                    &approval_scope(),
-                    "approver-1",
-                    &allow(),
-                    ApprovalDecision::Approve,
-                    "",
-                    "k1",
-                    199,
-                )
+                .decide(ApprovalDecideArgs {
+                    expected_revision: 0,
+                    scope: &approval_scope(),
+                    decider_user_id: "approver-1",
+                    authority: &allow(),
+                    action: ApprovalDecision::Approve,
+                    note: "",
+                    key: "k1",
+                    now: 199
+                })
                 .is_ok()
         );
         for now in [200, 201] {
             assert_eq!(
-                code(suspended().decide(
-                    0,
-                    &approval_scope(),
-                    "approver-1",
-                    &allow(),
-                    ApprovalDecision::Approve,
-                    "",
-                    "k1",
-                    now,
-                )),
+                code(suspended().decide(ApprovalDecideArgs {
+                    expected_revision: 0,
+                    scope: &approval_scope(),
+                    decider_user_id: "approver-1",
+                    authority: &allow(),
+                    action: ApprovalDecision::Approve,
+                    note: "",
+                    key: "k1",
+                    now
+                })),
                 "GRAPH_APPROVAL_EXPIRED",
                 "{now}"
             );
@@ -1497,16 +1648,16 @@ mod tests {
         assert_eq!(expired.status(), ApprovalStatus::Expired);
         assert_eq!(expired.revision(), 0);
         assert_eq!(
-            code(expired.decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(expired.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_EXPIRED"
         );
         assert_eq!(
@@ -1514,16 +1665,16 @@ mod tests {
             ApprovalStatus::Pending
         );
         let approved = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(
             approved.resume_at(9_999).unwrap().status(),
@@ -1534,111 +1685,119 @@ mod tests {
     #[test]
     fn replay_same_decision_is_idempotent() {
         let applied = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         let replayed = applied
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(replayed, applied);
-        let late_replay = applied
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                9_999,
-            )
-            .unwrap();
-        assert_eq!(late_replay, applied);
+        assert_eq!(
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        assert_eq!(
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 9_999
+            })),
+            "GRAPH_APPROVAL_EXPIRED"
+        );
     }
 
     #[test]
     fn delegated_replay_rechecks_authority_expiry_and_self() {
         let applied = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "pool-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "pool-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(
             applied
-                .decide(
-                    1,
-                    &approval_scope(),
-                    "pool-1",
-                    &allow(),
-                    ApprovalDecision::Approve,
-                    "",
-                    "k1",
-                    150,
-                )
+                .decide(ApprovalDecideArgs {
+                    expected_revision: 1,
+                    scope: &approval_scope(),
+                    decider_user_id: "pool-1",
+                    authority: &allow(),
+                    action: ApprovalDecision::Approve,
+                    note: "",
+                    key: "k1",
+                    now: 150
+                })
                 .unwrap(),
             applied
         );
         let denied = applied
-            .decide(
-                1,
-                &approval_scope(),
-                "pool-1",
-                &deny(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "pool-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap_err();
         assert_eq!(denied.code, "GRAPH_APPROVAL_NOT_CURRENT_APPROVER");
         assert_eq!(denied.kind, FailureKind::Forbidden);
         for now in [200, 9_999] {
             assert_eq!(
-                code(applied.decide(
-                    1,
-                    &approval_scope(),
-                    "pool-1",
-                    &allow(),
-                    ApprovalDecision::Approve,
-                    "",
-                    "k1",
-                    now,
-                )),
+                code(applied.decide(ApprovalDecideArgs {
+                    expected_revision: 1,
+                    scope: &approval_scope(),
+                    decider_user_id: "pool-1",
+                    authority: &allow(),
+                    action: ApprovalDecision::Approve,
+                    note: "",
+                    key: "k1",
+                    now
+                })),
                 "GRAPH_APPROVAL_EXPIRED",
                 "{now}"
             );
         }
-        let mut requester_pool = enter_with(
-            "approver-1",
-            &["requester-1"],
-            "requester-1",
-            None,
-            "start",
-        );
+        let mut requester_pool =
+            enter_with("approver-1", &["requester-1"], "requester-1", None, "start");
         requester_pool.status = ApprovalStatus::Approved;
         requester_pool.decision = Some(ApprovalDecision::Approve);
         requester_pool.decided_by = Some("requester-1".into());
@@ -1646,16 +1805,16 @@ mod tests {
         requester_pool.decided_at = Some(150);
         requester_pool.revision = 1;
         assert_eq!(
-            code(requester_pool.decide(
-                1,
-                &approval_scope(),
-                "requester-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(requester_pool.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SELF_DECISION"
         );
         let mut assignee_pool = enter_with(
@@ -1672,16 +1831,192 @@ mod tests {
         assignee_pool.decided_at = Some(150);
         assignee_pool.revision = 1;
         assert_eq!(
-            code(assignee_pool.decide(
-                1,
-                &approval_scope(),
-                "assignee-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(assignee_pool.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "assignee-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
+            "GRAPH_APPROVAL_SELF_DECISION"
+        );
+    }
+
+    #[test]
+    fn delegated_replay_rejects_wrong_scope_before_other_denials() {
+        let applied = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "pool-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let foreign = ApprovalScope::new("tenant-1", "run-1", "a", 1).unwrap();
+        assert_eq!(
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &foreign,
+                decider_user_id: "pool-1",
+                authority: &deny(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 9_999
+            })),
+            "GRAPH_APPROVAL_SCOPE_MISMATCH"
+        );
+        assert_eq!(
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &foreign,
+                decider_user_id: "pool-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
+            "GRAPH_APPROVAL_SCOPE_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn older_token_cannot_decide_reassigned_attempt() {
+        let applied = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        assert_eq!(applied.decided_by(), Some("approver-1"));
+        assert_eq!(applied.decision_key(), Some("k1"));
+        let reassigned_assignee =
+            enter_with("approver-2", &[], "requester-1", Some("approver-1"), "start");
+        assert_eq!(
+            code(reassigned_assignee.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
+            "GRAPH_APPROVAL_SELF_DECISION"
+        );
+        assert_eq!(reassigned_assignee.status(), ApprovalStatus::Pending);
+        assert_eq!(reassigned_assignee.revision(), 0);
+        let reassigned_requester = enter_with("approver-2", &[], "approver-1", None, "start");
+        assert_eq!(
+            code(reassigned_requester.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
+            "GRAPH_APPROVAL_SELF_DECISION"
+        );
+        assert_eq!(reassigned_requester.status(), ApprovalStatus::Pending);
+        let reassigned_approver = enter_with(
+            "approver-2",
+            &["pool-9"],
+            "requester-1",
+            Some("assignee-1"),
+            "start",
+        );
+        assert_eq!(
+            code(reassigned_approver.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        assert_eq!(reassigned_approver.status(), ApprovalStatus::Pending);
+        assert_eq!(reassigned_approver.decision_key(), None);
+        let decided = reassigned_approver
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-2",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k2",
+                now: 150,
+            })
+            .unwrap();
+        assert_eq!(decided.status(), ApprovalStatus::Approved);
+        assert_eq!(decided.decided_by(), Some("approver-2"));
+        assert_eq!(decided.decision_key(), Some("k2"));
+    }
+
+    #[test]
+    fn replay_after_decider_reassignment_is_rejected() {
+        let applied = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let mut reassigned = applied.clone();
+        reassigned.approver_user_id = "approver-2".into();
+        assert_eq!(
+            code(reassigned.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+        let mut reassigned_assignee = applied.clone();
+        reassigned_assignee.assignee_user_id = Some("approver-1".into());
+        assert_eq!(
+            code(reassigned_assignee.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_SELF_DECISION"
         );
     }
@@ -1689,54 +2024,54 @@ mod tests {
     #[test]
     fn replay_key_with_other_decision_conflicts() {
         let applied = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(
-            code(applied.decide(
-                1,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Reject,
-                "changed",
-                "k1",
-                150,
-            )),
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Reject,
+                note: "changed",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_REVISION_CONFLICT"
         );
         assert_eq!(
-            code(applied.decide(
-                1,
-                &approval_scope(),
-                "pool-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "pool-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_REVISION_CONFLICT"
         );
         assert_eq!(
-            code(applied.decide(
-                1,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "late note",
-                "k1",
-                150,
-            )),
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "late note",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_REVISION_CONFLICT"
         );
     }
@@ -1744,53 +2079,53 @@ mod tests {
     #[test]
     fn new_key_after_decision_is_terminated() {
         let applied = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(
-            code(applied.decide(
-                1,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k2",
-                150,
-            )),
+            code(applied.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k2",
+                now: 150
+            })),
             "GRAPH_APPROVAL_TERMINATED"
         );
         let rejected = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Reject,
-                "no",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Reject,
+                note: "no",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(
-            code(rejected.decide(
-                1,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k2",
-                150,
-            )),
+            code(rejected.decide(ApprovalDecideArgs {
+                expected_revision: 1,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k2",
+                now: 150
+            })),
             "GRAPH_APPROVAL_TERMINATED"
         );
     }
@@ -1798,56 +2133,56 @@ mod tests {
     #[test]
     fn decide_rejects_input_before_suspension_and_bad_fields() {
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                99,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 99
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         let long_note = "é".repeat(MAX_REASON + 1);
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                &long_note,
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: &long_note,
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "has space",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "has space",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
         assert_eq!(
-            code(suspended().decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "",
-                150,
-            )),
+            code(suspended().decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "",
+                now: 150
+            })),
             "GRAPH_APPROVAL_INPUT_INVALID"
         );
     }
@@ -1857,16 +2192,16 @@ mod tests {
         let mut forged = suspended();
         forged.revision = u64::MAX;
         assert_eq!(
-            code(forged.decide(
-                u64::MAX,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(forged.decide(ApprovalDecideArgs {
+                expected_revision: u64::MAX,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_APPROVAL_OVERFLOW"
         );
     }
@@ -1875,19 +2210,19 @@ mod tests {
     fn round_trip_preserves_state_and_rejects_corrupt_shapes() {
         let pending = suspended();
         let encoded = pending.encode().unwrap();
-        assert!(encoded.starts_with("{\"version\":1,\"scope\":{"));
+        assert!(encoded.starts_with("{\"version\":2,\"scope\":{"));
         assert_eq!(ApprovalState::parse(&encoded).unwrap(), pending);
         let approved = pending
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(
             ApprovalState::parse(&approved.encode().unwrap()).unwrap(),
@@ -1898,7 +2233,7 @@ mod tests {
             code(ApprovalState::parse(&extra)),
             "GRAPH_APPROVAL_STATE_INVALID"
         );
-        let stale = encoded.replace("\"version\":1", "\"version\":2");
+        let stale = encoded.replace("\"version\":2", "\"version\":3");
         assert_eq!(
             code(ApprovalState::parse(&stale)),
             "GRAPH_VERSION_UNSUPPORTED"
@@ -1913,16 +2248,16 @@ mod tests {
             "GRAPH_APPROVAL_STATE_INVALID"
         );
         let mut rejected_without_note = suspended()
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Reject,
-                "no",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Reject,
+                note: "no",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         rejected_without_note.note = None;
         assert_eq!(
@@ -1931,10 +2266,7 @@ mod tests {
         );
         let mut forged_self = approved.clone();
         forged_self.decided_by = Some("assignee-1".into());
-        assert_eq!(
-            code(forged_self.encode()),
-            "GRAPH_APPROVAL_STATE_INVALID"
-        );
+        assert_eq!(code(forged_self.encode()), "GRAPH_APPROVAL_STATE_INVALID");
         let mut forged_stranger = approved.clone();
         forged_stranger.decided_by = Some("stranger-1".into());
         assert_eq!(
@@ -1954,16 +2286,16 @@ mod tests {
         let mut stale = suspended();
         stale.version = SCHEMA_VERSION + 1;
         assert_eq!(
-            code(stale.decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
+            code(stale.decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150
+            })),
             "GRAPH_VERSION_UNSUPPORTED"
         );
     }
@@ -1971,17 +2303,17 @@ mod tests {
     #[test]
     fn checkpoint_resume_requires_approval_and_completes_step() {
         let checkpoint = running();
-        let pending = ApprovalState::enter(
-            approval_scope(),
-            &checkpoint,
-            "approver-1",
-            &["pool-1"],
-            "requester-1",
-            Some("assignee-1"),
-            "start",
-            100,
-            200,
-        )
+        let pending = ApprovalState::enter(EnterArgs {
+            scope: approval_scope(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &["pool-1"],
+            requester_user_id: "requester-1",
+            assignee_user_id: Some("assignee-1"),
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
         .unwrap();
         assert_eq!(
             code(pending.complete_checkpoint(
@@ -1995,16 +2327,16 @@ mod tests {
             "GRAPH_APPROVAL_NOT_DECIDED"
         );
         let approved = pending
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         let resumed = approved
             .complete_checkpoint(&checkpoint, 1, &checkpoint_scope(), 1, "step-k", Some("e"))
@@ -2022,29 +2354,29 @@ mod tests {
     #[test]
     fn checkpoint_resume_rejects_rejected_and_foreign_pin() {
         let checkpoint = running();
-        let pending = ApprovalState::enter(
-            approval_scope(),
-            &checkpoint,
-            "approver-1",
-            &[],
-            "requester-1",
-            None,
-            "start",
-            100,
-            200,
-        )
+        let pending = ApprovalState::enter(EnterArgs {
+            scope: approval_scope(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
         .unwrap();
         let rejected = pending
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Reject,
-                "no",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Reject,
+                note: "no",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         assert_eq!(
             code(rejected.complete_checkpoint(
@@ -2058,16 +2390,16 @@ mod tests {
             "GRAPH_APPROVAL_NOT_DECIDED"
         );
         let approved = pending
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         let other_pin = GraphPin::from_document("graph-1", 8, &document()).unwrap();
         let foreign = CheckpointState::new(checkpoint_scope(), other_pin, "a").unwrap();
@@ -2093,6 +2425,162 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_resume_replay_retained_after_release_waiting_transition() {
+        let approved = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let resumed = approved
+            .complete_checkpoint(&running(), 1, &checkpoint_scope(), 1, "step-k", Some("e"))
+            .unwrap();
+        let released = resumed.release_lease(2, &checkpoint_scope(), 1).unwrap();
+        assert_eq!(released.status(), CheckpointStatus::Waiting);
+        assert_eq!(released.revision(), 3);
+        assert_eq!(released.lease_generation(), 1);
+        assert_eq!(
+            approved
+                .complete_checkpoint(&released, 1, &checkpoint_scope(), 1, "step-k", Some("e"))
+                .unwrap(),
+            released
+        );
+    }
+
+    #[test]
+    fn checkpoint_resume_denies_stale_release_and_retains_after_reacquire() {
+        let approved = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let released = running().release_lease(1, &checkpoint_scope(), 1).unwrap();
+        assert_eq!(released.status(), CheckpointStatus::Waiting);
+        assert_eq!(released.revision(), 2);
+        assert_eq!(released.lease_generation(), 1);
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &released,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_CHECKPOINT_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &released,
+                2,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_CHECKPOINT_NOT_RUNNING"
+        );
+        let reacquired = released.acquire_lease(2, &checkpoint_scope()).unwrap();
+        let resumed = approved
+            .complete_checkpoint(&reacquired, 3, &checkpoint_scope(), 2, "step-k", Some("e"))
+            .unwrap();
+        assert_eq!(resumed.revision(), 4);
+        assert_eq!(resumed.current_node(), Some("e"));
+        assert_eq!(resumed.step_output("a"), Some("approved"));
+    }
+
+    #[test]
+    fn checkpoint_resume_replay_denied_after_migration_changes_pin() {
+        let approved = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let migrated_pin = GraphPin::from_document("graph-1", 8, &document()).unwrap();
+        let migrated = CheckpointState::new(checkpoint_scope(), migrated_pin, "a")
+            .unwrap()
+            .acquire_lease(0, &checkpoint_scope())
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &checkpoint_scope(),
+                lease_generation: 1,
+                node_id: "a",
+                key: "step-k",
+                output: "approved",
+                next_node: Some("e"),
+            })
+            .unwrap();
+        assert!(migrated.is_completed("a"));
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &migrated,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_PIN_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn resolved_approval_rejects_checkpoint_at_replaced_pending_node() {
+        let approved = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let replaced = CheckpointState::new(checkpoint_scope(), pin(), "e")
+            .unwrap()
+            .acquire_lease(0, &checkpoint_scope())
+            .unwrap();
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &replaced,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_PIN_MISMATCH"
+        );
+        assert_eq!(replaced.current_node(), Some("e"));
+        assert_eq!(replaced.revision(), 1);
+        assert!(!replaced.is_completed("a"));
+        assert!(!replaced.is_completed("e"));
+    }
+
+    #[test]
     fn rehydrate_rejects_forged_completion_decider_from_pool() {
         let completion = enter_with(
             "approver-1",
@@ -2102,20 +2590,21 @@ mod tests {
             "completion",
         );
         let approved = completion
-            .decide(
-                0,
-                &approval_scope(),
-                "approver-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         let encoded = approved.encode().unwrap();
         assert_eq!(ApprovalState::parse(&encoded).unwrap(), approved);
-        for forged in ["assignee-1"] {
+        {
+            let forged = "assignee-1";
             let tampered = encoded.replace(
                 "\"decidedBy\":\"approver-1\"",
                 &format!("\"decidedBy\":\"{forged}\""),
@@ -2150,29 +2639,29 @@ mod tests {
     #[test]
     fn completion_requester_approval_resumes_checkpoint() {
         let checkpoint = running();
-        let pending = ApprovalState::enter(
-            approval_scope(),
-            &checkpoint,
-            "requester-1",
-            &["pool-1"],
-            "requester-1",
-            None,
-            "completion",
-            100,
-            200,
-        )
+        let pending = ApprovalState::enter(EnterArgs {
+            scope: approval_scope(),
+            checkpoint: &checkpoint,
+            approver_user_id: "requester-1",
+            approver_pool: &["pool-1"],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "completion",
+            suspended_at: 100,
+            expires_at: 200,
+        })
         .unwrap();
         let approved = pending
-            .decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "requester-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
             .unwrap();
         let resumed = approved
             .complete_checkpoint(&checkpoint, 1, &checkpoint_scope(), 1, "step-k", Some("e"))
@@ -2192,5 +2681,457 @@ mod tests {
             )),
             "GRAPH_APPROVAL_STATE_INVALID"
         );
+    }
+
+    #[test]
+    fn earlier_activation_approval_rejects_restarted_rewound_and_migrated_checkpoint() {
+        let entered = CheckpointState::new(checkpoint_scope(), pin(), "s")
+            .unwrap()
+            .acquire_lease(0, &checkpoint_scope())
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &checkpoint_scope(),
+                lease_generation: 1,
+                node_id: "s",
+                key: "s-k",
+                output: "started",
+                next_node: Some("a"),
+            })
+            .unwrap();
+        let pending = ApprovalState::enter(EnterArgs {
+            scope: approval_scope(),
+            checkpoint: &entered,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        let approved = pending
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let resumed = approved
+            .complete_checkpoint(&entered, 2, &checkpoint_scope(), 1, "step-k", Some("e"))
+            .unwrap();
+        assert_eq!(resumed.revision(), 3);
+        assert!(resumed.is_completed("a"));
+        let restarted = CheckpointState::new(checkpoint_scope(), pin(), "a")
+            .unwrap()
+            .acquire_lease(0, &checkpoint_scope())
+            .unwrap();
+        assert_eq!(
+            code(approved.verify_checkpoint(&restarted)),
+            "GRAPH_APPROVAL_PIN_MISMATCH"
+        );
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &restarted,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_PIN_MISMATCH"
+        );
+        let rewound = CheckpointState::new(checkpoint_scope(), pin(), "s")
+            .unwrap()
+            .acquire_lease(0, &checkpoint_scope())
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &checkpoint_scope(),
+                lease_generation: 1,
+                node_id: "s",
+                key: "other-k",
+                output: "rewound",
+                next_node: Some("a"),
+            })
+            .unwrap();
+        assert_eq!(
+            code(approved.verify_checkpoint(&rewound)),
+            "GRAPH_APPROVAL_PIN_MISMATCH"
+        );
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &rewound,
+                2,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_PIN_MISMATCH"
+        );
+        let migrated_pin = GraphPin::from_document("graph-1", 8, &document()).unwrap();
+        let migrated = CheckpointState::new(checkpoint_scope(), migrated_pin, "a")
+            .unwrap()
+            .acquire_lease(0, &checkpoint_scope())
+            .unwrap();
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &migrated,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_PIN_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn revoked_assignment_blocks_fresh_completion_but_preserves_recorded_replay() {
+        let pooled = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "pool-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let resumed = pooled
+            .complete_checkpoint(&running(), 1, &checkpoint_scope(), 1, "step-k", Some("e"))
+            .unwrap();
+        assert!(resumed.is_completed("a"));
+        let mut pooled_revoked = pooled.clone();
+        pooled_revoked.approver_pool.clear();
+        assert_eq!(
+            code(pooled_revoked.complete_checkpoint(
+                &running(),
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+        assert_eq!(
+            pooled_revoked
+                .complete_checkpoint(&resumed, 1, &checkpoint_scope(), 1, "step-k", Some("e"))
+                .unwrap(),
+            resumed
+        );
+        let named = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let named_resumed = named
+            .complete_checkpoint(&running(), 1, &checkpoint_scope(), 1, "step-k", Some("e"))
+            .unwrap();
+        let mut named_revoked = named;
+        named_revoked.approver_user_id = "approver-2".into();
+        assert_eq!(
+            code(named_revoked.complete_checkpoint(
+                &running(),
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+        assert_eq!(
+            named_revoked
+                .complete_checkpoint(
+                    &named_resumed,
+                    1,
+                    &checkpoint_scope(),
+                    1,
+                    "step-k",
+                    Some("e"),
+                )
+                .unwrap(),
+            named_resumed
+        );
+        let mut stale_pending = suspended();
+        stale_pending.approver_pool.clear();
+        stale_pending.approver_user_id = "approver-2".into();
+        assert_eq!(
+            code(stale_pending.complete_checkpoint(
+                &running(),
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_NOT_DECIDED"
+        );
+        assert_eq!(
+            code(stale_pending.complete_checkpoint(
+                &resumed,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_NOT_DECIDED"
+        );
+    }
+
+    #[test]
+    fn recorded_replay_rejects_self_decided_approvals() {
+        let pooled = suspended()
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "pool-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let resumed = pooled
+            .complete_checkpoint(&running(), 1, &checkpoint_scope(), 1, "step-k", Some("e"))
+            .unwrap();
+        let mut assignee = pooled.clone();
+        assignee.decided_by = Some("assignee-1".into());
+        assert_eq!(
+            code(assignee.complete_checkpoint(
+                &resumed,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+        let mut requester = pooled;
+        requester.decided_by = Some("requester-1".into());
+        assert_eq!(
+            code(requester.complete_checkpoint(
+                &resumed,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+        let completion = enter_with(
+            "approver-1",
+            &["pool-1"],
+            "requester-1",
+            Some("assignee-1"),
+            "completion",
+        )
+        .decide(ApprovalDecideArgs {
+            expected_revision: 0,
+            scope: &approval_scope(),
+            decider_user_id: "pool-1",
+            authority: &allow(),
+            action: ApprovalDecision::Approve,
+            note: "",
+            key: "k1",
+            now: 150,
+        })
+        .unwrap();
+        let completion_resumed = completion
+            .complete_checkpoint(&running(), 1, &checkpoint_scope(), 1, "step-k", Some("e"))
+            .unwrap();
+        let mut completion_assignee = completion.clone();
+        completion_assignee.decided_by = Some("assignee-1".into());
+        assert_eq!(
+            code(completion_assignee.complete_checkpoint(
+                &completion_resumed,
+                1,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+        let mut completion_requester = completion;
+        completion_requester.decided_by = Some("requester-1".into());
+        completion_requester.approver_pool.clear();
+        assert_eq!(
+            completion_requester
+                .complete_checkpoint(
+                    &completion_resumed,
+                    1,
+                    &checkpoint_scope(),
+                    1,
+                    "step-k",
+                    Some("e"),
+                )
+                .unwrap(),
+            completion_resumed
+        );
+    }
+
+    #[test]
+    fn legacy_v1_without_checkpoint_needs_supplied_snapshot() {
+        let pending = suspended();
+        let encoded = pending.encode().unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        value["version"] = serde_json::Value::from(1);
+        value.as_object_mut().unwrap().remove("checkpoint");
+        let legacy = value.to_string();
+        assert_eq!(
+            code(ApprovalState::parse(&legacy)),
+            "GRAPH_VERSION_UNSUPPORTED"
+        );
+        assert_eq!(
+            ApprovalState::parse_with_checkpoint(&legacy, &waiting()).unwrap(),
+            pending
+        );
+        let wrong_node = CheckpointState::new(checkpoint_scope(), pin(), "e").unwrap();
+        assert_eq!(
+            code(ApprovalState::parse_with_checkpoint(&legacy, &wrong_node)),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+        let mut stamped: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        stamped["version"] = serde_json::Value::from(1);
+        let stamped = stamped.to_string();
+        assert_eq!(
+            code(ApprovalState::parse(&stamped)),
+            "GRAPH_VERSION_UNSUPPORTED"
+        );
+        assert_eq!(
+            ApprovalState::parse_with_checkpoint(&stamped, &waiting()).unwrap(),
+            pending
+        );
+        assert_eq!(
+            code(ApprovalState::parse_with_checkpoint(&stamped, &wrong_node)),
+            "GRAPH_APPROVAL_STATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn loop_advanced_activation_rejects_stale_approval() {
+        let entered = waiting()
+            .acquire_lease(0, &checkpoint_scope())
+            .unwrap()
+            .add_loop(1, &checkpoint_scope(), 1, "loop-1", 3)
+            .unwrap();
+        let pending = ApprovalState::enter(EnterArgs {
+            scope: approval_scope(),
+            checkpoint: &entered,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        let approved = pending
+            .decide(ApprovalDecideArgs {
+                expected_revision: 0,
+                scope: &approval_scope(),
+                decider_user_id: "approver-1",
+                authority: &allow(),
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            })
+            .unwrap();
+        let advanced = entered
+            .advance_loop(2, &checkpoint_scope(), 1, "loop-1", "lk1")
+            .unwrap();
+        assert_eq!(advanced.loop_state("loop-1").unwrap().iteration(), 1);
+        assert_eq!(
+            code(approved.verify_checkpoint(&advanced)),
+            "GRAPH_APPROVAL_SCOPE_MISMATCH"
+        );
+        assert_eq!(
+            code(approved.complete_checkpoint(
+                &advanced,
+                3,
+                &checkpoint_scope(),
+                1,
+                "step-k",
+                Some("e"),
+            )),
+            "GRAPH_APPROVAL_SCOPE_MISMATCH"
+        );
+        let extended = entered
+            .add_loop(2, &checkpoint_scope(), 1, "loop-2", 3)
+            .unwrap();
+        let resumed = approved
+            .complete_checkpoint(&extended, 3, &checkpoint_scope(), 1, "step-k", Some("e"))
+            .unwrap();
+        assert!(resumed.is_completed("a"));
+        assert_eq!(resumed.loop_state("loop-1").unwrap().iteration(), 0);
+    }
+
+    #[test]
+    fn large_checkpoint_round_trips_within_raised_cap() {
+        let mut checkpoint = running();
+        let mut revision = 1;
+        for index in 0..512 {
+            let node = format!("n{index:03}-{}", "n".repeat(120));
+            let key = format!("k{index:03}-{}", "k".repeat(120));
+            checkpoint = checkpoint
+                .complete_step(StepArgs {
+                    expected_revision: revision,
+                    scope: &checkpoint_scope(),
+                    lease_generation: 1,
+                    node_id: &node,
+                    key: &key,
+                    output: &"x".repeat(480),
+                    next_node: Some("a"),
+                })
+                .unwrap();
+            revision += 1;
+        }
+        let pool: Vec<String> = (0..64)
+            .map(|index| format!("p{index:02}-{}", "p".repeat(120)))
+            .collect();
+        let pool_refs: Vec<&str> = pool.iter().map(String::as_str).collect();
+        let state = ApprovalState::enter(EnterArgs {
+            scope: approval_scope(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &pool_refs,
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        let encoded = state.encode().unwrap();
+        assert!(encoded.len() > 380_000);
+        assert!(encoded.len() > checkpoint.encode().unwrap().len());
+        assert!(MAX_BYTES > CHECKPOINT_MAX_BYTES);
+        assert_eq!(ApprovalState::parse(&encoded).unwrap(), state);
     }
 }

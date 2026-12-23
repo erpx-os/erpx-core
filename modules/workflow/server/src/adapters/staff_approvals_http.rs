@@ -17,11 +17,7 @@
 use crate::domain::staff_approvals::StaffRerouteInput;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode,
-    body::to_bytes,
-    header,
-    routing::get,
-    serde_json,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -30,6 +26,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 64 * 1024;
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
+const COMPANY_HEADER: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const HOLDING_HEADER: HeaderName = HeaderName::from_static("x-erpx-context-holding");
 
 pub type StaffApprovalHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -114,7 +112,11 @@ fn invalid_json() -> BusinessError {
     BusinessError::invalid("INVALID_JSON", "Use valid JSON.")
 }
 fn action_not_found() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Staff action not found.")
+    BusinessError::new(
+        FailureKind::NotFound,
+        "NOT_FOUND",
+        "Staff action not found.",
+    )
 }
 fn task_unavailable() -> BusinessError {
     BusinessError::new(
@@ -194,10 +196,14 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let found = state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .ok_or_else(missing)?;
+    for name in [COMPANY_HEADER, HOLDING_HEADER] {
+        unique_header(headers, name)?;
+    }
+    Ok(found)
 }
 fn ensure_origin(
     target: &StaffApprovalHttpTarget,
@@ -289,6 +295,120 @@ fn reply(result: Result<StaffApprovalHttpResponse, BusinessError>) -> Response {
     }
 }
 
+async fn run_reroute(
+    state: &StaffApprovalHttpState,
+    slug: &str,
+    headers: &HeaderMap,
+    id: String,
+    input: StaffRerouteInput,
+    key: String,
+) -> Result<StaffApprovalHttpResponse, BusinessError> {
+    let target = target(state, headers, slug)?;
+    target
+        .backend
+        .execute(StaffApprovalHttpRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            command: StaffApprovalHttpCommand::Reroute { id, input, key },
+        })
+        .await
+}
+
+async fn run_task_reroute(
+    state: &StaffApprovalHttpState,
+    slug: &str,
+    headers: &HeaderMap,
+    id: String,
+    body: Value,
+    key: String,
+) -> Result<StaffApprovalHttpResponse, BusinessError> {
+    let target = target(state, headers, slug)?;
+    target
+        .backend
+        .execute(StaffApprovalHttpRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            command: StaffApprovalHttpCommand::TaskReroute { id, body, key },
+        })
+        .await
+}
+
+async fn json_body(request: Request) -> Result<Value, BusinessError> {
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| invalid_json())?;
+    serde_json::from_slice(&bytes).map_err(|_| invalid_json())
+}
+
+async fn dispatch_post(
+    state: &StaffApprovalHttpState,
+    slug: &str,
+    rest: &str,
+    request: Request,
+) -> Result<StaffApprovalHttpResponse, BusinessError> {
+    let headers = request.headers().clone();
+    let found = target(state, &headers, slug)?;
+    let segs: Vec<&str> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split('/').collect()
+    };
+    let id = (segs.len() >= 2 && segs[1] == "reroute" && !segs[0].is_empty())
+        .then(|| segs[0].to_owned());
+    if segs.len() == 2
+        && let Some(id) = id
+    {
+        let key = unique_header(&headers, KEY_HEADER)?
+            .unwrap_or_default()
+            .to_owned();
+        let body = json_body(request).await?;
+        return match run_task_reroute(state, slug, &headers, id.clone(), body.clone(), key).await {
+            Ok(reply) => Ok(reply),
+            Err(error) if error.code == "APPROVAL_INSTANCE_NOT_FOUND" => {
+                ensure_origin(found, &headers)?;
+                let key = command_key(&headers)?;
+                let input = StaffRerouteInput::parse(&body)?;
+                run_reroute(state, slug, &headers, id, input, key).await
+            }
+            Err(error)
+                if error.code == "NATIVE_OPERATIONS_UNAVAILABLE"
+                    || error.code == "NATIVE_OPERATIONS_CONFIGURATION_INVALID" =>
+            {
+                Err(task_unavailable())
+            }
+            Err(error) => Err(error),
+        };
+    }
+    ensure_origin(found, &headers)?;
+    let key = command_key(&headers)?;
+    let body = json_body(request).await?;
+    match id {
+        Some(id) => {
+            let input = StaffRerouteInput::parse(&body)?;
+            run_reroute(state, slug, &headers, id, input, key).await
+        }
+        None => Err(action_not_found()),
+    }
+}
+
+async fn command_post(
+    State(state): State<Arc<StaffApprovalHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    reply(dispatch_post(&state, &slug, "", request).await)
+}
+
+async fn command_post_wild(
+    State(state): State<Arc<StaffApprovalHttpState>>,
+    Path((slug, rest)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    reply(dispatch_post(&state, &slug, &rest, request).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,10 +497,7 @@ mod tests {
         }
     }
 
-    fn target_mode(
-        seen: Arc<Mutex<Vec<String>>>,
-        task: TaskMode,
-    ) -> StaffApprovalHttpTarget {
+    fn target_mode(seen: Arc<Mutex<Vec<String>>>, task: TaskMode) -> StaffApprovalHttpTarget {
         StaffApprovalHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
@@ -388,16 +505,10 @@ mod tests {
             backend: Arc::new(Probe { seen, task }),
         }
     }
-    fn target(seen: Arc<Mutex<Vec<String>>>) -> StaffApprovalHttpTarget {
-        target_mode(seen, TaskMode::Fallback)
-    }
     async fn start(seen: Arc<Mutex<Vec<String>>>) -> std::net::SocketAddr {
         start_mode(seen, TaskMode::Fallback).await
     }
-    async fn start_mode(
-        seen: Arc<Mutex<Vec<String>>>,
-        task: TaskMode,
-    ) -> std::net::SocketAddr {
+    async fn start_mode(seen: Arc<Mutex<Vec<String>>>, task: TaskMode) -> std::net::SocketAddr {
         let router = staff_approval_http_router(vec![target_mode(seen, task)]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -595,9 +706,8 @@ mod tests {
     }
 
     fn get(path: &str, headers: &[(&str, &str)]) -> String {
-        let mut raw = format!(
-            "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n"
-        );
+        let mut raw =
+            format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n");
         for (name, value) in headers {
             raw.push_str(&format!("{name}: {value}\r\n"));
         }
@@ -635,8 +745,7 @@ mod tests {
             "/api/v1/holdings/acme/approvals/inst-1",
             "/api/v1/holdings/acme/approvals/inst-1/bogus",
         ] {
-            let (status, body) =
-                http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
+            let (status, body) = http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
             assert_eq!(status, 404);
             assert_eq!(
                 body,
@@ -700,8 +809,7 @@ mod tests {
         let (status, body) = http(addr, &post(&deep, &[], GOOD)).await;
         assert_eq!(status, 422);
         assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
-        let (status, body) =
-            http(addr, &post(&deep, &[("Idempotency-Key", "k")], GOOD)).await;
+        let (status, body) = http(addr, &post(&deep, &[("Idempotency-Key", "k")], GOOD)).await;
         assert_eq!(status, 200);
         assert_eq!(
             body,
@@ -722,8 +830,7 @@ mod tests {
         for mode in [TaskMode::Unavailable, TaskMode::ConfigInvalid] {
             let seen = Arc::new(Mutex::new(Vec::new()));
             let addr = start_mode(seen, mode).await;
-            let (status, body) =
-                http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
+            let (status, body) = http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
             assert_eq!(status, 503);
             assert_eq!(
                 body,
@@ -732,134 +839,67 @@ mod tests {
         }
         let seen = Arc::new(Mutex::new(Vec::new()));
         let addr = start_mode(seen, TaskMode::Conflict).await;
-        let (status, body) =
-            http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
+        let (status, body) = http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
         assert_eq!(status, 409);
         assert_eq!(
             body,
             serde_json::json!({"error": {"code": "TASK_REROUTE_CONFLICT", "message": "Conflicting task reroute."}})
         );
     }
-}
 
-async fn run_reroute(
-    state: &StaffApprovalHttpState,
-    slug: &str,
-    headers: &HeaderMap,
-    id: String,
-    input: StaffRerouteInput,
-    key: String,
-) -> Result<StaffApprovalHttpResponse, BusinessError> {
-    let target = target(state, headers, slug)?;
-    target
-        .backend
-        .execute(StaffApprovalHttpRequest {
-            host: &target.host,
-            holding_slug: &target.holding_slug,
-            headers,
-            command: StaffApprovalHttpCommand::Reroute { id, input, key },
-        })
-        .await
-}
-
-async fn run_task_reroute(
-    state: &StaffApprovalHttpState,
-    slug: &str,
-    headers: &HeaderMap,
-    id: String,
-    body: Value,
-    key: String,
-) -> Result<StaffApprovalHttpResponse, BusinessError> {
-    let target = target(state, headers, slug)?;
-    target
-        .backend
-        .execute(StaffApprovalHttpRequest {
-            host: &target.host,
-            holding_slug: &target.holding_slug,
-            headers,
-            command: StaffApprovalHttpCommand::TaskReroute { id, body, key },
-        })
-        .await
-}
-
-async fn json_body(request: Request) -> Result<Value, BusinessError> {
-    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
-        .await
-        .map_err(|_| invalid_json())?;
-    serde_json::from_slice(&bytes).map_err(|_| invalid_json())
-}
-
-/// POST dispatch mirroring the TS route + retained chain. Unknown targets
-/// fail before every gate and before the task attempt. Exact
-/// `{id}/reroute` tries the native task command first (JSON before the
-/// origin/key gates, key defaulting to `""`); only
-/// `APPROVAL_INSTANCE_NOT_FOUND` falls back to the retained reroute, and
-/// native-unavailable codes map to the reroute owner's 503. Longer
-/// `{id}/reroute/...` subpaths and all other POSTs run the retained
-/// origin -> key -> JSON gates first.
-async fn dispatch_post(
-    state: &StaffApprovalHttpState,
-    slug: &str,
-    rest: &str,
-    request: Request,
-) -> Result<StaffApprovalHttpResponse, BusinessError> {
-    let headers = request.headers().clone();
-    let found = target(state, &headers, slug)?;
-    let segs: Vec<&str> = if rest.is_empty() {
-        Vec::new()
-    } else {
-        rest.split('/').collect()
-    };
-    let id = (segs.len() >= 2 && segs[1] == "reroute" && !segs[0].is_empty())
-        .then(|| segs[0].to_owned());
-    if segs.len() == 2 && let Some(id) = id {
-        let key = unique_header(&headers, KEY_HEADER)?
-            .unwrap_or_default()
-            .to_owned();
-        let body = json_body(request).await?;
-        return match run_task_reroute(state, slug, &headers, id.clone(), body.clone(), key)
-            .await
-        {
-            Ok(reply) => Ok(reply),
-            Err(error) if error.code == "APPROVAL_INSTANCE_NOT_FOUND" => {
-                ensure_origin(found, &headers)?;
-                let key = command_key(&headers)?;
-                let input = StaffRerouteInput::parse(&body)?;
-                run_reroute(state, slug, &headers, id, input, key).await
-            }
-            Err(error)
-                if error.code == "NATIVE_OPERATIONS_UNAVAILABLE"
-                    || error.code == "NATIVE_OPERATIONS_CONFIGURATION_INVALID" =>
-            {
-                Err(task_unavailable())
-            }
-            Err(error) => Err(error),
-        };
+    #[tokio::test]
+    async fn duplicate_company_headers_rejected_before_backend() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        let clash = [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-company", "company-2"),
+        ];
+        let (status, body) = http(addr, &get("/api/v1/holdings/acme/approvals", &clash)).await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            body,
+            serde_json::json!({"error": {"code": "VALIDATION_FAILED", "message": "Invalid input."}})
+        );
+        let path = "/api/v1/holdings/acme/approvals/inst-1/reroute";
+        let (status, body) = http(
+            addr,
+            &post(
+                path,
+                &[
+                    ("Idempotency-Key", "k"),
+                    ("x-erpx-context-company", "company-1"),
+                    ("x-erpx-context-company", "company-2"),
+                ],
+                GOOD,
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "VALIDATION_FAILED");
+        let (status, _) = http(
+            addr,
+            &get(
+                "/api/v1/holdings/acme/approvals",
+                &[
+                    ("x-erpx-context-holding", "acme"),
+                    ("x-erpx-context-holding", "other"),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert!(seen.lock().unwrap().is_empty());
+        let (status, body) = http(
+            addr,
+            &get(
+                "/api/v1/holdings/acme/approvals",
+                &[("x-erpx-context-company", "company-1")],
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"][0]["id"], "inst-1");
+        assert_eq!(*seen.lock().unwrap(), vec!["queue".to_owned()]);
     }
-    ensure_origin(found, &headers)?;
-    let key = command_key(&headers)?;
-    let body = json_body(request).await?;
-    match id {
-        Some(id) => {
-            let input = StaffRerouteInput::parse(&body)?;
-            run_reroute(state, slug, &headers, id, input, key).await
-        }
-        None => Err(action_not_found()),
-    }
-}
-
-async fn command_post(
-    State(state): State<Arc<StaffApprovalHttpState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    reply(dispatch_post(&state, &slug, "", request).await)
-}
-
-async fn command_post_wild(
-    State(state): State<Arc<StaffApprovalHttpState>>,
-    Path((slug, rest)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    reply(dispatch_post(&state, &slug, &rest, request).await)
 }
