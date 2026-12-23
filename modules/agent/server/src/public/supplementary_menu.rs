@@ -22,14 +22,20 @@ pub use crate::application::workspace_form::{
 pub use crate::application::workspace_generation::{
     WORKSPACE_GENERATION_FEATURE, WorkspaceDraftProvenance, WorkspaceDraftRecord,
     WorkspaceGenerationInput, WorkspaceGenerationRecord, WorkspaceGenerationStore,
-    generate_workspace_draft, validate_workspace_draft, workspace_generation_messages,
-    workspace_generation_request,
+    generate_workspace_draft, validate_workspace_draft, workspace_generation_messages_with_key,
+    workspace_generation_request_with_key,
 };
 pub use crate::application::workspace_projection::{
     ApprovedChart, ApprovedChartPoint, ApprovedChartSeries, ProjectedFieldValue,
     ProjectedWorkspaceDocument, ProjectedWorkspaceNode, ProjectedWorkspacePage,
     PublishedWorkspace, WorkspaceProjectionInput, parse_projected_document,
     project_approved_chart, project_published_workspace, project_workspace_view,
+};
+pub use crate::application::workspace_relation::{
+    RelationDeleteInput, RelationReadInput, RelationWriteInput, check_relation_before_write,
+    check_relation_set_before_write, check_relation_submission, edit_menu_submission_with_relation,
+    plan_relation_delete_for_command, resolve_relation_for_read, resolve_relations_for_read,
+    stored_record, submit_menu_submission_with_relation,
 };
 pub use crate::domain::menu_impact::{
     FieldAccessAction, FieldPermissionImpact, MenuHumanDecision, MenuImpact, MenuImpactAssessment,
@@ -49,8 +55,9 @@ pub use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
 pub use crate::domain::workspace_collection::CollectionRecord;
 pub use crate::domain::workspace_relation::{
     CollectionRelation, RelationCardinality, RelationDeletionPlan, RelationOnDelete,
-    ResolvedRelation, check_relation_set, check_relation_write, plan_relation_delete,
-    resolve_relation,
+    ResolvedRelation, check_relation_set, check_relation_write,
+    check_relation_write_set_with_existing, check_relation_write_with_existing,
+    plan_relation_delete, resolve_relation,
 };
 
 #[cfg(test)]
@@ -203,7 +210,555 @@ mod tests {
         let mut hidden = input();
         hidden.authorized_fields.remove("hours");
         let error = project_approved_chart(&menu(), &hidden, &["hours".to_owned()]).unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         assert!(!error.message.contains("987"));
+    }
+
+    #[test]
+    fn relation_guards_deny_source_read_through_public_surface() {
+        let mut note = menu_field("note", MenuFieldKind::Text, "shift.note");
+        note.required = true;
+        let mut lead = menu_field("lead", MenuFieldKind::Text, "shift.lead");
+        lead.audience = vec!["managers".to_owned()];
+        lead.read_audience = vec!["supervisors".to_owned()];
+        let source = MenuDefinition {
+            id: "menu-shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_shift_records".to_owned(),
+            },
+            fields: vec![
+                note,
+                menu_field("hours", MenuFieldKind::Number, "shift.hours"),
+                lead,
+            ],
+        };
+        let mut code = menu_field("code", MenuFieldKind::Text, "crew.code");
+        code.required = true;
+        code.read_audience = vec!["managers".to_owned()];
+        let target = MenuDefinition {
+            id: "menu-crew-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Crew record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_crew_records".to_owned(),
+            },
+            fields: vec![
+                code,
+                menu_field("display", MenuFieldKind::Text, "crew.display"),
+                menu_field("level", MenuFieldKind::Number, "crew.level"),
+            ],
+        };
+        let relation = CollectionRelation {
+            id: "shift-lead-relation".to_owned(),
+            company_id: "company".to_owned(),
+            source_menu_id: "menu-shift-record".to_owned(),
+            source_collection: "ext_shift_records".to_owned(),
+            source_field: "lead".to_owned(),
+            target_menu_id: "menu-crew-record".to_owned(),
+            target_collection: "ext_crew_records".to_owned(),
+            target_key_field: "code".to_owned(),
+            cardinality: RelationCardinality::ManyToOne,
+            on_delete: RelationOnDelete::Restrict,
+        };
+        let approved: BTreeSet<String> = [
+            "shift.note", "shift.hours", "shift.lead", "crew.code", "crew.display", "crew.level",
+        ]
+        .iter()
+        .map(|tag| tag.to_string())
+        .collect();
+        let roles = |tags: &[&str]| {
+            tags.iter().map(|tag| tag.to_string()).collect::<BTreeSet<String>>()
+        };
+        let source_record = |lead: &str| CollectionRecord {
+            company_id: "company".to_owned(),
+            menu_id: "menu-shift-record".to_owned(),
+            collection: "ext_shift_records".to_owned(),
+            version: 1,
+            values: BTreeMap::from([
+                ("note".to_owned(), json!("hello")),
+                ("hours".to_owned(), json!(8)),
+                ("lead".to_owned(), json!(lead)),
+            ]),
+            preserved: BTreeMap::new(),
+        };
+        let target_record = |code: &str| CollectionRecord {
+            company_id: "company".to_owned(),
+            menu_id: "menu-crew-record".to_owned(),
+            collection: "ext_crew_records".to_owned(),
+            version: 1,
+            values: BTreeMap::from([
+                ("code".to_owned(), json!(code)),
+                ("display".to_owned(), json!("Crew lead")),
+                ("level".to_owned(), json!(3)),
+            ]),
+            preserved: BTreeMap::new(),
+        };
+        let targets = vec![target_record("crew-1")];
+        let write_denied = check_relation_before_write(
+            &relation,
+            &source,
+            &target,
+            &RelationWriteInput {
+                company_id: "company".to_owned(),
+                approved_extension_fields: approved.clone(),
+                actor_roles: roles(&["managers"]),
+                authorized_fields: BTreeSet::from([
+                    "note".to_owned(),
+                    "hours".to_owned(),
+                    "lead".to_owned(),
+                ]),
+            },
+            &source_record("crew-1"),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(write_denied.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        let read_denied = resolve_relation_for_read(
+            &relation,
+            &source,
+            &target,
+            &RelationReadInput {
+                company_id: "company".to_owned(),
+                approved_extension_fields: approved.clone(),
+                actor_roles: roles(&["managers"]),
+                authorized_fields: BTreeSet::from([
+                    "lead".to_owned(),
+                    "code".to_owned(),
+                    "display".to_owned(),
+                    "level".to_owned(),
+                ]),
+            },
+            &source_record("crew-1"),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(read_denied.code, write_denied.code);
+        let delete_input = |tags: &[&str]| RelationDeleteInput {
+            company_id: "company".to_owned(),
+            approved_extension_fields: approved.clone(),
+            actor_roles: roles(tags),
+            authorized_fields: BTreeSet::from([
+                "lead".to_owned(),
+                "code".to_owned(),
+                "display".to_owned(),
+                "level".to_owned(),
+            ]),
+            actor_id: "editor-1".to_owned(),
+        };
+        let denied = plan_relation_delete_for_command(
+            &relation,
+            &source,
+            &target,
+            &delete_input(&["managers"]),
+            &target_record("crew-1"),
+            &[source_record("crew-1")],
+        )
+        .unwrap_err();
+        let denied_unreferenced = plan_relation_delete_for_command(
+            &relation,
+            &source,
+            &target,
+            &delete_input(&["managers"]),
+            &target_record("crew-3"),
+            &[source_record("crew-2")],
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(denied_unreferenced.code, denied.code);
+        let mut clearing = relation.clone();
+        clearing.on_delete = RelationOnDelete::Clear;
+        let denied_clear = plan_relation_delete_for_command(
+            &clearing,
+            &source,
+            &target,
+            &delete_input(&["managers"]),
+            &target_record("crew-1"),
+            &[source_record("crew-1")],
+        )
+        .unwrap_err();
+        assert_eq!(denied_clear.code, denied.code);
+        let mut no_lead = delete_input(&["managers", "supervisors"]);
+        no_lead.authorized_fields.remove("lead");
+        let denied_no_lead = plan_relation_delete_for_command(
+            &relation,
+            &source,
+            &target,
+            &no_lead,
+            &target_record("crew-3"),
+            &[source_record("crew-2")],
+        )
+        .unwrap_err();
+        assert_eq!(denied_no_lead.code, denied.code);
+        let mut no_code = delete_input(&["managers", "supervisors"]);
+        no_code.authorized_fields.remove("code");
+        let denied_no_code = plan_relation_delete_for_command(
+            &relation,
+            &source,
+            &target,
+            &no_code,
+            &target_record("crew-3"),
+            &[source_record("crew-2")],
+        )
+        .unwrap_err();
+        assert_eq!(denied_no_code.code, denied.code);
+        let plan = plan_relation_delete_for_command(
+            &relation,
+            &source,
+            &target,
+            &delete_input(&["managers", "supervisors"]),
+            &target_record("crew-3"),
+            &[source_record("crew-2")],
+        )
+        .unwrap();
+        assert_eq!(plan, RelationDeletionPlan::default());
+    }
+
+    #[test]
+    fn with_key_builders_are_exported_from_supplementary_menu() {
+        let _: fn(
+            &WorkspaceGenerationInput,
+            &ProjectedSchema,
+            &[SyntheticRow],
+            Option<&str>,
+        ) -> serde_json::Value = workspace_generation_request_with_key;
+        let _: fn(
+            &WorkspaceGenerationInput,
+            &ProjectedSchema,
+            &[SyntheticRow],
+            Option<&str>,
+        ) -> Vec<crate::domain::transport::AiMessage> = workspace_generation_messages_with_key;
+    }
+
+    #[test]
+    fn relation_write_with_existing_allows_self_rename_through_public_surface() {
+        let mut name = menu_field("name", MenuFieldKind::Text, "category.name");
+        name.required = true;
+        let category = MenuDefinition {
+            id: "menu-category-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Category record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_category_records".to_owned(),
+            },
+            fields: vec![
+                name,
+                menu_field("parent", MenuFieldKind::Text, "category.parent"),
+            ],
+        };
+        let mut relation = CollectionRelation {
+            id: "category-parent-relation".to_owned(),
+            company_id: "company".to_owned(),
+            source_menu_id: "menu-category-record".to_owned(),
+            source_collection: "ext_category_records".to_owned(),
+            source_field: "parent".to_owned(),
+            target_menu_id: "menu-category-record".to_owned(),
+            target_collection: "ext_category_records".to_owned(),
+            target_key_field: "name".to_owned(),
+            cardinality: RelationCardinality::OneToOne,
+            on_delete: RelationOnDelete::Cascade,
+        };
+        let approved = ApprovedFields::new(
+            ["category.name", "category.parent"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        let record = |value: &str, parent: Option<&str>| {
+            let mut values = BTreeMap::from([("name".to_owned(), json!(value))]);
+            if let Some(parent) = parent {
+                values.insert("parent".to_owned(), json!(parent));
+            }
+            CollectionRecord {
+                company_id: "company".to_owned(),
+                menu_id: "menu-category-record".to_owned(),
+                collection: "ext_category_records".to_owned(),
+                version: 1,
+                values,
+                preserved: BTreeMap::new(),
+            }
+        };
+        let records = vec![record("root", None), record("alpha", Some("root"))];
+        let roles = BTreeSet::from(["staff".to_owned()]);
+        let authorized = BTreeSet::from(["parent".to_owned()]);
+        check_relation_write_with_existing(
+            &relation,
+            &category,
+            &category,
+            &approved,
+            &roles,
+            &authorized,
+            Some(&records[1]),
+            &record("alpha2", Some("root")),
+            &records,
+        )
+        .unwrap();
+        assert_eq!(
+            check_relation_write(
+                &relation,
+                &category,
+                &category,
+                &approved,
+                &roles,
+                &authorized,
+                &record("alpha2", Some("root")),
+                &records,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        let with_sibling = vec![
+            record("root", None),
+            record("alpha", Some("root")),
+            record("beta", Some("root")),
+        ];
+        assert_eq!(
+            check_relation_write_with_existing(
+                &relation,
+                &category,
+                &category,
+                &approved,
+                &roles,
+                &authorized,
+                Some(&with_sibling[1]),
+                &record("alpha2", Some("root")),
+                &with_sibling,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        relation.cardinality = RelationCardinality::ManyToOne;
+        check_relation_write_with_existing(
+            &relation,
+            &category,
+            &category,
+            &approved,
+            &roles,
+            &authorized,
+            Some(&records[1]),
+            &record("alpha2", Some("root")),
+            &records,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn write_set_insert_rejects_duplicate_self_key_through_public_surface() {
+        let mut name = menu_field("name", MenuFieldKind::Text, "category.name");
+        name.required = true;
+        let category = MenuDefinition {
+            id: "menu-category-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Category record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_category_records".to_owned(),
+            },
+            fields: vec![
+                name,
+                menu_field("parent", MenuFieldKind::Text, "category.parent"),
+            ],
+        };
+        let mut relation = CollectionRelation {
+            id: "category-parent-relation".to_owned(),
+            company_id: "company".to_owned(),
+            source_menu_id: "menu-category-record".to_owned(),
+            source_collection: "ext_category_records".to_owned(),
+            source_field: "parent".to_owned(),
+            target_menu_id: "menu-category-record".to_owned(),
+            target_collection: "ext_category_records".to_owned(),
+            target_key_field: "name".to_owned(),
+            cardinality: RelationCardinality::ManyToOne,
+            on_delete: RelationOnDelete::Cascade,
+        };
+        let approved = ApprovedFields::new(
+            ["category.name", "category.parent"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        let record = |value: &str, parent: Option<&str>| {
+            let mut values = BTreeMap::from([("name".to_owned(), json!(value))]);
+            if let Some(parent) = parent {
+                values.insert("parent".to_owned(), json!(parent));
+            }
+            CollectionRecord {
+                company_id: "company".to_owned(),
+                menu_id: "menu-category-record".to_owned(),
+                collection: "ext_category_records".to_owned(),
+                version: 1,
+                values,
+                preserved: BTreeMap::new(),
+            }
+        };
+        let records = vec![record("root", None), record("alpha", Some("root"))];
+        let roles = BTreeSet::from(["staff".to_owned()]);
+        let authorized = BTreeSet::from(["parent".to_owned()]);
+        check_relation_write_set_with_existing(
+            &relation,
+            &category,
+            &category,
+            &approved,
+            &roles,
+            &authorized,
+            None,
+            &record("beta", Some("alpha")),
+            &records,
+            &records,
+        )
+        .unwrap();
+        assert_eq!(
+            check_relation_write_set_with_existing(
+                &relation,
+                &category,
+                &category,
+                &approved,
+                &roles,
+                &authorized,
+                None,
+                &record("alpha", None),
+                &records,
+                &records,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+        );
+        relation.cardinality = RelationCardinality::OneToOne;
+        assert_eq!(
+            check_relation_write_set_with_existing(
+                &relation,
+                &category,
+                &category,
+                &approved,
+                &roles,
+                &authorized,
+                None,
+                &record("beta", Some("root")),
+                &records,
+                &records,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+    }
+
+    #[test]
+    fn relation_set_guard_rejects_non_self_one_to_one_duplicates_through_public_surface() {
+        let mut note = menu_field("note", MenuFieldKind::Text, "shift.note");
+        note.required = true;
+        let mut lead = menu_field("lead", MenuFieldKind::Text, "shift.lead");
+        lead.audience = vec!["managers".to_owned()];
+        let source = MenuDefinition {
+            id: "menu-shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_shift_records".to_owned(),
+            },
+            fields: vec![
+                note,
+                menu_field("hours", MenuFieldKind::Number, "shift.hours"),
+                lead,
+                menu_field("reviewed", MenuFieldKind::Boolean, "shift.reviewed"),
+            ],
+        };
+        let mut code = menu_field("code", MenuFieldKind::Text, "crew.code");
+        code.required = true;
+        code.read_audience = vec!["managers".to_owned()];
+        let target = MenuDefinition {
+            id: "menu-crew-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Crew record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_crew_records".to_owned(),
+            },
+            fields: vec![
+                code,
+                menu_field("display", MenuFieldKind::Text, "crew.display"),
+                menu_field("level", MenuFieldKind::Number, "crew.level"),
+            ],
+        };
+        let relation = CollectionRelation {
+            id: "shift-lead-relation".to_owned(),
+            company_id: "company".to_owned(),
+            source_menu_id: "menu-shift-record".to_owned(),
+            source_collection: "ext_shift_records".to_owned(),
+            source_field: "lead".to_owned(),
+            target_menu_id: "menu-crew-record".to_owned(),
+            target_collection: "ext_crew_records".to_owned(),
+            target_key_field: "code".to_owned(),
+            cardinality: RelationCardinality::ManyToOne,
+            on_delete: RelationOnDelete::Restrict,
+        };
+        let approved = ApprovedFields::new(
+            [
+                "shift.note",
+                "shift.hours",
+                "shift.lead",
+                "shift.reviewed",
+                "crew.code",
+                "crew.display",
+                "crew.level",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        let shift = |lead: Option<&str>| {
+            let mut values = BTreeMap::from([
+                ("note".to_owned(), json!("hello")),
+                ("hours".to_owned(), json!(8)),
+            ]);
+            if let Some(lead) = lead {
+                values.insert("lead".to_owned(), json!(lead));
+            }
+            CollectionRecord {
+                company_id: "company".to_owned(),
+                menu_id: "menu-shift-record".to_owned(),
+                collection: "ext_shift_records".to_owned(),
+                version: 1,
+                values,
+                preserved: BTreeMap::new(),
+            }
+        };
+        let crew = |value: &str| CollectionRecord {
+            company_id: "company".to_owned(),
+            menu_id: "menu-crew-record".to_owned(),
+            collection: "ext_crew_records".to_owned(),
+            version: 1,
+            values: BTreeMap::from([
+                ("code".to_owned(), json!(value)),
+                ("display".to_owned(), json!("Crew lead")),
+                ("level".to_owned(), json!(3)),
+            ]),
+            preserved: BTreeMap::new(),
+        };
+        let targets = vec![crew("crew-1"), crew("crew-2")];
+        let sources = vec![shift(Some("crew-1")), shift(Some("crew-1")), shift(None)];
+        check_relation_set(&relation, &source, &target, &approved, &sources, &targets).unwrap();
+        let mut one_to_one = relation;
+        one_to_one.cardinality = RelationCardinality::OneToOne;
+        assert_eq!(
+            check_relation_set(&one_to_one, &source, &target, &approved, &sources, &targets)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_RELATION_CARDINALITY"
+        );
+        let distinct = vec![shift(Some("crew-1")), shift(Some("crew-2"))];
+        check_relation_set(&one_to_one, &source, &target, &approved, &distinct, &targets)
+            .unwrap();
     }
 }
