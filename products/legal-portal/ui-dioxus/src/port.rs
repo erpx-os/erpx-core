@@ -2602,6 +2602,101 @@ mod tests {
     }
 
     #[test]
+    fn empty_base_snapshot_uses_relative_same_origin_and_maps_denials() {
+        #[derive(Clone)]
+        struct QueuedGets {
+            calls: Arc<Mutex<Vec<String>>>,
+            replies: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
+        }
+
+        impl Transport for QueuedGets {
+            fn get(
+                &self,
+                url: &str,
+                _headers: &[(String, String)],
+            ) -> Result<TransportResponse, String> {
+                self.calls.lock().unwrap().push(url.to_owned());
+                let (status, body) = self
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("queued reply");
+                Ok(TransportResponse { status, body })
+            }
+
+            fn post(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                unreachable!()
+            }
+
+            fn patch(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                unreachable!()
+            }
+        }
+
+        impl UploadTransport for QueuedGets {
+            fn post_bytes(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &[u8],
+            ) -> Result<TransportResponse, String> {
+                unreachable!()
+            }
+        }
+
+        let scope = scope();
+        let body = format!(
+            "{{\"data\":{{\"commandScope\":\"{scope}\",\"initial\":[{{\"checksum\":\"sum1\",\"document_id\":\"d1\",\"expires_at\":4102444800,\"id\":\"s1\",\"name\":\"Doc\",\"user_id\":null,\"version\":2}}],\"initialDetail\":{{\"billing\":[],\"comments\":[],\"doc\":{{\"body\":\"text\",\"checksum\":\"sum1\",\"name\":\"Doc\",\"version\":2}},\"envelopes\":[],\"kind\":\"matter\",\"shareId\":\"s1\",\"signingEnabled\":false}},\"preferences\":{{\"pinnedIds\":null,\"version\":0}}}}}}"
+        );
+        let queued = QueuedGets {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                [
+                    (200, body),
+                    (404, "{}".to_owned()),
+                    (401, "{}".to_owned()),
+                ]
+                .into(),
+            )),
+        };
+        let port = HttpLegalPortalPort::new("", "acme", Vec::new(), queued.clone());
+        let snapshot = port.fetch_snapshot(Some("s1")).expect("snapshot");
+        assert_eq!(snapshot.shares.len(), 1);
+        assert_eq!(
+            snapshot.detail.as_ref().map(|detail| detail.share_id.as_str()),
+            Some("s1")
+        );
+        assert_eq!(
+            port.fetch_snapshot(Some("gone")),
+            Err(LegalPortalError::NotFound)
+        );
+        assert_eq!(
+            port.fetch_snapshot(Some("s1")),
+            Err(LegalPortalError::Unauthorized)
+        );
+        let calls = queued.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                "/api/legal-portal/acme/presentation-snapshot?share=s1".to_owned(),
+                "/api/legal-portal/acme/presentation-snapshot?share=gone".to_owned(),
+                "/api/legal-portal/acme/presentation-snapshot?share=s1".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn enroll_headers_pin_base_origin_and_host_without_session_stamps() {
         let stale: Vec<(String, String)> = [
             ("host", "acme.jesadakorn.com"),

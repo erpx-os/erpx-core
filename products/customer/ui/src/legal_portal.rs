@@ -206,7 +206,6 @@ impl<T: Transport> HttpLegalPortalPort<T> {
     }
 
     fn check_slug(&self) -> Result<(), CustomerError> {
-        self.check_base()?;
         if !self.slug_valid() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
@@ -1696,6 +1695,100 @@ mod tests {
                     || name.to_ascii_lowercase().starts_with("x-erpx-")),
             "{headers:?}"
         );
+    }
+
+    #[test]
+    fn empty_base_reads_use_relative_same_origin_and_enroll_stays_strict() {
+        #[derive(Clone)]
+        struct Queued {
+            calls: Arc<Mutex<Vec<String>>>,
+            replies: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
+        }
+
+        impl Transport for Queued {
+            fn get(
+                &self,
+                url: &str,
+                _headers: &[(String, String)],
+            ) -> Result<TransportResponse, String> {
+                self.calls.lock().unwrap().push(url.to_owned());
+                let (status, body) = self
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("queued reply");
+                Ok(TransportResponse { status, body })
+            }
+
+            fn post(
+                &self,
+                url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                self.calls.lock().unwrap().push(url.to_owned());
+                Ok(TransportResponse {
+                    status: 200,
+                    body: "{\"data\":{\"enrolled\":true}}".to_owned(),
+                })
+            }
+
+            fn patch(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                unreachable!()
+            }
+        }
+
+        let scope = "0".repeat(64);
+        let empty = format!(
+            "{{\"data\":{{\"initial\":[],\"preferences\":{{\"pinnedIds\":null,\"version\":0}},\"commandScope\":\"{scope}\"}}}}"
+        );
+        let queued = Queued {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                [(401, "{}".to_owned()), (200, empty), (404, "{}".to_owned())].into(),
+            )),
+        };
+        let port = HttpLegalPortalPort::new("", "acme", Vec::new(), queued.clone());
+        assert_eq!(
+            port.snapshot_sync(Some("s1")),
+            Err(CustomerError::Unauthorized)
+        );
+        assert!(blocked(&CustomerError::Unauthorized));
+        assert_eq!(
+            port.snapshot_sync(None)
+                .expect("empty snapshot")
+                .initial
+                .len(),
+            0
+        );
+        assert_eq!(port.detail_sync("s1").expect("absent detail"), None);
+        let calls = queued.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                "/api/legal-portal/acme/presentation-snapshot?share=s1".to_owned(),
+                "/api/legal-portal/acme/presentation-snapshot".to_owned(),
+                "/api/legal-portal/acme/s1".to_owned(),
+            ]
+        );
+        assert_eq!(
+            port.enroll_sync(
+                "invite-secret",
+                "Ada",
+                "password-password",
+                "lenroll-test-key-0001"
+            ),
+            Err(CustomerError::Invalid(
+                "portal address is required".to_owned()
+            ))
+        );
+        assert_eq!(queued.calls.lock().unwrap().len(), 3);
     }
 
     #[test]
