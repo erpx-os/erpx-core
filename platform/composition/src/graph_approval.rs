@@ -3936,4 +3936,149 @@ mod tests {
             .await
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn decide_persisted_refuses_expired_boundary_and_keeps_pending() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, MigrationTrack, PoolLimits, connect_pool, load_migrations,
+            migrate_database,
+        };
+        use erpx_workflow_server::public::graph_approval::EnterArgs as ApprovalEnterArgs;
+        use sqlx::Connection;
+        use std::path::Path;
+        use std::str::FromStr as _;
+        let Ok(admin_url) = std::env::var("ERPX_TEST_ADMIN_URL") else {
+            return;
+        };
+        let admin_options =
+            sqlx::postgres::PgConnectOptions::from_str(&admin_url).expect("valid test admin URL");
+        assert_eq!(admin_options.get_host(), "127.0.0.1");
+        assert_eq!(admin_options.get_port(), 5432);
+        assert_eq!(admin_options.get_database(), Some("postgres"));
+        assert_eq!(admin_options.get_username(), "erpx_test_admin");
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("erpx_dev_rust_{token}");
+        let mut admin = sqlx::postgres::PgConnection::connect_with(&admin_options)
+            .await
+            .expect("test administrator unavailable");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let run = async {
+            let config =
+                DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
+            let pool = connect_pool(
+                &config,
+                PoolLimits {
+                    max_connections: 4,
+                    acquire_timeout: std::time::Duration::from_secs(5),
+                },
+            )
+            .await
+            .unwrap();
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let migrations = load_migrations(root, MigrationTrack::HoldingWrite)
+                .await
+                .unwrap();
+            migrate_database(&pool, MigrationTrack::HoldingWrite, &migrations)
+                .await
+                .unwrap();
+            let (run_scope, checkpoint) =
+                persisted_seed_at_approval(&pool, "tenant-1", "run-1").await;
+            let approval_scope = ApprovalScope::new("tenant-1", "run-1", "a", 0).unwrap();
+            let pending_state = ApprovalState::enter(ApprovalEnterArgs {
+                scope: approval_scope.clone(),
+                checkpoint: &checkpoint,
+                approver_user_id: "approver-1",
+                approver_pool: &["pool-1"],
+                requester_user_id: "requester-1",
+                assignee_user_id: Some("assignee-1"),
+                phase: "start",
+                suspended_at: 100,
+                expires_at: 10_000,
+            })
+            .unwrap();
+            assert_eq!(pending_state.revision(), 0);
+            {
+                let mut tx = pool.raw().begin().await.unwrap();
+                PgGraphApprovalStore::new()
+                    .insert_pending(&mut *tx, &run_scope, &pending_state)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+            assert_eq!(
+                persisted_load(&pool, &run_scope, "a", 0).await,
+                Some(pending_state.clone())
+            );
+            let mut authority = trusted("approver-1");
+            authority.now = Some(10_000);
+            let current = authority
+                .current(&pending_state, "approver-1")
+                .await
+                .unwrap();
+            assert!(current.can_decide);
+            for now in [10_000, 10_001] {
+                let mut tx = pool.raw().begin().await.unwrap();
+                let result = authority
+                    .decide_persisted(
+                        &mut *tx,
+                        &run_scope,
+                        DecideArgs {
+                            expected_revision: pending_state.revision(),
+                            scope: &approval_scope,
+                            decider: "approver-1",
+                            action: ApprovalDecision::Approve,
+                            note: "",
+                            key: "k-expired",
+                            now,
+                        },
+                    )
+                    .await;
+                tx.rollback().await.unwrap();
+                assert_eq!(persisted_code(result), "GRAPH_APPROVAL_EXPIRED");
+                assert_eq!(
+                    persisted_load(&pool, &run_scope, "a", 0).await,
+                    Some(pending_state.clone())
+                );
+            }
+            let applied = {
+                let mut tx = pool.raw().begin().await.unwrap();
+                let decided = authority
+                    .decide_persisted(
+                        &mut *tx,
+                        &run_scope,
+                        DecideArgs {
+                            expected_revision: pending_state.revision(),
+                            scope: &approval_scope,
+                            decider: "approver-1",
+                            action: ApprovalDecision::Approve,
+                            note: "",
+                            key: "k1",
+                            now: 150,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                decided
+            };
+            assert_eq!(applied.status(), ApprovalStatus::Approved);
+            assert_eq!(applied.revision(), 1);
+            assert_eq!(applied.decided_by(), Some("approver-1"));
+            assert_eq!(
+                persisted_load(&pool, &run_scope, "a", 0).await,
+                Some(applied)
+            );
+            pool.close().await;
+        };
+        run.await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+    }
 }
