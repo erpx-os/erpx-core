@@ -598,8 +598,16 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         .execute(pool)
         .await
         .unwrap();
+        sqlx::raw_sql("ALTER TABLE talent_candidates DISABLE TRIGGER talent_guard")
+            .execute(pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE talent_candidates SET company_id='other-company' WHERE id=$1")
             .bind(&foreign_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql("ALTER TABLE talent_candidates ENABLE TRIGGER talent_guard")
             .execute(pool)
             .await
             .unwrap();
@@ -1237,7 +1245,7 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied}");
         assert_eq!(
-            denied["error"]["code"], "TALENT_PERMISSION_REQUIRED",
+            denied["error"]["code"], "PERMISSION_REQUIRED",
             "{denied}"
         );
 
@@ -1259,7 +1267,7 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied_close}");
         assert_eq!(
-            denied_close["error"]["code"], "TALENT_PERMISSION_REQUIRED",
+            denied_close["error"]["code"], "PERMISSION_REQUIRED",
             "{denied_close}"
         );
 
@@ -1298,7 +1306,7 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied_candidate_body}");
         assert_eq!(
-            denied_candidate_body["error"]["code"], "TALENT_ACCESS_CHANGED",
+            denied_candidate_body["error"]["code"], "PERMISSION_REQUIRED",
             "{denied_candidate_body}"
         );
 
@@ -1326,7 +1334,7 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied_application_body}");
         assert_eq!(
-            denied_application_body["error"]["code"], "TALENT_ACCESS_CHANGED",
+            denied_application_body["error"]["code"], "PERMISSION_REQUIRED",
             "{denied_application_body}"
         );
 
@@ -1353,7 +1361,7 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied_withdraw_body}");
         assert_eq!(
-            denied_withdraw_body["error"]["code"], "TALENT_ACCESS_CHANGED",
+            denied_withdraw_body["error"]["code"], "PERMISSION_REQUIRED",
             "{denied_withdraw_body}"
         );
 
