@@ -1,8 +1,8 @@
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use erpx_workflow_server::public::graph_run::{
-    GraphRun, GraphRunScope, PgGraphRunStore, RunCompleteStepArgs,
-};
+use erpx_workflow_server::public::graph_run::{GraphRun, GraphRunScope, PgGraphRunStore};
+
+use erpx_workflow_server::public::graph_run::RunCompleteStepArgs;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, PgPool, Row};
@@ -118,7 +118,6 @@ fn scope_key(scope: &GraphRunScope) -> String {
 fn redacted(mut intent: StoredIntent) -> StoredIntent {
     intent.claim_token = None;
     intent.claim_until = None;
-    intent.claim_fence = 0;
     intent
 }
 
@@ -126,6 +125,14 @@ fn binding_matches(stored: &StoredIntent, aggregate_id: &str, event_type: &str) 
     stored.aggregate_type == AGGREGATE_TYPE
         && stored.aggregate_id == aggregate_id
         && stored.event_type == event_type
+}
+
+fn bound_to_scope(intent: &StoredIntent, scope: &GraphRunScope) -> Result<(), BusinessError> {
+    if intent.aggregate_type == AGGREGATE_TYPE && intent.aggregate_id == scope_key(scope) {
+        Ok(())
+    } else {
+        Err(source_invalid())
+    }
 }
 
 async fn db_now(connection: &mut PgConnection) -> Result<i64, Error> {
@@ -233,21 +240,35 @@ enum IntentDisposition {
     Conflict,
 }
 
-fn disposition(
-    stored: Option<(&Value, &str)>,
-    planned: &Value,
-    planned_command: &str,
-) -> IntentDisposition {
+fn disposition(stored: Option<&Value>, planned: &Value) -> IntentDisposition {
     match stored {
         None => IntentDisposition::New,
-        Some((payload, command_id)) if payload == planned && command_id == planned_command => {
-            IntentDisposition::Replay
-        }
+        Some(payload) if payload == planned => IntentDisposition::Replay,
         Some(_) => IntentDisposition::Conflict,
     }
 }
 
+fn payload_mismatch(stored: &StoredIntent, intent: &StoredIntent, terminal: bool) -> bool {
+    !terminal
+        && (stored.payload != intent.payload
+            || stored.command_id != intent.command_id
+            || stored.event_type != intent.event_type)
+}
+
+fn reuse_conflict(rows: &[StoredIntent], id: &str, event_type: &str, payload: &Value) -> bool {
+    rows.iter()
+        .any(|row| row.id != id || row.event_type != event_type || row.payload != *payload)
+}
+
 fn replay_fence(recorded_version: i64, run_version: i64) -> Result<(), BusinessError> {
+    if recorded_version <= run_version {
+        Ok(())
+    } else {
+        Err(stale_version())
+    }
+}
+
+fn version_fence(recorded_version: i64, run_version: i64) -> Result<(), BusinessError> {
     if recorded_version == run_version {
         Ok(())
     } else {
@@ -327,6 +348,24 @@ async fn load_stored(
     }
 }
 
+async fn load_command_intents(
+    connection: &mut PgConnection,
+    aggregate_id: &str,
+    command_id: &str,
+) -> Result<Vec<StoredIntent>, Error> {
+    let rows = sqlx::query(
+        "SELECT id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at,\
+         graph_claim_token,graph_claim_until,graph_claim_fence,graph_uncertain_at \
+         FROM outbox_events WHERE aggregate_type=$1 AND aggregate_id=$2 AND command_id=$3",
+    )
+    .bind(AGGREGATE_TYPE)
+    .bind(aggregate_id)
+    .bind(command_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.iter().map(intent_from_row).collect()
+}
+
 pub async fn load_intent(
     connection: &mut PgConnection,
     scope: &GraphRunScope,
@@ -401,13 +440,16 @@ pub async fn record(
             return Err(source_invalid().into());
         }
     }
-    match disposition(
-        existing
-            .as_ref()
-            .map(|stored| (&stored.payload, stored.command_id.as_str())),
+    let siblings = load_command_intents(connection, &aggregate_id, &planned.command_id).await?;
+    if reuse_conflict(
+        &siblings,
+        &planned.id,
+        &planned.event_type,
         &planned.payload,
-        &planned.command_id,
     ) {
+        return Err(payload_conflict().into());
+    }
+    match disposition(existing.as_ref().map(|stored| &stored.payload), &planned.payload) {
         IntentDisposition::Conflict => Err(payload_conflict().into()),
         IntentDisposition::Replay => match existing {
             Some(stored) => {
@@ -489,11 +531,8 @@ pub async fn record(
             if !binding_matches(&winner, &aggregate_id, &planned.event_type) {
                 return Err(source_invalid().into());
             }
-            if disposition(
-                Some((&winner.payload, winner.command_id.as_str())),
-                &planned.payload,
-                &planned.command_id,
-            ) == IntentDisposition::Conflict
+            if disposition(Some(&winner.payload), &planned.payload)
+                == IntentDisposition::Conflict
             {
                 return Err(payload_conflict().into());
             }
@@ -535,8 +574,8 @@ fn claim_of(intent: &StoredIntent, now: i64) -> Claim {
     match (intent.claim_token.as_ref(), intent.claim_until) {
         (Some(_), Some(until)) if until >= now => Claim::Live,
         (Some(_), Some(_)) => Claim::Ready,
-        (Some(_), None) => Claim::Uncertain,
-        _ => Claim::Ready,
+        (Some(_), None) | (None, Some(_)) => Claim::Uncertain,
+        (None, None) => Claim::Ready,
     }
 }
 
@@ -614,19 +653,22 @@ const CLAIM_SQL: &str = "UPDATE outbox_events SET graph_claim_token=$2,graph_cla
      AND graph_uncertain_at IS NULL AND graph_claim_fence<$4 \
      AND aggregate_version=$5 RETURNING graph_claim_fence";
 const UNCERTAIN_SQL: &str = "UPDATE outbox_events SET graph_uncertain_at=$3 \
-     WHERE id=$1 AND graph_claim_token=$2 AND graph_claim_fence=$4 AND published_at IS NULL";
+     WHERE id=$1 AND graph_claim_token=$2 AND graph_claim_fence=$4 AND published_at IS NULL \
+     AND aggregate_version=$5";
 const UNCERTAIN_NOW_SQL: &str = "UPDATE outbox_events SET graph_uncertain_at=(extract(epoch FROM clock_timestamp()) * 1000)::bigint \
-     WHERE id=$1 AND graph_claim_token=$2 AND graph_claim_fence=$3 AND published_at IS NULL";
+     WHERE id=$1 AND graph_claim_token=$2 AND graph_claim_fence=$3 AND published_at IS NULL \
+     AND aggregate_version=$4";
 const PUBLISHED_SQL: &str = "UPDATE outbox_events SET published_at=$3,processed_at=$3,graph_claim_token=NULL,\
      graph_claim_until=NULL,graph_uncertain_at=NULL \
      WHERE id=$1 AND graph_claim_token=$2 AND graph_claim_fence=$4 AND published_at IS NULL \
-     AND graph_claim_until>=$3";
+     AND graph_claim_until>=$3 AND aggregate_version=$5";
 const RECONCILE_DELIVER_SQL: &str = concat!(
     "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) ",
     "UPDATE outbox_events SET published_at=$5,processed_at=$5,graph_claim_token=NULL,\
      graph_claim_until=NULL,graph_uncertain_at=NULL \
      FROM runtime_owner \
      WHERE id=$1 AND graph_claim_token=$2 AND graph_claim_fence=$3 AND published_at IS NULL \
+     AND aggregate_version=$6 \
      AND (graph_uncertain_at IS NOT NULL OR graph_claim_until<$4)"
 );
 const RECONCILE_RELEASE_SQL: &str = concat!(
@@ -635,6 +677,7 @@ const RECONCILE_RELEASE_SQL: &str = concat!(
      graph_uncertain_at=NULL \
      FROM runtime_owner \
      WHERE id=$1 AND graph_claim_token=$2 AND graph_claim_fence=$3 AND published_at IS NULL \
+     AND aggregate_version=$5 \
      AND (graph_uncertain_at IS NOT NULL OR graph_claim_until<$4)"
 );
 
@@ -674,6 +717,11 @@ where
         let deadline = claim_deadline(database_now)?;
         let gate = gate(&intent, terminal, run.cursor_seq, database_now)?;
         let cross_target = if gate == Gate::Ready {
+            let siblings =
+                load_command_intents(&mut tx, &intent.aggregate_id, &intent.command_id).await?;
+            if reuse_conflict(&siblings, &intent.id, &intent.event_type, &intent.payload) {
+                return Err(payload_conflict().into());
+            }
             let target = graph_entitlement::bound_target(&intent.payload)?;
             graph_entitlement::require_dispatch_edition(&mut *tx, &run.company, &target).await?;
             Some(target)
@@ -683,14 +731,14 @@ where
         let fence = match gate {
             Gate::Ready => {
                 let row = sqlx::query(CLAIM_SQL)
-                .bind(intent_id)
-                .bind(claim_token)
-                .bind(deadline)
-                .bind(MAX_CLOCK)
-                .bind(intent.aggregate_version)
-                .bind(database_now)
-                .fetch_optional(&mut *tx)
-                .await?;
+                    .bind(intent_id)
+                    .bind(claim_token)
+                    .bind(deadline)
+                    .bind(MAX_CLOCK)
+                    .bind(intent.aggregate_version)
+                    .bind(database_now)
+                    .fetch_optional(&mut *tx)
+                    .await?;
                 row.map(|row| row.try_get::<i64, _>("graph_claim_fence"))
                     .transpose()?
             }
@@ -735,12 +783,13 @@ where
             Some(mut tx) => {
                 let uncertain_at = db_now(&mut tx).await?;
                 let marked = sqlx::query(UNCERTAIN_SQL)
-                .bind(intent_id)
-                .bind(claim_token)
-                .bind(uncertain_at)
-                .bind(fence)
-                .execute(&mut *tx)
-                .await?;
+                    .bind(intent_id)
+                    .bind(claim_token)
+                    .bind(uncertain_at)
+                    .bind(fence)
+                    .bind(intent.aggregate_version)
+                    .execute(&mut *tx)
+                    .await?;
                 if marked.rows_affected() != 1 {
                     return Err(claim_lost().into());
                 }
@@ -749,11 +798,12 @@ where
             None => {
                 let mut connection = pool.acquire().await?;
                 let marked = sqlx::query(UNCERTAIN_NOW_SQL)
-                .bind(intent_id)
-                .bind(claim_token)
-                .bind(fence)
-                .execute(&mut *connection)
-                .await?;
+                    .bind(intent_id)
+                    .bind(claim_token)
+                    .bind(fence)
+                    .bind(intent.aggregate_version)
+                    .execute(&mut *connection)
+                    .await?;
                 if marked.rows_affected() != 1 {
                     return Err(claim_lost().into());
                 }
@@ -764,26 +814,42 @@ where
     let marked = match hold_tx.take() {
         Some(mut tx) => {
             let completed_at = db_now(&mut tx).await?;
+            let Some(run) = store.load(&mut tx, scope).await? else {
+                return Err(source_invalid().into());
+            };
+            if !same_scope(&run, scope) {
+                return Err(source_invalid().into());
+            }
             let marked = sqlx::query(PUBLISHED_SQL)
-            .bind(intent_id)
-            .bind(claim_token)
-            .bind(completed_at)
-            .bind(fence)
-            .execute(&mut *tx)
-            .await?;
+                .bind(intent_id)
+                .bind(claim_token)
+                .bind(completed_at)
+                .bind(fence)
+                .bind(run.cursor_seq)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
             marked
         }
         None => {
-            let mut connection = pool.acquire().await?;
-            let completed_at = db_now(&mut connection).await?;
-            sqlx::query(PUBLISHED_SQL)
-            .bind(intent_id)
-            .bind(claim_token)
-            .bind(completed_at)
-            .bind(fence)
-            .execute(&mut *connection)
-            .await?
+            let mut tx = pool.begin().await?;
+            let completed_at = db_now(&mut tx).await?;
+            let Some(run) = store.load(&mut tx, scope).await? else {
+                return Err(source_invalid().into());
+            };
+            if !same_scope(&run, scope) {
+                return Err(source_invalid().into());
+            }
+            let marked = sqlx::query(PUBLISHED_SQL)
+                .bind(intent_id)
+                .bind(claim_token)
+                .bind(completed_at)
+                .bind(fence)
+                .bind(run.cursor_seq)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            marked
         }
     };
     if marked.rows_affected() == 1 {
@@ -791,14 +857,16 @@ where
     }
     let mut connection = pool.acquire().await?;
     sqlx::query(UNCERTAIN_NOW_SQL)
-    .bind(intent_id)
-    .bind(claim_token)
-    .bind(fence)
-    .execute(&mut *connection)
-    .await?;
+        .bind(intent_id)
+        .bind(claim_token)
+        .bind(fence)
+        .bind(intent.aggregate_version)
+        .execute(&mut *connection)
+        .await?;
     let Some((fresh, terminal)) = load_dispatch_state(&mut *connection, intent_id).await? else {
         return Err(source_invalid().into());
     };
+    bound_to_scope(&fresh, scope)?;
     Ok(if terminal {
         Dispatch::Duplicate(redacted(fresh))
     } else {
@@ -868,19 +936,17 @@ pub async fn reconcile(
     if !same_scope(&run, scope) {
         return Err(source_invalid().into());
     }
+    if !binding_matches(intent, &scope_key(scope), &stored.event_type) {
+        return Err(source_invalid().into());
+    }
+    if payload_mismatch(&stored, intent, terminal) {
+        return Err(payload_conflict().into());
+    }
     if terminal {
         tx.commit().await?;
         return Ok(Reconciled::Duplicate(redacted(stored)));
     }
-    if stored.aggregate_version != run.cursor_seq {
-        return Err(stale_version().into());
-    }
-    if stored.payload != intent.payload
-        || stored.command_id != intent.command_id
-        || stored.event_type != intent.event_type
-    {
-        return Err(payload_conflict().into());
-    }
+    version_fence(stored.aggregate_version, run.cursor_seq)?;
     let database_now = db_now(&mut tx).await?;
     let gate = reconcile_gate(&stored, token, intent.claim_fence, database_now, delivered)?;
     if gate == ReconcileGate::Deliver {
@@ -889,21 +955,27 @@ pub async fn reconcile(
     }
     let completed_at = database_now;
     let updated = match gate {
-        ReconcileGate::Deliver => sqlx::query(RECONCILE_DELIVER_SQL)
-        .bind(&intent.id)
-        .bind(token.as_str())
-        .bind(intent.claim_fence)
-        .bind(database_now)
-        .bind(completed_at)
-        .execute(&mut *tx)
-        .await?,
-        ReconcileGate::Release => sqlx::query(RECONCILE_RELEASE_SQL)
-        .bind(&intent.id)
-        .bind(token.as_str())
-        .bind(intent.claim_fence)
-        .bind(database_now)
-        .execute(&mut *tx)
-        .await?,
+        ReconcileGate::Deliver => {
+            sqlx::query(RECONCILE_DELIVER_SQL)
+                .bind(&intent.id)
+                .bind(token.as_str())
+                .bind(intent.claim_fence)
+                .bind(database_now)
+                .bind(completed_at)
+                .bind(run.cursor_seq)
+                .execute(&mut *tx)
+                .await?
+        }
+        ReconcileGate::Release => {
+            sqlx::query(RECONCILE_RELEASE_SQL)
+                .bind(&intent.id)
+                .bind(token.as_str())
+                .bind(intent.claim_fence)
+                .bind(database_now)
+                .bind(run.cursor_seq)
+                .execute(&mut *tx)
+                .await?
+        }
     };
     if updated.rows_affected() == 1 {
         tx.commit().await?;
@@ -921,6 +993,7 @@ pub async fn reconcile(
     let Some((fresh, terminal)) = load_dispatch_state(&mut *connection, &intent.id).await? else {
         return Err(source_invalid().into());
     };
+    bound_to_scope(&fresh, scope)?;
     Ok(if terminal {
         Reconciled::Duplicate(redacted(fresh))
     } else {
@@ -950,7 +1023,45 @@ const PENDING_SQL: &str = "SELECT o.id,o.command_id,o.event_type,o.aggregate_typ
      o.graph_claim_fence,o.graph_uncertain_at,erpx_native_outbox_owned(o) AS native_owned \
      FROM outbox_events o WHERE o.aggregate_type=$1 AND o.aggregate_id=$2 \
      AND o.published_at IS NULL AND o.processed_at IS NULL AND o.dead_letter_at IS NULL \
+     AND (NOT $6 OR (o.created_at,o.id)>($4,$5)) \
      ORDER BY o.created_at,o.id LIMIT $3";
+const PENDING_GENERIC_SQL: &str = "SELECT q.id,q.command_id,q.event_type,q.aggregate_type,q.aggregate_id,\
+     q.aggregate_version,q.payload_json,q.created_at,q.graph_claim_token,q.graph_claim_until,\
+     q.graph_claim_fence,q.graph_uncertain_at,q.native_owned,q.pending_rank \
+     FROM (SELECT o.id,o.command_id,o.event_type,o.aggregate_type,o.aggregate_id,\
+     o.aggregate_version,o.payload_json,o.created_at,o.graph_claim_token,o.graph_claim_until,\
+     o.graph_claim_fence,o.graph_uncertain_at,erpx_native_outbox_owned(o) AS native_owned,\
+     CASE WHEN o.graph_uncertain_at IS NOT NULL \
+       OR (o.graph_claim_token IS NULL) <> (o.graph_claim_until IS NULL) THEN 2 \
+       WHEN o.graph_claim_token IS NOT NULL AND o.graph_claim_until>=$4 THEN 1 ELSE 0 END AS pending_rank \
+     FROM outbox_events o WHERE o.aggregate_type=$1 AND o.aggregate_id=$2 \
+     AND o.published_at IS NULL AND o.processed_at IS NULL AND o.dead_letter_at IS NULL \
+     AND NOT erpx_native_outbox_owned(o)) q \
+     WHERE NOT $8 OR (q.pending_rank,q.created_at,q.id)>($5,$6,$7) \
+     ORDER BY q.pending_rank,q.created_at,q.id LIMIT $3";
+
+#[derive(Clone, Debug, PartialEq)]
+struct PendingCursor {
+    rank: i32,
+    created_at: i64,
+    id: String,
+}
+
+fn pending_cursor(
+    rank: Option<i32>,
+    created_at: Option<i64>,
+    id: Option<String>,
+    generic_only: bool,
+) -> Option<PendingCursor> {
+    if generic_only && rank.is_none() {
+        return None;
+    }
+    Some(PendingCursor {
+        rank: rank.unwrap_or(0),
+        created_at: created_at?,
+        id: id?,
+    })
+}
 
 fn pending_outcome(
     intent: &StoredIntent,
@@ -967,13 +1078,11 @@ fn pending_outcome(
     match claim_of(intent, now) {
         Claim::Uncertain => Ok(Some(PendingOutcome::Uncertain)),
         Claim::Live => Ok(Some(PendingOutcome::Claimed)),
-        Claim::Ready => {
-            if intent.aggregate_version != current_version {
-                Err(stale_version())
-            } else {
-                Ok(Some(PendingOutcome::Ready))
-            }
-        }
+        Claim::Ready => Ok(if intent.aggregate_version == current_version {
+            Some(PendingOutcome::Ready)
+        } else {
+            None
+        }),
     }
 }
 
@@ -984,6 +1093,29 @@ fn stored_shape_ok(intent: &StoredIntent) -> bool {
         && intent.created_at > 0
         && intent.aggregate_version >= 0
         && intent.claim_fence >= 0
+}
+
+fn listed_pending(
+    scope: &GraphRunScope,
+    intent: StoredIntent,
+    native_owned: bool,
+    current_version: i64,
+    now: i64,
+) -> Option<PendingIntent> {
+    if intent.aggregate_id != scope_key(scope) || !stored_shape_ok(&intent) {
+        return None;
+    }
+    if graph_entitlement::bound_target(&intent.payload).is_err() {
+        return None;
+    }
+    let outcome = pending_outcome(&intent, false, current_version, now)
+        .ok()??;
+    Some(PendingIntent {
+        scope: scope.clone(),
+        intent: redacted(intent),
+        outcome,
+        native_owned,
+    })
 }
 
 fn validate_discovery(
@@ -1012,6 +1144,17 @@ pub async fn discover_pending(
     limit: i64,
     now: i64,
 ) -> Result<Vec<PendingIntent>, Error> {
+    discover(pool, store, scopes, limit, now, false).await
+}
+
+async fn discover(
+    pool: &PgPool,
+    store: &PgGraphRunStore,
+    scopes: &[GraphRunScope],
+    limit: i64,
+    now: i64,
+    generic_only: bool,
+) -> Result<Vec<PendingIntent>, Error> {
     let scopes = validate_discovery(scopes, limit, now)?;
     let mut connection = pool.acquire().await?;
     let mut tx: sqlx::postgres::PgTransaction<'_> = (&mut *connection).begin().await?;
@@ -1022,44 +1165,214 @@ pub async fn discover_pending(
             break;
         }
         let aggregate_id = scope_key(scope);
-        let remaining = limit - found.len() as i64;
-        let rows = sqlx::query(PENDING_SQL)
-            .bind(AGGREGATE_TYPE)
-            .bind(&aggregate_id)
-            .bind(remaining)
-            .fetch_all(&mut *tx)
-            .await?;
-        if rows.is_empty() {
-            continue;
-        }
-        let Some(run) = store.load(&mut tx, scope).await? else {
-            return Err(source_invalid().into());
-        };
-        if !same_scope(&run, scope) {
-            return Err(source_invalid().into());
-        }
-        for row in &rows {
-            let intent = intent_from_row(row)?;
-            let native_owned: bool = row.try_get("native_owned")?;
-            if intent.aggregate_id != aggregate_id || !stored_shape_ok(&intent) {
-                return Err(source_invalid().into());
+        let mut current_version: Option<i64> = None;
+        let mut cursor: Option<PendingCursor> = None;
+        loop {
+            if found.len() as i64 >= limit {
+                break;
             }
-            graph_entitlement::bound_target(&intent.payload)?;
-            let Some(outcome) =
-                pending_outcome(&intent, false, run.cursor_seq, database_now)?
-            else {
-                continue;
+            let remaining = limit - found.len() as i64;
+            let rows = if generic_only {
+                let (rank, created_at, id, has_cursor) = match &cursor {
+                    Some(cursor) => (cursor.rank, cursor.created_at, cursor.id.clone(), true),
+                    None => (0, 0, String::new(), false),
+                };
+                sqlx::query(PENDING_GENERIC_SQL)
+                    .bind(AGGREGATE_TYPE)
+                    .bind(&aggregate_id)
+                    .bind(remaining)
+                    .bind(database_now)
+                    .bind(rank)
+                    .bind(created_at)
+                    .bind(id)
+                    .bind(has_cursor)
+                    .fetch_all(&mut *tx)
+                    .await?
+            } else {
+                let (created_at, id, has_cursor) = match &cursor {
+                    Some(cursor) => (cursor.created_at, cursor.id.clone(), true),
+                    None => (0, String::new(), false),
+                };
+                sqlx::query(PENDING_SQL)
+                    .bind(AGGREGATE_TYPE)
+                    .bind(&aggregate_id)
+                    .bind(remaining)
+                    .bind(created_at)
+                    .bind(id)
+                    .bind(has_cursor)
+                    .fetch_all(&mut *tx)
+                    .await?
             };
-            found.push(PendingIntent {
-                scope: scope.clone(),
-                intent: redacted(intent),
-                outcome,
-                native_owned,
-            });
+            if rows.is_empty() {
+                break;
+            }
+            if current_version.is_none() {
+                let Some(run) = store.load(&mut tx, scope).await? else {
+                    return Err(source_invalid().into());
+                };
+                if !same_scope(&run, scope) {
+                    return Err(source_invalid().into());
+                }
+                current_version = Some(run.cursor_seq);
+            }
+            let Some(version) = current_version else {
+                break;
+            };
+            for row in &rows {
+                let Ok(intent) = intent_from_row(row) else {
+                    continue;
+                };
+                let Ok(native_owned) = row.try_get::<bool, _>("native_owned") else {
+                    continue;
+                };
+                if let Some(pending) =
+                    listed_pending(scope, intent, native_owned, version, database_now)
+                {
+                    found.push(pending);
+                }
+            }
+            let fetched = rows.len() as i64;
+            let Some(last) = rows.last() else {
+                break;
+            };
+            let rank = if generic_only {
+                last.try_get::<i32, _>("pending_rank").ok()
+            } else {
+                None
+            };
+            match pending_cursor(
+                rank,
+                last.try_get::<i64, _>("created_at").ok(),
+                last.try_get::<String, _>("id").ok(),
+                generic_only,
+            ) {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+            if fetched < remaining {
+                break;
+            }
         }
     }
     tx.commit().await?;
     Ok(found)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PendingDispatchStatus {
+    Sent,
+    Duplicate,
+    Claimed,
+    Uncertain,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingDispatch {
+    pub id: String,
+    pub status: PendingDispatchStatus,
+    pub code: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PendingAction {
+    Dispatch,
+    SkipClaimed,
+    SkipUncertain,
+    SkipNativeOwned,
+}
+
+fn pending_action(outcome: PendingOutcome, native_owned: bool) -> PendingAction {
+    if native_owned {
+        return PendingAction::SkipNativeOwned;
+    }
+    match outcome {
+        PendingOutcome::Ready => PendingAction::Dispatch,
+        PendingOutcome::Claimed => PendingAction::SkipClaimed,
+        PendingOutcome::Uncertain => PendingAction::SkipUncertain,
+    }
+}
+
+fn dispatch_status(dispatched: &Dispatch) -> PendingDispatchStatus {
+    match dispatched {
+        Dispatch::Sent(_) => PendingDispatchStatus::Sent,
+        Dispatch::Duplicate(_) => PendingDispatchStatus::Duplicate,
+        Dispatch::Claimed(_) => PendingDispatchStatus::Claimed,
+        Dispatch::Uncertain(_) => PendingDispatchStatus::Uncertain,
+    }
+}
+
+fn error_code(error: &Error) -> &'static str {
+    match error {
+        Error::Business(business) => business.code,
+        Error::Persistence(persistence) => persistence.code,
+    }
+}
+
+fn settled(id: String, result: Result<Dispatch, Error>) -> PendingDispatch {
+    match result {
+        Ok(dispatched) => PendingDispatch {
+            id,
+            status: dispatch_status(&dispatched),
+            code: None,
+        },
+        Err(error) => PendingDispatch {
+            id,
+            status: PendingDispatchStatus::Failed,
+            code: Some(error_code(&error)),
+        },
+    }
+}
+
+pub async fn dispatch_pending<F, Fut>(
+    pool: &PgPool,
+    store: &PgGraphRunStore,
+    scopes: &[GraphRunScope],
+    limit: i64,
+    claim_token: &str,
+    now: i64,
+    sender: F,
+) -> Result<Vec<PendingDispatch>, Error>
+where
+    F: Fn(StoredIntent) -> Fut,
+    Fut: Future<Output = Result<(), BusinessError>>,
+{
+    if now <= 0 || !ok_claim_token(claim_token) {
+        return Err(invalid().into());
+    }
+    let pending = discover(pool, store, scopes, limit, now, true).await?;
+    let mut report = Vec::with_capacity(pending.len());
+    for row in pending {
+        let id = row.intent.id.clone();
+        match pending_action(row.outcome, row.native_owned) {
+            PendingAction::SkipNativeOwned => continue,
+            PendingAction::SkipClaimed => report.push(PendingDispatch {
+                id,
+                status: PendingDispatchStatus::Claimed,
+                code: None,
+            }),
+            PendingAction::SkipUncertain => report.push(PendingDispatch {
+                id,
+                status: PendingDispatchStatus::Uncertain,
+                code: None,
+            }),
+            PendingAction::Dispatch => {
+                let sender_ref = &sender;
+                let result = dispatch(
+                    pool,
+                    store,
+                    &row.scope,
+                    &row.intent.id,
+                    claim_token,
+                    now,
+                    move |sent: StoredIntent| (*sender_ref)(sent),
+                )
+                .await;
+                report.push(settled(id, result));
+            }
+        }
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -1192,41 +1505,72 @@ mod tests {
     fn disposition_covers_new_replay_and_conflict() {
         let planned = plan(&intent()).unwrap();
         assert_eq!(
-            disposition(None, &planned.payload, &planned.command_id),
+            disposition(None, &planned.payload),
             IntentDisposition::New
         );
         let same = serde_json::json!({"a": 2, "b": 1});
         assert_eq!(
-            disposition(
-                Some((&same, planned.command_id.as_str())),
-                &planned.payload,
-                &planned.command_id
-            ),
+            disposition(Some(&same), &planned.payload),
             IntentDisposition::Replay
         );
         let different = serde_json::json!({"a": 2, "b": 9});
         assert_eq!(
-            disposition(
-                Some((&different, planned.command_id.as_str())),
-                &planned.payload,
-                &planned.command_id
-            ),
-            IntentDisposition::Conflict
-        );
-        assert_eq!(
-            disposition(
-                Some((&same, "cmd-other")),
-                &planned.payload,
-                &planned.command_id
-            ),
+            disposition(Some(&different), &planned.payload),
             IntentDisposition::Conflict
         );
     }
 
     #[test]
-    fn replay_fence_requires_the_reserved_version() {
+    fn command_reuse_with_changed_payload_fails_closed() {
+        let planned = plan(&intent()).unwrap();
+        let mut same = stored();
+        same.id = planned.id.clone();
+        assert!(!reuse_conflict(
+            &[same.clone()],
+            &planned.id,
+            &planned.event_type,
+            &planned.payload
+        ));
+        assert!(!reuse_conflict(
+            &[],
+            &planned.id,
+            &planned.event_type,
+            &planned.payload
+        ));
+        let mut changed = same.clone();
+        changed.id = "gxo:other-step".into();
+        changed.payload = serde_json::json!({"a": 2, "b": 9});
+        assert!(reuse_conflict(
+            &[changed],
+            &planned.id,
+            &planned.event_type,
+            &planned.payload
+        ));
+        let mut other_event = same.clone();
+        other_event.event_type = "finance.invoice.issued".into();
+        assert!(reuse_conflict(
+            &[other_event],
+            &planned.id,
+            &planned.event_type,
+            &planned.payload
+        ));
+        let mut other_intent = same;
+        other_intent.id = "gxo:other-step".into();
+        assert!(reuse_conflict(
+            &[other_intent],
+            &planned.id,
+            &planned.event_type,
+            &planned.payload
+        ));
+    }
+
+    #[test]
+    fn replay_fence_allows_replay_at_or_after_the_recorded_version() {
         assert_eq!(replay_fence(3, 3), Ok(()));
-        for (recorded, run) in [(3, 4), (4, 3)] {
+        for run in [4, 5] {
+            assert_eq!(replay_fence(3, run), Ok(()), "run={run}");
+        }
+        for (recorded, run) in [(4, 3), (5, 3)] {
             let error = replay_fence(recorded, run).unwrap_err();
             assert_eq!(
                 error.code, "GRAPH_OUTBOX_STALE_VERSION",
@@ -1237,26 +1581,55 @@ mod tests {
     }
 
     #[test]
-    fn delayed_record_replay_after_run_advances_is_fenced() {
+    fn restart_replay_after_run_advances_resolves_persisted_identity() {
         let stored = stored();
         assert_eq!(replay_fence(stored.aggregate_version, 3), Ok(()));
         for advanced in [4, 5] {
-            let error = replay_fence(stored.aggregate_version, advanced).unwrap_err();
+            assert_eq!(
+                replay_fence(stored.aggregate_version, advanced),
+                Ok(()),
+                "advanced={advanced}"
+            );
+        }
+        for behind in [2, 1] {
+            let error = replay_fence(stored.aggregate_version, behind).unwrap_err();
             assert_eq!(
                 error.code, "GRAPH_OUTBOX_STALE_VERSION",
-                "advanced={advanced}"
+                "behind={behind}"
             );
             assert_eq!(error.kind, FailureKind::Conflict);
         }
         let different = serde_json::json!({"a": 2, "b": 9});
         assert_eq!(
-            disposition(
-                Some((&different, "cmd-1")),
-                &serde_json::json!({"a": 2, "b": 1}),
-                "cmd-1"
-            ),
+            disposition(Some(&different), &serde_json::json!({"a": 2, "b": 1})),
             IntentDisposition::Conflict
         );
+    }
+
+    #[test]
+    fn restart_replay_with_regenerated_command_returns_the_persisted_identity() {
+        let planned = plan(&intent()).unwrap();
+        let mut persisted = stored();
+        persisted.id = planned.id.clone();
+        let mut restarted = intent();
+        restarted.command_id = "cmd-regenerated".into();
+        let replanned = plan(&restarted).unwrap();
+        assert_eq!(replanned.id, persisted.id);
+        assert_eq!(
+            disposition(Some(&persisted.payload), &replanned.payload),
+            IntentDisposition::Replay
+        );
+        assert!(!reuse_conflict(
+            &[],
+            &replanned.id,
+            &replanned.event_type,
+            &replanned.payload
+        ));
+        assert_eq!(replay_fence(persisted.aggregate_version, 7), Ok(()));
+        let resolved = redacted(persisted.clone());
+        assert_eq!(resolved.id, persisted.id);
+        assert_eq!(resolved.command_id, "cmd-1");
+        assert_eq!(resolved.payload, planned.payload);
     }
 
     #[test]
@@ -1286,7 +1659,7 @@ mod tests {
         held.claim_fence = 7;
         let view = redacted(held.clone());
         assert_eq!(view.claim_token, None);
-        assert_eq!(view.claim_fence, 0);
+        assert_eq!(view.claim_fence, 7);
         assert_eq!(view.claim_until, None);
         assert_eq!(view.payload, held.payload);
         assert!(ok_claim_token("claim-token-held-0123456789abcdef"));
@@ -1294,6 +1667,52 @@ mod tests {
         assert!(!ok_claim_token(""));
         assert!(ok_claim_token(&"x".repeat(32)));
         assert!(!ok_claim_token(&"x".repeat(31)));
+    }
+
+    #[test]
+    fn lost_ack_views_preserve_fence_for_delayed_receipt_reconcile() {
+        let mut row = claimed("tok-1", 500);
+        row.uncertain_at = Some(120);
+        row.aggregate_version = 2;
+        let view = redacted(row.clone());
+        assert_eq!(view.id, row.id);
+        assert_eq!(view.command_id, row.command_id);
+        assert_eq!(view.event_type, row.event_type);
+        assert_eq!(view.payload, row.payload);
+        assert_eq!(view.aggregate_version, row.aggregate_version);
+        assert_eq!(view.claim_token, None);
+        assert_eq!(view.claim_until, None);
+        assert_eq!(view.claim_fence, row.claim_fence);
+        assert_eq!(
+            reconcile_gate(&row, "tok-1", view.claim_fence, 200, true),
+            Ok(ReconcileGate::Deliver)
+        );
+        assert_eq!(
+            reconcile_gate(&row, "tok-1", view.claim_fence, 200, false),
+            Ok(ReconcileGate::Release)
+        );
+        let error = reconcile_gate(&row, "tok-1", 0, 200, true).unwrap_err();
+        assert_eq!(error.code, "GRAPH_OUTBOX_CLAIM_LOST");
+        let mut holder = sender_view(&row);
+        assert_eq!(holder.id, row.id);
+        assert_eq!(holder.command_id, row.command_id);
+        assert_eq!(holder.event_type, row.event_type);
+        assert_eq!(holder.payload, row.payload);
+        assert_eq!(holder.aggregate_version, row.aggregate_version);
+        assert_eq!(holder.claim_token, None);
+        assert_eq!(holder.claim_until, None);
+        assert_eq!(holder.claim_fence, row.claim_fence);
+        holder.claim_token = row.claim_token.clone();
+        assert_eq!(
+            reconcile_gate(&row, "tok-1", holder.claim_fence, 200, true),
+            Ok(ReconcileGate::Deliver)
+        );
+        assert_eq!(
+            reconcile_gate(&row, "tok-1", holder.claim_fence, 200, false),
+            Ok(ReconcileGate::Release)
+        );
+        let error = reconcile_gate(&row, "tok-1", 0, 200, true).unwrap_err();
+        assert_eq!(error.code, "GRAPH_OUTBOX_CLAIM_LOST");
     }
 
     #[test]
@@ -1323,6 +1742,76 @@ mod tests {
             &scope_key(&scope()),
             "finance.invoice.issued"
         ));
+    }
+
+    #[test]
+    fn reconcile_caller_binding_rejects_cross_tenant_aggregate() {
+        let stored = stored();
+        let caller = stored.clone();
+        assert!(binding_matches(
+            &caller,
+            &scope_key(&scope()),
+            &stored.event_type
+        ));
+        let mut other = scope();
+        other.company = company("company-2");
+        let mut foreign = stored.clone();
+        foreign.aggregate_id = scope_key(&other);
+        assert!(!binding_matches(
+            &foreign,
+            &scope_key(&scope()),
+            &stored.event_type
+        ));
+        let mut other = scope();
+        other.product = "crm".into();
+        let mut foreign = stored.clone();
+        foreign.aggregate_id = scope_key(&other);
+        assert!(!binding_matches(
+            &foreign,
+            &scope_key(&scope()),
+            &stored.event_type
+        ));
+        let mut foreign = stored.clone();
+        foreign.aggregate_type = "invoice".into();
+        assert!(!binding_matches(
+            &foreign,
+            &scope_key(&scope()),
+            &stored.event_type
+        ));
+    }
+
+    #[test]
+    fn bound_to_scope_rejects_row_from_another_company_scope() {
+        let stored = stored();
+        assert_eq!(bound_to_scope(&stored, &scope()), Ok(()));
+        let mut other = scope();
+        other.company = company("company-2");
+        assert_eq!(
+            bound_to_scope(&stored, &other).unwrap_err().code,
+            "GRAPH_OUTBOX_SOURCE_INVALID"
+        );
+        let mut foreign = stored.clone();
+        foreign.aggregate_id = scope_key(&other);
+        assert_eq!(
+            bound_to_scope(&foreign, &scope()).unwrap_err().code,
+            "GRAPH_OUTBOX_SOURCE_INVALID"
+        );
+        let mut wrong_type = self::stored();
+        wrong_type.aggregate_type = "invoice".into();
+        assert!(bound_to_scope(&wrong_type, &scope()).is_err());
+    }
+
+    #[test]
+    fn duplicate_reconcile_reuses_committed_payload_for_mismatched_caller() {
+        let stored = stored();
+        let mut forged = stored.clone();
+        forged.payload = serde_json::json!({"a": 9, "b": 1});
+        assert!(payload_mismatch(&stored, &forged, false));
+        assert!(!payload_mismatch(&stored, &forged, true));
+        assert!(!payload_mismatch(&stored, &stored, false));
+        assert_eq!(redacted(stored.clone()), redacted(stored.clone()));
+        assert_eq!(redacted(stored.clone()).payload, stored.payload);
+        assert_ne!(redacted(stored.clone()).payload, forged.payload);
     }
 
     #[tokio::test]
@@ -1475,12 +1964,31 @@ mod tests {
     }
 
     #[test]
+    fn partial_claim_without_token_is_uncertain_never_ready() {
+        for until in [99, 100, 500] {
+            let mut partial = stored();
+            partial.claim_until = Some(until);
+            assert_eq!(claim_of(&partial, 100), Claim::Uncertain, "until={until}");
+            assert_eq!(gate(&partial, false, 3, 100), Ok(Gate::Uncertain));
+            assert_eq!(
+                pending_outcome(&partial, false, 3, 100),
+                Ok(Some(PendingOutcome::Uncertain))
+            );
+        }
+        assert_eq!(claim_of(&stored(), 100), Claim::Ready);
+        assert_eq!(gate(&stored(), false, 3, 100), Ok(Gate::Ready));
+    }
+
+    #[test]
     fn gate_expired_unmarked_claim_reclaims_at_current_version_but_terminal_wins() {
         assert_eq!(gate(&claimed("tok-1", 99), false, 3, 100), Ok(Gate::Ready));
         let error = gate(&claimed("tok-1", 99), false, 9, 100).unwrap_err();
         assert_eq!(error.code, "GRAPH_OUTBOX_STALE_VERSION");
         assert_eq!(error.kind, FailureKind::Conflict);
-        assert_eq!(gate(&claimed("tok-1", 99), true, 3, 100), Ok(Gate::Duplicate));
+        assert_eq!(
+            gate(&claimed("tok-1", 99), true, 3, 100),
+            Ok(Gate::Duplicate)
+        );
         assert_eq!(claim_of(&claimed("tok-1", 99), 100), Claim::Ready);
         assert_eq!(
             reconcile_gate(&claimed("tok-1", 99), "tok-1", 1, 100, true),
@@ -1492,7 +2000,7 @@ mod tests {
         );
         let mut no_token = stored();
         no_token.claim_until = Some(500);
-        assert_eq!(gate(&no_token, false, 3, 100), Ok(Gate::Ready));
+        assert_eq!(gate(&no_token, false, 3, 100), Ok(Gate::Uncertain));
     }
 
     #[test]
@@ -1540,6 +2048,34 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_version_fence_denies_superseded_intent() {
+        assert_eq!(version_fence(3, 3), Ok(()));
+        for (recorded, run) in [(2, 3), (3, 4), (2, 4)] {
+            let error = version_fence(recorded, run).unwrap_err();
+            assert_eq!(
+                error.code, "GRAPH_OUTBOX_STALE_VERSION",
+                "recorded={recorded} run={run}"
+            );
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+        let mut superseded = claimed("tok-1", 500);
+        superseded.uncertain_at = Some(120);
+        superseded.aggregate_version = 2;
+        assert_eq!(
+            version_fence(superseded.aggregate_version, 3).unwrap_err().code,
+            "GRAPH_OUTBOX_STALE_VERSION"
+        );
+        assert_eq!(
+            reconcile_gate(&superseded, "tok-1", 1, 200, true),
+            Ok(ReconcileGate::Deliver)
+        );
+        assert_eq!(
+            reconcile_gate(&superseded, "tok-1", 1, 200, false),
+            Ok(ReconcileGate::Release)
+        );
+    }
+
+    #[test]
     fn reconcile_gate_rejects_live_or_absent_claims() {
         let error = reconcile_gate(&claimed("tok-1", 500), "tok-1", 1, 200, true).unwrap_err();
         assert_eq!(error.code, "GRAPH_OUTBOX_DISPATCH_CLAIMED");
@@ -1554,19 +2090,16 @@ mod tests {
         current.claim_fence = 2;
         current.uncertain_at = Some(120);
         for delivered in [true, false] {
-            let error =
-                reconcile_gate(&current, "tok-1", 1, 200, delivered).unwrap_err();
+            let error = reconcile_gate(&current, "tok-1", 1, 200, delivered).unwrap_err();
             assert_eq!(error.code, "GRAPH_OUTBOX_CLAIM_LOST", "{delivered}");
             assert_eq!(error.kind, FailureKind::Conflict, "{delivered}");
-            let error =
-                reconcile_gate(&current, "tok-2", 1, 200, delivered).unwrap_err();
+            let error = reconcile_gate(&current, "tok-2", 1, 200, delivered).unwrap_err();
             assert_eq!(error.code, "GRAPH_OUTBOX_CLAIM_LOST", "{delivered}");
         }
         let mut expired = claimed("tok-2", 10);
         expired.claim_fence = 2;
         for delivered in [true, false] {
-            let error =
-                reconcile_gate(&expired, "tok-1", 1, 200, delivered).unwrap_err();
+            let error = reconcile_gate(&expired, "tok-1", 1, 200, delivered).unwrap_err();
             assert_eq!(error.code, "GRAPH_OUTBOX_CLAIM_LOST", "{delivered}");
         }
         assert_eq!(
@@ -1586,12 +2119,28 @@ mod tests {
             Ok(Some(PendingOutcome::Ready))
         );
         for current in [2, 4] {
-            let error = pending_outcome(&stored(), false, current, 100).unwrap_err();
-            assert_eq!(error.code, "GRAPH_OUTBOX_STALE_VERSION", "current={current}");
-            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(
+                pending_outcome(&stored(), false, current, 100),
+                Ok(None),
+                "current={current}"
+            );
         }
         assert_eq!(pending_outcome(&stored(), true, 3, 100), Ok(None));
         assert_eq!(pending_outcome(&stored(), true, 9, 100), Ok(None));
+    }
+
+    #[test]
+    fn pending_outcome_skips_stale_ready_so_discovery_progresses() {
+        let mut stale = stored();
+        stale.aggregate_version = 2;
+        let rows = [stale, stored()];
+        let mut found = Vec::new();
+        for row in &rows {
+            if let Some(outcome) = pending_outcome(row, false, 3, 100).unwrap() {
+                found.push(outcome);
+            }
+        }
+        assert_eq!(found, vec![PendingOutcome::Ready]);
     }
 
     #[test]
@@ -1600,9 +2149,10 @@ mod tests {
             pending_outcome(&claimed("tok-1", 99), false, 3, 100),
             Ok(Some(PendingOutcome::Ready))
         );
-        let error = pending_outcome(&claimed("tok-1", 99), false, 9, 100).unwrap_err();
-        assert_eq!(error.code, "GRAPH_OUTBOX_STALE_VERSION");
-        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(
+            pending_outcome(&claimed("tok-1", 99), false, 9, 100),
+            Ok(None)
+        );
         let mut marked = claimed("tok-1", 500);
         marked.uncertain_at = Some(120);
         assert_eq!(
@@ -1712,7 +2262,10 @@ mod tests {
     #[test]
     fn reconcile_sql_marks_native_runtime_transaction_locally() {
         for sql in [RECONCILE_DELIVER_SQL, RECONCILE_RELEASE_SQL] {
-            assert!(sql.starts_with("WITH runtime_owner AS MATERIALIZED ("), "{sql}");
+            assert!(
+                sql.starts_with("WITH runtime_owner AS MATERIALIZED ("),
+                "{sql}"
+            );
             assert!(
                 sql.contains("set_config('erpx.outbox_runtime','native-rust',true)"),
                 "{sql}"
@@ -1737,9 +2290,14 @@ mod tests {
             assert!(sql.contains("published_at IS NULL"), "{sql}");
         }
         assert!(PUBLISHED_SQL.contains("graph_claim_until>=$3"));
+        assert!(PUBLISHED_SQL.contains("aggregate_version=$5"));
         for sql in [RECONCILE_DELIVER_SQL, RECONCILE_RELEASE_SQL] {
             assert!(sql.contains("graph_uncertain_at IS NOT NULL OR graph_claim_until<"));
         }
+        assert!(RECONCILE_DELIVER_SQL.contains("aggregate_version=$6"));
+        assert!(RECONCILE_RELEASE_SQL.contains("aggregate_version=$5"));
+        assert!(UNCERTAIN_SQL.contains("aggregate_version=$5"));
+        assert!(UNCERTAIN_NOW_SQL.contains("aggregate_version=$4"));
     }
 
     #[test]
@@ -1750,6 +2308,8 @@ mod tests {
         assert!(PENDING_SQL.contains("o.dead_letter_at IS NULL"));
         assert!(PENDING_SQL.contains("ORDER BY o.created_at,o.id LIMIT $3"));
         assert!(PENDING_SQL.contains("o.aggregate_type=$1 AND o.aggregate_id=$2"));
+        assert!(PENDING_SQL.contains("(o.created_at,o.id)>($4,$5)"));
+        assert!(PENDING_SQL.contains("NOT $6 OR"));
     }
 
     #[test]
@@ -1776,6 +2336,127 @@ mod tests {
     }
 
     #[test]
+    fn malformed_row_does_not_poison_pending_listing() {
+        let mut valid = stored();
+        valid.payload = serde_json::json!({"a": 2, "b": 1, "target_company_id": "company-1"});
+        let listed = listed_pending(&scope(), valid.clone(), false, 3, 100).unwrap();
+        assert_eq!(listed.outcome, PendingOutcome::Ready);
+        assert!(!listed.native_owned);
+        assert_eq!(listed.intent.claim_token, None);
+        assert!(
+            listed_pending(&scope(), valid.clone(), true, 3, 100)
+                .unwrap()
+                .native_owned
+        );
+        let mut unbound = valid.clone();
+        unbound.payload = serde_json::json!({"a": 2, "b": 1});
+        assert_eq!(
+            graph_entitlement::bound_target(&unbound.payload)
+                .unwrap_err()
+                .code,
+            "GRAPH_ENTITLEMENT_BINDING_MISSING"
+        );
+        assert!(listed_pending(&scope(), unbound.clone(), false, 3, 100).is_none());
+        let mut malformed_binding = valid.clone();
+        malformed_binding.payload = serde_json::json!({"target_company_id": 2});
+        assert!(listed_pending(&scope(), malformed_binding, false, 3, 100).is_none());
+        let mut foreign = valid.clone();
+        let mut other = scope();
+        other.run_key = "run-key-2".into();
+        foreign.aggregate_id = scope_key(&other);
+        assert!(listed_pending(&scope(), foreign, false, 3, 100).is_none());
+        let mut shapeless = valid.clone();
+        shapeless.created_at = 0;
+        assert!(listed_pending(&scope(), shapeless, false, 3, 100).is_none());
+        let mut wrong_type = valid.clone();
+        wrong_type.aggregate_type = "invoice".into();
+        assert!(listed_pending(&scope(), wrong_type, false, 3, 100).is_none());
+        let mut stale = valid.clone();
+        stale.aggregate_version = 2;
+        assert!(listed_pending(&scope(), stale, false, 3, 100).is_none());
+        let mut held = claimed("tok-1", 500);
+        held.id = "gxo:second".into();
+        held.payload = valid.payload.clone();
+        let rows = vec![unbound, valid, held];
+        let listed: Vec<PendingIntent> = rows
+            .into_iter()
+            .filter_map(|row| listed_pending(&scope(), row, false, 3, 100))
+            .collect();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].intent.id, "gxo:stored");
+        assert_eq!(listed[0].outcome, PendingOutcome::Ready);
+        assert_eq!(listed[1].intent.id, "gxo:second");
+        assert_eq!(listed[1].outcome, PendingOutcome::Claimed);
+        assert_eq!(listed[1].intent.claim_token, None);
+        assert_eq!(listed[1].intent.claim_until, None);
+        assert_eq!(listed[1].intent.claim_fence, 1);
+        let mut cross = stored();
+        cross.id = "gxo:cross".into();
+        cross.payload = serde_json::json!({"target_company_id": "company-2"});
+        assert_eq!(
+            graph_entitlement::bound_target(&cross.payload).unwrap(),
+            company("company-2")
+        );
+        let listed_cross = listed_pending(&scope(), cross, false, 3, 100).unwrap();
+        assert_eq!(listed_cross.outcome, PendingOutcome::Ready);
+        assert_eq!(
+            listed_cross.intent.payload,
+            serde_json::json!({"target_company_id": "company-2"})
+        );
+    }
+
+    #[test]
+    fn discovery_window_advances_past_skipped_rows_to_valid_intent() {
+        let mut stale = stored();
+        stale.id = "gxo:stale".into();
+        stale.aggregate_version = 2;
+        stale.payload = serde_json::json!({"target_company_id": "company-1"});
+        let mut unbound = stored();
+        unbound.id = "gxo:unbound".into();
+        unbound.created_at = 101;
+        let mut valid = stored();
+        valid.id = "gxo:valid".into();
+        valid.created_at = 102;
+        valid.payload = serde_json::json!({"target_company_id": "company-1"});
+        assert!(listed_pending(&scope(), stale.clone(), false, 3, 100).is_none());
+        assert!(listed_pending(&scope(), unbound.clone(), false, 3, 100).is_none());
+        let rows = [stale, unbound, valid];
+        let mut cursor: Option<PendingCursor> = None;
+        let mut found: Vec<PendingIntent> = Vec::new();
+        let mut start = 0;
+        while found.len() < 1 && start < rows.len() {
+            let page = &rows[start..usize::min(start + 1, rows.len())];
+            for row in page {
+                if let Some(pending) = listed_pending(&scope(), row.clone(), false, 3, 100) {
+                    found.push(pending);
+                }
+            }
+            let Some(last) = page.last() else {
+                break;
+            };
+            cursor = pending_cursor(None, Some(last.created_at), Some(last.id.clone()), false);
+            assert!(cursor.is_some());
+            start += page.len();
+        }
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].intent.id, "gxo:valid");
+        assert_eq!(found[0].outcome, PendingOutcome::Ready);
+        assert_eq!(
+            pending_cursor(None, Some(100), Some("gxo:stale".into()), true),
+            None
+        );
+        assert_eq!(
+            pending_cursor(Some(1), Some(100), Some("gxo:stale".into()), true),
+            Some(PendingCursor {
+                rank: 1,
+                created_at: 100,
+                id: "gxo:stale".into(),
+            })
+        );
+        assert_eq!(pending_cursor(Some(0), None, Some("x".into()), false), None);
+    }
+
+    #[test]
     fn claim_sql_reclaims_only_expired_unmarked_rows_and_fences_prior_holder() {
         assert!(CLAIM_SQL.contains("(graph_claim_token IS NULL OR graph_claim_until<$6)"));
         assert!(!CLAIM_SQL.contains("graph_claim_until<=$6"));
@@ -1784,7 +2465,10 @@ mod tests {
         assert!(CLAIM_SQL.contains("graph_claim_fence<$4"));
         assert!(CLAIM_SQL.contains("aggregate_version=$5"));
         assert_eq!(gate(&claimed("tok-1", 99), false, 3, 100), Ok(Gate::Ready));
-        assert_eq!(gate(&claimed("tok-1", 100), false, 3, 100), Ok(Gate::Claimed));
+        assert_eq!(
+            gate(&claimed("tok-1", 100), false, 3, 100),
+            Ok(Gate::Claimed)
+        );
         assert_eq!(gate(&stored(), false, 3, 100), Ok(Gate::Ready));
         let mut marked = claimed("tok-1", 99);
         marked.uncertain_at = Some(90);
@@ -1800,5 +2484,99 @@ mod tests {
             assert_eq!(error.code, "GRAPH_OUTBOX_CLAIM_LOST", "{delivered}");
             assert_eq!(error.kind, FailureKind::Conflict, "{delivered}");
         }
+    }
+
+    #[test]
+    fn pending_action_dispatches_only_ready_unknown_never_resends() {
+        assert_eq!(
+            pending_action(PendingOutcome::Ready, false),
+            PendingAction::Dispatch
+        );
+        assert_eq!(
+            pending_action(PendingOutcome::Claimed, false),
+            PendingAction::SkipClaimed
+        );
+        assert_eq!(
+            pending_action(PendingOutcome::Uncertain, false),
+            PendingAction::SkipUncertain
+        );
+        for outcome in [
+            PendingOutcome::Ready,
+            PendingOutcome::Claimed,
+            PendingOutcome::Uncertain,
+        ] {
+            assert_eq!(
+                pending_action(outcome, true),
+                PendingAction::SkipNativeOwned,
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_pending_sql_excludes_native_owned_and_prioritizes_ready() {
+        assert!(PENDING_GENERIC_SQL.contains("AND NOT erpx_native_outbox_owned(o)"));
+        assert!(PENDING_GENERIC_SQL.contains("ORDER BY q.pending_rank,q.created_at,q.id LIMIT $3"));
+        assert!(PENDING_GENERIC_SQL.contains("(q.pending_rank,q.created_at,q.id)>($5,$6,$7)"));
+        assert!(PENDING_GENERIC_SQL.contains("NOT $8 OR"));
+        assert!(PENDING_GENERIC_SQL.contains("o.graph_uncertain_at IS NOT NULL"));
+        assert!(
+            PENDING_GENERIC_SQL
+                .contains("(o.graph_claim_token IS NULL) <> (o.graph_claim_until IS NULL)")
+        );
+        assert!(PENDING_GENERIC_SQL.contains("o.graph_claim_until>=$4"));
+        assert!(PENDING_GENERIC_SQL.contains("q.created_at,q.id LIMIT $3"));
+        assert!(!PENDING_GENERIC_SQL.contains("erpx.outbox_runtime"));
+        assert!(!PENDING_GENERIC_SQL.contains("set_config"));
+        assert!(!PENDING_GENERIC_SQL.contains("DISABLE TRIGGER"));
+        assert!(!PENDING_SQL.contains("AND NOT erpx_native_outbox_owned(o)"));
+    }
+
+    #[test]
+    fn settled_maps_dispatch_outcomes_and_isolates_row_failure() {
+        let row = stored();
+        for (dispatched, status) in [
+            (Dispatch::Sent(row.clone()), PendingDispatchStatus::Sent),
+            (
+                Dispatch::Duplicate(row.clone()),
+                PendingDispatchStatus::Duplicate,
+            ),
+            (
+                Dispatch::Claimed(row.clone()),
+                PendingDispatchStatus::Claimed,
+            ),
+            (
+                Dispatch::Uncertain(row.clone()),
+                PendingDispatchStatus::Uncertain,
+            ),
+        ] {
+            let settled_row = settled(row.id.clone(), Ok(dispatched));
+            assert_eq!(settled_row.id, row.id);
+            assert_eq!(settled_row.status, status);
+            assert_eq!(settled_row.code, None);
+        }
+        let failed = settled(
+            row.id.clone(),
+            Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "GRAPH_ENTITLEMENT_REQUIRED",
+                "Cross-company automated effects require an Enterprise organization entitlement.",
+            )
+            .into()),
+        );
+        assert_eq!(failed.id, row.id);
+        assert_eq!(failed.status, PendingDispatchStatus::Failed);
+        assert_eq!(failed.code, Some("GRAPH_ENTITLEMENT_REQUIRED"));
+        let failed = settled(
+            row.id.clone(),
+            Err(PgTransactionError::Persistence(
+                erpx_platform_runtime_server::public::postgres::PersistenceError::new(
+                    "TRANSACTION_COMMIT_AMBIGUOUS",
+                ),
+            )),
+        );
+        assert_eq!(failed.id, row.id);
+        assert_eq!(failed.status, PendingDispatchStatus::Failed);
+        assert_eq!(failed.code, Some("TRANSACTION_COMMIT_AMBIGUOUS"));
     }
 }
