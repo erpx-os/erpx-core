@@ -31,6 +31,8 @@ pub trait LegalRecordsPorts {
     ) -> LegalRecordsFuture<'a, LegalExport>;
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalRecordsActor,
+        envelope: &'a LegalCommandEnvelope,
         key: &'a str,
         request_hash: &'a str,
     ) -> LegalRecordsFuture<'a, Option<Value>>;
@@ -122,7 +124,10 @@ pub async fn legal_command<P: LegalRecordsPorts>(
 ) -> Result<Value, LegalRecordsError> {
     let envelope = parse_envelope(raw)?;
     require(actor, command_permission(&envelope.action)?)?;
-    if let Some(prior) = ports.replay(key.as_str(), request_hash).await? {
+    if let Some(prior) = ports
+        .replay(actor, &envelope, key.as_str(), request_hash)
+        .await?
+    {
         return Ok(prior);
     }
     let command = parse_command(raw, &envelope)?;
@@ -142,6 +147,11 @@ mod tests {
         register: Option<LegalRegister>,
         detail: Option<LegalDetail>,
         replay: Option<Value>,
+        replay_company: Option<String>,
+        replay_user: Option<String>,
+        replay_assignment: Option<String>,
+        replay_item: Option<String>,
+        replay_args: Vec<(String, String, String, String)>,
         source: Option<LegalCommandSource>,
         committed: Vec<LegalCommandPlan>,
         reads: Vec<&'static str>,
@@ -219,12 +229,37 @@ mod tests {
 
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalRecordsActor,
+            envelope: &'a LegalCommandEnvelope,
             _: &'a str,
             _: &'a str,
         ) -> LegalRecordsFuture<'a, Option<Value>> {
             self.reads.push("replay");
-            let value = self.replay.take();
-            Box::pin(async move { Ok(value) })
+            self.replay_args.push((
+                actor.company_id.as_str().to_owned(),
+                actor.user_id.as_str().to_owned(),
+                actor.assignment_id.as_str().to_owned(),
+                envelope.id.clone(),
+            ));
+            let authorized = self.replay.is_none()
+                || (self.replay_company.as_deref() == Some(actor.company_id.as_str())
+                    && self.replay_user.as_deref() == Some(actor.user_id.as_str())
+                    && self.replay_assignment.as_deref()
+                        == Some(actor.assignment_id.as_str())
+                    && self.replay_item.as_deref() == Some(envelope.id.as_str()));
+            let value = if authorized { self.replay.take() } else { None };
+            Box::pin(async move {
+                if authorized {
+                    Ok(value)
+                } else {
+                    Err(BusinessError::new(
+                        erpx_platform_shared_server::public::FailureKind::NotFound,
+                        "LEGAL_NOT_FOUND",
+                        "Legal record is unavailable in your current scope.",
+                    )
+                    .into())
+                }
+            })
         }
 
         fn source<'a>(
@@ -380,6 +415,10 @@ mod tests {
     fn a_lost_response_replays_before_current_source_and_payload_checks() {
         let mut fake = Fake {
             replay: Some(json!({"id":"item","version":2,"state":"draft"})),
+            replay_company: Some("company".into()),
+            replay_user: Some("user".into()),
+            replay_assignment: Some("assignment".into()),
+            replay_item: Some("item".into()),
             fail_source: true,
             ..Default::default()
         };
@@ -394,6 +433,71 @@ mod tests {
         .unwrap();
         assert_eq!(result["version"], 2);
         assert_eq!(fake.reads, vec!["replay"]);
+        assert_eq!(
+            fake.replay_args,
+            vec![(
+                "company".to_owned(),
+                "user".to_owned(),
+                "assignment".to_owned(),
+                "item".to_owned()
+            )]
+        );
+        assert!(fake.committed.is_empty());
+    }
+
+    #[test]
+    fn a_foreign_replay_never_discloses_the_prior_result() {
+        let mut fake = Fake {
+            replay: Some(json!({"id":"item","version":2,"state":"draft"})),
+            replay_company: Some("company".into()),
+            replay_user: Some("user".into()),
+            replay_assignment: Some("assignment".into()),
+            replay_item: Some("item".into()),
+            ..Default::default()
+        };
+        let raw = json!({"action":"document","id":"item","expectedVersion":1,"name":"Agreement","body":"text"});
+        let mut foreign = actor(&["legal.read", "legal.edit"]);
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        foreign.user_id = UserId::new("other-user").unwrap();
+        foreign.assignment_id = AssignmentId::new("other-assignment").unwrap();
+        assert_eq!(
+            code(
+                block_on(legal_command(
+                    &mut fake,
+                    &foreign,
+                    &key(),
+                    "hash",
+                    &raw
+                ))
+                .unwrap_err()
+            ),
+            Some("LEGAL_NOT_FOUND")
+        );
+        let wrong_item =
+            json!({"action":"document","id":"other-item","expectedVersion":1,"name":"Agreement","body":"text"});
+        assert_eq!(
+            code(
+                block_on(legal_command(
+                    &mut fake,
+                    &actor(&["legal.read", "legal.edit"]),
+                    &key(),
+                    "hash",
+                    &wrong_item
+                ))
+                .unwrap_err()
+            ),
+            Some("LEGAL_NOT_FOUND")
+        );
+        let result = block_on(legal_command(
+            &mut fake,
+            &actor(&["legal.read", "legal.edit"]),
+            &key(),
+            "hash",
+            &raw,
+        ))
+        .unwrap();
+        assert_eq!(result["version"], 2);
+        assert_eq!(fake.reads, vec!["replay", "replay", "replay"]);
         assert!(fake.committed.is_empty());
     }
 

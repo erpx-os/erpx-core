@@ -78,6 +78,80 @@ async fn claim(pool: &DatabasePool, after: Option<LegalProcessingCursor>) -> Leg
         .await
         .unwrap()
 }
+async fn claim_at(pool: &DatabasePool, now: i64) -> LegalMaintenanceScan {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+            let now = now;
+            Box::pin(async move {
+                let (mut policy, mut ids) = (Policy, Ids);
+                PgLegalProcessingMaintenance::new(
+                    scope(),
+                    c,
+                    &mut policy,
+                    &Time(AtomicI64::new(now)),
+                    &mut ids,
+                )
+                .claim(None)
+                .await
+            })
+        })
+        .await
+        .unwrap()
+}
+async fn fail_at(
+    pool: &DatabasePool,
+    handle: ClaimedLegalProcessing,
+    now: i64,
+) -> Result<(), Error> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+            let handle = handle.clone();
+            let now = now;
+            Box::pin(async move {
+                let (mut policy, mut ids) = (Policy, Ids);
+                PgLegalProcessingMaintenance::new(
+                    scope(),
+                    c,
+                    &mut policy,
+                    &Time(AtomicI64::new(now)),
+                    &mut ids,
+                )
+                .fail_claim(&handle, "WORK_AUTHORITY_REVOKED")
+                .await
+            })
+        })
+        .await
+}
+async fn recover_at(pool: &DatabasePool, now: i64) -> u64 {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+            let now = now;
+            Box::pin(async move {
+                let (mut policy, mut ids) = (Policy, Ids);
+                PgLegalProcessingMaintenance::new(
+                    scope(),
+                    c,
+                    &mut policy,
+                    &Time(AtomicI64::new(now)),
+                    &mut ids,
+                )
+                .recover_expired()
+                .await
+            })
+        })
+        .await
+        .unwrap()
+}
+async fn job_row(
+    pool: &DatabasePool,
+) -> (String, Option<String>, Option<String>, Option<i64>, i64) {
+    sqlx::query_as(
+        "SELECT state,error,lease_token,lease_until,attempts::bigint FROM legal_processing_jobs WHERE id='job'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
 #[tokio::test]
 async fn opaque_system_claim_may_only_record_its_own_terminal_failure_without_personal_outputs() {
     fixture::with_database(2, |pool| async move {
@@ -262,4 +336,77 @@ async fn cursor_continuation_reaches_work_after_more_than_sixty_four_ineligible_
 #[tokio::test]
 async fn only_expired_interrupted_running_jobs_requeue_with_bounded_three_attempt_policy() {
     fixture::with_database(2,|pool|async move{setup(&pool).await;for n in 0..103{seed(&pool,&format!("expired-{n:03}"),"running",if n==102{3}else{1},Some(99)).await;}seed(&pool,"terminal","failed",1,None).await;let count=|pool:DatabasePool|async move{PgUnitOfWork::new(pool).run::<_,BusinessError,_>(TransactionOptions::default(),|c|Box::pin(async move{let(mut p,mut i)=(Policy,Ids);PgLegalProcessingMaintenance::new(scope(),c,&mut p,&Time(AtomicI64::new(100)),&mut i).recover_expired().await})).await.unwrap()};assert_eq!(count(pool.clone()).await,100);assert_eq!(count(pool.clone()).await,3);assert_eq!(count(pool.clone()).await,0);assert_eq!(sqlx::query_scalar::<_,String>("SELECT state FROM legal_processing_jobs WHERE id='terminal'").fetch_one(pool.raw()).await.unwrap(),"failed");assert_eq!(sqlx::query_scalar::<_,String>("SELECT state FROM legal_processing_jobs WHERE id='expired-102'").fetch_one(pool.raw()).await.unwrap(),"failed");assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM legal_processing_jobs WHERE state='queued'AND error='PROCESSING_INTERRUPTED'").fetch_one(pool.raw()).await.unwrap(),102);}).await;
+}
+#[tokio::test]
+async fn stale_expired_lease_requeues_reclaims_and_old_handle_cannot_fail_new_lease() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        seed(&pool, "job", "queued", 0, None).await;
+        let first = claim(&pool, None).await.claim.unwrap();
+        let (token1, until1) = (
+            first.lease().token.as_str().to_owned(),
+            first.lease().until,
+        );
+        let running1: (String, Option<String>, Option<String>, Option<i64>, i64) = (
+            "running".to_owned(),
+            None,
+            Some(token1.clone()),
+            Some(until1),
+            1,
+        );
+        assert_eq!(job_row(&pool).await, running1.clone());
+        assert_eq!(recover_at(&pool, until1).await, 0);
+        assert_eq!(job_row(&pool).await, running1.clone());
+        let stale_now = until1 + 1;
+        assert!(claim_at(&pool, stale_now).await.claim.is_none());
+        assert_eq!(job_row(&pool).await, running1.clone());
+        assert!(matches!(
+            fail_at(&pool, first.clone(), stale_now).await,
+            Err(Error::Business(_))
+        ));
+        assert_eq!(job_row(&pool).await, running1);
+        assert_eq!(recover_at(&pool, stale_now).await, 1);
+        let requeued: (String, Option<String>, Option<String>, Option<i64>, i64) = (
+            "queued".to_owned(),
+            Some("PROCESSING_INTERRUPTED".to_owned()),
+            None,
+            None,
+            1,
+        );
+        assert_eq!(job_row(&pool).await, requeued.clone());
+        assert!(matches!(
+            fail_at(&pool, first.clone(), stale_now).await,
+            Err(Error::Business(_))
+        ));
+        assert_eq!(job_row(&pool).await, requeued);
+        let second = claim_at(&pool, stale_now).await.claim.unwrap();
+        assert_eq!(second.lease().attempts, 2);
+        assert_eq!(second.lease().job.id.as_str(), "job");
+        assert_ne!(second.lease().token.as_str(), token1.as_str());
+        let running2: (String, Option<String>, Option<String>, Option<i64>, i64) = (
+            "running".to_owned(),
+            Some("PROCESSING_INTERRUPTED".to_owned()),
+            Some(second.lease().token.as_str().to_owned()),
+            Some(second.lease().until),
+            2,
+        );
+        assert_eq!(job_row(&pool).await, running2.clone());
+        assert!(matches!(
+            fail_at(&pool, first, stale_now).await,
+            Err(Error::Business(_))
+        ));
+        assert_eq!(job_row(&pool).await, running2);
+        fail_at(&pool, second, stale_now).await.unwrap();
+        assert_eq!(
+            job_row(&pool).await,
+            (
+                "failed".to_owned(),
+                Some("WORK_AUTHORITY_REVOKED".to_owned()),
+                None,
+                None,
+                2
+            )
+        );
+    })
+    .await;
 }

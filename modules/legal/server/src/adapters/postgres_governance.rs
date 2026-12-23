@@ -84,23 +84,30 @@ async fn company_lock_sql(
 impl LegalGovernancePorts for PgLegalGovernance<'_> {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
-        _operation: &'a str,
-        _aggregate: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
         _raw: &'a Value,
     ) -> GovernanceFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT operation,actor_id,record_id,request_hash,authority_json,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            let saved: String = row.try_get("request_hash")?;
-            if saved != request_hash {
+            if !crate::adapters::postgres_operations::receipt_matches(
+                &row,
+                actor,
+                request_hash,
+                operation,
+                aggregate,
+            ) {
                 return Err(conflict(
                     "IDEMPOTENCY_CONFLICT",
                     "This command key belongs to a different request.",

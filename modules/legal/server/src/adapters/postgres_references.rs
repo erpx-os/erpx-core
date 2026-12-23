@@ -80,6 +80,31 @@ fn guard_failed() -> ReferencesError {
     .into()
 }
 
+fn disabled() -> BusinessError {
+    conflict(
+        "LEGAL_DISABLED",
+        "Legal is read-only until enabled for this Company.",
+    )
+}
+
+fn editor_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "LEGAL_EDITOR_REQUIRED",
+        "An editor membership is required.",
+    )
+}
+
+fn access_failure(enabled: bool, editor: bool) -> Option<BusinessError> {
+    if !enabled {
+        Some(disabled())
+    } else if !editor {
+        Some(editor_required())
+    } else {
+        None
+    }
+}
+
 fn short_hash(value: &str) -> String {
     sha256_hex(value.as_bytes())[..32].to_owned()
 }
@@ -112,23 +137,30 @@ async fn company_lock_sql(
 impl LegalReferencePorts for PgLegalReferences<'_> {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
-        _operation: &'a str,
-        _aggregate: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
         _raw: &'a Value,
     ) -> ReferencesFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT operation,actor_id,record_id,request_hash,authority_json,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            let saved: String = row.try_get("request_hash")?;
-            if saved != request_hash {
+            if !crate::adapters::postgres_operations::receipt_matches(
+                &row,
+                actor,
+                request_hash,
+                operation,
+                aggregate,
+            ) {
                 return Err(conflict(
                     "IDEMPOTENCY_CONFLICT",
                     "This command key belongs to a different request.",
@@ -169,9 +201,24 @@ impl LegalReferencePorts for PgLegalReferences<'_> {
                 .fetch_optional(&mut *self.connection)
                 .await?;
             let Some(row) = row else { return Ok(None) };
-            Ok(Some(ReferenceItemRow {
-                version: row.try_get("version")?,
-            }))
+            let version: i64 = row.try_get("version")?;
+            let enabled = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM legal_settings WHERE company_id=$1 AND enabled=true)",
+            )
+            .bind(actor.company_id.as_str())
+            .fetch_one(&mut *self.connection)
+            .await?;
+            let editor = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM legal_members WHERE item_id=$1 AND user_id=$2 AND access='edit')",
+            )
+            .bind(id)
+            .bind(actor.user_id.as_str())
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if let Some(failure) = access_failure(enabled, editor) {
+                return Err(failure.into());
+            }
+            Ok(Some(ReferenceItemRow { version }))
         })
     }
 
@@ -210,14 +257,10 @@ impl LegalReferencePorts for PgLegalReferences<'_> {
             .fetch_one(&mut *self.connection)
             .await?;
             if !enabled {
-                return Err(conflict(
-                    "LEGAL_DISABLED",
-                    "Legal is read-only until enabled for this Company.",
-                )
-                .into());
+                return Err(disabled().into());
             }
             let edit_sql = if edit {
-                " AND EXISTS(SELECT 1 FROM legal_members em WHERE em.item_id=i.id AND em.user_id=$7)"
+                " AND EXISTS(SELECT 1 FROM legal_members em WHERE em.item_id=i.id AND em.user_id=$7 AND em.access='edit')"
             } else {
                 ""
             };
@@ -528,5 +571,39 @@ pub fn legal_references_business_error(error: ReferencesError) -> BusinessError 
                 "The Legal service is unavailable.",
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FailureKind, access_failure};
+
+    #[test]
+    fn visible_item_access_fails_disabled_before_editor() {
+        let disabled = access_failure(false, false).unwrap();
+        assert_eq!(disabled.code, "LEGAL_DISABLED");
+        assert_eq!(disabled.kind, FailureKind::Conflict);
+        let disabled_editor = access_failure(false, true).unwrap();
+        assert_eq!(disabled_editor.code, "LEGAL_DISABLED");
+        let not_editor = access_failure(true, false).unwrap();
+        assert_eq!(not_editor.code, "LEGAL_EDITOR_REQUIRED");
+        assert_eq!(not_editor.kind, FailureKind::Forbidden);
+        assert!(access_failure(true, true).is_none());
+    }
+
+    #[test]
+    fn item_applies_enabled_and_editor_before_returning_visible() {
+        let source = include_str!("postgres_references.rs");
+        let item = source
+            .find("fn item<'a>(")
+            .expect("item impl");
+        let segment = &source[item..];
+        let enabled_at = segment.find("legal_settings").expect("enabled check");
+        let editor_at = segment.find("access='edit'").expect("editor check");
+        let failure_at = segment.find("access_failure(enabled, editor)").expect("access failure");
+        let visible_at = segment.find("Ok(Some(ReferenceItemRow").expect("visible return");
+        assert!(enabled_at < failure_at && editor_at < failure_at && failure_at < visible_at);
+        let guard = segment.find("fn guard_changes<'a>(").expect("guard impl");
+        assert!(visible_at < guard);
     }
 }

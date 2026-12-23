@@ -5,11 +5,20 @@
 //! signing-envelope guard, records the signer view, and writes receipt,
 //! audit, outbox, item version advance and event in that same unit. The
 //! send/sign/decline refusals are application decisions with no writes.
+use crate::adapters::native_read_plan::{
+    LEGAL_RD_PURCHASE_RELEASED_ITEM, LEGAL_RD_PURCHASE_RELEASED_ITEM_HOLDING_MANAGER,
+    plan_legal_read,
+};
+use crate::application::auxiliary::LegalPurchaseControlsPort;
 use crate::application::signing::{
     LegalSigningPorts, SigningEnvelopeRow, SigningError, SigningFuture, SigningItemRow,
     execute_signing_command,
 };
-use crate::domain::{auxiliary::LegalAuxiliaryActor, legal_records::sha256_hex};
+use crate::domain::auxiliary::{
+    AiHistoryPurchaseMode, LegalAuxiliaryActor, resolve_ai_history_purchase_mode,
+};
+use crate::domain::legal_records::sha256_hex;
+use crate::domain::record_policy::legal_kind_capability;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PersistenceError, PgUnitOfWork, TransactionOptions,
 };
@@ -18,14 +27,101 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
+use std::sync::Arc;
 
 pub struct PgLegalSigning<'c> {
     connection: &'c mut PgConnection,
+    purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
+    purchase_mode: Option<AiHistoryPurchaseMode>,
+    scheduled_feature_predicate: Option<String>,
+    last_item_id: Option<String>,
 }
 
 impl<'c> PgLegalSigning<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            purchase_controls: None,
+            purchase_mode: None,
+            scheduled_feature_predicate: None,
+            last_item_id: None,
+        }
+    }
+
+    pub fn with_purchase_controls(
+        mut self,
+        controls: Arc<dyn LegalPurchaseControlsPort>,
+    ) -> Self {
+        self.purchase_controls = Some(controls);
+        self
+    }
+
+    pub fn with_purchase_mode(mut self, mode: AiHistoryPurchaseMode) -> Self {
+        self.purchase_mode = Some(mode);
+        self
+    }
+
+    pub fn with_scheduled_feature_predicate(mut self, predicate: impl Into<String>) -> Self {
+        self.scheduled_feature_predicate = Some(predicate.into());
+        self
+    }
+
+    fn resolved_purchase_mode(&self) -> Result<AiHistoryPurchaseMode, SigningError> {
+        match self.purchase_mode {
+            Some(mode) => Ok(mode),
+            None => resolve_ai_history_purchase_mode(
+                std::env::var("ERPX_LEGAL_PACKAGE_ENFORCEMENT").ok().as_deref(),
+                std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+            )
+            .map_err(SigningError::from),
+        }
+    }
+
+    async fn purchase_controls_value(
+        &mut self,
+        actor: &LegalAuxiliaryActor,
+    ) -> Result<Option<Value>, SigningError> {
+        if self.resolved_purchase_mode()? == AiHistoryPurchaseMode::Disabled {
+            return Ok(None);
+        }
+        let controls = self.purchase_controls.clone().ok_or_else(purchases_unavailable)?;
+        Ok(Some(controls.controls(&mut *self.connection, actor).await?))
+    }
+
+    async fn released(
+        &mut self,
+        actor: &LegalAuxiliaryActor,
+        item_id: &str,
+        holding_manager: bool,
+    ) -> Result<bool, SigningError> {
+        let scheduled = self
+            .scheduled_feature_predicate
+            .clone()
+            .ok_or_else(purchases_unavailable)?;
+        let kind = if holding_manager {
+            LEGAL_RD_PURCHASE_RELEASED_ITEM_HOLDING_MANAGER
+        } else {
+            LEGAL_RD_PURCHASE_RELEASED_ITEM
+        };
+        let values = vec![
+            Value::String(item_id.to_owned()),
+            Value::String(actor.company_id.as_str().to_owned()),
+            Value::String(scheduled),
+        ];
+        let planned = plan_legal_read(kind, &values).map_err(|_| purchases_unavailable())?;
+        let sql = numbered(&planned.sql);
+        let mut query = sqlx::query_scalar::<_, i32>(AssertSqlSafe(sql.as_str()));
+        for value in &planned.values {
+            query = match value {
+                Value::String(text_value) => query.bind(text_value.as_str()),
+                Value::Null => query.bind(None::<&str>),
+                _ => return Err(purchases_unavailable()),
+            };
+        }
+        Ok(query
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .is_some())
     }
 
     pub fn connection(&mut self) -> &mut PgConnection {
@@ -51,6 +147,77 @@ fn guard_failed() -> SigningError {
 
 fn short_hash(value: &str) -> String {
     sha256_hex(value.as_bytes())[..32].to_owned()
+}
+
+fn purchases_unavailable() -> SigningError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "LEGAL_PURCHASES_UNAVAILABLE",
+        "Legal purchase controls are unavailable in this runtime.",
+    )
+    .into()
+}
+
+fn feature_coming_soon() -> SigningError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FEATURE_COMING_SOON",
+        "Legal is unavailable for this Company.",
+    )
+    .into()
+}
+
+fn holding_manager(actor: &LegalAuxiliaryActor) -> bool {
+    actor.branch_id.is_none()
+        && actor.department_id.is_none()
+        && actor.can("legal.manage")
+}
+
+fn event_action(operation: &str) -> &str {
+    match operation {
+        "legal.signing.view" => "signing.view",
+        other => other,
+    }
+}
+
+fn numbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0_usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn require_purchase_history(
+    controls: Option<&Value>,
+    capabilities: &[&str],
+) -> Result<(), BusinessError> {
+    let Some(controls) = controls else {
+        return Ok(());
+    };
+    let retained = capabilities.iter().all(|capability| {
+        controls
+            .get(*capability)
+            .and_then(|entry| entry.get("history"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    if retained {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "This Legal source requires its purchased capability or retained history.",
+        ))
+    }
 }
 
 async fn require_transaction(connection: &mut PgConnection) -> Result<(), SigningError> {
@@ -81,23 +248,30 @@ async fn company_lock_sql(
 impl LegalSigningPorts for PgLegalSigning<'_> {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
-        _operation: &'a str,
-        _aggregate: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
         _raw: &'a Value,
     ) -> SigningFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT operation,actor_id,record_id,request_hash,authority_json,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            let saved: String = row.try_get("request_hash")?;
-            if saved != request_hash {
+            if !crate::adapters::postgres_operations::receipt_matches(
+                &row,
+                actor,
+                request_hash,
+                operation,
+                aggregate,
+            ) {
                 return Err(conflict(
                     "IDEMPOTENCY_CONFLICT",
                     "This command key belongs to a different request.",
@@ -124,8 +298,9 @@ impl LegalSigningPorts for PgLegalSigning<'_> {
     ) -> SigningFuture<'a, Option<SigningItemRow>> {
         Box::pin(async move {
             self.ready().await?;
+            self.last_item_id = Some(id.to_owned());
             let sql = format!(
-                "SELECT i.state,i.version::bigint version FROM legal_items i \
+                "SELECT i.kind,i.state,i.version::bigint version FROM legal_items i \
                  WHERE i.id=$5 AND {}",
                 crate::domain::auxiliary::visibility_for(actor, "i")
             );
@@ -139,9 +314,34 @@ impl LegalSigningPorts for PgLegalSigning<'_> {
                 .await?;
             let Some(row) = row else { return Ok(None) };
             Ok(Some(SigningItemRow {
+                kind: row.try_get("kind")?,
                 state: row.try_get("state")?,
                 version: row.try_get("version")?,
             }))
+        })
+    }
+
+    fn require_purchased_read<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        kind: &'a str,
+    ) -> SigningFuture<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            let mode = self.resolved_purchase_mode()?;
+            if mode == AiHistoryPurchaseMode::Disabled {
+                return Ok(());
+            }
+            let controls = self.purchase_controls_value(actor).await?;
+            let capability = legal_kind_capability(kind)?;
+            require_purchase_history(controls.as_ref(), &[capability])?;
+            if mode == AiHistoryPurchaseMode::Enforced {
+                let item_id = self.last_item_id.clone().ok_or_else(purchases_unavailable)?;
+                if !self.released(actor, &item_id, holding_manager(actor)).await? {
+                    return Err(feature_coming_soon());
+                }
+            }
+            Ok(())
         })
     }
 
@@ -200,9 +400,6 @@ impl LegalSigningPorts for PgLegalSigning<'_> {
     ) -> SigningFuture<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
-            // Retained guard order: files advisory, company advisory, then
-            // (the PMS production-feature guard is composition-owned and not
-            // replicated here), destruction, settings, visible-current.
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))")
                 .execute(&mut *self.connection)
                 .await?;
@@ -409,7 +606,7 @@ impl LegalSigningPorts for PgLegalSigning<'_> {
             )
             .bind(event_id)
             .bind(aggregate)
-            .bind(operation)
+            .bind(event_action(operation))
             .bind(actor.user_id.as_str())
             .bind(note)
             .bind(i32::try_from(version).unwrap_or(i32::MAX))
@@ -431,6 +628,20 @@ pub async fn execute_signing(
     raw: &Value,
     now: i64,
 ) -> Result<Value, SigningError> {
+    execute_signing_with_purchase_controls(pool, actor, key, request_hash, raw, now, None, None)
+        .await
+}
+
+pub async fn execute_signing_with_purchase_controls(
+    pool: &DatabasePool,
+    actor: &LegalAuxiliaryActor,
+    key: &CommandKey,
+    request_hash: &str,
+    raw: &Value,
+    now: i64,
+    purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
+    scheduled_feature_predicate: Option<String>,
+) -> Result<Value, SigningError> {
     let pool = pool.clone();
     let actor = actor.clone();
     let key = key.clone();
@@ -442,8 +653,16 @@ pub async fn execute_signing(
             let key = key.clone();
             let request_hash = request_hash.clone();
             let raw = raw.clone();
+            let purchase_controls = purchase_controls.clone();
+            let scheduled_feature_predicate = scheduled_feature_predicate.clone();
             Box::pin(async move {
                 let mut ports = PgLegalSigning::new(connection);
+                if let Some(controls) = purchase_controls {
+                    ports = ports.with_purchase_controls(controls);
+                }
+                if let Some(predicate) = scheduled_feature_predicate {
+                    ports = ports.with_scheduled_feature_predicate(predicate);
+                }
                 let mut identifiers = CommandIdentifiers {
                     seed: format!("{}:{now}", key.as_str()),
                     counter: 0,
@@ -481,6 +700,90 @@ impl IdentifierSource for CommandIdentifiers {
 /// already be inside the caller's serializable Legal/Holding transaction.
 pub fn legal_signing(connection: &mut PgConnection) -> PgLegalSigning<'_> {
     PgLegalSigning::new(connection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+
+    fn actor(branch_id: Option<&str>, permissions: &[&str]) -> LegalAuxiliaryActor {
+        LegalAuxiliaryActor {
+            user_id: UserId::new("user-one").unwrap(),
+            assignment_id: AssignmentId::new("assignment-one").unwrap(),
+            holding_id: HoldingId::new("holding-one").unwrap(),
+            company_id: CompanyId::new("company-one").unwrap(),
+            branch_id: branch_id.map(|value| RecordId::new(value).unwrap()),
+            department_id: None,
+            role: "legal_manager".into(),
+            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn event_action_maps_the_signing_view_operation() {
+        assert_eq!(event_action("legal.signing.view"), "signing.view");
+        assert_eq!(event_action("legal.other"), "legal.other");
+    }
+
+    #[test]
+    fn purchase_history_requires_every_capability() {
+        let controls = json!({"legal.contracts": {"history": true}});
+        assert!(require_purchase_history(Some(&controls), &["legal.contracts"]).is_ok());
+        let denied = require_purchase_history(Some(&controls), &["legal.matters"])
+            .expect_err("missing capability");
+        assert_eq!(denied.code, "PACKAGE_REQUIRED");
+        let drained = json!({"legal.contracts": {"history": false}});
+        assert_eq!(
+            require_purchase_history(Some(&drained), &["legal.contracts"])
+                .expect_err("drained history")
+                .code,
+            "PACKAGE_REQUIRED"
+        );
+        assert!(require_purchase_history(None, &["legal.contracts"]).is_ok());
+    }
+
+    #[test]
+    fn holding_manager_needs_an_unscoped_manage_permission() {
+        assert!(holding_manager(&actor(None, &["legal.manage"])));
+        assert!(!holding_manager(&actor(Some("branch-one"), &["legal.manage"])));
+        assert!(!holding_manager(&actor(None, &["legal.read"])));
+    }
+
+    #[test]
+    fn numbered_renumbers_every_placeholder() {
+        assert_eq!(numbered("a=? AND b=?"), "a=$1 AND b=$2");
+        assert_eq!(numbered("no binds"), "no binds");
+    }
+
+    #[test]
+    fn guard_changes_has_no_production_released_check() {
+        let source = include_str!("postgres_signing.rs");
+        let guard_start = source.find("fn guard_changes<'a>(").expect("guard impl");
+        let guard_end = source[guard_start..]
+            .find("fn envelope_guard<'a>(")
+            .expect("envelope guard impl");
+        let guard = &source[guard_start..guard_start + guard_end];
+        assert!(!guard.contains("NODE_ENV"));
+        assert!(!guard.contains("released("));
+        assert!(!guard.contains("feature_coming_soon"));
+        let files_at = guard.find("legal-files").expect("files lock");
+        let company_at = guard.find("company_lock_sql").expect("company lock");
+        let destroyed_at = guard.find("legal_destructions").expect("destruction check");
+        let enabled_at = guard.find("legal_settings").expect("enabled check");
+        let visible_at = guard.find("i.version=$6").expect("visible-current check");
+        assert!(files_at < company_at && company_at < destroyed_at);
+        assert!(destroyed_at < enabled_at && enabled_at < visible_at);
+        let read_start = source
+            .find("fn require_purchased_read<'a>(")
+            .expect("purchased read impl");
+        let read_end = source[read_start..]
+            .find("fn company_enabled<'a>(")
+            .expect("company enabled impl");
+        let read = &source[read_start..read_start + read_end];
+        assert!(read.contains("self.released(actor"));
+        assert!(read.contains("feature_coming_soon"));
+    }
 }
 
 /// Map an owner error for the transport.

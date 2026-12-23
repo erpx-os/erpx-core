@@ -651,6 +651,167 @@ async fn legal_access_share_and_membership_are_native_and_replayable() {
         assert_eq!(replay, share);
         assert_eq!(count(&pool, "legal_shares").await, 1);
         assert_eq!(count(&pool, "legal_invitation_jobs").await, 1);
+        let receipts_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='legal-share-command-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let audits_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE command_id='legal-share-command-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let outbox_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE command_id='legal-share-command-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!((receipts_before, audits_before, outbox_before), (1, 1, 1));
+        let foreign_editor = LegalRecordsActor {
+            company_id: CompanyId::new("foreign").unwrap(),
+            ..editor.clone()
+        };
+        assert_eq!(
+            code(
+                command(
+                    &pool,
+                    &foreign_editor,
+                    &key("legal-share-command-0001"),
+                    &share_raw,
+                    notifier.clone(),
+                    identity.clone(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            Some("LEGAL_NOT_FOUND")
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM command_receipts WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            receipts_before
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM audit_events WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            audits_before
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox_events WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            outbox_before
+        );
+        assert_eq!(count(&pool, "legal_shares").await, 1);
+        assert_eq!(count(&pool, "legal_invitation_jobs").await, 1);
+        let changed_editor = LegalRecordsActor {
+            user_id: UserId::new("other-user").unwrap(),
+            ..editor.clone()
+        };
+        assert_eq!(
+            code(
+                command(
+                    &pool,
+                    &changed_editor,
+                    &key("legal-share-command-0001"),
+                    &share_raw,
+                    notifier.clone(),
+                    identity.clone(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            Some("LEGAL_NOT_FOUND")
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM command_receipts WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            receipts_before
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM audit_events WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            audits_before
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox_events WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            outbox_before
+        );
+        assert_eq!(count(&pool, "legal_shares").await, 1);
+        assert_eq!(count(&pool, "legal_invitation_jobs").await, 1);
+        let mut conflict_raw = share_raw.clone();
+        conflict_raw["email"] = serde_json::json!("other@example.com");
+        assert_eq!(
+            code(
+                command(
+                    &pool,
+                    &editor,
+                    &key("legal-share-command-0001"),
+                    &conflict_raw,
+                    notifier.clone(),
+                    identity.clone(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            Some("IDEMPOTENCY_CONFLICT")
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM command_receipts WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            receipts_before
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM audit_events WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            audits_before
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM outbox_events WHERE command_id='legal-share-command-0001'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            outbox_before
+        );
+        assert_eq!(count(&pool, "legal_shares").await, 1);
+        assert_eq!(count(&pool, "legal_invitation_jobs").await, 1);
 
         let member_raw = serde_json::json!({
             "action":"member",
@@ -842,11 +1003,6 @@ async fn legal_records_register_detail_document_and_hold_lifecycle() {
             .unwrap(),
             1
         );
-        assert_eq!(
-            code(read_legal_detail(&pool, &editor, "foreign-contract").await.unwrap_err()),
-            Some("LEGAL_NOT_FOUND")
-        );
-
         let raw = serde_json::json!({"action":"document","id":"contract-1","expectedVersion":1,"name":"Second agreement","body":"Second text"});
         let result = command(
             &pool,
@@ -888,6 +1044,12 @@ async fn legal_records_register_detail_document_and_hold_lifecycle() {
         assert_eq!(count(&pool, "command_receipts").await, 1);
         assert_eq!(count(&pool, "audit_events").await, 1);
         assert_eq!(count(&pool, "outbox_events").await, 1);
+        let reread = read_legal_detail(&pool, &editor, "contract-1").await.unwrap();
+        assert_eq!(reread.documents.len(), 2);
+        assert_eq!(reread.documents[0].version, 2);
+        assert_eq!(reread.documents[0].checksum, sha256_hex(b"Second text"));
+        assert_eq!(reread.documents[1].version, 1);
+        assert_eq!(reread.documents[1].checksum, "a".repeat(64));
 
         let replay = command(
             &pool,
@@ -1066,6 +1228,56 @@ async fn legal_records_register_detail_document_and_hold_lifecycle() {
             .await
             .unwrap_err()),
             Some("LEGAL_CONTENT_FROZEN")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legal_foreign_record_detail_is_not_found_without_persisted_access() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        let editor = actor("legal_counsel", &["legal.read", "legal.edit"]);
+        read_legal_detail(&pool, &editor, "contract-1").await.unwrap();
+        assert_eq!(
+            code(read_legal_detail(&pool, &editor, "foreign-contract").await.unwrap_err()),
+            Some("LEGAL_NOT_FOUND")
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM legal_access_events WHERE item_id='contract-1' AND actor_id='editor-user' AND action='record.read'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM legal_access_events WHERE item_id='foreign-contract'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT version::bigint FROM legal_items WHERE id='foreign-contract'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT state FROM legal_items WHERE id='foreign-contract'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            "draft"
         );
     })
     .await;

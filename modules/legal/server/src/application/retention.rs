@@ -97,6 +97,7 @@ pub struct DestructionRequest<'a> {
 pub trait LegalRetentionPorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -284,7 +285,7 @@ pub async fn execute_retention_command<P: LegalRetentionPorts>(
         }
         let aggregate = actor.company_id.as_str().to_owned();
         if let Some(prior) = ports
-            .replay(key, request_hash, operation, &aggregate, raw)
+            .replay(actor, key, request_hash, operation, &aggregate, raw)
             .await?
         {
             return Ok(prior);
@@ -377,7 +378,7 @@ pub async fn execute_retention_command<P: LegalRetentionPorts>(
         return Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.").into());
     };
     if let Some(prior) = ports
-        .replay(key, request_hash, operation, item_id, raw)
+        .replay(actor, key, request_hash, operation, item_id, raw)
         .await?
     {
         return Ok(prior);
@@ -534,18 +535,27 @@ mod tests {
         hold: bool,
         calls: Vec<String>,
         committed: Option<Value>,
+        replay_actor: Option<LegalAuxiliaryActor>,
+        replay_operation: Option<String>,
+        replay_aggregate: Option<String>,
+        commit_operation: Option<String>,
+        commit_aggregate: Option<String>,
     }
 
     impl LegalRetentionPorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
-            _: &'a str,
-            _: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _: &'a Value,
         ) -> RetentionFuture<'a, Option<Value>> {
             self.calls.push("replay".into());
+            self.replay_actor = Some(actor.clone());
+            self.replay_operation = Some(operation.to_owned());
+            self.replay_aggregate = Some(aggregate.to_owned());
             let prior = self.replay.clone();
             Box::pin(async move { Ok(prior) })
         }
@@ -669,8 +679,8 @@ mod tests {
             _: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
-            _: &'a str,
-            _: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _: i64,
             _: Option<i64>,
             _: Option<&'a str>,
@@ -680,6 +690,8 @@ mod tests {
             _: i64,
         ) -> RetentionFuture<'a, Value> {
             self.calls.push("commit".into());
+            self.commit_operation = Some(operation.to_owned());
+            self.commit_aggregate = Some(aggregate.to_owned());
             self.committed = Some(result.clone());
             Box::pin(async move { Ok(result) })
         }
@@ -798,6 +810,122 @@ mod tests {
             .unwrap();
         assert_eq!(result["version"], 5);
         assert_eq!(fake.calls, vec!["item", "replay"]);
+    }
+
+    #[tokio::test]
+    async fn replay_receives_caller_actor_operation_and_aggregate() {
+        let raw = json!({"action":"retention.request","id":"item-one","expectedVersion":4,"reason":"Elapsed"});
+        let mut fake = Fake {
+            item: Some(("archived".into(), "item-one".into(), 4)),
+            replay: Some(json!({"id":"item-one","version":5})),
+            ..Fake::default()
+        };
+        let home = actor(&["legal.destroy"]);
+        let out = execute_retention_command(
+            &mut fake,
+            &home,
+            &key(),
+            "a".repeat(64).as_str(),
+            &raw,
+            &mut Ids(VecDeque::from(["event-one"])),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["version"], 5);
+        assert_eq!(fake.replay_actor.as_ref(), Some(&home));
+        assert_eq!(fake.replay_operation.as_deref(), Some("retention.request"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
+        let mut foreign = home.clone();
+        foreign.company_id = CompanyId::new("company-two").unwrap();
+        foreign.user_id = UserId::new("user-two").unwrap();
+        foreign.assignment_id = AssignmentId::new("assignment-two").unwrap();
+        let _ = execute_retention_command(
+            &mut fake,
+            &foreign,
+            &key(),
+            "a".repeat(64).as_str(),
+            &raw,
+            &mut Ids(VecDeque::from(["event-one"])),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fake.replay_actor.as_ref(), Some(&foreign));
+        assert_eq!(fake.replay_operation.as_deref(), Some("retention.request"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
+
+        let raw = json!({"action":"retention.policy","name":"Seven year retention","days":2555,"reason":"Required by policy"});
+        let mut fake = Fake {
+            replay: Some(
+                json!({"id":"company-one","version":1,"policyId":"retention-command-key-one"}),
+            ),
+            ..Fake::default()
+        };
+        let home = actor(&["legal.manage"]);
+        let _ = execute_retention_command(
+            &mut fake,
+            &home,
+            &key(),
+            "a".repeat(64).as_str(),
+            &raw,
+            &mut Ids(VecDeque::from(["event-one"])),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fake.replay_actor.as_ref(), Some(&home));
+        assert_eq!(fake.replay_operation.as_deref(), Some("retention.policy"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("company-one"));
+        let mut foreign = home.clone();
+        foreign.company_id = CompanyId::new("company-two").unwrap();
+        foreign.user_id = UserId::new("user-two").unwrap();
+        foreign.assignment_id = AssignmentId::new("assignment-two").unwrap();
+        let _ = execute_retention_command(
+            &mut fake,
+            &foreign,
+            &key(),
+            "a".repeat(64).as_str(),
+            &raw,
+            &mut Ids(VecDeque::from(["event-one"])),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fake.replay_actor.as_ref(), Some(&foreign));
+        assert_eq!(fake.replay_operation.as_deref(), Some("retention.policy"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("company-two"));
+    }
+
+    #[tokio::test]
+    async fn replay_operation_and_aggregate_match_commit() {
+        let mut fake = Fake::default();
+        let raw = json!({"action":"retention.policy","name":"Seven year retention","days":2555,"reason":"Required by policy"});
+        let result = run(&mut fake, raw, 10).await.unwrap();
+        assert_eq!(result["policyId"], "retention-command-key-one");
+        assert!(
+            fake.calls
+                .contains(&"create_policy:retention-command-key-one".to_owned())
+        );
+        assert_eq!(fake.replay_operation, fake.commit_operation);
+        assert_eq!(fake.replay_aggregate, fake.commit_aggregate);
+        assert_eq!(fake.replay_operation.as_deref(), Some("retention.policy"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("company-one"));
+
+        let mut fake = Fake {
+            item: Some(("archived".into(), "item-one".into(), 4)),
+            assignment: Some(RetentionAssignmentFacts {
+                policy_id: "policy-one".into(),
+                policy_version: 3,
+            }),
+            ..Fake::default()
+        };
+        let raw = json!({"action":"retention.request","id":"item-one","expectedVersion":4,"reason":"Elapsed"});
+        run(&mut fake, raw, 10).await.unwrap();
+        assert_eq!(fake.replay_operation, fake.commit_operation);
+        assert_eq!(fake.replay_aggregate, fake.commit_aggregate);
+        assert_eq!(fake.replay_operation.as_deref(), Some("retention.request"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
     }
 
     #[tokio::test]

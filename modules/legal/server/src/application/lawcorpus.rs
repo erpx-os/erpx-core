@@ -171,6 +171,7 @@ pub struct LawCorpusCommand {
 pub trait LegalLawCorpusPorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -716,7 +717,7 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
         .into());
     }
     if let Some(prior) = ports
-        .replay(key, request_hash, operation, &item_id, raw)
+        .replay(actor, key, request_hash, operation, &item_id, raw)
         .await?
     {
         return Ok(prior);
@@ -1096,6 +1097,11 @@ mod tests {
         chunks: Vec<(String, bool)>,
         registered_url: Option<String>,
         decided: Option<String>,
+        replay_actor: Option<LegalAuxiliaryActor>,
+        replay_operation: Option<String>,
+        replay_aggregate: Option<String>,
+        commit_operation: Option<String>,
+        commit_aggregate: Option<String>,
     }
 
     fn rule_item() -> LawItemRow {
@@ -1121,12 +1127,16 @@ mod tests {
     impl LegalLawCorpusPorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _a: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _r: &'a Value,
         ) -> LawCorpusFuture<'a, Option<Value>> {
+            self.replay_actor = Some(actor.clone());
+            self.replay_operation = Some(operation.to_owned());
+            self.replay_aggregate = Some(aggregate.to_owned());
             ok!(self.replay.clone())
         }
         fn item<'a>(
@@ -1374,8 +1384,8 @@ mod tests {
             _a: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _ag: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _v: i64,
             _e: i64,
             _ev: &'a str,
@@ -1383,6 +1393,8 @@ mod tests {
             result: Value,
             _now: i64,
         ) -> LawCorpusFuture<'a, Value> {
+            self.commit_operation = Some(operation.to_owned());
+            self.commit_aggregate = Some(aggregate.to_owned());
             self.committed = Some(result.clone());
             ok!(result)
         }
@@ -1559,5 +1571,41 @@ mod tests {
         let out = run(&mut fake, &actor(&["legal.manage"]), raw).unwrap();
         assert_eq!(out["evidenceId"], "prior");
         assert!(fake.committed.is_none());
+    }
+
+    #[test]
+    fn replay_receives_caller_actor_and_receipt_identity() {
+        let raw = json!({
+            "action":"law.source.register","id":"item-one","expectedVersion":2,
+            "reason":"Official gazette source","sourceUrl":"https://www.moi.go.th/law",
+            "title":"Gazette law text"
+        });
+        let mut fake = Fake {
+            item: Some(rule_item()),
+            replay: Some(
+                json!({"id":"item-one","evidenceId":"prior","version":3,"state":"pending"}),
+            ),
+            ..Fake::default()
+        };
+        let home = actor(&["legal.manage"]);
+        run(&mut fake, &home, raw.clone()).unwrap();
+        assert_eq!(fake.replay_actor.as_ref(), Some(&home));
+        assert_eq!(fake.replay_operation.as_deref(), Some("law.source.register"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
+        let mut foreign = actor(&["legal.manage"]);
+        foreign.user_id = UserId::new("user-two").unwrap();
+        foreign.assignment_id = AssignmentId::new("assignment-two").unwrap();
+        foreign.company_id = CompanyId::new("company-two").unwrap();
+        run(&mut fake, &foreign, raw.clone()).unwrap();
+        assert_eq!(fake.replay_actor.as_ref(), Some(&foreign));
+        let mut fresh = Fake {
+            item: Some(rule_item()),
+            ..Fake::default()
+        };
+        run(&mut fresh, &home, raw).unwrap();
+        assert_eq!(fresh.replay_operation, fresh.commit_operation);
+        assert_eq!(fresh.replay_aggregate, fresh.commit_aggregate);
+        assert_eq!(fresh.commit_operation.as_deref(), Some("law.source.register"));
+        assert_eq!(fresh.commit_aggregate.as_deref(), Some("item-one"));
     }
 }

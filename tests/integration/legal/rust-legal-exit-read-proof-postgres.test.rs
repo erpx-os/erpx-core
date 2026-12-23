@@ -3,7 +3,7 @@ use erpx_legal_server::public::auxiliary::{
     PgLegalAuxiliaryReads, read_auxiliary,
 };
 use erpx_legal_server::public::legal_records::{
-    LegalDetail, LegalExport, LegalRecordsActor, LegalRegister, LegalRegisterQuery,
+    LegalDetail, LegalExport, LegalRegister, LegalRegisterQuery, LegalRecordsActor,
     read_legal_detail, read_legal_export, read_legal_register,
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -38,10 +38,7 @@ fn actor(company: &str, user: &str, role: &str, permissions: &[&str]) -> LegalRe
         branch_id: None,
         department_id: None,
         role: role.into(),
-        permissions: permissions
-            .iter()
-            .map(|value| (*value).to_owned())
-            .collect(),
+        permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
         actor_json: "{}".into(),
     }
 }
@@ -211,6 +208,31 @@ fn ids(register: &LegalRegister) -> Vec<&str> {
     register.records.iter().map(|row| row.id.as_str()).collect()
 }
 
+async fn access_count(pool: &DatabasePool, item_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM legal_access_events WHERE item_id=$1")
+        .bind(item_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn item_state(pool: &DatabasePool, id: &str) -> (String, String, i64, i64) {
+    let row = sqlx::query(
+        "SELECT title,state,version::bigint version,updated_at::bigint updated_at \
+         FROM legal_items WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    (
+        row.get("title"),
+        row.get("state"),
+        row.get("version"),
+        row.get("updated_at"),
+    )
+}
+
 #[test]
 fn register_read_allowed_denied_missing_and_reread() {
     with_database(|pool| {
@@ -219,34 +241,19 @@ fn register_read_allowed_denied_missing_and_reread() {
             let all = read_legal_register(&pool, &editor(), query(None))
                 .await
                 .unwrap();
-            assert_eq!(
-                ids(&all),
-                vec!["contract-1", "matter-1", "contract-approved"]
-            );
+            assert_eq!(ids(&all), vec!["contract-1", "matter-1", "contract-approved"]);
             assert_eq!(all.total, 3);
             assert_eq!(all.page, 1);
             assert!(all.enabled);
             assert!(all.can_edit && all.can_hold && all.can_release_hold && all.can_share);
-            let main = all
-                .records
-                .iter()
-                .find(|row| row.id == "contract-1")
-                .unwrap();
+            let main = all.records.iter().find(|row| row.id == "contract-1").unwrap();
             assert_eq!(main.kind, "contract");
             assert_eq!(main.title, "Service agreement");
             assert_eq!(main.state, "draft");
             assert_eq!(main.version, 1);
             assert_eq!(main.updated_at, 300);
-            assert!(
-                all.counts
-                    .iter()
-                    .any(|row| row.state == "draft" && row.count == 2)
-            );
-            assert!(
-                all.counts
-                    .iter()
-                    .any(|row| row.state == "approved" && row.count == 1)
-            );
+            assert!(all.counts.iter().any(|row| row.state == "draft" && row.count == 2));
+            assert!(all.counts.iter().any(|row| row.state == "approved" && row.count == 1));
             let contracts = read_legal_register(&pool, &editor(), query(Some("contract")))
                 .await
                 .unwrap();
@@ -278,9 +285,10 @@ fn register_read_allowed_denied_missing_and_reread() {
                 serde_json::to_string(&reread).unwrap(),
                 serde_json::to_string(&all).unwrap()
             );
-            let foreign_rows = read_legal_register(&pool, &foreign(), query(Some("contract")))
-                .await
-                .unwrap();
+            let foreign_rows =
+                read_legal_register(&pool, &foreign(), query(Some("contract")))
+                    .await
+                    .unwrap();
             assert_eq!(ids(&foreign_rows), vec!["foreign-contract"]);
             let ghost = actor("ghost", "editor-user", "legal_counsel", &["legal.read"]);
             let ghost_rows = read_legal_register(&pool, &ghost, query(None))
@@ -346,9 +354,7 @@ fn detail_read_allowed_denied_missing_and_reread() {
             assert_eq!(detail.members[0].access, "edit");
             assert!(detail.events.is_empty());
             assert!(detail.holds.is_empty());
-            assert!(
-                detail.can_edit && detail.can_hold && detail.can_release_hold && detail.can_share
-            );
+            assert!(detail.can_edit && detail.can_hold && detail.can_release_hold && detail.can_share);
             assert!(detail.access.is_empty());
             let second: LegalDetail = read_legal_detail(&pool, &editor(), "contract-1")
                 .await
@@ -368,10 +374,16 @@ fn detail_read_allowed_denied_missing_and_reread() {
                     .unwrap();
             assert_eq!(foreign_detail.item.id, "foreign-contract");
             assert_eq!(foreign_detail.item.company_id, "foreign");
-            let secret_member = actor("company", "secret-user", "legal_counsel", &["legal.read"]);
-            let secret: LegalDetail = read_legal_detail(&pool, &secret_member, "secret-contract")
-                .await
-                .unwrap();
+            let secret_member = actor(
+                "company",
+                "secret-user",
+                "legal_counsel",
+                &["legal.read"],
+            );
+            let secret: LegalDetail =
+                read_legal_detail(&pool, &secret_member, "secret-contract")
+                    .await
+                    .unwrap();
             assert_eq!(secret.item.id, "secret-contract");
             assert!(!secret.can_edit);
             let requester_member = actor(
@@ -380,11 +392,16 @@ fn detail_read_allowed_denied_missing_and_reread() {
                 "legal_requester",
                 &["legal.read", "legal.edit"],
             );
-            let own_request: LegalDetail = read_legal_detail(&pool, &requester_member, "request-1")
-                .await
-                .unwrap();
+            let own_request: LegalDetail =
+                read_legal_detail(&pool, &requester_member, "request-1")
+                    .await
+                    .unwrap();
             assert_eq!(own_request.item.kind, "request");
             assert_eq!(own_request.item.data["requestType"], "advice");
+            let contract_access = access_count(&pool, "contract-1").await;
+            let foreign_access = access_count(&pool, "foreign-contract").await;
+            let contract_row = item_state(&pool, "contract-1").await;
+            let foreign_row = item_state(&pool, "foreign-contract").await;
             denied(
                 read_legal_detail(
                     &pool,
@@ -421,6 +438,13 @@ fn detail_read_allowed_denied_missing_and_reread() {
                 }
                 other => panic!("empty detail id must fail invalid, got {other:?}"),
             }
+            assert_eq!(access_count(&pool, "contract-1").await, contract_access);
+            assert_eq!(
+                access_count(&pool, "foreign-contract").await,
+                foreign_access
+            );
+            assert_eq!(item_state(&pool, "contract-1").await, contract_row);
+            assert_eq!(item_state(&pool, "foreign-contract").await, foreign_row);
             sqlx::query(
                 "UPDATE legal_items SET title='Service agreement renamed' WHERE id='contract-1'",
             )
@@ -443,9 +467,10 @@ fn export_read_allowed_denied_missing_and_reread() {
     with_database(|pool| {
         Box::pin(async move {
             setup(&pool).await;
-            let first: LegalExport = read_legal_export(&pool, &editor(), "contract-1-v1", None)
-                .await
-                .unwrap();
+            let first: LegalExport =
+                read_legal_export(&pool, &editor(), "contract-1-v1", None)
+                    .await
+                    .unwrap();
             assert_eq!(first.id, "contract-1-v1");
             assert_eq!(first.item_id, "contract-1");
             assert_eq!(first.name, "Agreement");
@@ -453,9 +478,10 @@ fn export_read_allowed_denied_missing_and_reread() {
             assert_eq!(first.bytes, 11);
             assert_eq!(first.object_key, None);
             assert!(!first.requires_provider);
-            let second: LegalExport = read_legal_export(&pool, &editor(), "contract-1-v1", None)
-                .await
-                .unwrap();
+            let second: LegalExport =
+                read_legal_export(&pool, &editor(), "contract-1-v1", None)
+                    .await
+                    .unwrap();
             assert_eq!(second, first);
             let foreign_export: LegalExport =
                 read_legal_export(&pool, &foreign(), "foreign-doc-1", None)
@@ -463,6 +489,10 @@ fn export_read_allowed_denied_missing_and_reread() {
                     .unwrap();
             assert_eq!(foreign_export.item_id, "foreign-contract");
             assert_eq!(foreign_export.body, "Foreign text");
+            let contract_access = access_count(&pool, "contract-1").await;
+            let foreign_access = access_count(&pool, "foreign-contract").await;
+            let contract_row = item_state(&pool, "contract-1").await;
+            let foreign_row = item_state(&pool, "foreign-contract").await;
             denied(
                 read_legal_export(
                     &pool,
@@ -499,15 +529,23 @@ fn export_read_allowed_denied_missing_and_reread() {
                 read_legal_export(&pool, &editor(), "contract-1-v1", Some("xlsx")).await,
                 "LEGAL_EXPORT_FORMAT",
             );
+            assert_eq!(access_count(&pool, "contract-1").await, contract_access);
+            assert_eq!(
+                access_count(&pool, "foreign-contract").await,
+                foreign_access
+            );
+            assert_eq!(item_state(&pool, "contract-1").await, contract_row);
+            assert_eq!(item_state(&pool, "foreign-contract").await, foreign_row);
             sqlx::query(
                 "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,locked,created_by,created_at)VALUES('contract-1-v2','contract-1',2,'Agreement revised','text/plain',repeat('c',64),22,'Revised agreement text',false,'editor-user',10)",
             )
             .execute(pool.raw())
             .await
             .unwrap();
-            let after: LegalExport = read_legal_export(&pool, &editor(), "contract-1-v2", None)
-                .await
-                .unwrap();
+            let after: LegalExport =
+                read_legal_export(&pool, &editor(), "contract-1-v2", None)
+                    .await
+                    .unwrap();
             assert_eq!(after.body, "Revised agreement text");
             assert_eq!(after.id, "contract-1-v2");
             assert_eq!(after.item_id, "contract-1");

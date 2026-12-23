@@ -5,6 +5,9 @@
 //! re-checks the item/policy/destruction version, and writes receipt, audit,
 //! outbox, item version and event in that same unit.
 use crate::adapters::postgres_destruction::PreparedLegalDestructionManifest;
+use crate::application::destruction_sources::{
+    DestructionDocument, DestructionUpload, LegalDestructionManifest,
+};
 use crate::application::retention::execute_retention_command;
 use crate::{
     application::retention::{
@@ -64,6 +67,49 @@ fn short_hash(value: &str) -> String {
     sha256_hex(value.as_bytes())[..32].to_owned()
 }
 
+fn legacy_manifest(
+    documents: Vec<DestructionDocument>,
+    uploads: Vec<DestructionUpload>,
+    company: &str,
+    item: &str,
+) -> Result<LegalDestructionManifest, BusinessError> {
+    let unavailable = || {
+        conflict(
+            "LEGAL_RETENTION_MANIFEST",
+            "The destruction manifest is unavailable.",
+        )
+    };
+    if documents
+        .iter()
+        .any(|row| row.attachment_source_id.is_some())
+        || uploads
+            .iter()
+            .any(|row| row.attachment_source_id.is_some())
+    {
+        return Err(unavailable());
+    }
+    let mut keys = Vec::<String>::new();
+    for key in documents
+        .iter()
+        .filter_map(|row| row.object_key.as_ref())
+        .chain(uploads.iter().map(|row| &row.object_key))
+    {
+        if !key.is_empty() && !keys.contains(key) {
+            keys.push(key.clone());
+        }
+    }
+    let prefix = format!("legal/{company}/{item}/");
+    if keys.iter().any(|key| !key.starts_with(&prefix)) {
+        return Err(unavailable());
+    }
+    Ok(LegalDestructionManifest {
+        documents,
+        uploads,
+        keys,
+        canonical_sources: Vec::new(),
+    })
+}
+
 async fn require_transaction(connection: &mut PgConnection) -> Result<(), RetentionError> {
     if !connection.is_in_transaction() {
         return Err(PersistenceError::new("LEGAL_OWNER_TRANSACTION_REQUIRED").into());
@@ -81,23 +127,30 @@ async fn require_transaction(connection: &mut PgConnection) -> Result<(), Retent
 impl LegalRetentionPorts for PgLegalRetention<'_> {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
-        _operation: &'a str,
-        _aggregate: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
         _raw: &'a Value,
     ) -> RetentionFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT operation,actor_id,record_id,request_hash,authority_json,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            let saved: String = row.try_get("request_hash")?;
-            if saved != request_hash {
+            if !crate::adapters::postgres_operations::receipt_matches(
+                &row,
+                actor,
+                request_hash,
+                operation,
+                aggregate,
+            ) {
                 return Err(conflict(
                     "IDEMPOTENCY_CONFLICT",
                     "This command key belongs to a different request.",
@@ -448,7 +501,7 @@ impl LegalRetentionPorts for PgLegalRetention<'_> {
         &'a mut self,
         item: &'a str,
         company: &'a str,
-        now: i64,
+        _now: i64,
     ) -> RetentionFuture<'a, Value> {
         Box::pin(async move {
             self.ready().await?;
@@ -464,24 +517,46 @@ impl LegalRetentionPorts for PgLegalRetention<'_> {
                     .into()
                 });
             }
-            let text = sqlx::query_scalar::<_, String>(
-                "SELECT jsonb_build_object(\
-                 'itemId',$1,'companyId',$2,'generatedAt',$3,\
-                 'documents',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
-                   'id',d.id,'version',d.version,'checksum',d.checksum,'mediaType',d.media_type,\
-                   'bytes',d.bytes,'objectKey',d.object_key,\
-                   'attachmentLinkId',d.attachment_link_id,\
-                   'attachmentSourceId',d.attachment_source_id) ORDER BY d.version) \
-                   FROM legal_documents d WHERE d.item_id=$1),'[]'::jsonb),\
-                 'preservations',COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.object_key) \
-                   FROM legal_file_preservations p WHERE p.item_id=$1),'[]'::jsonb))::text",
+            let doc_rows = sqlx::query(
+                "SELECT id,checksum,object_key,attachment_source_id,attachment_link_id \
+                 FROM legal_documents WHERE item_id=$1 \
+                 AND NOT EXISTS(SELECT 1 FROM legal_disposals disposed \
+                 WHERE disposed.document_id=legal_documents.id) ORDER BY id",
             )
             .bind(item)
-            .bind(company)
-            .bind(now)
-            .fetch_one(&mut *self.connection)
+            .fetch_all(&mut *self.connection)
             .await?;
-            serde_json::from_str(&text).map_err(|_| {
+            let mut documents = Vec::new();
+            for row in &doc_rows {
+                documents.push(DestructionDocument {
+                    id: row.try_get("id")?,
+                    checksum: row.try_get("checksum")?,
+                    object_key: row.try_get("object_key")?,
+                    attachment_source_id: row.try_get("attachment_source_id")?,
+                    attachment_link_id: row.try_get("attachment_link_id")?,
+                });
+            }
+            let upload_rows = sqlx::query(
+                "SELECT upload.id,upload.object_key,upload.checksum,upload.attachment_source_id,upload.attachment_link_id \
+                 FROM legal_external_uploads upload \
+                 JOIN legal_shares share ON share.id=upload.share_id \
+                 WHERE share.item_id=$1 ORDER BY upload.id",
+            )
+            .bind(item)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            let mut uploads = Vec::new();
+            for row in &upload_rows {
+                uploads.push(DestructionUpload {
+                    id: row.try_get("id")?,
+                    checksum: row.try_get("checksum")?,
+                    object_key: row.try_get("object_key")?,
+                    attachment_source_id: row.try_get("attachment_source_id")?,
+                    attachment_link_id: row.try_get("attachment_link_id")?,
+                });
+            }
+            let manifest = legacy_manifest(documents, uploads, company, item)?;
+            serde_json::to_value(&manifest).map_err(|_| {
                 conflict(
                     "LEGAL_RETENTION_MANIFEST",
                     "The destruction manifest is unavailable.",
@@ -704,5 +779,78 @@ pub fn legal_retention_business_error(error: RetentionError) -> BusinessError {
                 "The Legal service is unavailable.",
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(object_key: Option<&str>, source: Option<&str>) -> DestructionDocument {
+        DestructionDocument {
+            id: "doc-1".into(),
+            checksum: "sha-doc".into(),
+            object_key: object_key.map(str::to_owned),
+            attachment_source_id: source.map(str::to_owned),
+            attachment_link_id: None,
+        }
+    }
+
+    fn upload(object_key: &str, source: Option<&str>) -> DestructionUpload {
+        DestructionUpload {
+            id: "up-1".into(),
+            checksum: "sha-up".into(),
+            object_key: object_key.into(),
+            attachment_source_id: source.map(str::to_owned),
+            attachment_link_id: None,
+        }
+    }
+
+    #[test]
+    fn legacy_manifest_round_trips_as_canonical_manifest() {
+        let manifest = legacy_manifest(
+            vec![document(Some("legal/co-1/item-1/a.pdf"), None)],
+            vec![upload("legal/co-1/item-1/a.pdf", None)],
+            "co-1",
+            "item-1",
+        )
+        .unwrap();
+        assert_eq!(manifest.keys, vec!["legal/co-1/item-1/a.pdf"]);
+        assert!(manifest.canonical_sources.is_empty());
+        let value = serde_json::to_value(&manifest).unwrap();
+        let restored: LegalDestructionManifest = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, manifest);
+    }
+
+    #[test]
+    fn legacy_manifest_rejects_sourced_rows() {
+        let sourced = legacy_manifest(
+            vec![document(Some("legal/co-1/item-1/a.pdf"), Some("src-1"))],
+            vec![],
+            "co-1",
+            "item-1",
+        )
+        .unwrap_err();
+        assert_eq!(sourced.code, "LEGAL_RETENTION_MANIFEST");
+        let sourced_upload = legacy_manifest(
+            vec![],
+            vec![upload("private/original", Some("src-1"))],
+            "co-1",
+            "item-1",
+        )
+        .unwrap_err();
+        assert_eq!(sourced_upload.code, "LEGAL_RETENTION_MANIFEST");
+    }
+
+    #[test]
+    fn legacy_manifest_rejects_out_of_scope_keys() {
+        let error = legacy_manifest(
+            vec![document(Some("legal/other/item-1/a.pdf"), None)],
+            vec![],
+            "co-1",
+            "item-1",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "LEGAL_RETENTION_MANIFEST");
     }
 }

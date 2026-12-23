@@ -212,7 +212,8 @@ impl LegalRecordsWritePorts for PgLegalRecordsWrite<'_> {
                  ON CONFLICT(company_id) DO UPDATE SET \
                    enabled=EXCLUDED.enabled, \
                    ai_enabled=EXCLUDED.ai_enabled, \
-                   reminder_days=coalesce($4::jsonb,legal_settings.reminder_days)",
+                   reminder_days=coalesce($4::jsonb,legal_settings.reminder_days), \
+                   version=legal_settings.version+1",
             )
             .bind(actor.company_id.as_str())
             .bind(enabled)
@@ -371,7 +372,7 @@ impl LegalRecordsWritePorts for PgLegalRecordsWrite<'_> {
 
     fn update_subtype<'a>(
         &'a mut self,
-        _: &'a LegalAuxiliaryActor,
+        actor: &'a LegalAuxiliaryActor,
         kind: &'a str,
         id: &'a str,
         data_json: &'a str,
@@ -386,26 +387,55 @@ impl LegalRecordsWritePorts for PgLegalRecordsWrite<'_> {
                 ))
             })?;
             // The table name comes exclusively from the closed match.
-            sqlx::query(AssertSqlSafe(format!(
-                "UPDATE {table} SET data=$1::jsonb WHERE item_id=$2"
+            let changed = sqlx::query(AssertSqlSafe(format!(
+                "UPDATE {table} SET data=$1::jsonb WHERE item_id=$2 \
+                 AND EXISTS(SELECT 1 FROM legal_items i WHERE i.id=$2 AND i.company_id=$3)"
             )))
             .bind(data_json)
             .bind(id)
+            .bind(actor.company_id.as_str())
             .execute(&mut *self.connection)
-            .await?;
+            .await?
+            .rows_affected();
+            if changed != 1 {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "LEGAL_NOT_FOUND",
+                    "Legal record unavailable.",
+                )
+                .into());
+            }
             Ok(())
         })
     }
 
     fn retain_owner_membership<'a>(
         &'a mut self,
-        _: &'a LegalAuxiliaryActor,
+        actor: &'a LegalAuxiliaryActor,
         id: &'a str,
         owner_id: &'a str,
     ) -> OperationsFuture<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
-            sqlx::query("INSERT INTO legal_members VALUES($1,$2,'edit') ON CONFLICT DO NOTHING")
+            let owned: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM legal_items WHERE id=$1 AND company_id=$2)",
+            )
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if !owned {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "LEGAL_NOT_FOUND",
+                    "Legal record unavailable.",
+                )
+                .into());
+            }
+            sqlx::query(
+                "INSERT INTO legal_members VALUES($1,$2,'edit') \
+                 ON CONFLICT(item_id,user_id) DO UPDATE SET access='edit'",
+            )
                 .bind(id)
                 .bind(owner_id)
                 .execute(&mut *self.connection)

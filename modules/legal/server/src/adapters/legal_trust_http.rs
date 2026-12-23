@@ -544,6 +544,13 @@ mod tests {
             "content": "MIIBszCCAVmgAwIBAgIUexamplecontent",
         });
         assert_eq!(parse_trust_command(&base).unwrap().operation(), "trust.add");
+        let mut wrapped = base.clone();
+        wrapped["id"] = json!("material-one");
+        wrapped["expectedVersion"] = json!(2);
+        assert_eq!(
+            format!("{:?}", parse_trust_command(&wrapped).unwrap()),
+            format!("{:?}", parse_trust_command(&base).unwrap())
+        );
         let mut bad_kind = base.clone();
         bad_kind["kind"] = json!("other");
         let mut short_name = base.clone();
@@ -590,6 +597,31 @@ mod tests {
             .is_err()
         );
         assert!(parse_trust_command(&json!({"action":"trust.delete"})).is_err());
+        let expected = format!("{:?}", parse_trust_command(&approve).unwrap());
+        for field in [
+            "approvedBy",
+            "approverId",
+            "userId",
+            "companyId",
+            "holdingId",
+            "assignmentId",
+            "authority",
+            "role",
+            "id",
+            "expectedVersion",
+        ] {
+            let mut spoofed = approve.clone();
+            spoofed[field] = if field == "expectedVersion" {
+                json!(999)
+            } else {
+                json!("spoofed")
+            };
+            assert_eq!(
+                format!("{:?}", parse_trust_command(&spoofed).unwrap()),
+                expected,
+                "{field}"
+            );
+        }
     }
 
     #[test]

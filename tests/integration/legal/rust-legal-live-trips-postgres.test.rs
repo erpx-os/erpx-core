@@ -13,7 +13,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, CommandKey, CompanyId, HoldingId, UserId,
+    AssignmentId, BusinessError, CommandKey, CompanyId, FailureKind, HoldingId, UserId,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -59,13 +59,14 @@ impl LegalHoldNotifier for Notifier {
             for notice in notices {
                 sqlx::query(
                     "INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) \
-                     VALUES($1,'company',$2,'legal',$3,$4,'A preservation notice requires acknowledgement',$5) \
+                     VALUES($1,$2,$3,'legal',$4,$5,'A preservation notice requires acknowledgement',$6) \
                      ON CONFLICT DO NOTHING",
                 )
                 .bind(format!("hold-{}-{}-{}", notice.hold_id, notice.item_id, notice.user_id))
+                .bind(&notice.company_id)
                 .bind(&notice.user_id)
                 .bind(&notice.item_id)
-                .bind(notice.notified_at)
+                .bind(notice.item_version)
                 .bind(notice.notified_at)
                 .execute(&mut *connection)
                 .await?;
@@ -97,12 +98,37 @@ fn rendered(actor: &LegalRecordsActor) -> LegalRenderedContext {
     }
 }
 
+fn stamped(actor: &LegalRecordsActor, headers: &HeaderMap) -> Result<(), BusinessError> {
+    let context = rendered(actor);
+    let matches = |name: &'static str, expected: &str| {
+        headers
+            .get(header::HeaderName::from_static(name))
+            .and_then(|value| value.to_str().ok())
+            == Some(expected)
+    };
+    let revision = context.revision.to_string();
+    let version = context.assignment_version.to_string();
+    if matches("x-erpx-context-company", &context.company_id)
+        && matches("x-erpx-context-assignment", &context.assignment_id)
+        && matches("x-erpx-context-revision", &revision)
+        && matches("x-erpx-context-assignment-version", &version) {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your work role changed. Reload and review before submitting.",
+        ))
+    }
+}
+
 impl LegalHttpBackend for HttpBackend {
     fn read<'a>(
         &'a self,
         request: LegalHttpReadRequest<'a>,
     ) -> LegalHttpFuture<'a, LegalHttpReadReply> {
         Box::pin(async move {
+            stamped(&self.actor, request.headers)?;
             let context = rendered(&self.actor);
             match request.read {
                 LegalHttpRead::Register(query) => Ok(LegalHttpReadReply::Register(Box::new(
@@ -130,6 +156,7 @@ impl LegalHttpBackend for HttpBackend {
         request: LegalHttpCommandRequest<'a>,
     ) -> LegalHttpFuture<'a, LegalCommandReply> {
         Box::pin(async move {
+            stamped(&self.actor, request.headers)?;
             let key = CommandKey::new(request.key)?;
             Ok(LegalCommandReply {
                 data: execute_legal_command(
@@ -196,10 +223,29 @@ fn service(pool: DatabasePool, actor: LegalRecordsActor) -> LegalHttpService {
     .unwrap()
 }
 
+fn foreign_actor(permissions: &[&str]) -> LegalRecordsActor {
+    LegalRecordsActor {
+        holding_id: HoldingId::new("holding").unwrap(),
+        holding_slug: "acme".into(),
+        company_id: CompanyId::new("other-company").unwrap(),
+        user_id: UserId::new("foreign-user").unwrap(),
+        assignment_id: AssignmentId::new("assignment").unwrap(),
+        branch_id: None,
+        department_id: None,
+        role: "legal_counsel".into(),
+        permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+        actor_json: "{}".into(),
+    }
+}
+
 fn headers(key: &str) -> HeaderMap {
+    headers_in(key, "company")
+}
+
+fn headers_in(key: &str, company: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, "acme.example.test".parse().unwrap());
-    headers.insert(header::HeaderName::from_static("x-erpx-context-company"), "company".parse().unwrap());
+    headers.insert(header::HeaderName::from_static("x-erpx-context-company"), company.parse().unwrap());
     headers.insert(header::HeaderName::from_static("x-erpx-context-assignment"), "assignment".parse().unwrap());
     headers.insert(header::HeaderName::from_static("x-erpx-context-revision"), "1".parse().unwrap());
     headers.insert(header::HeaderName::from_static("x-erpx-context-assignment-version"), "1".parse().unwrap());
@@ -209,8 +255,12 @@ fn headers(key: &str) -> HeaderMap {
 }
 
 async fn call(service: &LegalHttpService, key: &str, raw: &Value) -> (StatusCode, Value) {
+    call_in(service, key, "company", raw).await
+}
+
+async fn call_in(service: &LegalHttpService, key: &str, company: &str, raw: &Value) -> (StatusCode, Value) {
     let response = service
-        .command("acme.example.test", "acme", &headers(key), serde_json::to_vec(raw).unwrap().as_slice())
+        .command("acme.example.test", "acme", &headers_in(key, company), serde_json::to_vec(raw).unwrap().as_slice())
         .await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
@@ -265,11 +315,15 @@ async fn hold_live_trip_replays_and_denied_writes_nothing() {
         assert!(held["data"]["holdId"].as_str().is_some_and(|id| !id.is_empty()));
         assert_eq!(held["data"]["version"], 2);
         assert_eq!(scalar(&pool, "SELECT count(*) FROM legal_holds WHERE item_id='contract-1'").await, 1);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM staff_notifications WHERE company_id='company' AND user_id='editor-user' AND record_type='legal' AND record_id='contract-1'").await, 1);
+        assert_eq!(scalar(&pool, "SELECT record_version::bigint FROM staff_notifications WHERE record_id='contract-1'").await, 2);
         let (status, replay) = call(&editor, "legal-live-hold-1", &raw).await;
         assert_eq!(status, StatusCode::OK, "{replay}");
         assert_eq!(replay["data"], held["data"]);
         assert_eq!(scalar(&pool, "SELECT count(*) FROM legal_holds WHERE item_id='contract-1'").await, 1);
         assert_eq!(scalar(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='legal-live-hold-1'").await, 1);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM staff_notifications WHERE company_id='company' AND user_id='editor-user' AND record_type='legal' AND record_id='contract-1'").await, 1);
+        assert_eq!(scalar(&pool, "SELECT record_version::bigint FROM staff_notifications WHERE record_id='contract-1'").await, 2);
 
         let denied = service(pool.clone(), actor(&["legal.read", "legal.edit"]));
         let raw_denied = json!({"action":"hold.create","id":"contract-1","expectedVersion":2,"reason":"Denied hold must not persist."});
@@ -394,3 +448,182 @@ async fn thailand_live_trip_preview_commit_replays_and_denied_writes_nothing() {
     .await;
 }
 
+#[tokio::test]
+async fn foreign_company_same_id_detail_register_and_transition_write_nothing() {
+    fixture::with_database(2, |pool| async move {
+        setup_records(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,status)VALUES('other-company','company','other-company','Other Company',NULL,'other-company','active');INSERT INTO legal_settings(company_id,enabled)VALUES('other-company',true);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let foreign = service(pool.clone(), foreign_actor(&["legal.read", "legal.edit", "legal.hold"]));
+        let foreign_headers = headers_in("legal-live-foreign-read", "other-company");
+
+        let response = foreign.detail("acme.example.test", "acme", &foreign_headers, "contract-1").await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "LEGAL_NOT_FOUND");
+
+        let query = LegalRegisterQuery { kind: None, search: String::new(), state: String::new(), page: 1, mine: false };
+        let response = foreign.register("acme.example.test", "acme", &foreign_headers, query).await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["records"], json!([]));
+        assert_eq!(value["data"]["total"], 0);
+
+        let raw = json!({"action":"transition","id":"contract-1","expectedVersion":1,"state":"review","reason":"Foreign transition must not persist."});
+        let (status, value) = call_in(&foreign, "legal-live-foreign-transition", "other-company", &raw).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "LEGAL_NOT_FOUND");
+        assert_eq!(scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await, 1);
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM legal_items WHERE id='contract-1'").fetch_one(pool.raw()).await.unwrap(), "draft");
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM legal_events WHERE item_id='contract-1'").await, 0);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='legal-live-foreign-transition'").await, 0);
+
+        let home = service(pool.clone(), actor(&["legal.read", "legal.edit", "legal.hold"]));
+        let response = home.detail("acme.example.test", "acme", &headers("legal-live-home-detail"), "contract-1").await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["item"]["state"], "draft");
+        assert_eq!(value["data"]["item"]["version"], 1);
+
+        let forged_raw = json!({"action":"transition","id":"contract-1","expectedVersion":1,"state":"review","reason":"Forged company stamp must not persist."});
+        let (status, value) = call_in(&home, "legal-live-forged-stamp", "other-company", &forged_raw).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{value}");
+        assert_eq!(value["error"]["code"], "WORK_CONTEXT_CHANGED");
+        assert_eq!(scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await, 1);
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM legal_items WHERE id='contract-1'").fetch_one(pool.raw()).await.unwrap(), "draft");
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM legal_events WHERE item_id='contract-1'").await, 0);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='legal-live-forged-stamp'").await, 0);
+
+        let home_raw = json!({"action":"transition","id":"contract-1","expectedVersion":1,"state":"review","reason":"Home transition must not replay to a foreign company."});
+        let (status, saved) = call(&home, "legal-live-foreign-replay", &home_raw).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["data"]["state"], "review");
+        assert_eq!(saved["data"]["version"], 2);
+        let events = scalar(&pool, "SELECT count(*) FROM legal_events WHERE item_id='contract-1'").await;
+        assert_eq!(events, 1);
+        assert_eq!(scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await, 2);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='legal-live-foreign-replay'").await, 1);
+
+        let (status, value) = call_in(&foreign, "legal-live-foreign-replay", "other-company", &home_raw).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "LEGAL_NOT_FOUND");
+        assert_eq!(scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await, 2);
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM legal_items WHERE id='contract-1'").fetch_one(pool.raw()).await.unwrap(), "review");
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM legal_events WHERE item_id='contract-1'").await, events);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='legal-live-foreign-replay'").await, 1);
+
+        let foreign_raw = json!({"action":"transition","id":"contract-1","expectedVersion":2,"state":"cancelled","reason":"Foreign replay with a different body must not leak."});
+        let (status, value) = call_in(&foreign, "legal-live-foreign-replay", "other-company", &foreign_raw).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "LEGAL_NOT_FOUND");
+        assert_eq!(scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await, 2);
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM legal_items WHERE id='contract-1'").fetch_one(pool.raw()).await.unwrap(), "review");
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM legal_events WHERE item_id='contract-1'").await, events);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='legal-live-foreign-replay'").await, 1);
+
+        let (status, replay) = call(&home, "legal-live-foreign-replay", &home_raw).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay["data"], saved["data"]);
+        assert_eq!(scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await, 2);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM legal_events WHERE item_id='contract-1'").await, events);
+        assert_eq!(scalar(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='legal-live-foreign-replay'").await, 1);
+
+        let response = home.detail("acme.example.test", "acme", &headers("legal-live-home-detail-after-replay"), "contract-1").await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["item"]["state"], "review");
+        assert_eq!(value["data"]["item"]["version"], 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn other_kinds_create_transition_replay_and_stale_write_nothing() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,status)VALUES\
+             ('company','company','acme','Synthetic Company',NULL,'company','active');\
+             INSERT INTO legal_settings(company_id,enabled)VALUES('company',true);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id)\
+             VALUES('assignment','editor-user','legal_manager','[\"legal\"]','company',NULL,0,9007199254740991,NULL,1,'holding',NULL,NULL,'legacy',NULL);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let manager = LegalAuxiliaryActor {
+            user_id: UserId::new("editor-user").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            holding_id: HoldingId::new("holding").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            role: "legal_manager".into(),
+            permissions: ["legal.read", "legal.create", "legal.edit"].iter().map(|value| (*value).to_owned()).collect(),
+        };
+        let editor = service(pool.clone(), actor(&["legal.read", "legal.create", "legal.edit"]));
+        let kinds: [(&str, Value); 11] = [
+            ("request", json!({"requestType": "advice", "question": "Advise on the notice period."})),
+            ("matter", json!({"parties": "Acme v Supplier"})),
+            ("obligation", json!({"obligationType": "delivery", "requirement": "Deliver the goods by quarter end."})),
+            ("compliance", json!({"source": "https://www.moi.go.th/law", "applicability": "All group companies."})),
+            ("license", json!({"issuer": "Ministry of Commerce"})),
+            ("corporate", json!({"recordType": "resolution"})),
+            ("ip", json!({"assetType": "trademark", "rightsOwner": "Acme"})),
+            ("privacy", json!({"recordType": "processing", "purpose": "Payroll administration."})),
+            ("counsel", json!({"firm": "Independent Counsel LLP", "conflicts": "No conflicts found."})),
+            ("template", json!({"templateType": "template", "body": "Service terms body text."})),
+            ("rule", json!({"source": "https://www.rd.go.th/2593.html", "applicability": "All group companies.", "procedure": "File by the statutory deadline."})),
+        ];
+        for (kind, data) in kinds {
+            let create_key = format!("legal-kind-{kind}-create");
+            let rows = json!([{"kind": kind, "title": format!("Legal {kind} synthetic record"), "ownerId": "editor-user", "data": data}]);
+            let preview_body = json!({"action": "import.preview", "rows": rows});
+            let preview = execute_operations(&pool, &manager, &CommandKey::new(format!("{create_key}-preview")).unwrap(), &format!("hash-{kind}-preview"), &preview_body, 1000).await.unwrap();
+            assert_eq!(preview["errors"], json!([]), "{kind}: {preview}");
+            let digest = preview["digest"].as_str().unwrap().to_owned();
+            let body = json!({"action": "import.commit", "rows": rows, "digest": digest});
+            let created = execute_operations_write(&pool, &manager, "acme", &CommandKey::new(&create_key).unwrap(), &format!("hash-{kind}-create"), &body, 1000).await.unwrap();
+            let id = created["items"][0]["id"].as_str().unwrap().to_owned();
+            assert_eq!(id, format!("{create_key}:0"), "{kind}: {created}");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_items WHERE company_id='company' AND kind=$1").bind(kind).fetch_one(pool.raw()).await.unwrap(), 1, "{kind}");
+            let replay = execute_operations_write(&pool, &manager, "acme", &CommandKey::new(&create_key).unwrap(), &format!("hash-{kind}-create"), &body, 1000).await.unwrap();
+            assert_eq!(replay, created, "{kind}");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_items WHERE company_id='company' AND kind=$1").bind(kind).fetch_one(pool.raw()).await.unwrap(), 1, "{kind}");
+
+            let raw = json!({"action": "transition", "id": id, "expectedVersion": 1, "state": "review", "reason": format!("Submit the {kind} record for independent review.")});
+            let transition_key = format!("legal-kind-{kind}-transition");
+            let (status, saved) = call(&editor, &transition_key, &raw).await;
+            assert_eq!(status, StatusCode::OK, "{kind}: {saved}");
+            assert_eq!(saved["data"]["state"], "review", "{kind}");
+            assert_eq!(saved["data"]["version"], 2, "{kind}");
+            let (status, transition_replay) = call(&editor, &transition_key, &raw).await;
+            assert_eq!(status, StatusCode::OK, "{kind}: {transition_replay}");
+            assert_eq!(transition_replay["data"], saved["data"], "{kind}");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT version::bigint FROM legal_items WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap(), 2, "{kind}");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(&transition_key).fetch_one(pool.raw()).await.unwrap(), 1, "{kind}");
+
+            let stale_key = format!("legal-kind-{kind}-stale");
+            let stale = json!({"action": "transition", "id": id, "expectedVersion": 1, "state": "cancelled", "reason": format!("Stale {kind} transition must not persist.")});
+            let (status, value) = call(&editor, &stale_key, &stale).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{kind}: {value}");
+            assert_eq!(value["error"]["code"], "LEGAL_VERSION_CONFLICT", "{kind}");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(&stale_key).fetch_one(pool.raw()).await.unwrap(), 0, "{kind}");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT version::bigint FROM legal_items WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap(), 2, "{kind}");
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM legal_items WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap(), "review", "{kind}");
+        }
+    })
+    .await;
+}

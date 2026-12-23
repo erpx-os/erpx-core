@@ -15,25 +15,30 @@ use crate::{
     },
     application::{
         legal_ai::{
-            LegalAiCommand, LegalAiPorts, ProposedAi, execute_ai_apply_command,
-            execute_ai_queue_command, parse_ai_command,
+            AI_QUEUE_OPERATION, LegalAiCommand, LegalAiPorts, ProposedAi,
+            execute_ai_apply_command, execute_ai_queue_command, parse_ai_command,
         },
         operations::{LegalOperationsPorts, OperationsError, OperationsFuture},
         operations_write::LegalWriteOperationsPorts,
     },
-    domain::{auxiliary::LegalAuxiliaryActor, legal_records::LegalRecord},
+    domain::{
+        auxiliary::{LegalAuxiliaryActor, visibility_for},
+        legal_records::LegalRecord,
+        operations_write::EDIT_PERMISSION,
+    },
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PersistenceError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde_json::Value;
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 pub struct PgLegalAi<'c> {
     connection: &'c mut PgConnection,
     holding_slug: String,
     now: i64,
+    edit: bool,
 }
 
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
@@ -75,6 +80,7 @@ impl<'c> PgLegalAi<'c> {
             connection,
             holding_slug: holding_slug.to_owned(),
             now,
+            edit: false,
         }
     }
 
@@ -95,6 +101,7 @@ impl LegalAiPorts for PgLegalAi<'_> {
         permission: &'a str,
     ) -> OperationsFuture<'a, LegalRecord> {
         Box::pin(async move {
+            self.edit = permission == EDIT_PERMISSION;
             let mut write = PgLegalOperationsWrite::new(
                 &mut *self.connection,
                 actor,
@@ -142,7 +149,7 @@ impl LegalAiPorts for PgLegalAi<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT source_version,source_hash FROM legal_ai_proposals \
+                "SELECT source_version::bigint AS source_version,source_hash FROM legal_ai_proposals \
                  WHERE id=$1 AND item_id=$2 AND created_by=$3 AND state='proposed'",
             )
             .bind(proposal_id)
@@ -214,13 +221,29 @@ impl LegalAiPorts for PgLegalAi<'_> {
                     conflict("LEGAL_SOURCE_CHANGED", "The Legal source is unavailable.").into(),
                 );
             }
-            let current: Option<i64> = sqlx::query_scalar(
-                "SELECT version::bigint FROM legal_items WHERE id=$1 AND company_id=$2 FOR UPDATE",
-            )
-            .bind(id)
-            .bind(actor.company_id.as_str())
-            .fetch_optional(&mut *self.connection)
-            .await?;
+            let edit_sql = if self.edit {
+                " AND EXISTS(SELECT 1 FROM legal_members em WHERE em.item_id=i.id AND em.user_id=$6 AND em.access='edit')"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "SELECT i.version::bigint FROM legal_items i WHERE i.id=$5 AND {}{edit_sql} FOR UPDATE",
+                visibility_for(actor, "i")
+            );
+            let mut query = sqlx::query(AssertSqlSafe(sql.as_str()))
+                .bind(actor.company_id.as_str())
+                .bind(actor.branch_id.as_ref().map(|v| v.as_str()))
+                .bind(actor.department_id.as_ref().map(|v| v.as_str()))
+                .bind(actor.user_id.as_str())
+                .bind(id);
+            if self.edit {
+                query = query.bind(actor.user_id.as_str());
+            }
+            let current: Option<i64> = query
+                .fetch_optional(&mut *self.connection)
+                .await?
+                .map(|row| row.try_get(0))
+                .transpose()?;
             let Some(current) = current else {
                 return Err(not_found().into());
             };
@@ -240,7 +263,7 @@ impl LegalAiPorts for PgLegalAi<'_> {
         Box::pin(async move {
             self.ready().await?;
             let limited = sqlx::query_scalar::<_, bool>(
-                "SELECT NOT EXISTS(SELECT 1 FROM legal_ai_proposals p \
+                "SELECT EXISTS(SELECT 1 FROM legal_ai_proposals p \
                  JOIN legal_items i ON i.id=p.item_id \
                  WHERE i.company_id=$1 AND p.created_at>$2 \
                  GROUP BY i.company_id HAVING count(*)>=10)",
@@ -463,16 +486,33 @@ pub async fn execute_ai(
             Box::pin(async move {
                 let mut ports = PgLegalAi::new(connection, &holding_slug, now);
                 match &command {
-                    LegalAiCommand::Queue { .. } => {
-                        execute_ai_queue_command(
-                            &mut ports,
-                            &actor,
-                            &key,
-                            &request_hash,
-                            &command,
-                            now,
-                        )
-                        .await
+                    LegalAiCommand::Queue { id, .. } => {
+                        let item =
+                            ports.access(&actor, id, "legal.ai").await?;
+                        match ports
+                            .replay(
+                                &actor,
+                                &key,
+                                &request_hash,
+                                AI_QUEUE_OPERATION,
+                                &item.id,
+                                &raw,
+                            )
+                            .await?
+                        {
+                            Some(prior) => Ok(prior),
+                            None => {
+                                execute_ai_queue_command(
+                                    &mut ports,
+                                    &actor,
+                                    &key,
+                                    &request_hash,
+                                    &command,
+                                    now,
+                                )
+                                .await
+                            }
+                        }
                     }
                     LegalAiCommand::Apply { .. } => {
                         execute_ai_apply_command(

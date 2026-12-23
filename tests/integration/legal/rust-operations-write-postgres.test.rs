@@ -742,3 +742,63 @@ async fn revision_create_copies_links_amends_and_replays() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn revision_create_denies_non_editor_and_replay() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let body = json!({
+            "action": "revision.create", "id": "contract-1", "expectedVersion": 3,
+            "title": "Revised supply agreement",
+            "reason": "The parties amended the renewal terms."
+        });
+        let out = execute(&pool, &manager(), "revision-create-key-1", "hash-r1", &body)
+            .await
+            .unwrap();
+        assert_eq!(out, json!({"id": "revision-create-key-1:create", "version": 1}));
+        let outsider = actor("user-two", &["legal.read", "legal.create", "legal.edit"]);
+        let fresh = json!({
+            "action": "revision.create", "id": "contract-1", "expectedVersion": 4,
+            "title": "Revised supply agreement",
+            "reason": "The parties amended the renewal terms."
+        });
+        let denied = execute(&pool, &outsider, "revision-create-key-2", "hash-r2", &fresh)
+            .await
+            .unwrap_err();
+        assert_eq!(business_code(denied), "LEGAL_EDITOR_REQUIRED");
+        let replay_denied =
+            execute(&pool, &outsider, "revision-create-key-1", "hash-r1", &body)
+                .await
+                .unwrap_err();
+        assert_eq!(business_code(replay_denied), "LEGAL_EDITOR_REQUIRED");
+        assert_eq!(
+            scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await,
+            4
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_items WHERE description='The parties amended the renewal terms.'",
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_links WHERE source_id='contract-1' AND target_id='revision-create-key-1:create' AND relation='amends'",
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM command_receipts WHERE operation='legal.revision' AND record_id='contract-1'",
+            )
+            .await,
+            1
+        );
+    })
+    .await;
+}
