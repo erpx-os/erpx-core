@@ -3108,9 +3108,67 @@ mod tests {
     }
 
     const PG345_DDL: &str = r#"
-CREATE TABLE public.workspace_document_revisions(company_id text NOT NULL,workspace_id text NOT NULL,menu_id text NOT NULL,version bigint NOT NULL,state text NOT NULL,content_hash text NOT NULL,document_json jsonb NOT NULL,created_by text NOT NULL,created_at bigint NOT NULL,PRIMARY KEY(company_id,workspace_id,version));
-CREATE TABLE public.workspace_document_active(company_id text NOT NULL,workspace_id text NOT NULL,menu_id text NOT NULL,version bigint NOT NULL,pointer_version bigint NOT NULL,created_at bigint NOT NULL,updated_at bigint NOT NULL,PRIMARY KEY(company_id,workspace_id));
-CREATE TABLE public.workspace_document_activation_grants(grant_id text PRIMARY KEY,company_id text NOT NULL,workspace_id text NOT NULL,menu_id text NOT NULL,candidate_version bigint NOT NULL,candidate_hash text NOT NULL,baseline_version bigint NOT NULL,baseline_hash text NOT NULL,menu_hash text NOT NULL,actor_id text NOT NULL,expected_pointer_version bigint NOT NULL,granted_at bigint NOT NULL,expires_at bigint NOT NULL,consumed_at bigint);
+CREATE TABLE public.workspace_document_revisions (
+    company_id TEXT NOT NULL CHECK (char_length(company_id) BETWEEN 1 AND 180),
+    workspace_id TEXT NOT NULL CHECK (char_length(workspace_id) BETWEEN 1 AND 180),
+    menu_id TEXT NOT NULL CHECK (char_length(menu_id) BETWEEN 1 AND 180),
+    version BIGINT NOT NULL CHECK (version > 0 AND version <= 9007199254740991),
+    state TEXT NOT NULL CHECK (state IN ('draft', 'published', 'disabled')),
+    content_hash TEXT NOT NULL CHECK (content_hash ~ '^[0-9a-f]{64}$'),
+    document_json JSONB NOT NULL CHECK (COALESCE(
+        jsonb_typeof(document_json) = 'object'
+        AND document_json -> 'id' = to_jsonb(workspace_id)
+        AND document_json -> 'companyId' = to_jsonb(company_id)
+        AND document_json -> 'menuId' = to_jsonb(menu_id)
+        AND document_json -> 'version' = to_jsonb(version)
+        AND document_json -> 'state' = to_jsonb(state)
+        AND jsonb_typeof(document_json -> 'title') = 'string'
+        AND jsonb_typeof(document_json -> 'pages') = 'array'
+        AND octet_length(document_json::text) <= 4194304,
+        FALSE)),
+    created_by TEXT NOT NULL CHECK (char_length(created_by) BETWEEN 1 AND 180),
+    created_at BIGINT NOT NULL CHECK (created_at > 0),
+    PRIMARY KEY (company_id, workspace_id, version)
+);
+CREATE INDEX workspace_document_revisions_menu
+    ON public.workspace_document_revisions (company_id, menu_id, version);
+CREATE INDEX workspace_document_revisions_company
+    ON public.workspace_document_revisions (company_id, created_at);
+CREATE TABLE public.workspace_document_active (
+    company_id TEXT NOT NULL CHECK (char_length(company_id) BETWEEN 1 AND 180),
+    workspace_id TEXT NOT NULL CHECK (char_length(workspace_id) BETWEEN 1 AND 180),
+    menu_id TEXT NOT NULL CHECK (char_length(menu_id) BETWEEN 1 AND 180),
+    version BIGINT NOT NULL CHECK (version > 0 AND version <= 9007199254740991),
+    pointer_version BIGINT NOT NULL CHECK (pointer_version > 0 AND pointer_version <= 9007199254740991),
+    created_at BIGINT NOT NULL CHECK (created_at > 0),
+    updated_at BIGINT NOT NULL CHECK (updated_at > 0),
+    PRIMARY KEY (company_id, workspace_id),
+    FOREIGN KEY (company_id, workspace_id, version)
+        REFERENCES public.workspace_document_revisions (company_id, workspace_id, version)
+        ON DELETE RESTRICT ON UPDATE RESTRICT,
+    CHECK (updated_at >= created_at)
+);
+CREATE TABLE public.workspace_document_activation_grants (
+    grant_id TEXT NOT NULL CHECK (char_length(grant_id) BETWEEN 1 AND 180),
+    company_id TEXT NOT NULL CHECK (char_length(company_id) BETWEEN 1 AND 180),
+    workspace_id TEXT NOT NULL CHECK (char_length(workspace_id) BETWEEN 1 AND 180),
+    menu_id TEXT NOT NULL CHECK (char_length(menu_id) BETWEEN 1 AND 180),
+    candidate_version BIGINT NOT NULL CHECK (candidate_version > 0 AND candidate_version <= 9007199254740991),
+    candidate_hash TEXT NOT NULL CHECK (candidate_hash ~ '^[0-9a-f]{64}$'),
+    baseline_version BIGINT NOT NULL CHECK (baseline_version > 0 AND baseline_version <= 9007199254740991),
+    baseline_hash TEXT NOT NULL CHECK (baseline_hash ~ '^[0-9a-f]{64}$'),
+    menu_hash TEXT NOT NULL CHECK (menu_hash ~ '^[0-9a-f]{64}$'),
+    actor_id TEXT NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 180),
+    expected_pointer_version BIGINT NOT NULL CHECK (expected_pointer_version >= 0 AND expected_pointer_version <= 9007199254740991),
+    granted_at BIGINT NOT NULL CHECK (granted_at > 0),
+    expires_at BIGINT NOT NULL CHECK (expires_at > granted_at),
+    consumed_at BIGINT NULL,
+    PRIMARY KEY (grant_id),
+    CHECK (consumed_at IS NULL OR consumed_at >= granted_at)
+);
+CREATE INDEX workspace_document_activation_grants_scope
+    ON public.workspace_document_activation_grants (company_id, workspace_id, candidate_version, expected_pointer_version)
+    WHERE consumed_at IS NULL;
 CREATE TABLE public.supplementary_menu_published(company_id text NOT NULL,menu_id text NOT NULL,version bigint NOT NULL,state text NOT NULL,definition_json jsonb NOT NULL,created_at bigint NOT NULL,updated_at bigint NOT NULL,PRIMARY KEY(company_id,menu_id));
 CREATE TABLE public.supplementary_menu_pending_review(company_id text NOT NULL,menu_id text NOT NULL,draft_version bigint NOT NULL,definition_json jsonb NOT NULL,gate_json jsonb NOT NULL,actor_id text,decision text NOT NULL,created_at bigint NOT NULL,updated_at bigint NOT NULL,PRIMARY KEY(company_id,menu_id));
 CREATE TABLE public.erpx_menu_form_submissions(id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,company_id text NOT NULL,menu_id text NOT NULL,menu_version bigint NOT NULL,idempotency_key text NOT NULL,actor_id text NOT NULL,branch_id text,department_id text,collection text NOT NULL,values_json jsonb NOT NULL,extension_values_json jsonb NOT NULL,preserved_json jsonb NOT NULL,created_at bigint NOT NULL,UNIQUE(company_id,menu_id,idempotency_key));
@@ -3119,8 +3177,384 @@ CREATE TABLE public.assignments(id bigint PRIMARY KEY,company_id text NOT NULL,u
 CREATE TABLE public.organization_nodes(id text NOT NULL,company_id text NOT NULL,kind text NOT NULL,status text NOT NULL,branch_id text);
 CREATE FUNCTION public.iam_assignment_active(bigint,bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$;
 CREATE FUNCTION public.iam_principal_active(text,text,bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$;
-CREATE FUNCTION public.iam_role_allows(text,text,text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$;
-CREATE FUNCTION public.workspace_document_create_activation_grant(text,text,text,text,bigint,text,bigint,text,text,text,bigint,bigint,bigint,boolean,text[]) RETURNS text LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.workspace_document_activation_grants(grant_id,company_id,workspace_id,menu_id,candidate_version,candidate_hash,baseline_version,baseline_hash,menu_hash,actor_id,expected_pointer_version,granted_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13); RETURN $1; END $$;
+CREATE FUNCTION public.iam_role_allows(text,text,text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT $1 = $3 $$;
+CREATE FUNCTION workspace_document_revision_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'WORKSPACE_DOCUMENT_REVISION_IMMUTABLE' USING ERRCODE = '23514';
+END $$;
+CREATE TRIGGER workspace_document_revision_immutable BEFORE UPDATE OR DELETE ON workspace_document_revisions
+    FOR EACH ROW EXECUTE FUNCTION workspace_document_revision_immutable();
+CREATE FUNCTION public.workspace_document_strip_presentation(p_value JSONB, p_in_props BOOLEAN) RETURNS JSONB LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prop_key TEXT;
+    prop_value JSONB;
+    item JSONB;
+    result JSONB;
+    parts JSONB;
+BEGIN
+    IF p_value IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF jsonb_typeof(p_value) = 'object' THEN
+        result := '{}'::JSONB;
+        FOR prop_key, prop_value IN SELECT * FROM jsonb_each(p_value) LOOP
+            IF p_in_props THEN
+                IF prop_key <> 'label' THEN
+                    result := result || jsonb_build_object(prop_key, public.workspace_document_strip_presentation(prop_value, TRUE));
+                END IF;
+            ELSIF prop_key IN ('title', 'label', 'text') THEN
+                NULL;
+            ELSIF prop_key = 'props' THEN
+                result := result || jsonb_build_object(prop_key, public.workspace_document_strip_presentation(prop_value, TRUE));
+            ELSE
+                result := result || jsonb_build_object(prop_key, public.workspace_document_strip_presentation(prop_value, FALSE));
+            END IF;
+        END LOOP;
+        RETURN result;
+    ELSIF jsonb_typeof(p_value) = 'array' THEN
+        parts := '[]'::JSONB;
+        FOR item IN SELECT * FROM jsonb_array_elements(p_value) LOOP
+            parts := parts || jsonb_build_array(public.workspace_document_strip_presentation(item, p_in_props));
+        END LOOP;
+        RETURN parts;
+    ELSE
+        RETURN p_value;
+    END IF;
+END $$;
+CREATE FUNCTION workspace_document_grant_guard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    revision_hash TEXT;
+    revision_creator TEXT;
+    revision_state TEXT;
+    baseline_hash_db TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_DELETE_FORBIDDEN' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        SELECT content_hash, created_by, state INTO revision_hash, revision_creator, revision_state
+            FROM public.workspace_document_revisions
+            WHERE company_id = NEW.company_id AND workspace_id = NEW.workspace_id
+              AND version = NEW.candidate_version AND menu_id = NEW.menu_id;
+        IF revision_hash IS NULL OR revision_hash IS DISTINCT FROM NEW.candidate_hash THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_REVISION_MISMATCH' USING ERRCODE = '23514';
+        END IF;
+        IF revision_state IS DISTINCT FROM 'published' THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_NOT_PUBLISHED' USING ERRCODE = '23514';
+        END IF;
+        SELECT content_hash INTO baseline_hash_db
+            FROM public.workspace_document_revisions
+            WHERE company_id = NEW.company_id AND workspace_id = NEW.workspace_id
+              AND version = NEW.baseline_version;
+        IF baseline_hash_db IS NULL OR baseline_hash_db IS DISTINCT FROM NEW.baseline_hash THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_REVISION_MISMATCH' USING ERRCODE = '23514';
+        END IF;
+        IF revision_creator = NEW.actor_id THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_SAME_ACTOR' USING ERRCODE = '23514';
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM public.iam_members m
+            WHERE m.company_id = NEW.company_id AND m.user_id = NEW.actor_id AND m.status = 'active'
+        ) OR NOT EXISTS (
+            SELECT 1 FROM public.assignments a
+            WHERE a.company_id = NEW.company_id AND a.user_id = NEW.actor_id
+              AND public.iam_assignment_active(a.id, NEW.granted_at)
+              AND public.iam_principal_active(NEW.actor_id, NEW.company_id, NEW.granted_at)
+        ) THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_PRINCIPAL_INACTIVE' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.consumed_at IS NOT NULL
+        OR NEW.consumed_at IS NULL
+        OR NEW.grant_id IS DISTINCT FROM OLD.grant_id
+        OR NEW.company_id IS DISTINCT FROM OLD.company_id
+        OR NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
+        OR NEW.menu_id IS DISTINCT FROM OLD.menu_id
+        OR NEW.candidate_version IS DISTINCT FROM OLD.candidate_version
+        OR NEW.candidate_hash IS DISTINCT FROM OLD.candidate_hash
+        OR NEW.baseline_version IS DISTINCT FROM OLD.baseline_version
+        OR NEW.baseline_hash IS DISTINCT FROM OLD.baseline_hash
+        OR NEW.menu_hash IS DISTINCT FROM OLD.menu_hash
+        OR NEW.actor_id IS DISTINCT FROM OLD.actor_id
+        OR NEW.expected_pointer_version IS DISTINCT FROM OLD.expected_pointer_version
+        OR NEW.granted_at IS DISTINCT FROM OLD.granted_at
+        OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_UPDATE_INVALID' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER workspace_document_grant_guard BEFORE INSERT OR UPDATE OR DELETE ON workspace_document_activation_grants
+    FOR EACH ROW EXECUTE FUNCTION workspace_document_grant_guard();
+CREATE FUNCTION workspace_document_active_guard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    revision_menu TEXT;
+    revision_state TEXT;
+    revision_hash TEXT;
+    expected_pointer BIGINT;
+    grant_key TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_ACTIVE_DELETE_FORBIDDEN' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.pointer_version <> 1 THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_ACTIVE_CAS_INVALID' USING ERRCODE = '23514';
+        END IF;
+        expected_pointer := 0;
+    ELSE
+        IF NEW.company_id IS DISTINCT FROM OLD.company_id
+            OR NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
+            OR NEW.created_at IS DISTINCT FROM OLD.created_at
+            OR NEW.pointer_version <> OLD.pointer_version + 1
+            OR NEW.updated_at < OLD.updated_at THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_ACTIVE_CAS_INVALID' USING ERRCODE = '23514';
+        END IF;
+        expected_pointer := OLD.pointer_version;
+    END IF;
+    SELECT menu_id, state, content_hash INTO revision_menu, revision_state, revision_hash
+        FROM public.workspace_document_revisions
+        WHERE company_id = NEW.company_id AND workspace_id = NEW.workspace_id AND version = NEW.version;
+    IF revision_menu IS NULL OR revision_menu IS DISTINCT FROM NEW.menu_id THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_ACTIVE_MENU_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    IF revision_state IS DISTINCT FROM 'published' THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_ACTIVE_NOT_PUBLISHED' USING ERRCODE = '23514';
+    END IF;
+    SELECT grant_id INTO grant_key FROM public.workspace_document_activation_grants
+        WHERE company_id = NEW.company_id AND workspace_id = NEW.workspace_id
+          AND menu_id = NEW.menu_id AND candidate_version = NEW.version
+          AND candidate_hash = revision_hash
+          AND expected_pointer_version = expected_pointer
+          AND consumed_at IS NULL
+          AND granted_at <= NEW.updated_at AND NEW.updated_at <= expires_at
+        ORDER BY granted_at, grant_id
+        LIMIT 1
+        FOR UPDATE;
+    IF grant_key IS NULL THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_ACTIVE_GRANT_REQUIRED' USING ERRCODE = '23514';
+    END IF;
+    UPDATE public.workspace_document_activation_grants SET consumed_at = NEW.updated_at WHERE grant_id = grant_key;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER workspace_document_active_guard BEFORE INSERT OR UPDATE OR DELETE ON workspace_document_active
+    FOR EACH ROW EXECUTE FUNCTION workspace_document_active_guard();
+CREATE FUNCTION public.workspace_document_create_activation_grant(
+    p_grant_id TEXT,
+    p_company_id TEXT,
+    p_workspace_id TEXT,
+    p_menu_id TEXT,
+    p_candidate_version BIGINT,
+    p_candidate_hash TEXT,
+    p_baseline_version BIGINT,
+    p_baseline_hash TEXT,
+    p_menu_hash TEXT,
+    p_actor_id TEXT,
+    p_expected_pointer_version BIGINT,
+    p_granted_at BIGINT,
+    p_expires_at BIGINT,
+    p_requires_organization BOOLEAN,
+    p_required_roles TEXT[]
+) RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    candidate_menu TEXT;
+    candidate_state TEXT;
+    candidate_hash_db TEXT;
+    candidate_creator TEXT;
+    candidate_doc JSONB;
+    baseline_menu TEXT;
+    baseline_hash_db TEXT;
+    baseline_doc JSONB;
+    active_version BIGINT;
+    derived_organization BOOLEAN := FALSE;
+    published_doc JSONB;
+    draft_doc JSONB;
+    field_name TEXT;
+    pub_field JSONB;
+    draft_field JSONB;
+    pub_write TEXT[];
+    pub_read TEXT[];
+    pub_export TEXT[];
+    draft_write TEXT[];
+    draft_read TEXT[];
+    draft_export TEXT[];
+    derived_tags TEXT[] := '{}'::TEXT[];
+    tmp_tags TEXT[];
+    menu_tag TEXT;
+    required_role TEXT;
+BEGIN
+    SELECT menu_id, state, content_hash, created_by, document_json
+        INTO candidate_menu, candidate_state, candidate_hash_db, candidate_creator, candidate_doc
+        FROM public.workspace_document_revisions
+        WHERE company_id = p_company_id AND workspace_id = p_workspace_id AND version = p_candidate_version;
+    IF NOT FOUND OR candidate_menu IS DISTINCT FROM p_menu_id
+        OR candidate_hash_db IS DISTINCT FROM p_candidate_hash
+        OR candidate_state IS DISTINCT FROM 'published' THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_REVISION_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    SELECT menu_id, content_hash, document_json
+        INTO baseline_menu, baseline_hash_db, baseline_doc
+        FROM public.workspace_document_revisions
+        WHERE company_id = p_company_id AND workspace_id = p_workspace_id AND version = p_baseline_version;
+    IF NOT FOUND OR baseline_hash_db IS DISTINCT FROM p_baseline_hash THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_REVISION_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    SELECT version INTO active_version
+        FROM public.workspace_document_active
+        WHERE company_id = p_company_id AND workspace_id = p_workspace_id;
+    IF FOUND THEN
+        IF active_version <> p_baseline_version THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_BASELINE_MISMATCH' USING ERRCODE = '23514';
+        END IF;
+    ELSIF p_baseline_version <> p_candidate_version OR p_baseline_hash IS DISTINCT FROM p_candidate_hash THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_BASELINE_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    IF p_actor_id = candidate_creator THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_SAME_ACTOR' USING ERRCODE = '23514';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM public.iam_members m
+        WHERE m.company_id = p_company_id AND m.user_id = p_actor_id AND m.status = 'active'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM public.assignments a
+        WHERE a.company_id = p_company_id AND a.user_id = p_actor_id
+          AND public.iam_assignment_active(a.id, p_granted_at)
+          AND public.iam_principal_active(p_actor_id, p_company_id, p_granted_at)
+    ) THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_PRINCIPAL_INACTIVE' USING ERRCODE = '23514';
+    END IF;
+    IF baseline_menu IS DISTINCT FROM candidate_menu THEN
+        derived_organization := TRUE;
+    END IF;
+    IF public.workspace_document_strip_presentation(candidate_doc - 'version', FALSE)
+        IS DISTINCT FROM public.workspace_document_strip_presentation(baseline_doc - 'version', FALSE) THEN
+        derived_organization := TRUE;
+    END IF;
+    IF p_candidate_version <= p_baseline_version
+        AND (candidate_doc - 'version') IS DISTINCT FROM (baseline_doc - 'version') THEN
+        derived_organization := TRUE;
+    END IF;
+    IF baseline_menu = candidate_menu THEN
+        SELECT definition_json INTO published_doc
+            FROM public.supplementary_menu_published
+            WHERE company_id = p_company_id AND menu_id = p_menu_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_MENU_NOT_FOUND' USING ERRCODE = '23514';
+        END IF;
+        SELECT definition_json INTO draft_doc
+            FROM public.supplementary_menu_pending_review
+            WHERE company_id = p_company_id AND menu_id = p_menu_id;
+        IF NOT FOUND THEN
+            draft_doc := published_doc;
+        END IF;
+        FOR field_name IN
+            SELECT DISTINCT name FROM (
+                SELECT f->>'name' AS name FROM jsonb_array_elements(COALESCE(published_doc->'fields', '[]'::JSONB)) f
+                UNION ALL
+                SELECT f->>'name' AS name FROM jsonb_array_elements(COALESCE(draft_doc->'fields', '[]'::JSONB)) f
+            ) all_names
+        LOOP
+            pub_field := NULL;
+            SELECT f INTO pub_field FROM jsonb_array_elements(COALESCE(published_doc->'fields', '[]'::JSONB)) f
+                WHERE f->>'name' = field_name LIMIT 1;
+            draft_field := NULL;
+            SELECT f INTO draft_field FROM jsonb_array_elements(COALESCE(draft_doc->'fields', '[]'::JSONB)) f
+                WHERE f->>'name' = field_name LIMIT 1;
+            pub_write := CASE WHEN pub_field IS NULL THEN ARRAY[]::TEXT[]
+                WHEN COALESCE(jsonb_array_length(pub_field->'audience'), 0) = 0 THEN ARRAY['*']::TEXT[]
+                ELSE ARRAY(SELECT jsonb_array_elements_text(pub_field->'audience')) END;
+            pub_read := CASE WHEN pub_field IS NULL THEN ARRAY[]::TEXT[]
+                WHEN COALESCE(jsonb_array_length(pub_field->'readAudience'), 0) = 0 THEN pub_write
+                ELSE ARRAY(SELECT jsonb_array_elements_text(pub_field->'readAudience')) END;
+            pub_export := CASE WHEN pub_field IS NULL THEN ARRAY[]::TEXT[]
+                WHEN COALESCE(jsonb_array_length(pub_field->'exportAudience'), 0) = 0 THEN pub_read
+                ELSE ARRAY(SELECT jsonb_array_elements_text(pub_field->'exportAudience')) END;
+            draft_write := CASE WHEN draft_field IS NULL THEN ARRAY[]::TEXT[]
+                WHEN COALESCE(jsonb_array_length(draft_field->'audience'), 0) = 0 THEN ARRAY['*']::TEXT[]
+                ELSE ARRAY(SELECT jsonb_array_elements_text(draft_field->'audience')) END;
+            draft_read := CASE WHEN draft_field IS NULL THEN ARRAY[]::TEXT[]
+                WHEN COALESCE(jsonb_array_length(draft_field->'readAudience'), 0) = 0 THEN draft_write
+                ELSE ARRAY(SELECT jsonb_array_elements_text(draft_field->'readAudience')) END;
+            draft_export := CASE WHEN draft_field IS NULL THEN ARRAY[]::TEXT[]
+                WHEN COALESCE(jsonb_array_length(draft_field->'exportAudience'), 0) = 0 THEN draft_read
+                ELSE ARRAY(SELECT jsonb_array_elements_text(draft_field->'exportAudience')) END;
+            SELECT COALESCE(array_agg(DISTINCT tag), '{}'::TEXT[]) INTO tmp_tags FROM (
+                SELECT unnest(draft_write) AS tag EXCEPT SELECT unnest(pub_write)) gained;
+            derived_tags := derived_tags || tmp_tags;
+            SELECT COALESCE(array_agg(DISTINCT tag), '{}'::TEXT[]) INTO tmp_tags FROM (
+                SELECT unnest(pub_write) AS tag EXCEPT SELECT unnest(draft_write)) lost;
+            derived_tags := derived_tags || tmp_tags;
+            SELECT COALESCE(array_agg(DISTINCT tag), '{}'::TEXT[]) INTO tmp_tags FROM (
+                SELECT unnest(draft_read) AS tag EXCEPT SELECT unnest(pub_read)) gained;
+            derived_tags := derived_tags || tmp_tags;
+            SELECT COALESCE(array_agg(DISTINCT tag), '{}'::TEXT[]) INTO tmp_tags FROM (
+                SELECT unnest(pub_read) AS tag EXCEPT SELECT unnest(draft_read)) lost;
+            derived_tags := derived_tags || tmp_tags;
+            SELECT COALESCE(array_agg(DISTINCT tag), '{}'::TEXT[]) INTO tmp_tags FROM (
+                SELECT unnest(draft_export) AS tag EXCEPT SELECT unnest(pub_export)) gained;
+            derived_tags := derived_tags || tmp_tags;
+            SELECT COALESCE(array_agg(DISTINCT tag), '{}'::TEXT[]) INTO tmp_tags FROM (
+                SELECT unnest(pub_export) AS tag EXCEPT SELECT unnest(draft_export)) lost;
+            derived_tags := derived_tags || tmp_tags;
+        END LOOP;
+        IF cardinality(derived_tags) > 0 THEN
+        FOREACH menu_tag IN ARRAY derived_tags LOOP
+            IF menu_tag = '*' THEN
+                derived_organization := TRUE;
+            ELSIF NOT EXISTS (
+                SELECT 1 FROM public.assignments a
+                WHERE a.company_id = p_company_id AND a.user_id = p_actor_id
+                  AND public.iam_assignment_active(a.id, p_granted_at)
+                  AND public.iam_principal_active(p_actor_id, p_company_id, p_granted_at)
+                  AND public.iam_role_allows(a.role, p_company_id, menu_tag)
+            ) THEN
+                RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_ROLE_REQUIRED' USING ERRCODE = '23514';
+            END IF;
+        END LOOP;
+        END IF;
+    END IF;
+    IF (COALESCE(p_requires_organization, FALSE) OR derived_organization) AND NOT EXISTS (
+        SELECT 1 FROM public.assignments a
+        WHERE a.company_id = p_company_id AND a.user_id = p_actor_id
+          AND public.iam_assignment_active(a.id, p_granted_at)
+          AND public.iam_principal_active(p_actor_id, p_company_id, p_granted_at)
+          AND public.iam_role_allows(a.role, p_company_id, 'organization.manage')
+    ) THEN
+        RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_ORGANIZATION_REQUIRED' USING ERRCODE = '23514';
+    END IF;
+    IF p_required_roles IS NOT NULL AND cardinality(p_required_roles) > 0 THEN
+        FOREACH required_role IN ARRAY p_required_roles LOOP
+            IF NOT EXISTS (
+                SELECT 1 FROM public.assignments a
+                WHERE a.company_id = p_company_id AND a.user_id = p_actor_id
+                  AND public.iam_assignment_active(a.id, p_granted_at)
+                  AND public.iam_principal_active(p_actor_id, p_company_id, p_granted_at)
+                  AND public.iam_role_allows(a.role, p_company_id, required_role)
+            ) THEN
+                RAISE EXCEPTION 'WORKSPACE_DOCUMENT_GRANT_ROLE_REQUIRED' USING ERRCODE = '23514';
+            END IF;
+        END LOOP;
+    END IF;
+    INSERT INTO public.workspace_document_activation_grants(
+        grant_id, company_id, workspace_id, menu_id, candidate_version, candidate_hash,
+        baseline_version, baseline_hash, menu_hash, actor_id, expected_pointer_version,
+        granted_at, expires_at)
+    VALUES (
+        p_grant_id, p_company_id, p_workspace_id, p_menu_id, p_candidate_version, p_candidate_hash,
+        p_baseline_version, p_baseline_hash, p_menu_hash, p_actor_id, p_expected_pointer_version,
+        p_granted_at, p_expires_at);
+    RETURN p_grant_id;
+END $$;
+REVOKE ALL ON FUNCTION public.workspace_document_create_activation_grant(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT, TEXT, TEXT, TEXT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.workspace_document_strip_presentation(JSONB, BOOLEAN) FROM PUBLIC;
+DO $$ DECLARE app_role TEXT := regexp_replace(current_user, '_migration$', '_app'); BEGIN
+    IF right(current_user, 10) = '_migration' AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = app_role) THEN
+        EXECUTE format('GRANT SELECT, INSERT ON public.workspace_document_revisions TO %I', app_role);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON public.workspace_document_active TO %I', app_role);
+        EXECUTE format('GRANT SELECT ON public.workspace_document_activation_grants TO %I', app_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION public.workspace_document_create_activation_grant(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT, TEXT, TEXT, TEXT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT[]) TO %I', app_role);
+    END IF;
+END; $$;
 "#;
 
     fn pg345_admin_options() -> sqlx::postgres::PgConnectOptions {
@@ -3244,6 +3678,41 @@ CREATE FUNCTION public.workspace_document_create_activation_grant(text,text,text
             approved_fields: BTreeSet::from(["shift.note".to_owned()]),
             actor_id: "approver-1".to_owned(),
             now,
+        }
+    }
+
+    fn pg345_gained_document(version: i64) -> WorkspaceDocument {
+        let mut document = document(version);
+        document.id = "workspace-gained".to_owned();
+        document.menu_id = "menu-gained".to_owned();
+        document
+    }
+
+    fn pg345_gained_menu(version: i64, audience: Vec<String>) -> MenuDefinition {
+        let mut menu = pg345_menu();
+        menu.id = "menu-gained".to_owned();
+        menu.version = version;
+        menu.fields[0].audience = audience;
+        menu
+    }
+
+    fn pg345_gained_decision(
+        baseline: &WorkspaceDocument,
+        candidate: &WorkspaceDocument,
+        published: &MenuDefinition,
+        draft: &MenuDefinition,
+        actor: &str,
+    ) -> WorkspaceDecision {
+        let assessment = assess_workspace_revision(baseline, candidate, published, draft).unwrap();
+        WorkspaceDecision {
+            baseline_hash: baseline.content_hash(),
+            candidate_hash: candidate.content_hash(),
+            menu_hash: assessment.menu_hash,
+            baseline_version: baseline.version,
+            candidate_version: candidate.version,
+            widened_permissions: assessment.requires_reapproval,
+            decision: MenuHumanDecision::PublishApproved,
+            actor_id: Some(actor.to_owned()),
         }
     }
 
@@ -3413,6 +3882,23 @@ CREATE FUNCTION public.workspace_document_create_activation_grant(text,text,text
                     .unwrap();
             }
             tx.commit().await.unwrap();
+            let mut unwidened = pg345_request(
+                &doc2,
+                pg345_decision(&doc1, &doc2, &menu),
+                2,
+                1_700_000_100_750,
+            );
+            unwidened.decision.widened_permissions = true;
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                let err = adapter.publish(&unwidened).await.unwrap_err();
+                assert_eq!(code(&err), "WORKSPACE_IMPACT_STALE_DECISION");
+            }
+            tx.rollback().await.unwrap();
             let mut tx = conn
                 .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
                 .await
@@ -3439,6 +3925,254 @@ CREATE FUNCTION public.workspace_document_create_activation_grant(text,text,text
                 assert_eq!(pointer.pointer_version, 3);
             }
             tx.commit().await.unwrap();
+            let gained_published = pg345_gained_menu(1, vec!["managers".to_owned()]);
+            let gained_widened = pg345_gained_menu(2, Vec::new());
+            sqlx::query("INSERT INTO public.supplementary_menu_published(company_id,menu_id,version,state,definition_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)")
+                .bind("company")
+                .bind("menu-gained")
+                .bind(1_i64)
+                .bind("published")
+                .bind(serde_json::to_value(&gained_published).unwrap())
+                .bind(1_700_000_000_000_i64)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO public.iam_members(company_id,user_id,status) VALUES('company','org-approver','active')")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO public.assignments(id,company_id,user_id,role,scope_kind,scope_node_id) VALUES(3,'company','org-approver','organization.manage','holding','holding-1')")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO public.assignments(id,company_id,user_id,role,scope_kind,scope_node_id) VALUES(4,'company','org-approver','managers','holding','holding-1')")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            let gdoc1 = pg345_gained_document(1);
+            let gdoc2 = pg345_gained_document(2);
+            let grec1 = WorkspaceRevisionRecord {
+                document: gdoc1.clone(),
+                created_by: "editor-1".to_owned(),
+                created_at: 1_700_000_000_000,
+            };
+            let grec2 = WorkspaceRevisionRecord {
+                document: gdoc2.clone(),
+                created_by: "editor-1".to_owned(),
+                created_at: 1_700_000_000_000,
+            };
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                assert_eq!(
+                    adapter.insert_revision(&grec1, &approved).await.unwrap(),
+                    WorkspaceRevisionInsert::Inserted
+                );
+                assert_eq!(
+                    adapter.insert_revision(&grec2, &approved).await.unwrap(),
+                    WorkspaceRevisionInsert::Inserted
+                );
+                adapter
+                    .publish(&pg345_request(
+                        &gdoc1,
+                        pg345_decision(&gdoc1, &gdoc1, &gained_published),
+                        0,
+                        1_700_000_103_000,
+                    ))
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+            let mut stale_gained = pg345_request(
+                &gdoc2,
+                pg345_gained_decision(&gdoc1, &gdoc2, &gained_published, &gained_published, "org-approver"),
+                1,
+                1_700_000_104_000,
+            );
+            stale_gained.actor_id = "org-approver".to_owned();
+            sqlx::query("INSERT INTO public.supplementary_menu_pending_review(company_id,menu_id,draft_version,definition_json,gate_json,actor_id,decision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8)")
+                .bind("company")
+                .bind("menu-gained")
+                .bind(2_i64)
+                .bind(serde_json::to_value(&gained_widened).unwrap())
+                .bind(serde_json::json!({}))
+                .bind("editor-1")
+                .bind("pending")
+                .bind(1_700_000_103_500_i64)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                let err = adapter.publish(&stale_gained).await.unwrap_err();
+                assert_eq!(code(&err), "WORKSPACE_IMPACT_STALE_DECISION");
+            }
+            tx.rollback().await.unwrap();
+            let mut unwidened_gained = pg345_request(
+                &gdoc2,
+                pg345_gained_decision(&gdoc1, &gdoc2, &gained_published, &gained_widened, "org-approver"),
+                1,
+                1_700_000_105_000,
+            );
+            unwidened_gained.actor_id = "org-approver".to_owned();
+            unwidened_gained.decision.widened_permissions = false;
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                let err = adapter.publish(&unwidened_gained).await.unwrap_err();
+                assert_eq!(code(&err), "WORKSPACE_IMPACT_STALE_DECISION");
+            }
+            tx.rollback().await.unwrap();
+            let mut unauthorized_gained = pg345_request(
+                &gdoc2,
+                pg345_gained_decision(&gdoc1, &gdoc2, &gained_published, &gained_widened, "approver-1"),
+                1,
+                1_700_000_106_000,
+            );
+            unauthorized_gained.actor_id = "approver-1".to_owned();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                let err = adapter.publish(&unauthorized_gained).await.unwrap_err();
+                assert_eq!(code(&err), "WORKSPACE_REVISION_NOT_AUTHORIZED");
+                let pointer = adapter.active("company", "workspace-gained").await.unwrap().unwrap();
+                assert_eq!(pointer.version, 1);
+                assert_eq!(pointer.pointer_version, 1);
+            }
+            tx.rollback().await.unwrap();
+            let mut authorized_gained = pg345_request(
+                &gdoc2,
+                pg345_gained_decision(&gdoc1, &gdoc2, &gained_published, &gained_widened, "org-approver"),
+                1,
+                1_700_000_107_000,
+            );
+            authorized_gained.actor_id = "org-approver".to_owned();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                adapter.publish(&authorized_gained).await.unwrap();
+                let pointer = adapter.active("company", "workspace-gained").await.unwrap().unwrap();
+                assert_eq!(pointer.version, 2);
+                assert_eq!(pointer.pointer_version, 2);
+            }
+            tx.commit().await.unwrap();
+            let consumed: i64 = sqlx::query_scalar("SELECT count(*) FROM public.workspace_document_activation_grants WHERE workspace_id='workspace-gained' AND candidate_version=2 AND consumed_at IS NOT NULL")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(consumed, 1);
+            let immutable_update = sqlx::query("UPDATE public.workspace_document_revisions SET created_at=created_at WHERE workspace_id='workspace-gained' AND version=1")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = immutable_update.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_REVISION_IMMUTABLE"));
+            let immutable_delete = sqlx::query("DELETE FROM public.workspace_document_revisions WHERE workspace_id='workspace-gained' AND version=1")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = immutable_delete.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_REVISION_IMMUTABLE"));
+            let grant_sql = "INSERT INTO public.workspace_document_activation_grants(grant_id,company_id,workspace_id,menu_id,candidate_version,candidate_hash,baseline_version,baseline_hash,menu_hash,actor_id,expected_pointer_version,granted_at,expires_at) VALUES($1,'company','workspace-gained','menu-gained',2,$2,1,$3,$4,$5,2,1700000200000,1700000500000)";
+            let bad_hash = sqlx::query(grant_sql)
+                .bind("gained-bad-hash")
+                .bind("a".repeat(64))
+                .bind(gdoc1.content_hash())
+                .bind(gdoc2.content_hash())
+                .bind("org-approver")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = bad_hash.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_GRANT_REVISION_MISMATCH"));
+            let same_actor = sqlx::query(grant_sql)
+                .bind("gained-same-actor")
+                .bind(gdoc2.content_hash())
+                .bind(gdoc1.content_hash())
+                .bind(gdoc2.content_hash())
+                .bind("editor-1")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = same_actor.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_GRANT_SAME_ACTOR"));
+            let inactive = sqlx::query(grant_sql)
+                .bind("gained-inactive")
+                .bind(gdoc2.content_hash())
+                .bind(gdoc1.content_hash())
+                .bind(gdoc2.content_hash())
+                .bind("ghost-1")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = inactive.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_GRANT_PRINCIPAL_INACTIVE"));
+            let cas_skip = sqlx::query("UPDATE public.workspace_document_active SET pointer_version=9 WHERE workspace_id='workspace-gained'")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = cas_skip.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_ACTIVE_CAS_INVALID"));
+            let grant_required = sqlx::query("UPDATE public.workspace_document_active SET version=1,pointer_version=3,updated_at=1700000300000 WHERE workspace_id='workspace-gained'")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = grant_required.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_ACTIVE_GRANT_REQUIRED"));
+            let grant_update = sqlx::query("UPDATE public.workspace_document_activation_grants SET menu_hash=$1 WHERE workspace_id='workspace-gained' AND candidate_version=2")
+                .bind("b".repeat(64))
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = grant_update.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_GRANT_UPDATE_INVALID"));
+            let grant_delete = sqlx::query("DELETE FROM public.workspace_document_activation_grants WHERE workspace_id='workspace-gained'")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = grant_delete.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_GRANT_DELETE_FORBIDDEN"));
+            let active_delete = sqlx::query("DELETE FROM public.workspace_document_active WHERE workspace_id='workspace-gained'")
+                .execute(&mut conn)
+                .await
+                .unwrap_err();
+            let db = active_delete.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"));
+            assert!(db.message().contains("WORKSPACE_DOCUMENT_ACTIVE_DELETE_FORBIDDEN"));
+            let stripped: Value = sqlx::query_scalar("SELECT public.workspace_document_strip_presentation($1::jsonb, false)")
+                .bind(serde_json::json!({"title": "T", "label": "L", "text": "X", "keep": 1, "props": {"label": "P", "text": "kept", "note": "N"}, "pages": [{"label": "Page", "props": {"label": "Inner", "text": "kept-inner"}}]}))
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(
+                stripped,
+                serde_json::json!({"keep": 1, "props": {"text": "kept", "note": "N"}, "pages": [{"props": {"text": "kept-inner"}}]})
+            );
             conn.close().await.unwrap();
         })
         .await;
