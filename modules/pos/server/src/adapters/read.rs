@@ -15,7 +15,7 @@ use crate::domain::read::{
     PosWorkspaceSource, SALES_PAGE_SIZE, decode_sales_cursor, sales_page_scope,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
@@ -615,6 +615,38 @@ fn pos_sale_row(row: &sqlx::postgres::PgRow) -> Result<PosSaleRow, Error> {
     })
 }
 
+const SALE_FOR_UPDATE_SQL: &str = "SELECT id,company_id,branch_id,register_id,shift_id,number,business_date,state,currency,party_id,subtotal_minor,tax_minor,discount_minor,total_minor,created_by,created_at,version FROM pos_sales WHERE id=$1 AND company_id=$2 AND branch_id=$3 FOR UPDATE";
+
+fn require_sale_scope(company_id: &str, branch_id: &str, sale_id: &str) -> Result<(), BusinessError> {
+    if company_id.trim().is_empty() || branch_id.trim().is_empty() || sale_id.trim().is_empty() {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "POS_SETTLED_SALE_INCOMPLETE",
+            "settled sale scope is required",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn lock_sale_for_effect(
+    connection: &mut PgConnection,
+    company_id: &CompanyId,
+    branch_id: &str,
+    sale_id: &str,
+) -> Result<PosSaleRow, Error> {
+    if !connection.is_in_transaction() {
+        return Err(PersistenceError::new("POS_SALE_TRANSACTION_REQUIRED").into());
+    }
+    require_sale_scope(company_id.as_str(), branch_id, sale_id)?;
+    let row = sqlx::query(SALE_FOR_UPDATE_SQL)
+        .bind(sale_id)
+        .bind(company_id.as_str())
+        .bind(branch_id)
+        .fetch_one(&mut *connection)
+        .await?;
+    pos_sale_row(&row)
+}
+
 impl PosWorkspaceRepository for PgPosWorkspaceRead<'_> {
     type Error = Error;
 
@@ -1211,5 +1243,30 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn sale_scope_rejects_blank_company_branch_or_sale() {
+        for (company, branch, sale) in [
+            ("", "b1", "sale-1"),
+            ("c1", "", "sale-1"),
+            ("c1", "b1", ""),
+            ("c1", " ", "sale-1"),
+            ("c1", "b1", "  "),
+        ] {
+            assert_eq!(
+                require_sale_scope(company, branch, sale).unwrap_err().code,
+                "POS_SETTLED_SALE_INCOMPLETE",
+                "{company}/{branch}/{sale}"
+            );
+        }
+        assert!(require_sale_scope("c1", "b1", "sale-1").is_ok());
+    }
+
+    #[test]
+    fn sale_lock_sql_is_exactly_scoped_for_update() {
+        assert!(SALE_FOR_UPDATE_SQL
+            .contains("FROM pos_sales WHERE id=$1 AND company_id=$2 AND branch_id=$3 FOR UPDATE"));
+        assert!(!SALE_FOR_UPDATE_SQL.contains(';'));
     }
 }

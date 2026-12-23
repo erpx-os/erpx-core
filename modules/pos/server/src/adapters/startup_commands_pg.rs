@@ -86,6 +86,7 @@ pub const PRODUCT_SOURCE_SQL: &str = "SELECT to_jsonb(master)::text source FROM 
 pub const WAREHOUSE_SOURCE_SQL: &str = "SELECT to_jsonb(master)::text source FROM commerce_warehouses master WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$4)";
 /// `commerce_rd_expense_receipt_image` binds `[key, operation, actor, record, company]`.
 pub const RECEIPT_IMAGE_SQL: &str = "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=$1 AND r.operation=$2 AND r.actor_id=$3 AND r.record_id=$4 AND r.authority_json::jsonb->>'companyId'=$5";
+pub const REPLAY_RECEIPT_SQL: &str = "SELECT operation,actor_id,record_id,request_hash,result_json,authority_json::jsonb->>'companyId' company_id FROM command_receipts WHERE command_id=$1 FOR UPDATE";
 /// Company currency scale row (`finance_rd_money_scale` twin).
 pub const CURRENCY_SCALE_SQL: &str =
     "SELECT scale::bigint FROM company_currency_scales WHERE company_id=$1 AND currency=$2";
@@ -423,6 +424,10 @@ async fn finance_receipt_probe(
 }
 
 struct ReceiptRow {
+    operation: String,
+    actor_id: String,
+    record_id: String,
+    company_id: Option<String>,
     request_hash: String,
     result_json: String,
 }
@@ -431,20 +436,38 @@ async fn load_receipt(
     c: &mut PgConnection,
     key: &str,
 ) -> Result<Option<ReceiptRow>, BusinessError> {
-    let row = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
-    )
-    .bind(key)
-    .fetch_optional(&mut *c)
-    .await
-    .map_err(|_| unavailable())?;
+    let row = sqlx::query(REPLAY_RECEIPT_SQL)
+        .bind(key)
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(|_| unavailable())?;
     row.map(|row| {
         Ok(ReceiptRow {
+            operation: text(&row, "operation")?,
+            actor_id: text(&row, "actor_id")?,
+            record_id: text(&row, "record_id")?,
+            company_id: row
+                .try_get::<Option<String>, _>("company_id")
+                .map_err(|_| unavailable())?,
             request_hash: text(&row, "request_hash")?,
             result_json: text(&row, "result_json")?,
         })
     })
     .transpose()
+}
+
+fn receipt_bound(
+    row: &ReceiptRow,
+    actor: &StartupWorkspaceActor,
+    operation: &str,
+    record_id: &str,
+    expected_hash: &str,
+) -> bool {
+    row.operation == operation
+        && row.actor_id == actor.user_id
+        && row.record_id == record_id
+        && row.company_id.as_deref() == Some(actor.company_id.as_str())
+        && row.request_hash == expected_hash
 }
 
 /// Workflow replay: hash mismatch is a 409 conflict; no row is `None`.
@@ -460,7 +483,7 @@ async fn replay_result(
         return Ok(None);
     };
     let expected = request_fingerprint(actor, operation, record_id, request_json);
-    if row.request_hash != expected {
+    if !receipt_bound(&row, actor, operation, record_id, &expected) {
         return Err(conflict(
             "IDEMPOTENCY_CONFLICT",
             "This command key belongs to a different request.",
@@ -2832,9 +2855,76 @@ mod tests {
         );
         assert!(COMMERCE_RECEIPT_RECORD_SQL.contains("record_id=$3"));
         assert!(RECEIPT_IMAGE_SQL.contains("r.record_id=$4"));
+        assert!(REPLAY_RECEIPT_SQL.contains("actor_id"));
+        assert!(REPLAY_RECEIPT_SQL.contains("record_id"));
+        assert!(REPLAY_RECEIPT_SQL.contains("companyId"));
         assert_eq!(
             BOOK_PROJECTION_IMMEDIATE_SQL,
             "SET CONSTRAINTS finance_book_projection IMMEDIATE"
         );
+    }
+
+    #[test]
+    fn replay_receipt_binds_persisted_scope_before_decode() {
+        let actor = StartupWorkspaceActor {
+            company_id: "company-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            ..Default::default()
+        };
+        let operation = "finance.chart.create";
+        let record_id = "chart-key-1";
+        let hash = "a".repeat(64);
+        let row = |actor_id: &str, company_id: Option<&str>| ReceiptRow {
+            operation: operation.to_owned(),
+            actor_id: actor_id.to_owned(),
+            record_id: record_id.to_owned(),
+            company_id: company_id.map(str::to_owned),
+            request_hash: hash.clone(),
+            result_json: "{}".to_owned(),
+        };
+        let own = row("user-1", Some("company-1"));
+        assert!(receipt_bound(&own, &actor, operation, record_id, &hash));
+        assert!(!receipt_bound(
+            &row("user-2", Some("company-1")),
+            &actor,
+            operation,
+            record_id,
+            &hash
+        ));
+        assert!(!receipt_bound(
+            &row("user-1", Some("company-2")),
+            &actor,
+            operation,
+            record_id,
+            &hash
+        ));
+        assert!(!receipt_bound(
+            &row("user-1", None),
+            &actor,
+            operation,
+            record_id,
+            &hash
+        ));
+        assert!(!receipt_bound(
+            &own,
+            &actor,
+            "finance.account.create",
+            record_id,
+            &hash
+        ));
+        assert!(!receipt_bound(
+            &own,
+            &actor,
+            operation,
+            "chart-other",
+            &hash
+        ));
+        assert!(!receipt_bound(
+            &own,
+            &actor,
+            operation,
+            record_id,
+            &"b".repeat(64)
+        ));
     }
 }

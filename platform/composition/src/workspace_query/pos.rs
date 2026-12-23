@@ -8,12 +8,13 @@ use erpx_identity_access_server::public::{
     },
     work_context::HoldingWorkspaceRequest,
 };
-use erpx_platform_shared_server::public::{CompanyId, HoldingId, TimestampMillis};
+use erpx_platform_shared_server::public::{CompanyId, HoldingId, RecordId, TimestampMillis};
 use erpx_pos_server::public::read::{
     MAX_SALES, PERMISSION_POS_READ, PgPosWorkspaceRead, PosReadActor, PosSaleRow,
-    PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceTab, SEARCH_MAX_CHARS, pos_workspace,
+    PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceTab, SALES_PAGE_SIZE, SEARCH_MAX_CHARS,
+    pos_workspace,
 };
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 
 pub trait PosActorPort: Send + Sync {
     fn authority<'a>(&'a self, admitted: &'a Admitted) -> Fut<'a, PosAuthority>;
@@ -258,14 +259,270 @@ impl PosActorPort for PgPosActorPort {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct SaleFetch {
+    pub search: String,
+    pub selected: Option<String>,
+    pub states: Option<BTreeSet<String>>,
+    pub numbers: Option<BTreeSet<String>>,
+    pub ids: Option<BTreeSet<String>>,
+    pub parties: Option<BTreeSet<String>>,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+const MAX_SCAN_PAGES: usize =
+    (MAX_OFFSET as usize + MAX_LIMIT as usize + SALES_PAGE_SIZE - 1) / SALES_PAGE_SIZE + 1;
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
 pub trait PosSaleRead: Send + Sync {
     fn sales<'a>(
         &'a self,
         actor: &'a PosReadActor,
         entitlements: &'a PosWorkspaceEntitlements,
-        query: &'a PosWorkspaceQuery,
+        fetch: &'a SaleFetch,
         now: TimestampMillis,
     ) -> Fut<'a, Vec<PosSaleRow>>;
+}
+
+struct Collector {
+    states: Option<BTreeSet<String>>,
+    numbers: Option<BTreeSet<String>>,
+    ids: Option<BTreeSet<String>>,
+    parties: Option<BTreeSet<String>>,
+    selected: Option<String>,
+    offset: usize,
+    limit: usize,
+    matched: usize,
+    pages: usize,
+    rows: Vec<PosSaleRow>,
+}
+
+impl Collector {
+    fn new(fetch: &SaleFetch) -> Self {
+        Self {
+            states: fetch.states.clone(),
+            numbers: fetch.numbers.clone(),
+            ids: fetch.ids.clone(),
+            parties: fetch.parties.clone(),
+            selected: fetch.selected.clone(),
+            offset: fetch.offset,
+            limit: fetch.limit,
+            matched: 0,
+            pages: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, actor: &PosReadActor, page: &[PosSaleRow]) -> Result<bool, BusinessError> {
+        self.pages += 1;
+        if self.pages > MAX_SCAN_PAGES {
+            return Err(owner_down());
+        }
+        if page
+            .iter()
+            .any(|sale| !actor.in_scope(&sale.company_id, Some(&sale.branch_id)))
+        {
+            return Err(record_denied());
+        }
+        for sale in page {
+            if self
+                .states
+                .as_ref()
+                .is_some_and(|states| !states.contains(&sale.state))
+            {
+                continue;
+            }
+            if self
+                .numbers
+                .as_ref()
+                .is_some_and(|numbers| !numbers.contains(&sale.number))
+            {
+                continue;
+            }
+            if let Some(ids) = &self.ids {
+                if !ids.contains(&sale.id) {
+                    if self.selected.is_some() {
+                        return Err(owner_down());
+                    }
+                    continue;
+                }
+            }
+            if let Some(parties) = &self.parties {
+                let matched = sale
+                    .party_id
+                    .as_ref()
+                    .is_some_and(|party| parties.contains(party));
+                if !matched {
+                    continue;
+                }
+            }
+            if self.rows.len() >= self.limit {
+                return Ok(true);
+            }
+            verify_selected(sale, self.selected.as_deref())?;
+            self.matched += 1;
+            if self.matched <= self.offset {
+                continue;
+            }
+            self.rows.push(sale.clone());
+        }
+        Ok(self.rows.len() >= self.limit)
+    }
+}
+
+fn text_ok(value: &str, maximum: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= maximum && !value.chars().any(char::is_control)
+}
+
+fn date_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    value.chars().count() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+}
+
+fn currency_ok(value: &str) -> bool {
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn amount_ok(value: i64) -> bool {
+    (0..=MAX_SAFE_INTEGER).contains(&value)
+}
+
+fn header_valid(sale: &PosSaleRow, actor: &PosReadActor, register: bool) -> bool {
+    RecordId::new(&sale.id).is_ok()
+        && actor.in_scope(&sale.company_id, Some(&sale.branch_id))
+        && RecordId::new(&sale.branch_id).is_ok()
+        && RecordId::new(&sale.register_id).is_ok()
+        && register
+        && RecordId::new(&sale.shift_id).is_ok()
+        && text_ok(&sale.number, 200)
+        && date_ok(&sale.business_date)
+        && SALE_STATES.contains(&sale.state.as_str())
+        && currency_ok(&sale.currency)
+        && sale
+            .party_id
+            .as_deref()
+            .is_none_or(|party| RecordId::new(party).is_ok())
+        && amount_ok(sale.subtotal_minor)
+        && amount_ok(sale.tax_minor)
+        && amount_ok(sale.discount_minor)
+        && amount_ok(sale.total_minor)
+        && RecordId::new(&sale.created_by).is_ok()
+        && amount_ok(sale.created_at)
+        && amount_ok(sale.version)
+        && sale.version >= 1
+}
+
+async fn register_ok(
+    connection: &mut PgConnection,
+    actor: &PosReadActor,
+    sale: &PosSaleRow,
+) -> Result<bool, PgTransactionError<BusinessError>> {
+    let rows = sqlx::query(
+        "SELECT r.id,r.company_id,r.branch_id,r.warehouse_id,r.name,r.mode,r.version,\
+         w.name warehouse_name \
+         FROM pos_registers r JOIN commerce_warehouses w ON w.id=r.warehouse_id \
+         WHERE r.id=$1 AND r.company_id=$2 AND ($3::text IS NULL OR r.branch_id=$3) LIMIT 2",
+    )
+    .bind(&sale.register_id)
+    .bind(actor.company_id().as_str())
+    .bind(actor.branch_id().map(|value| value.as_str()))
+    .fetch_all(&mut *connection)
+    .await?;
+    if rows.len() > 1 {
+        return Err(owner_down().into());
+    }
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(false);
+    };
+    let id: String = row.try_get("id")?;
+    let company_id: String = row.try_get("company_id")?;
+    let branch_id: String = row.try_get("branch_id")?;
+    let warehouse_id: String = row.try_get("warehouse_id")?;
+    let name: String = row.try_get("name")?;
+    let mode: String = row.try_get("mode")?;
+    let version: i64 = row.try_get("version")?;
+    let warehouse_name: String = row.try_get("warehouse_name")?;
+    Ok(RecordId::new(&id).is_ok()
+        && actor.in_scope(&company_id, Some(&branch_id))
+        && RecordId::new(&branch_id).is_ok()
+        && RecordId::new(&warehouse_id).is_ok()
+        && text_ok(&name, 200)
+        && matches!(mode.as_str(), "retail" | "restaurant")
+        && amount_ok(version)
+        && version >= 1
+        && text_ok(&warehouse_name, 200))
+}
+
+async fn selected_sale(
+    connection: &mut PgConnection,
+    actor: &PosReadActor,
+    sale_id: &str,
+) -> Result<Option<PosSaleRow>, PgTransactionError<BusinessError>> {
+    let rows = sqlx::query(
+        "SELECT id,company_id,branch_id,register_id,shift_id,number,business_date,state,\
+         currency,party_id,subtotal_minor,tax_minor,discount_minor,total_minor,created_by,\
+         created_at,version \
+         FROM pos_sales \
+         WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) LIMIT 2",
+    )
+    .bind(sale_id)
+    .bind(actor.company_id().as_str())
+    .bind(actor.branch_id().map(|value| value.as_str()))
+    .fetch_all(&mut *connection)
+    .await?;
+    if rows.len() > 1 {
+        return Err(owner_down().into());
+    }
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    let sale = PosSaleRow {
+        id: row.try_get("id")?,
+        company_id: row.try_get("company_id")?,
+        branch_id: row.try_get("branch_id")?,
+        register_id: row.try_get("register_id")?,
+        shift_id: row.try_get("shift_id")?,
+        number: row.try_get("number")?,
+        business_date: row.try_get("business_date")?,
+        state: row.try_get("state")?,
+        currency: row.try_get("currency")?,
+        party_id: row.try_get("party_id")?,
+        subtotal_minor: row.try_get("subtotal_minor")?,
+        tax_minor: row.try_get("tax_minor")?,
+        discount_minor: row.try_get("discount_minor")?,
+        total_minor: row.try_get("total_minor")?,
+        created_by: row.try_get("created_by")?,
+        created_at: row.try_get("created_at")?,
+        version: row.try_get("version")?,
+    };
+    if sale.id != sale_id {
+        return Ok(None);
+    }
+    let register = register_ok(connection, actor, &sale).await?;
+    Ok(header_valid(&sale, actor, register).then_some(sale))
+}
+
+fn selected_matches(fetch: &SaleFetch, sale: &PosSaleRow) -> bool {
+    fetch
+        .states
+        .as_ref()
+        .is_none_or(|states| states.contains(&sale.state))
+        && fetch
+            .numbers
+            .as_ref()
+            .is_none_or(|numbers| numbers.contains(&sale.number))
+        && fetch.parties.as_ref().is_none_or(|parties| {
+            sale.party_id
+                .as_ref()
+                .is_some_and(|party| parties.contains(party))
+        })
 }
 
 pub struct PgPosSaleRead {
@@ -283,13 +540,13 @@ impl PosSaleRead for PgPosSaleRead {
         &'a self,
         actor: &'a PosReadActor,
         entitlements: &'a PosWorkspaceEntitlements,
-        query: &'a PosWorkspaceQuery,
+        fetch: &'a SaleFetch,
         now: TimestampMillis,
     ) -> Fut<'a, Vec<PosSaleRow>> {
         let pool = self.pool.clone();
         let actor = actor.clone();
         let entitlements = entitlements.clone();
-        let query = query.clone();
+        let fetch = fetch.clone();
         Box::pin(async move {
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(
@@ -297,22 +554,60 @@ impl PosSaleRead for PgPosSaleRead {
                     move |connection| {
                         let actor = actor.clone();
                         let entitlements = entitlements.clone();
-                        let query = query.clone();
+                        let fetch = fetch.clone();
                         Box::pin(async move {
+                            if let Some(sale_id) = &fetch.selected {
+                                entitlements
+                                    .require_capability(Some(PosWorkspaceTab::Sale))?;
+                                let sale =
+                                    selected_sale(&mut *connection, &actor, sale_id).await?;
+                                return Ok(sale
+                                    .into_iter()
+                                    .filter(|sale| {
+                                        fetch.offset == 0 && selected_matches(&fetch, sale)
+                                    })
+                                    .collect());
+                            }
                             let mut repository = PgPosWorkspaceRead::new(&mut *connection);
-                            let workspace = pos_workspace(
-                                &actor,
-                                &query,
-                                &entitlements,
-                                &mut repository,
-                                now,
-                            )
-                            .await
-                            .map_err(|error| match error {
-                                PgTransactionError::Business(error) => error,
-                                PgTransactionError::Persistence(_) => owner_down(),
-                            })?;
-                            Ok(workspace.sales)
+                            let mut collector = Collector::new(&fetch);
+                            let mut cursor: Option<String> = None;
+                            loop {
+                                let query = PosWorkspaceQuery {
+                                    tab: Some(PosWorkspaceTab::History),
+                                    sale_id: None,
+                                    shift_id: None,
+                                    search: fetch.search.clone(),
+                                    limit: MAX_SALES,
+                                    cursor: cursor.clone(),
+                                    finance_mode: false,
+                                };
+                                let workspace = pos_workspace(
+                                    &actor,
+                                    &query,
+                                    &entitlements,
+                                    &mut repository,
+                                    now,
+                                )
+                                .await?;
+                                let next_cursor = match &workspace.sales_page {
+                                    Some(page) if page.has_more => match &page.next_cursor {
+                                        Some(cursor) => Some(cursor.clone()),
+                                        None => return Err(owner_down().into()),
+                                    },
+                                    _ => None,
+                                };
+                                if collector.push(&actor, &workspace.sales)? {
+                                    break;
+                                }
+                                let Some(next_cursor) = next_cursor else {
+                                    break;
+                                };
+                                if cursor.as_deref() == Some(next_cursor.as_str()) {
+                                    return Err(owner_down().into());
+                                }
+                                cursor = Some(next_cursor);
+                            }
+                            Ok(collector.rows)
                         })
                     },
                 )
@@ -363,7 +658,9 @@ struct Plan {
     search: String,
     numbers: Option<BTreeSet<String>>,
     states: Option<BTreeSet<String>>,
-    fetch_limit: usize,
+    ids: Option<BTreeSet<String>>,
+    parties: Option<BTreeSet<String>>,
+    selected: Option<String>,
 }
 
 fn filter_values(filter: &Filter) -> Result<BTreeSet<String>, BusinessError> {
@@ -397,7 +694,7 @@ fn plan(admitted: &Admitted) -> Result<Plan, BusinessError> {
         || admitted.prepared_at <= 0
         || admitted.limit == 0
         || admitted.limit > MAX_LIMIT
-        || admitted.offset != 0
+        || admitted.offset > MAX_OFFSET
         || !valid_id(&admitted.user_id)
         || !valid_id(&admitted.holding_id)
         || !valid_id(&admitted.company_id)
@@ -442,6 +739,9 @@ fn plan(admitted: &Admitted) -> Result<Plan, BusinessError> {
     }
     let mut numbers: Option<BTreeSet<String>> = None;
     let mut states: Option<BTreeSet<String>> = None;
+    let mut ids: Option<BTreeSet<String>> = None;
+    let mut parties: Option<BTreeSet<String>> = None;
+    let mut selected: Option<String> = None;
     let mut search = String::new();
     for filter in &admitted.filters {
         let values = filter_values(filter)?;
@@ -458,20 +758,57 @@ fn plan(admitted: &Admitted) -> Result<Plan, BusinessError> {
                 }
                 states = Some(values);
             }
+            "id" if ids.is_none() => {
+                if !values.iter().all(|value| valid_id(value)) {
+                    return Err(invalid());
+                }
+                if filter.op == Op::Eq {
+                    selected = values.iter().next().cloned();
+                }
+                ids = Some(values);
+            }
+            "party_id" if parties.is_none() => {
+                if !values.iter().all(|value| valid_id(value)) {
+                    return Err(invalid());
+                }
+                parties = Some(values);
+            }
             _ => return Err(invalid()),
         }
     }
-    let fetch_limit = if admitted.filters.is_empty() {
-        admitted.limit as usize
-    } else {
-        MAX_SALES
-    };
     Ok(Plan {
         search,
         numbers,
         states,
-        fetch_limit,
+        ids,
+        parties,
+        selected,
     })
+}
+
+fn verify_selected(sale: &PosSaleRow, selected: Option<&str>) -> Result<(), BusinessError> {
+    if selected.is_some_and(|id| sale.id != id) {
+        return Err(owner_down());
+    }
+    if sale
+        .party_id
+        .as_deref()
+        .is_some_and(|party| RecordId::new(party).is_err())
+    {
+        return Err(owner_down());
+    }
+    let exact = sale.subtotal_minor.checked_add(sale.tax_minor);
+    if sale.subtotal_minor < 0
+        || sale.tax_minor < 0
+        || sale.discount_minor < 0
+        || sale.total_minor < 0
+        || exact != Some(sale.total_minor)
+        || sale.version < 1
+        || sale.created_at < 0
+    {
+        return Err(owner_down());
+    }
+    Ok(())
 }
 
 fn sale_val(sale: &PosSaleRow, field: &str) -> Result<Val, BusinessError> {
@@ -554,40 +891,26 @@ impl OwnerQuery for PosOwnerQuery {
             }
             let now = TimestampMillis::new(admitted.prepared_at);
             actor.require_read(now)?;
-            let query = PosWorkspaceQuery {
-                tab: Some(PosWorkspaceTab::Sale),
-                sale_id: None,
-                shift_id: None,
+            let fetch = SaleFetch {
                 search: plan.search.clone(),
-                limit: plan.fetch_limit,
-                cursor: None,
-                finance_mode: false,
+                selected: plan.selected.clone(),
+                states: plan.states.clone(),
+                numbers: plan.numbers.clone(),
+                ids: plan.ids.clone(),
+                parties: plan.parties.clone(),
+                offset: admitted.offset as usize,
+                limit: admitted.limit as usize,
             };
             let sales = self
                 .read
-                .sales(actor, &authority.entitlements, &query, now)
+                .sales(actor, &authority.entitlements, &fetch, now)
                 .await?;
-            if sales
-                .iter()
-                .any(|sale| !actor.in_scope(&sale.company_id, Some(&sale.branch_id)))
-            {
-                return Err(record_denied());
-            }
             let mut rows = Vec::new();
             for sale in &sales {
-                if let Some(states) = &plan.states {
-                    if !states.contains(&sale.state) {
-                        continue;
-                    }
+                if !actor.in_scope(&sale.company_id, Some(&sale.branch_id)) {
+                    return Err(record_denied());
                 }
-                if let Some(numbers) = &plan.numbers {
-                    if !numbers.contains(&sale.number) {
-                        continue;
-                    }
-                }
-                if rows.len() >= admitted.limit as usize {
-                    break;
-                }
+                verify_selected(sale, plan.selected.as_deref())?;
                 let mut row = BTreeMap::new();
                 for field in &admitted.fields {
                     let value = sale_val(sale, &field.field)?;
@@ -689,25 +1012,32 @@ mod tests {
     struct FakeRead {
         sales: Vec<PosSaleRow>,
         calls: Arc<AtomicUsize>,
-        seen: Arc<Mutex<(String, usize, bool)>>,
+        seen: Arc<Mutex<(String, usize, bool, Option<String>)>>,
     }
 
     impl PosSaleRead for FakeRead {
         fn sales<'a>(
             &'a self,
-            _actor: &'a PosReadActor,
+            actor: &'a PosReadActor,
             _entitlements: &'a PosWorkspaceEntitlements,
-            query: &'a PosWorkspaceQuery,
+            fetch: &'a SaleFetch,
             _now: TimestampMillis,
         ) -> Fut<'a, Vec<PosSaleRow>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.seen.lock().unwrap() = (
-                query.search.clone(),
-                query.limit,
-                query.tab == Some(PosWorkspaceTab::Sale) && !query.finance_mode,
+                fetch.search.clone(),
+                if fetch.selected.is_some() { 1 } else { MAX_SALES },
+                true,
+                fetch.selected.clone(),
             );
             let sales = self.sales.clone();
-            Box::pin(async move { Ok(sales) })
+            let actor = actor.clone();
+            let fetch = fetch.clone();
+            Box::pin(async move {
+                let mut collector = Collector::new(&fetch);
+                collector.push(&actor, &sales)?;
+                Ok(collector.rows)
+            })
         }
     }
 
@@ -727,10 +1057,15 @@ mod tests {
     fn make_owner(
         sales: Vec<PosSaleRow>,
         actor: PosReadActor,
-    ) -> (PosOwnerQuery, Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<Mutex<(String, usize, bool)>>) {
+    ) -> (
+        PosOwnerQuery,
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+        Arc<Mutex<(String, usize, bool, Option<String>)>>,
+    ) {
         let calls = Arc::new(AtomicUsize::new(0));
         let port_calls = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::new(Mutex::new((String::new(), 0, false)));
+        let seen = Arc::new(Mutex::new((String::new(), 0, false, None)));
         (
             PosOwnerQuery::new(
                 Arc::new(FakeRead {
@@ -789,7 +1124,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             *seen.lock().unwrap(),
-            (String::new(), MAX_SALES, true)
+            (String::new(), MAX_SALES, true, None)
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["id"], Val::Text("s1".to_owned()));
@@ -999,7 +1334,7 @@ mod tests {
             "WORKSPACE_QUERY_INVALID"
         );
         let mut offset = admitted(vec![("id", false)]);
-        offset.offset = 1;
+        offset.offset = MAX_OFFSET + 1;
         assert_eq!(
             code(block_on(owner.query(&offset)).unwrap_err()),
             "WORKSPACE_QUERY_INVALID"
@@ -1075,7 +1410,7 @@ mod tests {
             Arc::new(FakeRead {
                 sales: vec![sale("s1", "c1", "b1", "POS-1", "open")],
                 calls: calls.clone(),
-                seen: Arc::new(Mutex::new((String::new(), 0, false))),
+                seen: Arc::new(Mutex::new((String::new(), 0, false, None))),
             }),
             Arc::new(DenyPosActorPort),
         );
@@ -1085,6 +1420,583 @@ mod tests {
             "WORKSPACE_QUERY_RECORD_DENIED"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn missing_module_and_department_drift_fail_before_reader() {
+        let mut no_module = actor();
+        no_module.modules = vec!["sales".to_owned()];
+        let (owner, calls, _, _) =
+            make_owner(vec![sale("s1", "c1", "b1", "POS-1", "open")], no_module);
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "POS_MODULE_FORBIDDEN"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut dept_actor = actor();
+        dept_actor.department_id = Some(RecordId::new("d1").unwrap());
+        let (owner, calls, _, _) =
+            make_owner(vec![sale("s1", "c1", "b1", "POS-1", "open")], dept_actor);
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn holding_actor_reads_other_branch_and_in_filters_post_filter_exactly() {
+        let mut holding_actor = actor();
+        holding_actor.branch_id = None;
+        let (owner, calls, _, _) = make_owner(
+            vec![
+                sale("s1", "c1", "b2", "POS-1", "open"),
+                sale("s2", "c1", "b2", "POS-2", "completed"),
+                sale("s3", "c1", "b1", "POS-10", "open"),
+            ],
+            holding_actor,
+        );
+        let mut holding = admitted(vec![
+            ("id", false),
+            ("branch_id", false),
+            ("number", false),
+            ("state", false),
+        ]);
+        holding.org_wide = true;
+        holding.branch_id = None;
+        holding.assignment_scope = WorkScopeKind::Holding;
+        holding.assignment_scope_node_id = None;
+        holding.filters = vec![
+            Filter {
+                field: "number".to_owned(),
+                op: Op::In,
+                values: vec![
+                    Val::Text("POS-1".to_owned()),
+                    Val::Text("POS-2".to_owned()),
+                ],
+            },
+            Filter {
+                field: "state".to_owned(),
+                op: Op::In,
+                values: vec![Val::Text("open".to_owned())],
+            },
+        ];
+        let rows = rows(block_on(owner.query(&holding)).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("s1".to_owned()));
+        assert_eq!(rows[0]["branch_id"], Val::Text("b2".to_owned()));
+    }
+
+    fn vip_sale() -> PosSaleRow {
+        let mut row = sale("s1", "c1", "b1", "POS-1", "completed");
+        row.party_id = Some("party-1".to_owned());
+        row
+    }
+
+    fn selected_admitted() -> Admitted {
+        let mut admitted = admitted(vec![
+            ("id", false),
+            ("company_id", false),
+            ("branch_id", false),
+            ("party_id", false),
+            ("state", false),
+            ("subtotal_minor", false),
+            ("tax_minor", false),
+            ("discount_minor", false),
+            ("total_minor", false),
+            ("version", false),
+        ]);
+        admitted.filters = vec![
+            Filter {
+                field: "id".to_owned(),
+                op: Op::Eq,
+                values: vec![Val::Text("s1".to_owned())],
+            },
+            Filter {
+                field: "party_id".to_owned(),
+                op: Op::Eq,
+                values: vec![Val::Text("party-1".to_owned())],
+            },
+        ];
+        admitted
+    }
+
+    #[test]
+    fn id_eq_selects_completed_sale_and_verifies_identity_and_amounts() {
+        let (owner, calls, _, seen) = make_owner(vec![vip_sale()], actor());
+        let rows = rows(block_on(owner.query(&selected_admitted())).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            (String::new(), 1, true, Some("s1".to_owned()))
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("s1".to_owned()));
+        assert_eq!(rows[0]["company_id"], Val::Text("c1".to_owned()));
+        assert_eq!(rows[0]["branch_id"], Val::Text("b1".to_owned()));
+        assert_eq!(rows[0]["party_id"], Val::Text("party-1".to_owned()));
+        assert_eq!(rows[0]["state"], Val::Text("completed".to_owned()));
+        assert_eq!(rows[0]["subtotal_minor"], Val::Int(1000));
+        assert_eq!(rows[0]["tax_minor"], Val::Int(70));
+        assert_eq!(rows[0]["discount_minor"], Val::Int(0));
+        assert_eq!(rows[0]["total_minor"], Val::Int(1070));
+        assert_eq!(rows[0]["version"], Val::Int(2));
+    }
+
+    #[test]
+    fn id_selects_any_state_and_party_filter_post_filters() {
+        let mut open = vip_sale();
+        open.state = "open".to_owned();
+        let (owner, calls, _, _) = make_owner(vec![open], actor());
+        let rows = rows(block_on(owner.query(&selected_admitted())).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["state"], Val::Text("open".to_owned()));
+        let mut partyless = vip_sale();
+        partyless.party_id = None;
+        let (owner, calls, _, _) = make_owner(vec![partyless], actor());
+        let rows = self::rows(block_on(owner.query(&selected_admitted())).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(rows.is_empty());
+        let mut foreign_party = vip_sale();
+        foreign_party.party_id = Some("party-2".to_owned());
+        let (owner, calls, _, _) = make_owner(vec![foreign_party], actor());
+        let rows = self::rows(block_on(owner.query(&selected_admitted())).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn selected_sale_with_inexact_amounts_or_wrong_id_fails_closed() {
+        let mut inexact = vip_sale();
+        inexact.total_minor = 1071;
+        let (owner, calls, _, _) = make_owner(vec![inexact], actor());
+        assert_eq!(
+            code(block_on(owner.query(&selected_admitted())).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut wrong_id = vip_sale();
+        wrong_id.id = "s2".to_owned();
+        let (owner, calls, _, _) = make_owner(vec![wrong_id], actor());
+        assert_eq!(
+            code(block_on(owner.query(&selected_admitted())).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn id_eq_selects_discounted_and_zero_total_sales() {
+        let mut discounted = vip_sale();
+        discounted.subtotal_minor = 900;
+        discounted.tax_minor = 63;
+        discounted.discount_minor = 100;
+        discounted.total_minor = 963;
+        let (owner, calls, _, _) = make_owner(vec![discounted], actor());
+        let rows = rows(block_on(owner.query(&selected_admitted())).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["subtotal_minor"], Val::Int(900));
+        assert_eq!(rows[0]["discount_minor"], Val::Int(100));
+        assert_eq!(rows[0]["tax_minor"], Val::Int(63));
+        assert_eq!(rows[0]["total_minor"], Val::Int(963));
+        let mut zero = vip_sale();
+        zero.subtotal_minor = 0;
+        zero.tax_minor = 0;
+        zero.discount_minor = 0;
+        zero.total_minor = 0;
+        let (owner, calls, _, _) = make_owner(vec![zero], actor());
+        let rows = self::rows(block_on(owner.query(&selected_admitted())).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["total_minor"], Val::Int(0));
+    }
+
+    #[test]
+    fn invalid_selected_id_or_party_fails_before_reader() {
+        let (owner, calls, port_calls, _) = make_owner(vec![vip_sale()], actor());
+        let mut bad_id = selected_admitted();
+        bad_id.filters[0].values = vec![Val::Text("bad id".to_owned())];
+        assert_eq!(
+            code(block_on(owner.query(&bad_id)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut bad_party = selected_admitted();
+        bad_party.filters[1].values = vec![Val::Text(String::new())];
+        assert_eq!(
+            code(block_on(owner.query(&bad_party)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(port_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn id_in_post_filters_without_aborting_on_unsettled_rows() {
+        let mut other_party = vip_sale();
+        other_party.id = "s2".to_owned();
+        other_party.party_id = Some("party-2".to_owned());
+        let mut open = vip_sale();
+        open.id = "s3".to_owned();
+        open.state = "open".to_owned();
+        let (owner, calls, _, seen) =
+            make_owner(vec![vip_sale(), other_party, open], actor());
+        let mut admitted = admitted(vec![("id", false), ("party_id", false)]);
+        admitted.filters = vec![
+            Filter {
+                field: "id".to_owned(),
+                op: Op::In,
+                values: vec![
+                    Val::Text("s1".to_owned()),
+                    Val::Text("s2".to_owned()),
+                    Val::Text("s3".to_owned()),
+                ],
+            },
+            Filter {
+                field: "party_id".to_owned(),
+                op: Op::In,
+                values: vec![Val::Text("party-1".to_owned())],
+            },
+        ];
+        let rows = rows(block_on(owner.query(&admitted)).unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(seen.lock().unwrap().3, None);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], Val::Text("s1".to_owned()));
+        assert_eq!(rows[0]["party_id"], Val::Text("party-1".to_owned()));
+        assert_eq!(rows[1]["id"], Val::Text("s3".to_owned()));
+        assert_eq!(rows[1]["party_id"], Val::Text("party-1".to_owned()));
+    }
+
+    struct SwitchPort {
+        authority: Mutex<PosAuthority>,
+    }
+
+    impl PosActorPort for SwitchPort {
+        fn authority<'a>(&'a self, _admitted: &'a Admitted) -> Fut<'a, PosAuthority> {
+            let authority = self.authority.lock().unwrap().clone();
+            Box::pin(async move { Ok(authority) })
+        }
+    }
+
+    #[test]
+    fn offset_page_skips_rows_and_reauthorizes_after_scope_change() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new((String::new(), 0, false, None)));
+        let port = Arc::new(SwitchPort {
+            authority: Mutex::new(PosAuthority {
+                actor: actor(),
+                entitlements: PosWorkspaceEntitlements::default(),
+            }),
+        });
+        let owner = PosOwnerQuery::new(
+            Arc::new(FakeRead {
+                sales: vec![
+                    sale("s1", "c1", "b1", "POS-1", "open"),
+                    sale("s2", "c1", "b1", "POS-2", "open"),
+                    sale("s3", "c1", "b1", "POS-3", "open"),
+                ],
+                calls: calls.clone(),
+                seen: seen.clone(),
+            }),
+            port.clone(),
+        );
+        let mut page = admitted(vec![("id", false)]);
+        page.limit = 1;
+        page.offset = 1;
+        let rows = rows(block_on(owner.query(&page)).unwrap());
+        assert_eq!(seen.lock().unwrap().1, MAX_SALES);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("s2".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        port.authority.lock().unwrap().actor.branch_id = Some(RecordId::new("b2").unwrap());
+        assert_eq!(
+            code(block_on(owner.query(&page)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    struct PagedRead {
+        sales: Vec<PosSaleRow>,
+        page_size: usize,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl PosSaleRead for PagedRead {
+        fn sales<'a>(
+            &'a self,
+            actor: &'a PosReadActor,
+            _entitlements: &'a PosWorkspaceEntitlements,
+            fetch: &'a SaleFetch,
+            _now: TimestampMillis,
+        ) -> Fut<'a, Vec<PosSaleRow>> {
+            let sales = self.sales.clone();
+            let page_size = self.page_size;
+            let calls = self.calls.clone();
+            let actor = actor.clone();
+            let fetch = fetch.clone();
+            Box::pin(async move {
+                let mut collector = Collector::new(&fetch);
+                let mut start = 0usize;
+                loop {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let end = (start + page_size).min(sales.len());
+                    if collector.push(&actor, &sales[start..end])? {
+                        break;
+                    }
+                    if end >= sales.len() {
+                        break;
+                    }
+                    start = end;
+                }
+                Ok(collector.rows)
+            })
+        }
+    }
+
+    struct CycleRead {
+        sale: PosSaleRow,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl PosSaleRead for CycleRead {
+        fn sales<'a>(
+            &'a self,
+            actor: &'a PosReadActor,
+            _entitlements: &'a PosWorkspaceEntitlements,
+            fetch: &'a SaleFetch,
+            _now: TimestampMillis,
+        ) -> Fut<'a, Vec<PosSaleRow>> {
+            let sale = self.sale.clone();
+            let calls = self.calls.clone();
+            let actor = actor.clone();
+            let fetch = fetch.clone();
+            Box::pin(async move {
+                let mut collector = Collector::new(&fetch);
+                loop {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    collector.push(&actor, std::slice::from_ref(&sale))?;
+                }
+            })
+        }
+    }
+
+    fn paged_owner(
+        sales: Vec<PosSaleRow>,
+    ) -> (PosOwnerQuery, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (
+            PosOwnerQuery::new(
+                Arc::new(PagedRead {
+                    sales,
+                    page_size: 30,
+                    calls: calls.clone(),
+                }),
+                Arc::new(FakePort {
+                    authority: PosAuthority {
+                        actor: actor(),
+                        entitlements: PosWorkspaceEntitlements::default(),
+                    },
+                    calls: Arc::new(AtomicUsize::new(0)),
+                }),
+            ),
+            calls,
+        )
+    }
+
+    fn many_sales(count: usize) -> Vec<PosSaleRow> {
+        (0..count)
+            .map(|index| {
+                sale(
+                    &format!("s{index}"),
+                    "c1",
+                    "b1",
+                    &format!("POS-{index}"),
+                    "open",
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pages_beyond_owner_window_for_offset_and_filters() {
+        let (owner, calls) = paged_owner(many_sales(200));
+        let mut page = admitted(vec![("id", false)]);
+        page.offset = 141;
+        page.limit = 10;
+        let rows = rows(block_on(owner.query(&page)).unwrap());
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[0]["id"], Val::Text("s141".to_owned()));
+        assert_eq!(rows[9]["id"], Val::Text("s150".to_owned()));
+        assert!(calls.load(Ordering::SeqCst) > 1);
+        let (owner, calls) = paged_owner(many_sales(200));
+        let mut page = admitted(vec![("id", false)]);
+        page.offset = 150;
+        page.limit = 10;
+        let rows = self::rows(block_on(owner.query(&page)).unwrap());
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[0]["id"], Val::Text("s150".to_owned()));
+        assert_eq!(rows[9]["id"], Val::Text("s159".to_owned()));
+        assert!(calls.load(Ordering::SeqCst) > 1);
+        let mut sales = many_sales(200);
+        sales[199].state = "completed".to_owned();
+        let (owner, calls) = paged_owner(sales);
+        let mut filtered = admitted(vec![("id", false), ("state", false)]);
+        filtered.filters = vec![Filter {
+            field: "state".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("completed".to_owned())],
+        }];
+        let rows = self::rows(block_on(owner.query(&filtered)).unwrap());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("s199".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 7);
+    }
+
+    #[test]
+    fn sentinel_beyond_page_is_not_verified() {
+        let mut bad = sale("s2", "c1", "b1", "POS-2", "open");
+        bad.total_minor = 1071;
+        let (owner, calls, _, _) = make_owner(
+            vec![sale("s1", "c1", "b1", "POS-1", "open"), bad],
+            actor(),
+        );
+        let mut page = admitted(vec![("id", false)]);
+        page.limit = 1;
+        let rows = rows(block_on(owner.query(&page)).unwrap());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("s1".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn selected_matches_applies_state_number_and_party_filters() {
+        let fetch = |states: Option<&str>, numbers: Option<&str>, parties: Option<&str>| SaleFetch {
+            search: String::new(),
+            selected: Some("s1".to_owned()),
+            states: states.map(|value| BTreeSet::from([value.to_owned()])),
+            numbers: numbers.map(|value| BTreeSet::from([value.to_owned()])),
+            ids: None,
+            parties: parties.map(|value| BTreeSet::from([value.to_owned()])),
+            offset: 0,
+            limit: 10,
+        };
+        let sale = vip_sale();
+        assert!(selected_matches(&fetch(None, None, None), &sale));
+        assert!(selected_matches(
+            &fetch(Some("completed"), Some("POS-1"), Some("party-1")),
+            &sale
+        ));
+        assert!(!selected_matches(&fetch(Some("open"), None, None), &sale));
+        assert!(!selected_matches(&fetch(None, Some("POS-2"), None), &sale));
+        assert!(!selected_matches(&fetch(None, None, Some("party-2")), &sale));
+        let mut partyless = vip_sale();
+        partyless.party_id = None;
+        assert!(!selected_matches(&fetch(None, None, Some("party-1")), &partyless));
+        assert!(selected_matches(&fetch(None, None, None), &partyless));
+    }
+
+    #[test]
+    fn missing_selected_sale_returns_empty_rows() {
+        let (owner, calls, _, _) = make_owner(vec![], actor());
+        let rows = rows(block_on(owner.query(&selected_admitted())).unwrap());
+        assert!(rows.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn owner_valid_party_id_with_colon_passes_verification() {
+        let mut row = sale("s1", "c1", "b1", "POS-1", "open");
+        row.party_id = Some("party:1".to_owned());
+        let (owner, calls, _, _) = make_owner(vec![row], actor());
+        let rows = rows(
+            block_on(
+                owner.query(&admitted(vec![("id", false), ("party_id", false)])),
+            )
+            .unwrap(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["party_id"], Val::Text("party:1".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn inexact_amount_without_id_filter_fails_closed() {
+        let mut bad = sale("s1", "c1", "b1", "POS-1", "open");
+        bad.total_minor = 1071;
+        let (owner, calls, _, _) = make_owner(vec![bad], actor());
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false), ("total_minor", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn scan_cap_fails_closed_without_partial_rows() {
+        let (owner, calls) = paged_owner(many_sales((MAX_SCAN_PAGES + 1) * SALES_PAGE_SIZE));
+        let mut filtered = admitted(vec![("id", false)]);
+        filtered.filters = vec![Filter {
+            field: "state".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("completed".to_owned())],
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&filtered)).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_SCAN_PAGES + 1);
+    }
+
+    #[test]
+    fn repeated_pages_fail_closed_at_scan_cap() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = PosOwnerQuery::new(
+            Arc::new(CycleRead {
+                sale: sale("s1", "c1", "b1", "POS-1", "open"),
+                calls: calls.clone(),
+            }),
+            Arc::new(FakePort {
+                authority: PosAuthority {
+                    actor: actor(),
+                    entitlements: PosWorkspaceEntitlements::default(),
+                },
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+        );
+        let mut filtered = admitted(vec![("id", false)]);
+        filtered.filters = vec![Filter {
+            field: "state".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("completed".to_owned())],
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&filtered)).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_SCAN_PAGES + 1);
+    }
+
+    #[test]
+    fn header_valid_rejects_unsafe_amounts_bad_state_and_missing_register() {
+        assert!(header_valid(
+            &sale("s1", "c1", "b1", "POS-1", "open"),
+            &actor(),
+            true
+        ));
+        let mut unsafe_amount = sale("s1", "c1", "b1", "POS-1", "open");
+        unsafe_amount.total_minor = MAX_SAFE_INTEGER + 1;
+        assert!(!header_valid(&unsafe_amount, &actor(), true));
+        let mut bad_state = sale("s1", "c1", "b1", "POS-1", "bogus");
+        assert!(!header_valid(&bad_state, &actor(), true));
+        assert!(!header_valid(
+            &sale("s1", "c1", "b1", "POS-1", "open"),
+            &actor(),
+            false
+        ));
     }
 }
 

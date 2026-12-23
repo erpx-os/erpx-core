@@ -374,6 +374,8 @@ pub mod pos_images;
 pub mod pos_day_close_http;
 pub mod pos_effects;
 #[cfg(feature = "existing-business")]
+pub(crate) mod pos_events;
+#[cfg(feature = "existing-business")]
 pub mod pos_owner_writes;
 pub mod pos_stripe;
 pub mod pos_stripe_oauth;
