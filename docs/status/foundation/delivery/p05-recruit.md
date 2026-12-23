@@ -308,3 +308,13 @@ Grounds, strictly from the records above: `-02` and `-03` are integrated, the la
 #### Rebuilt-bundle browser drive (lane 538, 2026-12-21)
 
 Lane 538 drove Recruit/Talent on the lane 524 bundles: signed-out denied PASS; requisitions list PASS (`GET talent/requisitions` `200` via gateway, lane 512 live) with honest empty state; bogus detail typed `404 TALENT_REQUISITION_NOT_FOUND` PASS. Defects: D1 gateway gap (`GET talent/workspace` + `GET talent/hire-handoffs` unregistered, PDA-direct `200` — lane 552 registering); D2 empty DEV fixture (0 requisitions, real-id detail undriven). `-04` witnessed: entry mechanics, Shell embedding, J6 list read, not-found read, signed-out denied. Writes, D1/D2 re-drives, denied matrix remain owed. Evidence: `.scratch/dev/ember-native/lane538/REPORT.md`.
+
+## 2026-12-23 P05-RECRUIT-03.02 verified execution (documentation-only)
+
+Recorded per the board203 `.02` pass condition: `cargo test -p erpx-ui recruit` green at the candidate SHA recorded here. This section ticks nothing and closes nothing; the lead ticks `.02` only.
+
+- Tested tree: committed [`6329f6fc6f10dee41e8a6cfb124f076c079cca84`](https://github.com/erpx-os/erpx-core/commit/6329f6fc6f10dee41e8a6cfb124f076c079cca84), run on a pristine `git archive` export (clean committed export) and still current `HEAD` at recording. The dirty integrated worktree is not certified by this run.
+- Exact command: `cargo test --locked --offline -j2 -p erpx-ui recruit`
+- Result: 5 passed; 0 failed; 0 ignored; 1023 filtered out.
+- Independent review: a separate review lane re-parsed board203 (card Verification, `.02` unchecked at snapshot), inspected the executed run, and verified ancestry with `foundation.rs` unchanged from ancestor `6efdbf9f1c` to the tested SHA; the prior `shell173` run corroborates the same 5 recruit tests at that ancestor. Review verdict: `.02` proven, TICK by lead only, card not Done.
+- Outstanding, unchanged by this record: `.01` Shell requested-section honoring FAIL (fix queued), `.03` live gateway 200 NOT PROVEN (static chain complete), `.04` foundation stale/other-holding denial proof ABSENT.
