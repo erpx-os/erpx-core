@@ -606,6 +606,56 @@ pub struct WorkerOutcome {
     pub view: WorkerView,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub role: String,
+    pub label: String,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub selected_version: Option<i64>,
+    pub valid: bool,
+    pub options: Vec<WorkRoleOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleSelected {
+    pub assignment_id: String,
+    pub revision: i64,
+    pub href: String,
+    pub company_id: String,
+}
+
+fn work_role_id_ok(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 128
+}
+
+fn work_role_href_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.starts_with('/')
+        && !value.starts_with("//")
+        && value.chars().all(|ch| ch != ' ' && !ch.is_control())
+}
+
+fn work_role_select_input_ok(
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    work_role_id_ok(company_id)
+        && work_role_id_ok(assignment_id)
+        && (1..=MAX_SAFE_VERSION).contains(&assignment_version)
+        && (0..MAX_SAFE_VERSION).contains(&revision)
+}
+
 pub fn command_key(id: &str, version: i64, action: AssignmentAction, attempt: u64) -> String {
     let version = version.to_string();
     let attempt = attempt.to_string();
@@ -865,6 +915,47 @@ fn encoded_path_bad(path: &str) -> bool {
     false
 }
 
+fn strict_decoded(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn decoded_param_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (
+                (bytes[index + 1] as char).to_digit(16),
+                (bytes[index + 2] as char).to_digit(16),
+            ) {
+                out.push((high * 16 + low) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn dot_kind(segment: &str) -> u8 {
     let lowered = segment.replace("%2e", ".").replace("%2E", ".");
     match lowered.as_str() {
@@ -875,12 +966,38 @@ fn dot_kind(segment: &str) -> u8 {
 }
 
 pub fn safe_return_path(value: &str) -> Option<String> {
-    if value.encode_utf16().count() > 2000 || value.chars().any(|character| character <= ' ') {
+    if value.encode_utf16().count() > 2000
+        || value.contains('\\')
+        || value.contains('\u{7f}')
+        || value.chars().any(|character| {
+            character <= ' '
+                || matches!(
+                    character,
+                    '\u{00a0}'
+                        | '\u{1680}'
+                        | '\u{2000}'..='\u{200a}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202f}'
+                        | '\u{205f}'
+                        | '\u{3000}'
+                        | '\u{feff}'
+                )
+        })
+    {
         return None;
     }
-    let (before_hash, hash) = match value.split_once('#') {
-        Some((head, tail)) => (head, Some(tail)),
-        None => (value, None),
+    let decoded = strict_decoded(value)?;
+    if decoded.starts_with("//")
+        || decoded.chars().any(|character| {
+            matches!(character, '\\' | '\u{0000}'..='\u{001f}' | '\u{007f}')
+        })
+    {
+        return None;
+    }
+    let before_hash = match value.split_once('#') {
+        Some((head, _tail)) => head,
+        None => value,
     };
     let (path, query) = match before_hash.split_once('?') {
         Some((head, tail)) => (head, Some(tail)),
@@ -892,16 +1009,10 @@ pub fn safe_return_path(value: &str) -> Option<String> {
     let parts: Vec<&str> = path.split('/').collect();
     let mut segments: Vec<&str> = Vec::new();
     for segment in parts.iter().skip(1) {
-        match dot_kind(segment) {
-            1 => {}
-            2 => {
-                segments.pop();
-            }
-            _ => segments.push(segment),
+        if dot_kind(segment) != 0 {
+            return None;
         }
-    }
-    if parts.len() > 1 && dot_kind(parts[parts.len() - 1]) != 0 {
-        segments.push("");
+        segments.push(segment);
     }
     if !matches!(segments.first(), Some(&"holdings") | Some(&"platform")) {
         return None;
@@ -911,12 +1022,21 @@ pub fn safe_return_path(value: &str) -> Option<String> {
     }
     let mut out = format!("/{}", segments.join("/"));
     if let Some(query) = query {
-        out.push('?');
-        out.push_str(query);
-    }
-    if let Some(fragment) = hash {
-        out.push('#');
-        out.push_str(fragment);
+        let kept: Vec<&str> = query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .filter(|pair| {
+                let name = pair.split('=').next().unwrap_or_default();
+                let decoded = decoded_param_name(name);
+                !["code", "state", "token", "session_token", "_rsc"]
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(&decoded))
+            })
+            .collect();
+        if !kept.is_empty() {
+            out.push('?');
+            out.push_str(&kept.join("&"));
+        }
     }
     Some(out)
 }
@@ -1254,6 +1374,28 @@ pub trait LearnPort: Send + Sync {
             ))
         })
     }
+
+    fn get_work_role_choices<'a>(&'a self, _company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Work role choices are unavailable in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn select_work_role<'a>(
+        &'a self,
+        _company_id: &'a str,
+        _assignment_id: &'a str,
+        _assignment_version: i64,
+        _revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot select a work role.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 24] = [
@@ -1583,7 +1725,14 @@ impl<T: Transport> HttpLearnPort<T> {
         ]);
         let reservation = self.reserve_document_file(&set_id, file, &reserve_key)?;
         let upload = self.upload_document_bytes(&reservation, file)?;
-        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let page = self
+            .list_documents(target_type, target_id, purpose, expected_version)
+            .map_err(|error| {
+                saved_but(
+                    error,
+                    "Saved, but the uploaded document could not be re-read. Refresh the documents.",
+                )
+            })?;
         let appeared = page.items.iter().any(|set| {
             set.id == set_id
                 && set.links.iter().any(|link| {
@@ -1591,7 +1740,8 @@ impl<T: Transport> HttpLearnPort<T> {
                         && link.filename == file.name.trim()
                         && link.media_type == file.media_type
                         && link.bytes == Some(file.bytes.len() as i64)
-                        && link.source_state.as_deref() == Some(upload.state.as_str())
+                        && (link.source_state.as_deref() == Some(upload.state.as_str())
+                            || link.source_state.as_deref() == Some("available"))
                 })
         });
         if !appeared {
@@ -1652,7 +1802,14 @@ impl<T: Transport> HttpLearnPort<T> {
         let url = self.files_url(&format!("/attachment-sets/{}/bind", escape(set_id)));
         let reply = self.send_post_url(&url, &body.to_string(), Some(&key))?;
         bind_manifest_ok(&data_of(&reply.body)?, set_id, purpose, &link_ids)?;
-        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let page = self
+            .list_documents(target_type, target_id, purpose, expected_version)
+            .map_err(|error| {
+                saved_but(
+                    error,
+                    "Saved, but the bound documents could not be re-read. Refresh the documents.",
+                )
+            })?;
         let bound = page.items.iter().any(|item| {
             item.id == set_id
                 && item.state == "bound"
@@ -1819,6 +1976,94 @@ impl<T: Transport> HttpLearnPort<T> {
             return Err(LearnError::Invalid("holding slug is required".into()));
         }
         Ok(())
+    }
+
+    fn role_headers(&self, company_id: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| {
+                !name.to_ascii_lowercase().starts_with("x-erpx-context-")
+                    && !name.to_ascii_lowercase().starts_with("x-erpx-workspace-")
+                    && !name.eq_ignore_ascii_case("x-erpx-requested-company")
+                    && !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("origin")
+            })
+            .collect();
+        out.push(("x-erpx-context-company".to_owned(), company_id.to_owned()));
+        out.push((
+            "x-erpx-requested-company".to_owned(),
+            company_id.to_owned(),
+        ));
+        out
+    }
+
+    fn role_origin(&self) -> Option<String> {
+        let (scheme, rest) = self.base.split_once("://")?;
+        if scheme.is_empty() {
+            return None;
+        }
+        let authority = rest.split('/').next()?;
+        if authority.is_empty() {
+            None
+        } else {
+            Some(format!("{scheme}://{authority}"))
+        }
+    }
+
+    fn check_role_scope(&self, company_id: &str) -> Result<(), LearnError> {
+        if self.slug.is_empty() {
+            return Err(LearnError::Invalid("holding slug is required".into()));
+        }
+        if !work_role_id_ok(company_id) {
+            return Err(LearnError::Invalid("company id is required".into()));
+        }
+        Ok(())
+    }
+
+    fn role_reply(&self, reply: TransportResponse) -> Result<TransportResponse, LearnError> {
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        let (code, message) = error_fields(&reply.body);
+        Err(FetchError::Http {
+            status,
+            code,
+            message: message.unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn get_work_roles(&self, company_id: &str) -> Result<TransportResponse, LearnError> {
+        self.check_role_scope(company_id)?;
+        let url = self.files_url("/assignments/active");
+        let reply = self
+            .transport
+            .get(&url, &self.role_headers(company_id))
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        self.role_reply(reply)
+    }
+
+    fn post_work_role(
+        &self,
+        company_id: &str,
+        body: &str,
+    ) -> Result<TransportResponse, LearnError> {
+        self.check_role_scope(company_id)?;
+        let mut headers = self.role_headers(company_id);
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        if let Some(origin) = self.role_origin() {
+            headers.push(("origin".to_owned(), origin));
+        }
+        let url = self.files_url("/assignments/active");
+        let reply = self
+            .transport
+            .post(&url, &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        self.role_reply(reply)
     }
 }
 
@@ -3706,6 +3951,122 @@ fn data_of(body: &str) -> Result<Value, LearnError> {
     data_envelope(body).map_err(LearnError::Unavailable)
 }
 
+fn saved_but(error: LearnError, message: &'static str) -> LearnError {
+    if matches!(error, LearnError::Unauthorized) {
+        error
+    } else {
+        LearnError::Unavailable(message.into())
+    }
+}
+
+fn work_role_option_of(row: &Value, company_id: &str) -> Option<WorkRoleOption> {
+    let assignment_id = req_text(row, "id")?;
+    let assignment_version = row.get("version")?.as_i64()?;
+    let role = req_text(row, "role")?;
+    let label = req_text(row, "label")?;
+    let href = req_text(row, "href")?;
+    if !work_role_id_ok(&assignment_id)
+        || !(1..=MAX_SAFE_VERSION).contains(&assignment_version)
+        || role.trim().is_empty()
+        || label.trim().is_empty()
+        || !work_role_href_ok(&href)
+        || req_text(row, "companyId").as_deref() != Some(company_id)
+    {
+        return None;
+    }
+    Some(WorkRoleOption {
+        assignment_id,
+        assignment_version,
+        role,
+        label,
+        href,
+    })
+}
+
+fn work_role_choices_of(data: &Value, company_id: &str) -> Option<WorkRoleChoices> {
+    if req_text(data, "companyId").as_deref() != Some(company_id) {
+        return None;
+    }
+    let revision = data.get("revision")?.as_i64()?;
+    if !(0..=MAX_SAFE_VERSION).contains(&revision) {
+        return None;
+    }
+    let valid = data.get("valid")?.as_bool()?;
+    let rows = data.get("options")?.as_array()?;
+    if rows.len() > 1000 {
+        return None;
+    }
+    let mut options = Vec::with_capacity(rows.len());
+    for row in rows {
+        let option = work_role_option_of(row, company_id)?;
+        if options
+            .iter()
+            .any(|seen: &WorkRoleOption| seen.assignment_id == option.assignment_id)
+        {
+            return None;
+        }
+        options.push(option);
+    }
+    let (selected_id, selected_version) = if valid {
+        let id = req_text(data, "assignmentId")?;
+        let version = data.get("assignmentVersion")?.as_i64()?;
+        if !work_role_id_ok(&id) || !(1..=MAX_SAFE_VERSION).contains(&version) {
+            return None;
+        }
+        if !options.iter().any(|option| {
+            option.assignment_id == id && option.assignment_version == version
+        }) {
+            return None;
+        }
+        (Some(id), Some(version))
+    } else {
+        if data.get("assignmentId").is_some_and(|value| !value.is_null())
+            || data
+                .get("assignmentVersion")
+                .is_some_and(|value| !value.is_null())
+        {
+            return None;
+        }
+        (None, None)
+    };
+    Some(WorkRoleChoices {
+        company_id: company_id.to_owned(),
+        revision,
+        selected_id,
+        selected_version,
+        valid,
+        options,
+    })
+}
+
+fn work_role_selected_of(
+    data: &Value,
+    company_id: &str,
+    assignment_id: &str,
+) -> Option<WorkRoleSelected> {
+    if req_text(data, "companyId").as_deref() != Some(company_id) {
+        return None;
+    }
+    let selected_id = req_text(data, "assignmentId")?;
+    if selected_id != assignment_id {
+        return None;
+    }
+    let revision = data.get("revision")?.as_i64()?;
+    let href = req_text(data, "href")?;
+    if !work_role_id_ok(&selected_id)
+        || !(0..=MAX_SAFE_VERSION).contains(&revision)
+        || !work_role_href_ok(&href)
+    {
+        return None;
+    }
+    Some(WorkRoleSelected {
+        assignment_id: selected_id,
+        revision,
+        href,
+        company_id: company_id.to_owned(),
+    })
+}
+
 fn purchases_of(data: &Value) -> Result<Option<PurchaseControls>, LearnError> {
     let Some(raw) = data.get("purchases") else {
         return Ok(None);
@@ -4148,9 +4509,43 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             }
             let body = change_body(change)?;
             let suffix = format!("/assignments/{}", escape(id));
-            self.post(&suffix, &body, key)?;
-            match self.get_assignment_detail(id).await? {
-                Some(detail) if detail.assignment.state == change.action.status() => Ok(detail),
+            let reply = self.post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            let receipt_id = req_text(&data, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| LearnError::Unavailable("missing enrollment id after saving".into()))?;
+            let receipt_status = req_text(&data, "status").ok_or_else(|| {
+                LearnError::Unavailable("missing enrollment status after saving".into())
+            })?;
+            let receipt_version = data
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|value| *value >= 1)
+                .ok_or_else(|| LearnError::Unavailable("missing enrollment version after saving".into()))?;
+            if receipt_id != id
+                || receipt_status != change.action.status()
+                || receipt_version != change.expected_version + 1
+            {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the enrollment receipt did not match after saving. Refresh the enrollment.".into(),
+                ));
+            }
+            match self
+                .get_assignment_detail(id)
+                .await
+                .map_err(|error| {
+                    saved_but(
+                        error,
+                        "Saved, but the updated enrollment could not be re-read. Refresh the enrollment.",
+                    )
+                })? {
+                Some(detail)
+                    if detail.assignment.id == id
+                        && detail.assignment.state == change.action.status()
+                        && detail.version == change.expected_version + 1 =>
+                {
+                    Ok(detail)
+                }
                 Some(_) => Err(LearnError::Unavailable(format!(
                     "Saved, but the enrollment state did not become {} after saving. Refresh the enrollment.",
                     change.action.status()
@@ -4183,7 +4578,15 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             let body = revoke_body(revocation)?;
             let suffix = format!("/certificates/{}/revoke", escape(certificate_id));
             self.post(&suffix, &body, key)?;
-            match self.get_assignment_detail(id).await? {
+            match self
+                .get_assignment_detail(id)
+                .await
+                .map_err(|error| {
+                    saved_but(
+                        error,
+                        "Saved, but the updated enrollment could not be re-read. Refresh the enrollment.",
+                    )
+                })? {
                 Some(detail)
                     if detail.certificate.as_ref().is_some_and(|cert| {
                         cert.id == certificate_id && !cert.revocation_id.is_empty()
@@ -4275,7 +4678,15 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                     "Saved, but the enrollment receipt was not assigned at version 1. Refresh the course.".into(),
                 ));
             }
-            match self.get_assignment_detail(&receipt_id).await? {
+            match self
+                .get_assignment_detail(&receipt_id)
+                .await
+                .map_err(|error| {
+                    saved_but(
+                        error,
+                        "Saved, but the new enrollment could not be re-read. Refresh the course.",
+                    )
+                })? {
                 Some(detail)
                     if detail.assignment.id == receipt_id
                         && detail.assignment.course_id == request.course_id.trim()
@@ -4316,7 +4727,12 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or_default();
-            match self.get_course(&id).await? {
+            match self.get_course(&id).await.map_err(|error| {
+                saved_but(
+                    error,
+                    "Saved, but the new course could not be re-read. Refresh the courses.",
+                )
+            })? {
                 Some(course)
                     if course.id == id
                         && course.title == request.title.trim()
@@ -4368,7 +4784,12 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                     "Saved, but the reviewed course did not match after saving. Refresh the course.".into(),
                 ));
             }
-            match self.get_course(id).await? {
+            match self.get_course(id).await.map_err(|error| {
+                saved_but(
+                    error,
+                    "Saved, but the reviewed course could not be re-read. Refresh the course.",
+                )
+            })? {
                 Some(course)
                     if course.id == id
                         && course.state == change.action.status()
@@ -4609,7 +5030,13 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                     account_id: None,
                     person_id: Some(person_id.clone()),
                 })
-                .await?;
+                .await
+                .map_err(|error| {
+                    saved_but(
+                        error,
+                        "Saved, but the prepared worker could not be re-read. Refresh learner setup.",
+                    )
+                })?;
             if !view.person.as_ref().is_some_and(|found| found.id == person_id)
                 || !view
                     .account
@@ -4684,7 +5111,13 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                     account_id: None,
                     person_id: Some(person_id.trim().to_owned()),
                 })
-                .await?;
+                .await
+                .map_err(|error| {
+                    saved_but(
+                        error,
+                        "Saved, but the placed worker could not be re-read. Refresh learner setup.",
+                    )
+                })?;
             if !view
                 .person
                 .as_ref()
@@ -4745,7 +5178,13 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                     account_id: None,
                     person_id: Some(person_id.trim().to_owned()),
                 })
-                .await?;
+                .await
+                .map_err(|error| {
+                    saved_but(
+                        error,
+                        "Saved, but the worker could not be re-read. Refresh learner setup.",
+                    )
+                })?;
             if !view
                 .person
                 .as_ref()
@@ -4757,6 +5196,51 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 ));
             }
             Ok(WorkerOutcome { receipt, view })
+        })
+    }
+
+    fn get_work_role_choices<'a>(&'a self, company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            let company_id = company_id.trim();
+            let reply = self.get_work_roles(company_id)?;
+            let data = data_of(&reply.body)?;
+            work_role_choices_of(&data, company_id).ok_or_else(|| {
+                LearnError::Unavailable("malformed work role choices".into())
+            })
+        })
+    }
+
+    fn select_work_role<'a>(
+        &'a self,
+        company_id: &'a str,
+        assignment_id: &'a str,
+        assignment_version: i64,
+        revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async move {
+            let company_id = company_id.trim();
+            let assignment_id = assignment_id.trim();
+            if !work_role_select_input_ok(
+                company_id,
+                assignment_id,
+                assignment_version,
+                revision,
+            ) {
+                return Err(LearnError::Invalid(
+                    "Select a current work role and retry.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "assignmentId": assignment_id,
+                "assignmentVersion": assignment_version,
+                "revision": revision,
+            })
+            .to_string();
+            let reply = self.post_work_role(company_id, &body)?;
+            let data = data_of(&reply.body)?;
+            work_role_selected_of(&data, company_id, assignment_id).ok_or_else(|| {
+                LearnError::Unavailable("malformed work role selection".into())
+            })
         })
     }
 }
@@ -5253,6 +5737,90 @@ mod tests {
     }
 
     #[test]
+    fn http_get_course_redrives_workspace_emitted_erpx_v1_id() {
+        let emitted = "learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5";
+        let course = format!(
+            r#"{{"id":"{emitted}","company_id":"local-co","title":"Legacy safety basics","description":"Practical operating and emergency-stop procedure.","provider":"Internal academy","duration_minutes":60,"required_for":"all_staff","status":"draft","created_by":"usr_first_admin_772a7ed6-703a-45d0-9172-ed2f0b856136","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1797651593023,"updated_at":1797651593023}}"#
+        );
+        let workspace = format!(
+            r#"{{"data":{{"courses":[{course}],"assignments":[],"people":[],"canWrite":true,"canReview":true,"actorId":"user-1"}},"context":{{}}}}"#
+        );
+        let detail_body = format!(r#"{{"data":{course},"context":{{}}}}"#);
+        let rec = DocRec::new(
+            vec![doc_reply(200, &workspace), doc_reply(200, &detail_body)],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.list_courses()).expect("workspace accepted");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, emitted);
+        let detail = ev_run(port.get_course(&page.items[0].id))
+            .expect("legacy course detail accepted")
+            .expect("course present");
+        assert_eq!(detail.id, emitted);
+        assert_eq!(detail.title, "Legacy safety basics");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[1].1,
+            format!(
+                "https://acme.test/api/v1/holdings/acme/learning/courses/{emitted}"
+            )
+        );
+    }
+
+    #[test]
+    fn http_list_assignments_reads_workspace_rows() {
+        let assignment = |id: &str, status: &str, score: &str, learner: &str| {
+            format!(
+                r#"{{"id":"{id}","company_id":"co1","branch_id":"br1","department_id":null,"course_id":"c1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"{status}","attendance":null,"score_bps":{score},"result_evidence":null,"completion_reason":null,"created_by":"user-1","version":1,"created_at":10,"updated_at":10,"course_title":"Safety basics","required_for":null,"learner_name":{learner},"learner_eligible":1}}"#
+            )
+        };
+        let workspace = format!(
+            r#"{{"data":{{"courses":[],"assignments":[{a1},{a2}],"people":[],"canWrite":true,"canReview":true,"actorId":"user-1"}},"context":{{}}}}"#,
+            a1 = assignment("a1", "assigned", "null", "null"),
+            a2 = assignment("a2", "completed", "8500", r#""Niran""#),
+        );
+        let malformed = format!(
+            r#"{{"data":{{"courses":[],"assignments":[{}],"people":[],"canWrite":true,"canReview":true,"actorId":"user-1"}},"context":{{}}}}"#,
+            assignment("a3", "completed", "10001", r#""Niran""#),
+        );
+        let rec = DocRec::new(
+            vec![doc_reply(200, &workspace), doc_reply(200, &malformed)],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.list_assignments()).expect("assignments accepted");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "a1");
+        assert_eq!(page.items[0].state, "assigned");
+        assert_eq!(page.items[0].learner_name, "");
+        assert_eq!(page.items[0].score_bps, None);
+        assert_eq!(page.items[1].id, "a2");
+        assert_eq!(page.items[1].course_title, "Safety basics");
+        assert_eq!(page.items[1].learner_name, "Niran");
+        assert_eq!(page.items[1].score_bps, Some(8500));
+        assert_eq!(
+            ev_run(port.list_assignments()).expect_err("malformed assignment rejected"),
+            LearnError::Unavailable("malformed assignment row".to_owned())
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(call.0, "GET");
+            assert_eq!(
+                call.1,
+                "https://acme.test/api/v1/holdings/acme/learning/workspace"
+            );
+        }
+    }
+
+    #[test]
     fn http_get_course_rejects_blank_id_and_foreign_company_reply() {
         let blank_rec = DocRec::new(Vec::new(), Vec::new(), 200, "{}");
         let blank_port = doc_port(blank_rec.clone());
@@ -5425,6 +5993,191 @@ mod tests {
             calls[3].1.ends_with("/learning/assignments/a1"),
             "{}",
             calls[3].1
+        );
+    }
+
+    #[test]
+    fn http_complete_assignment_requires_matching_receipt_and_version() {
+        let detail = |version: i64| {
+            let row = format!(
+                r#"{{"id":"a1","course_id":"course-1","course_title":"Safety basics","learner_name":"Niran","due_date":"2026-01-15","status":"completed","score_bps":9000,"attendance":"attended","result_evidence":"evidence-1","completion_reason":"Done now","required_for":"all_staff","version":{version},"learner_id":"p1","learner_eligible":true}}"#
+            );
+            doc_reply(
+                200,
+                &format!(
+                    r#"{{"data":{{"assignment":{row},"canWrite":true,"canReview":false,"actorId":"user-1","history":[],"handoff":null,"certificate":null,"benefitContinuation":null}},"context":{{}}}}"#
+                ),
+            )
+        };
+        let change = AssignmentChange {
+            action: AssignmentAction::Complete,
+            expected_version: 2,
+            reason: "Finished the course".to_owned(),
+            attendance: Some("attended".to_owned()),
+            score_bps: Some(9000),
+            evidence: Some("evidence-1".to_owned()),
+            attachment_set_ids: Vec::new(),
+            certificate_valid_from: None,
+            certificate_expires_on: None,
+        };
+        let run = |receipt: TransportResponse, reread: TransportResponse| {
+            let port = doc_port(DocRec::new(vec![reread], vec![receipt], 200, "{}"));
+            ev_run(port.change_assignment(" a1 ", &change, "action-key-123456"))
+        };
+        let ok = run(
+            doc_reply(
+                200,
+                r#"{"data":{"id":"a1","status":"completed","version":3},"context":{}}"#,
+            ),
+            detail(3),
+        )
+        .expect("matching completion receipt succeeds");
+        assert_eq!(ok.assignment.id, "a1");
+        assert_eq!(ok.assignment.state, "completed");
+        assert_eq!(ok.version, 3);
+        assert_eq!(
+            run(
+                doc_reply(
+                    200,
+                    r#"{"data":{"id":"a9","status":"completed","version":3},"context":{}}"#,
+                ),
+                detail(3),
+            ),
+            Err(LearnError::Unavailable(
+                "Saved, but the enrollment receipt did not match after saving. Refresh the enrollment."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(
+            run(doc_reply(200, r#"{"data":{},"context":{}}"#), detail(3)),
+            Err(LearnError::Unavailable(
+                "missing enrollment id after saving".to_owned()
+            ))
+        );
+        assert!(matches!(
+            run(
+                doc_reply(
+                    200,
+                    r#"{"data":{"id":"a1","status":"completed","version":3},"context":{}}"#,
+                ),
+                detail(2),
+            ),
+            Err(LearnError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_saved_readback_errors_stay_saved_but_except_unauthorized() {
+        let course_change = CourseChange {
+            action: CourseAction::Publish,
+            expected_version: 1,
+            reason: "Ready to publish now".to_owned(),
+        };
+        let run_course = |reread: TransportResponse| {
+            let rec = DocRec::new(
+                vec![reread],
+                vec![doc_reply(
+                    200,
+                    r#"{"data":{"id":"course-1","status":"published","version":2},"context":{}}"#,
+                )],
+                200,
+                "{}",
+            );
+            let port = doc_port(rec.clone());
+            let out = ev_run(port.change_course("course-1", &course_change, "review-key-12345"));
+            assert_eq!(rec.calls().len(), 2);
+            assert_eq!(rec.calls()[0].0, "POST");
+            out
+        };
+        assert_eq!(
+            run_course(doc_reply(
+                409,
+                r#"{"error":{"code":"LEARNING_CONFLICT","message":"stale"}}"#,
+            )),
+            Err(LearnError::Unavailable(
+                "Saved, but the reviewed course could not be re-read. Refresh the course."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(
+            run_course(doc_reply(
+                401,
+                r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+            )),
+            Err(LearnError::Unauthorized)
+        );
+        let assignment_change = AssignmentChange {
+            action: AssignmentAction::Complete,
+            expected_version: 2,
+            reason: "Finished the course".to_owned(),
+            attendance: Some("attended".to_owned()),
+            score_bps: Some(9000),
+            evidence: Some("evidence-1".to_owned()),
+            attachment_set_ids: Vec::new(),
+            certificate_valid_from: None,
+            certificate_expires_on: None,
+        };
+        let rec = DocRec::new(
+            vec![doc_reply(
+                500,
+                r#"{"error":{"code":"LEARNING_UNAVAILABLE","message":"offline"}}"#,
+            )],
+            vec![doc_reply(
+                200,
+                r#"{"data":{"id":"a1","status":"completed","version":3},"context":{}}"#,
+            )],
+            200,
+            "{}",
+        );
+        let port = doc_port(rec.clone());
+        assert_eq!(
+            ev_run(port.change_assignment("a1", &assignment_change, "action-key-123456")),
+            Err(LearnError::Unavailable(
+                "Saved, but the updated enrollment could not be re-read. Refresh the enrollment."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(rec.calls().len(), 2);
+        assert_eq!(rec.calls()[0].0, "POST");
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "available", "draft")),
+        );
+        let checksum = "a".repeat(64);
+        let bind_body = format!("{{\"setId\":\"set-1\",\"version\":4,\"manifest\":[{{\"linkId\":\"link-1\",\"sourceId\":\"src-1\",\"purposeKey\":\"course_material\",\"checksumSha256\":\"{checksum}\",\"mediaType\":\"application/pdf\",\"bytes\":15}}]}}");
+        let rec = DocRec::new(
+            vec![
+                doc_list_reply(&draft),
+                doc_reply(
+                    409,
+                    r#"{"error":{"code":"LEARNING_CONFLICT","message":"stale"}}"#,
+                ),
+            ],
+            vec![doc_reply(200, &doc_data(&bind_body).body)],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        let snapshot = port.bind_course_documents("set-1", "course-1", 3, "learn-doc-bind-key-1");
+        assert_eq!(
+            ev_run(snapshot),
+            Err(LearnError::Unavailable(
+                "Saved, but the bound documents could not be re-read. Refresh the documents."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(rec.calls().len(), 3);
+        assert_eq!(
+            rec.calls()
+                .iter()
+                .filter(|call| call.0 == "POST")
+                .count(),
+            1
         );
     }
 
@@ -6326,6 +7079,178 @@ mod tests {
         )
     }
 
+    #[test]
+    fn http_get_worker_startup_requires_selected_person_and_account() {
+        let base = r#"{"companyId":"co1","available":false,"schemaAvailable":false,"contextKey":null,"account":null,"person":null,"engagement":null,"placement":null,"readiness":"authority-required","canPrepare":false,"canLink":false,"canPreviewPlacement":false,"canSubmitPlacement":false,"canCancelPlacement":false,"branches":[],"departments":[],"levels":[],"positions":[],"managers":[]}"#;
+        let selected = WorkerSelection {
+            account_id: Some("acct-1".to_owned()),
+            person_id: Some("p-1".to_owned()),
+        };
+        let empty = WorkerSelection::default();
+        let startup_port = |body: &str| {
+            HttpLearnPort::new(
+                "https://acme.test",
+                "acme",
+                Vec::new(),
+                DocRec::new(vec![doc_data(body)], Vec::new(), 200, "{}"),
+            )
+        };
+        let view = ev_run(startup_port(base).get_worker_startup(&empty)).expect("authority view");
+        assert_eq!(view.readiness, "authority-required");
+        assert!(!view.available && view.account.is_none() && view.person.is_none());
+        let account_required = base
+            .replace("\"available\":false", "\"available\":true")
+            .replace("\"schemaAvailable\":false", "\"schemaAvailable\":true")
+            .replace("\"authority-required\"", "\"account-required\"");
+        let view =
+            ev_run(startup_port(&account_required).get_worker_startup(&empty)).expect("account view");
+        assert_eq!(view.readiness, "account-required");
+        assert!(view.available && view.account.is_none() && view.person.is_none());
+        let learner_mismatch = LearnError::Unavailable(
+            "Worker setup did not match this learner. Check again.".to_owned(),
+        );
+        assert_eq!(
+            ev_run(startup_port(base).get_worker_startup(&selected))
+                .expect_err("selected learner absent from authority view"),
+            learner_mismatch
+        );
+        assert_eq!(
+            ev_run(startup_port(&account_required).get_worker_startup(&selected))
+                .expect_err("selected learner absent from account view"),
+            learner_mismatch
+        );
+        let person_only = base
+            .replace("\"available\":false", "\"available\":true")
+            .replace("\"schemaAvailable\":false", "\"schemaAvailable\":true")
+            .replace("\"authority-required\"", "\"person-required\"")
+            .replace(
+                "\"person\":null",
+                "\"person\":{\"id\":\"p-1\",\"legalName\":\"Bo\",\"version\":1}",
+            );
+        assert_eq!(
+            ev_run(startup_port(&person_only).get_worker_startup(&selected))
+                .expect_err("selected account absent from reply"),
+            LearnError::Unavailable(
+                "Worker setup did not match this account. Check again.".to_owned()
+            )
+        );
+        let foreign = person_only.replace("\"id\":\"p-1\"", "\"id\":\"p-9\"");
+        assert_eq!(
+            ev_run(startup_port(&foreign).get_worker_startup(&selected))
+                .expect_err("foreign person"),
+            learner_mismatch
+        );
+        let matching = person_only
+            .replace("\"authority-required\"", "\"ready\"")
+            .replace(
+                "\"account\":null",
+                "\"account\":{\"id\":\"acct-1\",\"name\":\"Account One\",\"email\":\"a@example.test\"}",
+            )
+            .replace("\"person-required\"", "\"ready\"");
+        let view =
+            ev_run(startup_port(&matching).get_worker_startup(&selected)).expect("matching view");
+        assert_eq!(view.readiness, "ready");
+        assert_eq!(view.person.expect("person present").id, "p-1");
+        assert_eq!(view.account.expect("account present").id, "acct-1");
+    }
+
+    #[test]
+    fn http_get_course_session_headers_and_denied_replies() {
+        let emitted = "learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5";
+        let headers = vec![(
+            "cookie".to_owned(),
+            "__Host-erpx-product=session-token".to_owned(),
+        )];
+        let rec = DocRec::new(
+            vec![
+                doc_reply(
+                    404,
+                    r#"{"error":{"code":"LEARNING_COURSE_NOT_FOUND","message":"not found"}}"#,
+                ),
+                doc_reply(
+                    401,
+                    r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+                ),
+            ],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let port = HttpLearnPort::new("https://acme.test", "acme", headers, rec.clone())
+            .with_context(
+                Context::new("co1", "asg1", 7, 3, None, None).expect("context"),
+            );
+        assert!(
+            ev_run(port.get_course(emitted))
+                .expect("unknown emitted id is none")
+                .is_none()
+        );
+        assert_eq!(
+            ev_run(port.get_course(emitted)).expect_err("unauthenticated denied"),
+            LearnError::Unauthorized
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(
+                call.1,
+                format!("https://acme.test/api/v1/holdings/acme/learning/courses/{emitted}")
+            );
+            assert!(call.3.iter().any(|(name, value)| name == "cookie"
+                && value == "__Host-erpx-product=session-token"));
+            assert!(call
+                .3
+                .iter()
+                .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+        }
+    }
+
+    #[test]
+    fn http_get_worker_startup_denied_maps_unauthorized_with_session_headers() {
+        let selected = WorkerSelection {
+            account_id: Some("acct-1".to_owned()),
+            person_id: Some("p-1".to_owned()),
+        };
+        let headers = vec![(
+            "cookie".to_owned(),
+            "__Host-erpx-product=session-token".to_owned(),
+        )];
+        let rec = DocRec::new(
+            vec![
+                doc_reply(
+                    403,
+                    r#"{"error":{"code":"COMPANY_HR_REQUIRED","message":"Use a current Company HR and Organization assignment."}}"#,
+                ),
+                doc_reply(
+                    401,
+                    r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+                ),
+            ],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let port = HttpLearnPort::new("https://acme.test", "acme", headers, rec.clone());
+        assert_eq!(
+            ev_run(port.get_worker_startup(&selected)).expect_err("company hr denied"),
+            LearnError::Unauthorized
+        );
+        assert_eq!(
+            ev_run(port.get_worker_startup(&selected)).expect_err("unauthenticated denied"),
+            LearnError::Unauthorized
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(
+                call.1,
+                "https://acme.test/api/v1/holdings/acme/people/learning-worker-startup?accountId=acct-1&personId=p-1"
+            );
+            assert!(call.3.iter().any(|(name, value)| name == "cookie"
+                && value == "__Host-erpx-product=session-token"));
+        }
+    }
+
     fn doc_link_json(id: &str, source: &str, link_state: &str) -> String {
         format!("{{\"id\":\"{id}\",\"filename\":\"material.pdf\",\"mediaType\":\"application/pdf\",\"bytes\":15,\"sourceState\":\"{source}\",\"linkState\":\"{link_state}\",\"previewAvailable\":false,\"createdAt\":10,\"expiresAt\":9999999999}}")
     }
@@ -6431,6 +7356,98 @@ mod tests {
             .iter()
             .any(|(name, value)| name == "content-type" && value == "application/pdf"));
         assert!(ev_run(port.document_upload_available()).expect("available"));
+    }
+
+    #[test]
+    fn http_add_course_document_accepts_reread_link_settled_available() {
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "available", "draft")),
+        );
+        let rec = DocRec::new(
+            vec![doc_list_reply(""), doc_list_reply(&draft)],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.add_course_document(
+            &doc_file(),
+            "course-1",
+            3,
+            "learn-doc-add-key-1",
+        ))
+        .expect("course document added after fast settlement");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].links[0].id, "link-1");
+        assert_eq!(
+            page.items[0].links[0].source_state.as_deref(),
+            Some("available")
+        );
+        assert_eq!(page.items[0].links[0].link_state, "draft");
+        assert_eq!(rec.calls().len(), 4);
+        assert_eq!(rec.put_calls().len(), 1);
+    }
+
+    #[test]
+    fn http_add_course_document_rejects_reread_link_destroyed() {
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "destroyed", "draft")),
+        );
+        let rec = DocRec::new(
+            vec![doc_list_reply(""), doc_list_reply(&draft)],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert_eq!(rec.put_calls().len(), 1);
+        assert_eq!(rec.calls().len(), 4);
     }
 
     #[test]
@@ -6702,6 +7719,54 @@ mod tests {
         assert_eq!(calls.len(), 3);
         assert!(calls[1].1.ends_with("/attachment-sets/set-1/bind"));
         assert!(calls[1].2.contains("\"expectedTargetVersion\":3"));
+    }
+
+    #[test]
+    fn http_bind_certificate_documents_posts_and_rereads_bound() {
+        let draft = doc_set_json(
+            "set-9",
+            "learning_assignment",
+            "a1",
+            "certificate",
+            2,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "available", "draft")),
+        );
+        let bound = doc_set_json(
+            "set-9",
+            "learning_assignment",
+            "a1",
+            "certificate",
+            2,
+            "bound",
+            &format!("[{}]", doc_link_json("link-1", "available", "bound")),
+        );
+        let checksum = "a".repeat(64);
+        let bind_body = format!("{{\"setId\":\"set-9\",\"version\":3,\"manifest\":[{{\"linkId\":\"link-1\",\"sourceId\":\"src-1\",\"purposeKey\":\"certificate\",\"checksumSha256\":\"{checksum}\",\"mediaType\":\"application/pdf\",\"bytes\":15}}]}}");
+        let rec = DocRec::new(
+            vec![doc_list_reply(&draft), doc_list_reply(&bound)],
+            vec![doc_reply(200, &doc_data(&bind_body).body)],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.bind_certificate_documents(
+            "set-9",
+            "a1",
+            2,
+            "learn-doc-cert-bind-key-1",
+        ))
+        .expect("certificate documents bound");
+        assert_eq!(page.items[0].id, "set-9");
+        assert_eq!(page.items[0].state, "bound");
+        assert!(page.items[0].links[0].ready());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[0].1.contains("targetType=learning_assignment"));
+        assert!(calls[0].1.contains("purposeKey=certificate"));
+        assert!(calls[0].1.contains("targetId=a1"));
+        assert!(calls[1].1.ends_with("/attachment-sets/set-9/bind"));
+        assert!(calls[1].2.contains("\"expectedTargetVersion\":2"));
     }
 
     #[test]
@@ -6978,19 +8043,32 @@ mod tests {
     fn safe_return_path_mirrors_login_next_contract() {
         assert_eq!(
             safe_return_path("/holdings/acme/learn?tab=assignments#top").as_deref(),
-            Some("/holdings/acme/learn?tab=assignments#top")
+            Some("/holdings/acme/learn?tab=assignments")
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/learn?code=x&tab=assignments&token=y&%63ode=z&state=s&session_token=t&_rsc=r").as_deref(),
+            Some("/holdings/acme/learn?tab=assignments")
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/learn?code=x").as_deref(),
+            Some("/holdings/acme/learn")
         );
         assert_eq!(
             safe_return_path("/platform/admin/users").as_deref(),
             Some("/platform/admin/users")
         );
         assert_eq!(
-            safe_return_path("/holdings/acme/learn/../assignments").as_deref(),
-            Some("/holdings/acme/assignments")
+            safe_return_path("/holdings/acme/learn?Token=secret&CODE=x&tab=assignments").as_deref(),
+            Some("/holdings/acme/learn?tab=assignments")
         );
         assert_eq!(
-            safe_return_path("/holdings/acme/%2e%2e/login").as_deref(),
-            Some("/holdings/login")
+            safe_return_path("/holdings/acme/learn?SESSION_TOKEN=x&_RSC=y&STATE=z&tab=assignments")
+                .as_deref(),
+            Some("/holdings/acme/learn?tab=assignments")
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/.../front").as_deref(),
+            Some("/holdings/acme/.../front")
         );
         for rejected in [
             "",
@@ -7005,6 +8083,23 @@ mod tests {
             "/holdings/acme/learn tab",
             "/holdings/acme\\learn",
             "/holdings/acme/../../login",
+            "/holdings/acme/learn?x=%5cevil",
+            "/holdings/acme/learn?x=a\\b",
+            "/holdings/acme/learn?x=%0a",
+            "/holdings/acme/learn?x=\u{7f}",
+            "/holdings/acme/learn/../assignments",
+            "/holdings/acme/%2e%2e/login",
+            "/holdings/acme/./front",
+            "/holdings/acme/%2e%2e/%2e%2e/platform/admin",
+            "/holdings/acme/learn?x=%zz",
+            "/holdings/acme/learn?x=%",
+            "/holdings/acme/learn?x=%2",
+            "/holdings/acme/learn?x=%ff",
+            "/holdings/acme/learn\u{00a0}tab",
+            "/holdings/acme/learn\u{2003}tab",
+            "/holdings/acme/learn\u{2028}tab",
+            "/holdings/acme/learn\u{3000}tab",
+            "/holdings/acme/learn\u{feff}tab",
         ] {
             assert_eq!(safe_return_path(rejected), None, "{rejected}");
         }
@@ -7022,6 +8117,10 @@ mod tests {
         );
         assert_eq!(login_href("https://evil.test/holdings/acme/learn"), "/login");
         assert_eq!(login_href("/login"), "/login");
+        assert_eq!(
+            login_href("/holdings/acme/learn?code=secret&tab=assignments#top"),
+            "/login?next=%2Fholdings%2Facme%2Flearn%3Ftab%3Dassignments"
+        );
     }
 
     #[test]
@@ -7051,5 +8150,283 @@ mod tests {
             r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#,
         ));
         assert_eq!(ev_run(port.get_evidence(&query)), Err(LearnError::Unauthorized));
+    }
+
+    #[derive(Clone)]
+    struct RoleRec {
+        log: std::sync::Arc<
+            std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+        >,
+        status: u16,
+        body: String,
+    }
+
+    impl RoleRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                status,
+                body: body.to_owned(),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for RoleRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                format!("GET {url}"),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                format!("POST {url}"),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by work role calls".to_owned())
+        }
+    }
+
+    fn role_port(rec: RoleRec) -> HttpLearnPort<RoleRec> {
+        HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            vec![(
+                "x-erpx-context-assignment".to_owned(),
+                "stale-asg".to_owned(),
+            )],
+            rec,
+        )
+    }
+
+    fn role_choices_body() -> String {
+        r#"{"data":{"valid":true,"revision":7,"assignmentId":"asg-1","assignmentVersion":3,"companyId":"co1","userId":"u1","options":[{"id":"asg-1","version":3,"role":"holding_owner","companyId":"co1","label":"Holding owner","href":"/holdings/acme/home"}]}}"#
+            .to_owned()
+    }
+
+    #[test]
+    fn work_role_choices_reads_active_assignments_scoped_to_company() {
+        let rec = RoleRec::new(200, &role_choices_body());
+        let port = role_port(rec.clone());
+        let choices = ev_run(port.get_work_role_choices("co1")).expect("choices read");
+        assert_eq!(choices.company_id, "co1");
+        assert_eq!(choices.revision, 7);
+        assert!(choices.valid);
+        assert_eq!(choices.selected_id.as_deref(), Some("asg-1"));
+        assert_eq!(choices.selected_version, Some(3));
+        assert_eq!(choices.options.len(), 1);
+        assert_eq!(choices.options[0].role, "holding_owner");
+        assert_eq!(choices.options[0].href, "/holdings/acme/home");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "GET https://acme.test/api/v1/holdings/acme/assignments/active"
+        );
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "x-erpx-requested-company" && value == "co1"));
+        assert!(!calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-assignment" && value == "stale-asg"));
+    }
+
+    #[test]
+    fn work_role_choices_reject_foreign_or_stale_responses() {
+        let foreign = role_choices_body().replace(r#""companyId":"co1","userId""#, r#""companyId":"co2","userId""#);
+        let port = role_port(RoleRec::new(200, &foreign));
+        assert!(matches!(
+            ev_run(port.get_work_role_choices("co1")),
+            Err(LearnError::Unavailable(_))
+        ));
+        let stale = role_choices_body().replace(r#""assignmentVersion":3"#, r#""assignmentVersion":9"#);
+        let port = role_port(RoleRec::new(200, &stale));
+        assert!(matches!(
+            ev_run(port.get_work_role_choices("co1")),
+            Err(LearnError::Unavailable(_))
+        ));
+        let ghost = role_choices_body().replace(r#""companyId":"co1","label""#, r#""companyId":"co2","label""#);
+        let port = role_port(RoleRec::new(200, &ghost));
+        assert!(matches!(
+            ev_run(port.get_work_role_choices("co1")),
+            Err(LearnError::Unavailable(_))
+        ));
+        let invalid_selected = r#"{"data":{"valid":false,"revision":7,"assignmentId":"asg-1","assignmentVersion":3,"companyId":"co1","userId":"u1","options":[]}}"#;
+        let port = role_port(RoleRec::new(200, invalid_selected));
+        assert!(matches!(
+            ev_run(port.get_work_role_choices("co1")),
+            Err(LearnError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn work_role_choices_map_auth_errors_without_calling_for_blank_company() {
+        let port = role_port(RoleRec::new(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+        ));
+        assert_eq!(
+            ev_run(port.get_work_role_choices("co1")),
+            Err(LearnError::Unauthorized)
+        );
+        let rec = RoleRec::new(200, &role_choices_body());
+        let port = role_port(rec.clone());
+        assert!(matches!(
+            ev_run(port.get_work_role_choices(" ")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn select_work_role_posts_versioned_choice_and_parses_receipt() {
+        let rec = RoleRec::new(
+            200,
+            r#"{"data":{"assignmentId":"asg-1","revision":8,"href":"/holdings/acme/home","companyId":"co1","userId":"u1","appliesToWorkspace":true}}"#,
+        );
+        let port = role_port(rec.clone());
+        let selected = ev_run(port.select_work_role("co1", "asg-1", 3, 7))
+            .expect("work role selected");
+        assert_eq!(selected.assignment_id, "asg-1");
+        assert_eq!(selected.revision, 8);
+        assert_eq!(selected.href, "/holdings/acme/home");
+        assert_eq!(selected.company_id, "co1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "POST https://acme.test/api/v1/holdings/acme/assignments/active"
+        );
+        let sent: Value =
+            serde_json::from_str(&calls[0].2).expect("selection body is JSON");
+        assert_eq!(sent.as_object().map(|fields| fields.len()), Some(3));
+        assert_eq!(sent["assignmentId"], "asg-1");
+        assert_eq!(sent["assignmentVersion"], 3);
+        assert_eq!(sent["revision"], 7);
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "origin" && value == "https://acme.test"));
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "x-erpx-requested-company" && value == "co1"));
+    }
+
+    #[test]
+    fn select_work_role_rejects_invalid_input_and_maps_conflict() {
+        let rec = RoleRec::new(200, r#"{"data":{}}"#);
+        let port = role_port(rec.clone());
+        assert!(matches!(
+            ev_run(port.select_work_role("co1", "asg-1", 0, 7)),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(matches!(
+            ev_run(port.select_work_role("co1", "asg-1", 3, -1)),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let port = role_port(RoleRec::new(
+            409,
+            r#"{"error":{"code":"REVISION_CONFLICT","message":"stale revision"}}"#,
+        ));
+        assert!(matches!(
+            ev_run(port.select_work_role("co1", "asg-1", 3, 7)),
+            Err(LearnError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn select_work_role_rejects_mismatched_or_foreign_receipt() {
+        let mismatched = r#"{"data":{"assignmentId":"asg-2","revision":8,"href":"/holdings/acme/home","companyId":"co1","userId":"u1","appliesToWorkspace":true}}"#;
+        let port = role_port(RoleRec::new(200, mismatched));
+        assert_eq!(
+            ev_run(port.select_work_role("co1", "asg-1", 3, 7)),
+            Err(LearnError::Unavailable(
+                "malformed work role selection".to_owned()
+            ))
+        );
+        let foreign = r#"{"data":{"assignmentId":"asg-1","revision":8,"href":"/holdings/acme/home","companyId":"co2","userId":"u1","appliesToWorkspace":true}}"#;
+        let port = role_port(RoleRec::new(200, foreign));
+        assert_eq!(
+            ev_run(port.select_work_role("co1", "asg-1", 3, 7)),
+            Err(LearnError::Unavailable(
+                "malformed work role selection".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn select_work_role_sends_company_only_stamps_with_signed_in_context() {
+        let rec = RoleRec::new(
+            200,
+            r#"{"data":{"assignmentId":"asg-1","revision":8,"href":"/holdings/acme/home","companyId":"co1","userId":"u1","appliesToWorkspace":true}}"#,
+        );
+        let context = Context::new(
+            "co-stale",
+            "asg-stale",
+            1,
+            1,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("valid signed-in context");
+        let port = role_port(rec.clone()).with_context(context);
+        ev_run(port.select_work_role("co1", "asg-1", 3, 7)).expect("work role selected");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].1.iter().any(|(name, _)| {
+            name.to_ascii_lowercase()
+                .starts_with("x-erpx-workspace-")
+        }));
+        let companies: Vec<&str> = calls[0]
+            .1
+            .iter()
+            .filter(|(name, _)| name == "x-erpx-context-company")
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(companies, vec!["co1"]);
+        assert!(!calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-assignment" && value == "asg-stale"));
     }
 }
