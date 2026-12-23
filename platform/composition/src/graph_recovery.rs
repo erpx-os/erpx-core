@@ -67,6 +67,14 @@ fn compensation_blocked() -> BusinessError {
     )
 }
 
+fn retry_blocked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_RECOVERY_RETRY_BLOCKED",
+        "Resolve unknown action outcomes before retrying another action.",
+    )
+}
+
 fn ok_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 128
@@ -112,6 +120,13 @@ fn preflight(
 ) -> Result<(), BusinessError> {
     if !ok_key(&request.action_key) || !ok_id(&request.node_id) || attempt == 0 {
         return Err(invalid());
+    }
+    if state
+        .records()
+        .iter()
+        .any(|record| record.key() != request.action_key && record.outcome() == Outcome::Unknown)
+    {
+        return Err(retry_blocked());
     }
     match state.record(&request.action_key) {
         None => {
@@ -643,6 +658,10 @@ pub async fn run_retry<P: RetryActionPort, L: AttemptLedger>(
                 attempt = record.attempts();
                 pending_probe = true;
             }
+            Outcome::ConfirmedFailure if probe.is_some() => {
+                attempt = record.attempts();
+                pending_probe = true;
+            }
             Outcome::ConfirmedFailure => {
                 let decision = state.record_attempt(
                     &request.action_key,
@@ -827,7 +846,28 @@ async fn run_retry_from<P: RetryActionPort, L: AttemptLedger>(
                     outcome,
                     retry_delay_ms: Some(delay_ms),
                 });
-                attempt = next_attempt;
+                if probe.is_some() {
+                    match resolve_unknown(state, probe, request, attempt).await? {
+                        UnknownResolution::Settled => {
+                            return Ok(summary(request, RetryStatus::Settled, reports));
+                        }
+                        UnknownResolution::Retry { next_attempt } => {
+                            attempt = next_attempt;
+                        }
+                        UnknownResolution::Manual { reason } => {
+                            return Ok(summary(
+                                request,
+                                RetryStatus::ManualReview { reason },
+                                reports,
+                            ));
+                        }
+                        UnknownResolution::Pending => {
+                            return Ok(summary(request, RetryStatus::ProbePending, reports));
+                        }
+                    }
+                } else {
+                    attempt = next_attempt;
+                }
             }
             RecoveryDecision::ManualReview { action_key, reason } => {
                 debug_assert_eq!(action_key, request.action_key);
@@ -955,6 +995,7 @@ fn planned(intent: &CompensationIntent) -> Result<PlannedIntent, LedgerError> {
         "compensationKey": intent.compensation_key,
         "failedKey": intent.failed_key,
         "ownerId": intent.owner_id,
+        "scopeKey": scope_key(&intent.scope),
         "target_company_id": intent.scope.company.as_str(),
     });
     let planned = plan(&GraphOutboxIntent {
@@ -1285,6 +1326,50 @@ fn check_target(
     Ok(())
 }
 
+fn record_comp_receipt(
+    state: &mut RecoveryState,
+    intent: &CompensationIntent,
+) -> Result<(), BusinessError> {
+    let reversible = state
+        .record(&intent.action_key)
+        .map(|record| record.reversible())
+        .unwrap_or(true);
+    let receipt = state.record(&intent.compensation_key).map(|record| {
+        (
+            record.node_id().to_owned(),
+            record.attempts(),
+            record.outcome(),
+        )
+    });
+    match receipt {
+        None => {
+            state.record_attempt(
+                &intent.compensation_key,
+                &intent.node_id,
+                reversible,
+                1,
+                Outcome::ConfirmedSuccess,
+            )?;
+        }
+        Some((node, _, Outcome::Unknown)) if node == intent.node_id => {
+            state.record_probe(&intent.compensation_key, ProbeResult::ConfirmedSuccess)?;
+        }
+        Some((node, attempts, Outcome::ConfirmedFailure)) if node == intent.node_id => {
+            let next = attempts.checked_add(1).ok_or_else(invalid)?;
+            state.record_attempt(
+                &intent.compensation_key,
+                &intent.node_id,
+                reversible,
+                next,
+                Outcome::ConfirmedSuccess,
+            )?;
+        }
+        Some((node, _, Outcome::ConfirmedSuccess)) if node == intent.node_id => {}
+        _ => return Err(target_invalid()),
+    }
+    Ok(())
+}
+
 async fn dispatch_compensation<P: CompensationPort, L: CompensationLedger>(
     port: &mut P,
     ledger: &mut L,
@@ -1300,6 +1385,64 @@ async fn dispatch_compensation<P: CompensationPort, L: CompensationLedger>(
             Err(error)
         }
         Err(error) => Err(error),
+    }
+}
+
+enum CompStep {
+    Executed,
+    Skipped,
+    Interrupted,
+}
+
+async fn dispatch_outcome<P: CompensationPort, L: CompensationLedger>(
+    port: &mut P,
+    ledger: &mut L,
+    intent: &CompensationIntent,
+) -> Result<CompStep, BusinessError> {
+    match dispatch_compensation(port, ledger, intent).await {
+        Ok(()) => Ok(CompStep::Executed),
+        Err(error) if definitive(&error) => Err(error),
+        Err(_) => Ok(CompStep::Interrupted),
+    }
+}
+
+async fn comp_step<P: CompensationPort, L: CompensationLedger>(
+    state: &RecoveryState,
+    port: &mut P,
+    probe: Option<&dyn CompensationProbe>,
+    ledger: &mut L,
+    intent: &CompensationIntent,
+    command: &CompensationCommand,
+    failed_key: &str,
+    now: i64,
+) -> Result<CompStep, BusinessError> {
+    check_target(state, failed_key, command)?;
+    let claim = match ledger.claim(intent, now).await.map_err(ledger_business) {
+        Ok(claim) => claim,
+        Err(error) if definitive(&error) => return Err(error),
+        Err(_) => return Ok(CompStep::Interrupted),
+    };
+    match claim {
+        CompensationClaim::Complete => Ok(CompStep::Skipped),
+        CompensationClaim::Claimed => dispatch_outcome(port, ledger, intent).await,
+        CompensationClaim::Pending => match probe {
+            None => Ok(CompStep::Interrupted),
+            Some(probe) => match probe.probe_compensation(intent) {
+                Err(error) if definitive(&error) => Err(error),
+                Err(_) => Ok(CompStep::Interrupted),
+                Ok(ProbeResult::ConfirmedSuccess) => {
+                    match ledger.mark_complete(intent).await.map_err(ledger_business) {
+                        Ok(()) => Ok(CompStep::Skipped),
+                        Err(error) if definitive(&error) => Err(error),
+                        Err(_) => Ok(CompStep::Interrupted),
+                    }
+                }
+                Ok(ProbeResult::ConfirmedFailure) => {
+                    dispatch_outcome(port, ledger, intent).await
+                }
+                Ok(ProbeResult::Inconclusive) => Ok(CompStep::Interrupted),
+            },
+        },
     }
 }
 
@@ -1319,28 +1462,32 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
     bind(state, scope)?;
     check_revision(state, expected_revision)?;
     if let Some(failed_index) = state.records().iter().position(|record| {
-        record.outcome() == Outcome::ConfirmedFailure
+        !record.key().starts_with("comp:")
+            && record.outcome() == Outcome::ConfirmedFailure
             && record.attempts() >= state.policy().max_attempts()
     }) {
-        let failed_key = state.records()[failed_index].key().to_owned();
         for record in &state.records()[..failed_index] {
             if record.key().starts_with("comp:")
                 && record.outcome() == Outcome::ConfirmedSuccess
                 && record.reversible()
             {
-                check_target(
-                    state,
-                    &failed_key,
-                    &CompensationCommand {
-                        tenant_id: state.tenant_id().to_owned(),
-                        flow_id: state.flow_id().to_owned(),
-                        failed_key: failed_key.clone(),
-                        action_key: record.key().to_owned(),
-                        node_id: record.node_id().to_owned(),
-                        compensation_key: format!("comp:{}", record.key()),
-                        revision: state.revision(),
-                    },
-                )?;
+                let base = &record.key()["comp:".len()..];
+                if base.starts_with("comp:") {
+                    return Err(target_invalid());
+                }
+                let target_index = state
+                    .records()
+                    .iter()
+                    .position(|target| target.key() == base)
+                    .ok_or_else(target_invalid)?;
+                let target = &state.records()[target_index];
+                if target_index >= failed_index
+                    || target.node_id() != record.node_id()
+                    || target.outcome() != Outcome::ConfirmedSuccess
+                    || !target.reversible()
+                {
+                    return Err(target_invalid());
+                }
             }
         }
     }
@@ -1371,10 +1518,29 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
         .map(|review| review.action_key.clone())
         .collect();
     let planned_complete = outcome.complete;
+    for record in state.records() {
+        if record.outcome() != Outcome::ConfirmedSuccess || !record.key().starts_with("comp:") {
+            continue;
+        }
+        let intent = CompensationIntent {
+            scope: scope.clone(),
+            owner_id: owner_id.to_string(),
+            failed_key: failed_key.clone(),
+            action_key: record.key()["comp:".len()..].to_string(),
+            node_id: record.node_id().to_string(),
+            compensation_key: record.key().to_string(),
+        };
+        intent.validate()?;
+        if !ledger.contains(&intent).await.map_err(ledger_business)? {
+            return Err(scope_mismatch());
+        }
+    }
     let mut executed = Vec::new();
     let mut skipped = Vec::new();
     let mut interrupted = Vec::new();
+    let mut reconciled = Vec::new();
     let mut halted = false;
+    let mut failure = None;
     for command in outcome.commands {
         let intent = CompensationIntent {
             scope: scope.clone(),
@@ -1384,47 +1550,51 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
             node_id: command.node_id.clone(),
             compensation_key: command.compensation_key.clone(),
         };
-        intent.validate()?;
+        if let Err(error) = intent.validate() {
+            failure = Some(error);
+            break;
+        }
         if halted {
             continue;
         }
-        check_target(state, &failed_key, &command)?;
-        match ledger
-            .claim(&intent, now)
-            .await
-            .map_err(ledger_business)?
+        match comp_step(
+            state,
+            port,
+            probe,
+            ledger,
+            &intent,
+            &command,
+            &failed_key,
+            now,
+        )
+        .await
         {
-            CompensationClaim::Complete => {
-                skipped.push(intent.compensation_key.clone());
+            Err(error) => {
+                failure = Some(error);
+                break;
             }
-            CompensationClaim::Claimed => {
-                dispatch_compensation(port, ledger, &intent).await?;
+            Ok(CompStep::Executed) => {
                 executed.push(intent.compensation_key.clone());
+                reconciled.push(intent);
             }
-            CompensationClaim::Pending => match probe {
-                None => {
-                    halted = true;
-                    interrupted.push(intent.compensation_key.clone());
-                }
-                Some(probe) => match probe.probe_compensation(&intent)? {
-                    ProbeResult::ConfirmedSuccess => {
-                        ledger
-                            .mark_complete(&intent)
-                            .await
-                            .map_err(ledger_business)?;
-                        skipped.push(intent.compensation_key.clone());
-                    }
-                    ProbeResult::ConfirmedFailure => {
-                        dispatch_compensation(port, ledger, &intent).await?;
-                        executed.push(intent.compensation_key.clone());
-                    }
-                    ProbeResult::Inconclusive => {
-                        halted = true;
-                        interrupted.push(intent.compensation_key.clone());
-                    }
-                },
-            },
+            Ok(CompStep::Skipped) => {
+                skipped.push(intent.compensation_key.clone());
+                reconciled.push(intent);
+            }
+            Ok(CompStep::Interrupted) => {
+                halted = true;
+                interrupted.push(intent.compensation_key.clone());
+            }
         }
+    }
+    if let Some(error) = failure {
+        for intent in &reconciled {
+            let _ = record_comp_receipt(state, intent);
+        }
+        return Err(error);
+    }
+    for intent in &reconciled {
+        record_comp_receipt(state, intent)?;
     }
     Ok(CompensationSummary {
         failed_key,
@@ -1539,6 +1709,37 @@ mod tests {
                 node_id: request.node_id.clone(),
                 attempt: request.attempt,
                 outcome: self.outcome,
+                observed_at: request.now,
+            })
+        }
+    }
+
+    struct AttemptProbe {
+        outcomes: HashMap<u32, ProbeResult>,
+        calls: Mutex<usize>,
+        attempts: Mutex<Vec<u32>>,
+    }
+
+    impl ReceiptProbe for AttemptProbe {
+        fn probe(
+            &self,
+            request: &ReconcileRequest,
+        ) -> Result<crate::graph_reconcile::OwnerReceipt, BusinessError> {
+            *self.calls.lock().unwrap() += 1;
+            self.attempts.lock().unwrap().push(request.attempt);
+            let outcome = self
+                .outcomes
+                .get(&request.attempt)
+                .copied()
+                .unwrap_or(ProbeResult::ConfirmedFailure);
+            Ok(crate::graph_reconcile::OwnerReceipt {
+                scope: request.scope.clone(),
+                owner_id: request.owner_id.clone(),
+                receipt_id: "rcpt-1".into(),
+                action_key: request.action_key.clone(),
+                node_id: request.node_id.clone(),
+                attempt: request.attempt,
+                outcome,
                 observed_at: request.now,
             })
         }
@@ -1670,7 +1871,7 @@ mod tests {
 
     #[derive(Default)]
     struct MemoryLedger {
-        done: HashMap<String, (String, bool)>,
+        done: HashMap<String, (String, bool, String)>,
     }
 
     impl CompensationLedger for MemoryLedger {
@@ -1679,9 +1880,13 @@ mod tests {
             intent: &'a CompensationIntent,
         ) -> Pin<Box<dyn Future<Output = Result<bool, LedgerError>> + Send + 'a>> {
             Box::pin(async move {
-                match self.done.get(&intent.compensation_key) {
+                let key = scope_key(&intent.scope);
+                match self.done.get(&intent.compensation_key).cloned() {
                     None => Ok(false),
-                    Some((owner, _)) if owner == &intent.owner_id => Ok(true),
+                    Some((owner, _, stored)) if stored == key && owner == intent.owner_id => {
+                        Ok(true)
+                    }
+                    Some((_, _, stored)) if stored != key => Ok(false),
                     Some(_) => Err(ledger_conflict().into()),
                 }
             })
@@ -1693,13 +1898,21 @@ mod tests {
             _now: i64,
         ) -> Pin<Box<dyn Future<Output = Result<(), LedgerError>> + Send + 'a>> {
             Box::pin(async move {
-                match self.done.get(&intent.compensation_key) {
-                    Some((owner, _)) if owner == &intent.owner_id => Ok(()),
+                let key = scope_key(&intent.scope);
+                match self.done.get(&intent.compensation_key).cloned() {
+                    Some((owner, _, stored)) if owner == intent.owner_id && stored == key => Ok(()),
+                    Some((_, _, stored)) if stored != key => {
+                        self.done.insert(
+                            intent.compensation_key.clone(),
+                            (intent.owner_id.clone(), false, key),
+                        );
+                        Ok(())
+                    }
                     Some(_) => Err(ledger_conflict().into()),
                     None => {
                         self.done.insert(
                             intent.compensation_key.clone(),
-                            (intent.owner_id.clone(), false),
+                            (intent.owner_id.clone(), false, key),
                         );
                         Ok(())
                     }
@@ -1711,20 +1924,33 @@ mod tests {
             &'a mut self,
             intent: &'a CompensationIntent,
             _now: i64,
-        ) -> Pin<Box<dyn Future<Output = Result<CompensationClaim, LedgerError>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<CompensationClaim, LedgerError>> + Send + 'a>>
+        {
             Box::pin(async move {
-                match self.done.get(&intent.compensation_key) {
-                    Some((owner, complete)) if owner == &intent.owner_id && !*complete => {
+                let key = scope_key(&intent.scope);
+                match self.done.get(&intent.compensation_key).cloned() {
+                    Some((owner, complete, stored))
+                        if owner == intent.owner_id && stored == key && !complete =>
+                    {
                         Ok(CompensationClaim::Pending)
                     }
-                    Some((owner, complete)) if owner == &intent.owner_id && *complete => {
+                    Some((owner, complete, stored))
+                        if owner == intent.owner_id && stored == key && complete =>
+                    {
                         Ok(CompensationClaim::Complete)
+                    }
+                    Some((_, _, stored)) if stored != key => {
+                        self.done.insert(
+                            intent.compensation_key.clone(),
+                            (intent.owner_id.clone(), false, key),
+                        );
+                        Ok(CompensationClaim::Claimed)
                     }
                     Some(_) => Err(ledger_conflict().into()),
                     None => {
                         self.done.insert(
                             intent.compensation_key.clone(),
-                            (intent.owner_id.clone(), false),
+                            (intent.owner_id.clone(), false, key),
                         );
                         Ok(CompensationClaim::Claimed)
                     }
@@ -1737,8 +1963,11 @@ mod tests {
             intent: &'a CompensationIntent,
         ) -> Pin<Box<dyn Future<Output = Result<(), LedgerError>> + Send + 'a>> {
             Box::pin(async move {
+                let key = scope_key(&intent.scope);
                 match self.done.get_mut(&intent.compensation_key) {
-                    Some((owner, complete)) if owner == &intent.owner_id => {
+                    Some((owner, complete, stored))
+                        if owner == &intent.owner_id && *stored == key =>
+                    {
                         *complete = true;
                         Ok(())
                     }
@@ -1752,13 +1981,15 @@ mod tests {
             intent: &'a CompensationIntent,
         ) -> Pin<Box<dyn Future<Output = Result<(), LedgerError>> + Send + 'a>> {
             Box::pin(async move {
-                match self.done.get(&intent.compensation_key) {
+                let key = scope_key(&intent.scope);
+                match self.done.get(&intent.compensation_key).cloned() {
                     None => Ok(()),
-                    Some((owner, complete)) if owner == &intent.owner_id && !*complete => {
+                    Some((_, _, stored)) if stored != key => Ok(()),
+                    Some((owner, complete, _)) if owner == intent.owner_id && !complete => {
                         self.done.remove(&intent.compensation_key);
                         Ok(())
                     }
-                    Some((owner, true)) if owner == &intent.owner_id => Ok(()),
+                    Some((owner, true, _)) if owner == intent.owner_id => Ok(()),
                     Some(_) => Err(ledger_conflict().into()),
                 }
             })
@@ -1795,6 +2026,21 @@ mod tests {
                 self.done.insert(intent.compensation_key.clone());
                 Ok(())
             })
+        }
+    }
+
+    struct DownCompensationProbe;
+
+    impl CompensationProbe for DownCompensationProbe {
+        fn probe_compensation(
+            &self,
+            _intent: &CompensationIntent,
+        ) -> Result<ProbeResult, BusinessError> {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "OWNER_PROBE_DOWN",
+                "The owner compensation probe is unavailable.",
+            ))
         }
     }
 
@@ -1924,11 +2170,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unresolved_other_key_blocks_retry_until_probed() {
+        let mut flow = state(3);
+        flow.record_attempt("u", "nu", true, 1, Outcome::Unknown)
+            .unwrap();
+        flow.record_attempt("k1", "n1", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let req = request(&flow);
+        let mut attempts = MemoryAttempts::default();
+        attempts.seed("k1", 1);
+        let mut port = ScriptedPort::new(vec![Outcome::ConfirmedSuccess]);
+        let error = run_retry(&mut flow, &mut port, None, &mut attempts, &req)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "GRAPH_RECOVERY_RETRY_BLOCKED");
+        assert!(port.calls.is_empty());
+        assert!(!attempts.has("k1", 2));
+        assert_eq!(flow.record("k1").unwrap().attempts(), 1);
+        let mut other = RecoveryState::new(
+            "company-2",
+            "approve",
+            RetryPolicy::new(3, 100, 250).unwrap(),
+        )
+        .unwrap();
+        let mut scope2 = scope();
+        scope2.company = CompanyId::new("company-2").unwrap();
+        let req2 = RetryRequest {
+            scope: scope2,
+            owner_id: "owner-cmd-1".into(),
+            action_key: "k1".into(),
+            node_id: "n1".into(),
+            reversible: true,
+            first_attempt: 1,
+            expected_revision: other.revision(),
+            now: NOW,
+        };
+        let mut attempts2 = MemoryAttempts::default();
+        let mut port2 = ScriptedPort::new(vec![Outcome::ConfirmedSuccess]);
+        let summary = run_retry(&mut other, &mut port2, None, &mut attempts2, &req2)
+            .await
+            .unwrap();
+        assert_eq!(summary.status, RetryStatus::Settled);
+        assert_eq!(port2.calls, [1]);
+    }
+
+    #[tokio::test]
     async fn unknown_on_second_attempt_probes_original_attempt() {
         let mut flow = state(3);
         let req = request(&flow);
-        let probe = ScriptedProbe {
-            outcome: ProbeResult::ConfirmedSuccess,
+        let probe = AttemptProbe {
+            outcomes: HashMap::from([
+                (1, ProbeResult::ConfirmedFailure),
+                (2, ProbeResult::ConfirmedSuccess),
+            ]),
             calls: Mutex::new(0),
             attempts: Mutex::new(Vec::new()),
         };
@@ -1939,9 +2233,95 @@ mod tests {
             .unwrap();
         assert_eq!(summary.status, RetryStatus::Settled);
         assert_eq!(port.calls, [1, 2]);
-        assert_eq!(*probe.calls.lock().unwrap(), 1);
-        assert_eq!(*probe.attempts.lock().unwrap(), [2]);
+        assert_eq!(*probe.calls.lock().unwrap(), 2);
+        assert_eq!(*probe.attempts.lock().unwrap(), [1, 2]);
         assert_eq!(flow.record("k1").unwrap().attempts(), 2);
+        assert_eq!(
+            flow.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+    }
+
+    #[tokio::test]
+    async fn late_success_settles_recorded_failure_without_redispatch() {
+        let mut flow = state(3);
+        flow.record_attempt("k1", "n1", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let mut attempts = MemoryAttempts::default();
+        attempts.seed("k1", 1);
+        let probe = ScriptedProbe {
+            outcome: ProbeResult::ConfirmedSuccess,
+            calls: Mutex::new(0),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let mut port = ScriptedPort::new(vec![Outcome::ConfirmedSuccess]);
+        let req = request(&flow);
+        let summary = run_retry(&mut flow, &mut port, Some(&probe), &mut attempts, &req)
+            .await
+            .unwrap();
+        assert_eq!(summary.status, RetryStatus::Settled);
+        assert!(summary.attempts.is_empty());
+        assert!(port.calls.is_empty());
+        assert_eq!(*probe.calls.lock().unwrap(), 1);
+        assert_eq!(*probe.attempts.lock().unwrap(), [1]);
+        assert!(!attempts.has("k1", 2));
+        assert_eq!(flow.record("k1").unwrap().attempts(), 1);
+        assert_eq!(
+            flow.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+    }
+
+    #[tokio::test]
+    async fn late_failure_probe_advances_recorded_failure_to_next_attempt() {
+        let mut flow = state(3);
+        flow.record_attempt("k1", "n1", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let mut attempts = MemoryAttempts::default();
+        attempts.seed("k1", 1);
+        let probe = ScriptedProbe {
+            outcome: ProbeResult::ConfirmedFailure,
+            calls: Mutex::new(0),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let mut port = ScriptedPort::new(vec![Outcome::ConfirmedSuccess]);
+        let req = request(&flow);
+        let summary = run_retry(&mut flow, &mut port, Some(&probe), &mut attempts, &req)
+            .await
+            .unwrap();
+        assert_eq!(summary.status, RetryStatus::Settled);
+        assert_eq!(port.calls, [2]);
+        assert_eq!(*probe.attempts.lock().unwrap(), [1]);
+        assert_eq!(flow.record("k1").unwrap().attempts(), 2);
+        assert_eq!(
+            flow.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+    }
+
+    #[tokio::test]
+    async fn late_success_after_fresh_failure_blocks_next_attempt() {
+        let mut flow = state(3);
+        let req = request(&flow);
+        let probe = ScriptedProbe {
+            outcome: ProbeResult::ConfirmedSuccess,
+            calls: Mutex::new(0),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let mut attempts = MemoryAttempts::default();
+        let mut port =
+            ScriptedPort::new(vec![Outcome::ConfirmedFailure, Outcome::ConfirmedSuccess]);
+        let summary = run_retry(&mut flow, &mut port, Some(&probe), &mut attempts, &req)
+            .await
+            .unwrap();
+        assert_eq!(summary.status, RetryStatus::Settled);
+        assert_eq!(port.calls, [1]);
+        assert_eq!(*probe.attempts.lock().unwrap(), [1]);
+        assert_eq!(summary.attempts.len(), 1);
+        assert_eq!(summary.attempts[0].attempt, 1);
+        assert_eq!(summary.attempts[0].outcome, Outcome::ConfirmedFailure);
+        assert!(!attempts.has("k1", 2));
+        assert_eq!(flow.record("k1").unwrap().attempts(), 1);
         assert_eq!(
             flow.record("k1").unwrap().outcome(),
             Outcome::ConfirmedSuccess
@@ -2029,8 +2409,16 @@ mod tests {
         .await
         .unwrap();
         assert!(replay.executed.is_empty());
-        assert_eq!(replay.skipped, ["comp:c", "comp:a"]);
+        assert!(replay.skipped.is_empty());
         assert!(replay.interrupted.is_empty());
+        assert_eq!(
+            flow.record("comp:c").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert_eq!(
+            flow.record("comp:a").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
         assert_eq!(port.calls, ["comp:c", "comp:a"]);
     }
 
@@ -2043,7 +2431,7 @@ mod tests {
         };
         let mut ledger = MemoryLedger::default();
         let expected = flow.revision();
-        let error = run_compensation(
+        let summary = run_compensation(
             &mut flow,
             &mut port,
             None,
@@ -2053,8 +2441,16 @@ mod tests {
             expected,
             NOW,
         )
-        .await;
-        assert_eq!(error.unwrap_err().code, "OWNER_COMPENSATION_DOWN");
+        .await
+        .unwrap();
+        assert_eq!(summary.failed_key, "d");
+        assert_eq!(summary.executed, ["comp:c"]);
+        assert_eq!(summary.interrupted, ["comp:a"]);
+        assert!(!summary.complete);
+        assert_eq!(
+            flow.record("comp:c").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
         assert!(ledger.done.contains_key("comp:c"));
         assert!(ledger.done.contains_key("comp:a"));
         port.fail_key = None;
@@ -2072,11 +2468,109 @@ mod tests {
         .await
         .unwrap();
         assert!(summary.executed.is_empty());
-        assert_eq!(summary.skipped, ["comp:c"]);
+        assert!(summary.skipped.is_empty());
         assert_eq!(summary.interrupted, ["comp:a"]);
         assert!(!summary.complete);
         assert_eq!(port.calls, ["comp:c", "comp:a"]);
         assert_eq!(port.done.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn uncertain_compensation_preserves_failed_step_and_halts() {
+        let mut flow = state(2);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let mut port = ScriptedCompensation {
+            fail_key: Some("comp:a".into()),
+            ..ScriptedCompensation::default()
+        };
+        let mut ledger = MemoryLedger::default();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.failed_key, "d");
+        assert!(summary.executed.is_empty());
+        assert!(summary.skipped.is_empty());
+        assert_eq!(summary.interrupted, ["comp:a"]);
+        assert!(!summary.complete);
+        assert!(summary.manual.iter().any(|item| item.action_key() == "d"
+            && item.reason() == ManualItemReason::RetriesExhausted));
+        assert_eq!(port.calls, ["comp:a"]);
+        assert_eq!(
+            flow.record("d").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        assert_eq!(flow.record("d").unwrap().attempts(), 2);
+        let receipt = flow.record("comp:a").unwrap();
+        assert_eq!(receipt.attempts(), 1);
+        assert_eq!(receipt.outcome(), Outcome::ConfirmedFailure);
+        assert!(!ledger.done["comp:a"].1);
+        port.fail_key = None;
+        let probe = ScriptedCompensationProbe {
+            outcome: ProbeResult::ConfirmedFailure,
+            calls: Mutex::new(0),
+        };
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            Some(&probe),
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.failed_key, "d");
+        assert_eq!(summary.executed, ["comp:a"]);
+        assert!(summary.interrupted.is_empty());
+        assert!(summary.complete);
+        assert_eq!(port.calls, ["comp:a", "comp:a"]);
+        let receipt = flow.record("comp:a").unwrap();
+        assert_eq!(receipt.attempts(), 2);
+        assert_eq!(receipt.outcome(), Outcome::ConfirmedSuccess);
+        assert!(ledger.done["comp:a"].1);
+        let mut flow = single_step();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        ledger.record(&single_intent(), NOW).await.unwrap();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            Some(&DownCompensationProbe),
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.failed_key, "d");
+        assert_eq!(summary.interrupted, ["comp:a"]);
+        assert!(!summary.complete);
+        assert!(port.calls.is_empty());
+        assert!(flow.record("comp:a").is_none());
+        assert!(!ledger.done["comp:a"].1);
     }
 
     #[tokio::test]
@@ -2101,6 +2595,10 @@ mod tests {
         )
         .await;
         assert_eq!(error.unwrap_err().code, "OWNER_COMPENSATION_REJECTED");
+        assert_eq!(
+            flow.record("comp:c").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
         assert!(ledger.done.contains_key("comp:c"));
         assert!(!ledger.done.contains_key("comp:a"));
         port.fail_key = None;
@@ -2118,7 +2616,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(summary.executed, ["comp:a"]);
-        assert_eq!(summary.skipped, ["comp:c"]);
+        assert!(summary.skipped.is_empty());
         assert_eq!(port.calls, ["comp:c", "comp:a", "comp:a"]);
         assert_eq!(port.done.len(), 2);
     }
@@ -2169,6 +2667,8 @@ mod tests {
         assert_eq!(flow.revision(), revision);
         let mut port = ScriptedCompensation::default();
         let mut ledger = MemoryLedger::default();
+        ledger.record(&compensation_intent(), NOW).await.unwrap();
+        ledger.mark_complete(&compensation_intent()).await.unwrap();
         let summary = run_compensation(
             &mut flow,
             &mut port,
@@ -2188,8 +2688,14 @@ mod tests {
         assert_eq!(summary.blocked, ["b"]);
         assert!(!summary.complete);
         assert_eq!(port.calls, ["comp:a"]);
-        assert!(!ledger.done.contains_key("comp:c"));
-        assert_eq!(ledger.done["comp:a"], ("owner-cmd-1".to_string(), true));
+        assert_eq!(
+            ledger.done["comp:c"],
+            ("owner-cmd-1".to_string(), true, scope_key(&scope()))
+        );
+        assert_eq!(
+            ledger.done["comp:a"],
+            ("owner-cmd-1".to_string(), true, scope_key(&scope()))
+        );
     }
 
     #[tokio::test]
@@ -2303,6 +2809,7 @@ mod tests {
                 "compensationKey": "comp:c",
                 "failedKey": "d",
                 "ownerId": "owner-cmd-1",
+                "scopeKey": scope_key(&intent.scope),
                 "target_company_id": "company-1",
             })
         );
@@ -2941,7 +3448,7 @@ mod tests {
         assert!(port.calls.is_empty());
         assert_eq!(
             ledger.done["comp:a"],
-            ("owner-cmd-1".to_string(), true)
+            ("owner-cmd-1".to_string(), true, scope_key(&scope()))
         );
         let mut flow = single_step();
         let mut port = ScriptedCompensation::default();
@@ -3205,7 +3712,7 @@ mod tests {
         assert!(port.calls.is_empty());
         assert_eq!(
             ledger.done["comp:a"],
-            ("owner-cmd-1".to_string(), true)
+            ("owner-cmd-1".to_string(), true, scope_key(&scope()))
         );
         assert_eq!(
             ledger.claim(&intent, NOW).await.unwrap(),
@@ -3222,7 +3729,7 @@ mod tests {
         ledger.release(&intent).await.unwrap();
         assert_eq!(
             ledger.done["comp:a"],
-            ("owner-cmd-1".to_string(), true)
+            ("owner-cmd-1".to_string(), true, scope_key(&scope()))
         );
         assert_eq!(
             ledger.claim(&intent, NOW).await.unwrap(),
@@ -3312,7 +3819,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compensation_receipt_is_never_a_target_in_durable_dispatch() {
+    async fn settled_receipt_before_failure_requires_bound_ledger_entry() {
         let mut flow = state(1);
         flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
             .unwrap();
@@ -3336,10 +3843,60 @@ mod tests {
         .await;
         assert_eq!(
             error.unwrap_err().code,
-            "GRAPH_RECOVERY_COMPENSATION_TARGET_INVALID"
+            "GRAPH_RECOVERY_SCOPE_MISMATCH"
         );
         assert!(port.calls.is_empty());
         assert!(ledger.done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settled_receipt_before_failure_skips_only_that_step() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        let settled = CompensationIntent {
+            scope: scope(),
+            owner_id: "owner-cmd-1".into(),
+            failed_key: "d".into(),
+            action_key: "c".into(),
+            node_id: "nc".into(),
+            compensation_key: "comp:c".into(),
+        };
+        ledger.claim(&settled, NOW).await.unwrap();
+        ledger.mark_complete(&settled).await.unwrap();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.failed_key, "d");
+        assert_eq!(summary.executed, ["comp:a"]);
+        assert!(summary.skipped.is_empty());
+        assert!(summary.interrupted.is_empty());
+        assert!(summary.blocked.is_empty());
+        assert!(summary.complete);
+        assert_eq!(port.calls, ["comp:a"]);
+        assert_eq!(
+            flow.record("comp:a").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert_eq!(flow.record("comp:c").unwrap().attempts(), 1);
     }
 
     #[tokio::test]
@@ -3482,5 +4039,394 @@ mod tests {
         );
         assert!(summary.attempts.is_empty());
         assert!(port.calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn restart_receipt_fails_closed_without_redispatch_after_ledger_loss() {
+        let mut flow = single_step();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        ledger.record(&single_intent(), NOW).await.unwrap();
+        let probe = ScriptedCompensationProbe {
+            outcome: ProbeResult::ConfirmedSuccess,
+            calls: Mutex::new(0),
+        };
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            Some(&probe),
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.skipped, ["comp:a"]);
+        assert!(summary.executed.is_empty());
+        assert!(summary.interrupted.is_empty());
+        assert!(summary.complete);
+        assert_eq!(*probe.calls.lock().unwrap(), 1);
+        assert!(port.calls.is_empty());
+        let receipt = flow.record("comp:a").unwrap();
+        assert_eq!(receipt.node_id(), "na");
+        assert_eq!(receipt.attempts(), 1);
+        assert_eq!(receipt.outcome(), Outcome::ConfirmedSuccess);
+        let mut lost = MemoryLedger::default();
+        let mut replay_port = ScriptedCompensation::default();
+        let replay_probe = ScriptedCompensationProbe {
+            outcome: ProbeResult::ConfirmedFailure,
+            calls: Mutex::new(0),
+        };
+        let expected = flow.revision();
+        let replay = run_compensation(
+            &mut flow,
+            &mut replay_port,
+            Some(&replay_probe),
+            &mut lost,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await;
+        assert_eq!(replay.unwrap_err().code, "GRAPH_RECOVERY_SCOPE_MISMATCH");
+        assert!(replay_port.calls.is_empty());
+        assert_eq!(*replay_probe.calls.lock().unwrap(), 0);
+        assert!(lost.done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mid_batch_error_flushes_receipt_and_dropped_ledger_never_redispatches() {
+        let mut flow = partial();
+        let mut port = ScriptedCompensation {
+            fail_key: Some("comp:a".into()),
+            ..ScriptedCompensation::default()
+        };
+        let mut ledger = MemoryLedger::default();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.failed_key, "d");
+        assert_eq!(summary.executed, ["comp:c"]);
+        assert_eq!(summary.interrupted, ["comp:a"]);
+        assert!(!summary.complete);
+        assert_eq!(
+            flow.record("comp:c").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert!(flow.record("comp:a").is_none());
+        let mut lost = MemoryLedger::default();
+        let mut replay_port = ScriptedCompensation::default();
+        let expected = flow.revision();
+        let replay = run_compensation(
+            &mut flow,
+            &mut replay_port,
+            None,
+            &mut lost,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await;
+        assert_eq!(replay.unwrap_err().code, "GRAPH_RECOVERY_SCOPE_MISMATCH");
+        assert!(replay_port.calls.is_empty());
+        assert!(lost.done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settled_receipt_without_bound_ledger_entry_fails_closed() {
+        let mut flow = single_step();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        let expected = flow.revision();
+        let error = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await;
+        assert_eq!(error.unwrap_err().code, "GRAPH_RECOVERY_SCOPE_MISMATCH");
+        assert!(port.calls.is_empty());
+        assert!(ledger.done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settled_receipt_replay_with_foreign_product_or_run_fails_closed() {
+        let mut flow = single_step();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert!(summary.complete);
+        assert_eq!(port.calls, ["comp:a"]);
+        let mut foreign = scope();
+        foreign.product = "crm".into();
+        let expected = flow.revision();
+        let error = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &foreign,
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await;
+        assert_eq!(error.unwrap_err().code, "GRAPH_RECOVERY_SCOPE_MISMATCH");
+        let mut foreign = scope();
+        foreign.run_key = "run-2".into();
+        let expected = flow.revision();
+        let error = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &foreign,
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await;
+        assert_eq!(error.unwrap_err().code, "GRAPH_RECOVERY_SCOPE_MISMATCH");
+        assert_eq!(port.calls, ["comp:a"]);
+    }
+
+    #[tokio::test]
+    async fn retryable_receipt_resumes_at_policy_bound_without_redispatch() {
+        let mut flow = state(2);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.failed_key, "d");
+        assert_eq!(summary.executed, ["comp:c", "comp:a"]);
+        assert!(summary.skipped.is_empty());
+        assert!(summary.interrupted.is_empty());
+        assert!(summary.blocked.is_empty());
+        assert!(summary.complete);
+        assert_eq!(port.calls, ["comp:c", "comp:a"]);
+        let receipt = flow.record("comp:c").unwrap();
+        assert_eq!(receipt.attempts(), 2);
+        assert_eq!(receipt.outcome(), Outcome::ConfirmedSuccess);
+        assert_eq!(
+            flow.record("comp:a").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        let expected = flow.revision();
+        let replay = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert!(replay.executed.is_empty());
+        assert!(replay.skipped.is_empty());
+        assert!(replay.interrupted.is_empty());
+        assert!(replay.complete);
+        assert_eq!(port.calls, ["comp:c", "comp:a"]);
+    }
+
+    #[tokio::test]
+    async fn same_sale_different_actor_never_reissues_closed_or_unknown_retry() {
+        let mut flow = state(3);
+        let mut attempts = MemoryAttempts::default();
+        let mut port = ScriptedPort::new(vec![Outcome::ConfirmedSuccess]);
+        let req = request(&flow);
+        let summary = run_retry(&mut flow, &mut port, None, &mut attempts, &req)
+            .await
+            .unwrap();
+        assert_eq!(summary.status, RetryStatus::Settled);
+        assert_eq!(port.calls, [1]);
+        let mut restarted = state(3);
+        let mut swapped = request(&restarted);
+        swapped.owner_id = "owner-cmd-2".into();
+        let probe = ScriptedProbe {
+            outcome: ProbeResult::ConfirmedFailure,
+            calls: Mutex::new(0),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let error = run_retry(
+            &mut restarted,
+            &mut port,
+            Some(&probe),
+            &mut attempts,
+            &swapped,
+        )
+        .await;
+        assert_eq!(
+            error.unwrap_err().code,
+            "GRAPH_RECOVERY_LEDGER_CONFLICT"
+        );
+        assert_eq!(port.calls, [1]);
+        assert_eq!(port.owners, ["owner-cmd-1"]);
+        assert_eq!(*probe.calls.lock().unwrap(), 0);
+        assert!(restarted.records().is_empty());
+        let mut flow = state(3);
+        let mut attempts = MemoryAttempts::default();
+        let mut port = ScriptedPort::new(vec![Outcome::Unknown]);
+        let probe = ScriptedProbe {
+            outcome: ProbeResult::Inconclusive,
+            calls: Mutex::new(0),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let req = request(&flow);
+        let summary = run_retry(&mut flow, &mut port, Some(&probe), &mut attempts, &req)
+            .await
+            .unwrap();
+        assert_eq!(
+            summary.status,
+            RetryStatus::ManualReview {
+                reason: ManualItemReason::UnknownOutcome
+            }
+        );
+        assert_eq!(
+            flow.record("k1").unwrap().outcome(),
+            Outcome::Unknown
+        );
+        let mut swapped = request(&flow);
+        swapped.owner_id = "owner-cmd-2".into();
+        let probe = ScriptedProbe {
+            outcome: ProbeResult::ConfirmedFailure,
+            calls: Mutex::new(0),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let error = run_retry(&mut flow, &mut port, Some(&probe), &mut attempts, &swapped).await;
+        assert_eq!(
+            error.unwrap_err().code,
+            "GRAPH_RECOVERY_LEDGER_CONFLICT"
+        );
+        assert_eq!(port.calls, [1]);
+        assert_eq!(port.owners, ["owner-cmd-1"]);
+        assert_eq!(*probe.calls.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn same_sale_different_actor_never_reissues_closed_or_pending_compensation() {
+        let mut flow = single_step();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.executed, ["comp:a"]);
+        assert!(summary.complete);
+        let mut restarted = single_step();
+        let expected = restarted.revision();
+        let error = run_compensation(
+            &mut restarted,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-2",
+            expected,
+            NOW,
+        )
+        .await;
+        assert_eq!(
+            error.unwrap_err().code,
+            "GRAPH_RECOVERY_LEDGER_CONFLICT"
+        );
+        assert_eq!(port.calls, ["comp:a"]);
+        assert_eq!(port.owners, ["owner-cmd-1"]);
+        let mut flow = single_step();
+        let mut pending_ledger = MemoryLedger::default();
+        pending_ledger
+            .record(&single_intent(), NOW)
+            .await
+            .unwrap();
+        let mut pending_port = ScriptedCompensation::default();
+        let probe = ScriptedCompensationProbe {
+            outcome: ProbeResult::ConfirmedFailure,
+            calls: Mutex::new(0),
+        };
+        let expected = flow.revision();
+        let error = run_compensation(
+            &mut flow,
+            &mut pending_port,
+            Some(&probe),
+            &mut pending_ledger,
+            &scope(),
+            "owner-cmd-2",
+            expected,
+            NOW,
+        )
+        .await;
+        assert_eq!(
+            error.unwrap_err().code,
+            "GRAPH_RECOVERY_LEDGER_CONFLICT"
+        );
+        assert!(pending_port.calls.is_empty());
+        assert_eq!(*probe.calls.lock().unwrap(), 0);
     }
 }
