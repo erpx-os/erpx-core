@@ -35,6 +35,11 @@ pub struct FinanceTaxWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceTaxWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. Each
 /// method resolves the full selected WorkContext (including
 /// `finance.read`, the applicable purchased-read gate and, for the
@@ -45,39 +50,39 @@ pub trait FinanceTaxWorkspaceHttpBackend: Send + Sync {
     fn finance_tax_identity_workspace<'a>(
         &'a self,
         request: FinanceTaxWorkspaceHttpRequest<'a>,
-    ) -> FinanceTaxWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse>;
     fn finance_withholding_workspace<'a>(
         &'a self,
         request: FinanceTaxWorkspaceHttpRequest<'a>,
         payment_id: Option<String>,
-    ) -> FinanceTaxWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse>;
     fn finance_thai_document_detail<'a>(
         &'a self,
         request: FinanceTaxWorkspaceHttpRequest<'a>,
         id: String,
-    ) -> FinanceTaxWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse>;
     fn finance_tax_register_workspace<'a>(
         &'a self,
         request: FinanceTaxWorkspaceHttpRequest<'a>,
         chart_id: Option<String>,
         filing_month: Option<String>,
         current_month: String,
-    ) -> FinanceTaxWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse>;
     fn finance_tax_entry_detail<'a>(
         &'a self,
         request: FinanceTaxWorkspaceHttpRequest<'a>,
         id: String,
-    ) -> FinanceTaxWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse>;
     fn finance_vat_correction_detail<'a>(
         &'a self,
         request: FinanceTaxWorkspaceHttpRequest<'a>,
         id: String,
-    ) -> FinanceTaxWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse>;
     fn finance_vat_package_detail<'a>(
         &'a self,
         request: FinanceTaxWorkspaceHttpRequest<'a>,
         id: String,
-    ) -> FinanceTaxWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse>;
 }
 
 pub struct FinanceTaxWorkspaceHttpTarget {
@@ -123,6 +128,72 @@ fn query_invalid() -> BusinessError {
         "FINANCE_TAX_WORKSPACE_QUERY_INVALID",
         "Use a valid Finance tax workspace query.",
     )
+}
+
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_TAX_WORKSPACE_CONTEXT_INVALID",
+        "The Finance tax workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn scoped_company(data: &Value, company_id: &str) -> Result<(), BusinessError> {
+    for key in ["correction", "package"] {
+        let Some(row) = data.get(key) else {
+            continue;
+        };
+        match row.get("company_id") {
+            Some(Value::String(owner)) if !owner.is_empty() && owner == company_id => {}
+            _ => return Err(context_invalid()),
+        }
+    }
+    Ok(())
+}
+
+fn envelope(response: FinanceTaxWorkspaceHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    let company_id = response
+        .context
+        .get("companyId")
+        .and_then(Value::as_str)
+        .ok_or_else(context_invalid)?;
+    scoped_company(&response.data, company_id)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -353,7 +424,7 @@ impl FinanceTaxWorkspaceHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.identity_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -366,7 +437,7 @@ impl FinanceTaxWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_tax_identity_workspace(FinanceTaxWorkspaceHttpRequest {
@@ -374,7 +445,8 @@ impl FinanceTaxWorkspaceHttpState {
                 holding_slug: &parsed.target.holding_slug,
                 headers,
             })
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET withholding` handler used by the Router and tests.
@@ -388,7 +460,7 @@ impl FinanceTaxWorkspaceHttpState {
             .withholding_inner(headers, holding_slug, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -401,7 +473,7 @@ impl FinanceTaxWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         let payment_id = parse_withholding_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_withholding_workspace(
@@ -412,7 +484,8 @@ impl FinanceTaxWorkspaceHttpState {
                 },
                 payment_id,
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET thai-documents/{id}` handler used by the Router and tests.
@@ -427,7 +500,7 @@ impl FinanceTaxWorkspaceHttpState {
             .thai_detail_inner(headers, holding_slug, id, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -441,7 +514,7 @@ impl FinanceTaxWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_thai_document_detail(
@@ -452,7 +525,8 @@ impl FinanceTaxWorkspaceHttpState {
                 },
                 id,
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET tax-register` handler used by the Router and tests.
@@ -463,7 +537,7 @@ impl FinanceTaxWorkspaceHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.register_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -476,7 +550,7 @@ impl FinanceTaxWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         let (chart_id, filing_month) = parse_register_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_tax_register_workspace(
@@ -489,7 +563,8 @@ impl FinanceTaxWorkspaceHttpState {
                 filing_month,
                 current_month(),
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET tax-entries/{id}` handler used by the Router and tests.
@@ -504,7 +579,7 @@ impl FinanceTaxWorkspaceHttpState {
             .entry_detail_inner(headers, holding_slug, id, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -518,7 +593,7 @@ impl FinanceTaxWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_tax_entry_detail(
@@ -529,7 +604,8 @@ impl FinanceTaxWorkspaceHttpState {
                 },
                 id,
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET vat-corrections/{id}` handler used by the Router and tests.
@@ -544,7 +620,7 @@ impl FinanceTaxWorkspaceHttpState {
             .correction_detail_inner(headers, holding_slug, id, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -558,7 +634,7 @@ impl FinanceTaxWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_vat_correction_detail(
@@ -569,7 +645,8 @@ impl FinanceTaxWorkspaceHttpState {
                 },
                 id,
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET vat-packages/{id}` handler used by the Router and tests.
@@ -584,7 +661,7 @@ impl FinanceTaxWorkspaceHttpState {
             .package_detail_inner(headers, holding_slug, id, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -598,7 +675,7 @@ impl FinanceTaxWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_vat_package_detail(
@@ -609,7 +686,8 @@ impl FinanceTaxWorkspaceHttpState {
                 },
                 id,
             )
-            .await
+            .await?;
+        envelope(response)
     }
 }
 
@@ -744,24 +822,44 @@ mod tests {
 
     struct FakeBackend {
         error: Option<(FailureKind, &'static str, &'static str)>,
+        context: Option<Value>,
+    }
+
+    fn fake_authorized_context() -> Value {
+        serde_json::json!({
+            "companyId": "company-1",
+            "role": "accountant",
+            "userId": "user-1",
+            "permissions": ["finance.read", "finance.write", "finance.approve"],
+        })
+    }
+
+    impl FakeBackend {
+        fn context(&self) -> Value {
+            self.context.clone().unwrap_or_else(fake_authorized_context)
+        }
     }
 
     impl FinanceTaxWorkspaceHttpBackend for FakeBackend {
         fn finance_tax_identity_workspace<'a>(
             &'a self,
             _request: FinanceTaxWorkspaceHttpRequest<'a>,
-        ) -> FinanceTaxWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => Box::pin(async {
-                    Ok(serde_json::json!({
-                        "identities": [{"id": "tax-identity-1", "status": "approved"}],
-                        "parties": [],
-                        "signatures": [],
-                        "rulePack": {"version": "TH-WHT-2026-10-03-r1"},
-                    }))
+                None => Box::pin(async move {
+                    Ok(FinanceTaxWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "identities": [{"id": "tax-identity-1", "status": "approved"}],
+                            "parties": [],
+                            "signatures": [],
+                            "rulePack": {"version": "TH-WHT-2026-10-03-r1"},
+                        }),
+                        context,
+                    })
                 }),
             }
         }
@@ -770,16 +868,20 @@ mod tests {
             &'a self,
             _request: FinanceTaxWorkspaceHttpRequest<'a>,
             payment_id: Option<String>,
-        ) -> FinanceTaxWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(serde_json::json!({
-                        "payment": payment_id,
-                        "invoices": [],
-                    }))
+                    Ok(FinanceTaxWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "payment": payment_id,
+                            "invoices": [],
+                        }),
+                        context,
+                    })
                 }),
             }
         }
@@ -788,13 +890,17 @@ mod tests {
             &'a self,
             _request: FinanceTaxWorkspaceHttpRequest<'a>,
             id: String,
-        ) -> FinanceTaxWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(serde_json::json!({"document": {"id": id}, "snapshot": {}}))
+                    Ok(FinanceTaxWorkspaceHttpResponse {
+                        data: serde_json::json!({"document": {"id": id}, "snapshot": {}}),
+                        context,
+                    })
                 }),
             }
         }
@@ -805,16 +911,20 @@ mod tests {
             chart_id: Option<String>,
             filing_month: Option<String>,
             _current_month: String,
-        ) -> FinanceTaxWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(serde_json::json!({
-                        "chartId": chart_id,
-                        "filingMonth": filing_month,
-                    }))
+                    Ok(FinanceTaxWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "chartId": chart_id,
+                            "filingMonth": filing_month,
+                        }),
+                        context,
+                    })
                 }),
             }
         }
@@ -823,12 +933,18 @@ mod tests {
             &'a self,
             _request: FinanceTaxWorkspaceHttpRequest<'a>,
             id: String,
-        ) -> FinanceTaxWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => Box::pin(async move { Ok(serde_json::json!({"entry": {"id": id}})) }),
+                None => Box::pin(async move {
+                    Ok(FinanceTaxWorkspaceHttpResponse {
+                        data: serde_json::json!({"entry": {"id": id}}),
+                        context,
+                    })
+                }),
             }
         }
 
@@ -836,13 +952,20 @@ mod tests {
             &'a self,
             _request: FinanceTaxWorkspaceHttpRequest<'a>,
             id: String,
-        ) -> FinanceTaxWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(serde_json::json!({"correction": {"id": id}, "entries": []}))
+                    Ok(FinanceTaxWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "correction": {"id": id, "company_id": "company-1", "root_entry_id": "entry-root-1"},
+                            "entries": [{"previous": {"id": "entry-prev-1"}, "replacement": {"id": "entry-root-1"}}],
+                        }),
+                        context,
+                    })
                 }),
             }
         }
@@ -851,17 +974,126 @@ mod tests {
             &'a self,
             _request: FinanceTaxWorkspaceHttpRequest<'a>,
             id: String,
-        ) -> FinanceTaxWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => {
-                    Box::pin(
-                        async move { Ok(serde_json::json!({"package": {"id": id}, "events": []})) },
-                    )
-                }
+                None => Box::pin(async move {
+                    Ok(FinanceTaxWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "package": {"id": id, "company_id": "company-1", "chart_id": "chart-1", "filing_month": "2026-02"},
+                            "snapshot": {},
+                            "events": [],
+                            "currentRegisterMatches": true,
+                            "pendingCorrections": 0,
+                        }),
+                        context,
+                    })
+                }),
             }
+        }
+    }
+
+    struct MalformedRowBackend {
+        correction: Value,
+        package: Value,
+    }
+
+    impl FinanceTaxWorkspaceHttpBackend for MalformedRowBackend {
+        fn finance_tax_identity_workspace<'a>(
+            &'a self,
+            _request: FinanceTaxWorkspaceHttpRequest<'a>,
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            Box::pin(async move {
+                Ok(FinanceTaxWorkspaceHttpResponse {
+                    data: serde_json::json!({}),
+                    context: fake_authorized_context(),
+                })
+            })
+        }
+
+        fn finance_withholding_workspace<'a>(
+            &'a self,
+            _request: FinanceTaxWorkspaceHttpRequest<'a>,
+            _payment_id: Option<String>,
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            Box::pin(async move {
+                Ok(FinanceTaxWorkspaceHttpResponse {
+                    data: serde_json::json!({}),
+                    context: fake_authorized_context(),
+                })
+            })
+        }
+
+        fn finance_thai_document_detail<'a>(
+            &'a self,
+            _request: FinanceTaxWorkspaceHttpRequest<'a>,
+            _id: String,
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            Box::pin(async move {
+                Ok(FinanceTaxWorkspaceHttpResponse {
+                    data: serde_json::json!({}),
+                    context: fake_authorized_context(),
+                })
+            })
+        }
+
+        fn finance_tax_register_workspace<'a>(
+            &'a self,
+            _request: FinanceTaxWorkspaceHttpRequest<'a>,
+            _chart_id: Option<String>,
+            _filing_month: Option<String>,
+            _current_month: String,
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            Box::pin(async move {
+                Ok(FinanceTaxWorkspaceHttpResponse {
+                    data: serde_json::json!({}),
+                    context: fake_authorized_context(),
+                })
+            })
+        }
+
+        fn finance_tax_entry_detail<'a>(
+            &'a self,
+            _request: FinanceTaxWorkspaceHttpRequest<'a>,
+            _id: String,
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            Box::pin(async move {
+                Ok(FinanceTaxWorkspaceHttpResponse {
+                    data: serde_json::json!({}),
+                    context: fake_authorized_context(),
+                })
+            })
+        }
+
+        fn finance_vat_correction_detail<'a>(
+            &'a self,
+            _request: FinanceTaxWorkspaceHttpRequest<'a>,
+            _id: String,
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let data = self.correction.clone();
+            Box::pin(async move {
+                Ok(FinanceTaxWorkspaceHttpResponse {
+                    data,
+                    context: fake_authorized_context(),
+                })
+            })
+        }
+
+        fn finance_vat_package_detail<'a>(
+            &'a self,
+            _request: FinanceTaxWorkspaceHttpRequest<'a>,
+            _id: String,
+        ) -> FinanceTaxWorkspaceHttpFuture<'a, FinanceTaxWorkspaceHttpResponse> {
+            let data = self.package.clone();
+            Box::pin(async move {
+                Ok(FinanceTaxWorkspaceHttpResponse {
+                    data,
+                    context: fake_authorized_context(),
+                })
+            })
         }
     }
 
@@ -949,7 +1181,10 @@ mod tests {
 
     #[test]
     fn state_rejects_duplicate_and_misorigined_targets() {
-        let backend = || FakeBackend { error: None };
+        let backend = || FakeBackend {
+            error: None,
+            context: None,
+        };
         assert!(FinanceTaxWorkspaceHttpState::new(vec![fake_target(backend())]).is_ok());
         let duplicate = match FinanceTaxWorkspaceHttpState::new(vec![
             fake_target(backend()),
@@ -977,14 +1212,20 @@ mod tests {
     #[test]
     fn router_constructs() {
         assert!(
-            finance_tax_workspace_http_router(vec![fake_target(FakeBackend { error: None })])
+            finance_tax_workspace_http_router(vec![fake_target(FakeBackend {
+                error: None,
+                context: None,
+            })])
                 .is_ok()
         );
     }
 
     #[tokio::test]
     async fn identity_success_pins_exact_body_and_no_store_headers() {
-        let state = fake_state(FakeBackend { error: None });
+        let state = fake_state(FakeBackend {
+            error: None,
+            context: None,
+        });
         let (status, headers, body) = body_text(
             state
                 .finance_tax_identity_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
@@ -992,9 +1233,16 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
         assert_eq!(
-            body,
-            r#"{"data":{"identities":[{"id":"tax-identity-1","status":"approved"}],"parties":[],"rulePack":{"version":"TH-WHT-2026-10-03-r1"},"signatures":[]}}"#
+            parsed["data"],
+            serde_json::json!({
+                "identities": [{"id": "tax-identity-1", "status": "approved"}],
+                "parties": [],
+                "signatures": [],
+                "rulePack": {"version": "TH-WHT-2026-10-03-r1"},
+            })
         );
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
@@ -1003,7 +1251,10 @@ mod tests {
 
     #[tokio::test]
     async fn detail_and_selector_routes_pin_success_bodies() {
-        let state = fake_state(FakeBackend { error: None });
+        let state = fake_state(FakeBackend {
+            error: None,
+            context: None,
+        });
         let (status, _, body) = body_text(
             state
                 .finance_thai_document_detail(
@@ -1016,9 +1267,11 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
         assert_eq!(
-            body,
-            r#"{"data":{"document":{"id":"doc-1"},"snapshot":{}}}"#
+            parsed["data"],
+            serde_json::json!({"document": {"id": "doc-1"}, "snapshot": {}})
         );
 
         let (status, _, body) = body_text(
@@ -1032,7 +1285,12 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"data":{"invoices":[],"payment":"pay-1"}}"#);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
+        assert_eq!(
+            parsed["data"],
+            serde_json::json!({"payment": "pay-1", "invoices": []})
+        );
 
         let (status, _, body) = body_text(
             state
@@ -1045,15 +1303,379 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
         assert_eq!(
-            body,
-            r#"{"data":{"chartId":"chart-1","filingMonth":"2026-02"}}"#
+            parsed["data"],
+            serde_json::json!({"chartId": "chart-1", "filingMonth": "2026-02"})
+        );
+    }
+
+    #[tokio::test]
+    async fn register_and_siblings_carry_authenticated_context_and_fail_closed() {
+        let state = fake_state(FakeBackend {
+            error: None,
+            context: None,
+        });
+        let (status, _, body) = body_text(
+            state
+                .finance_tax_register_workspace(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    Some("chartId=chart-1&filingMonth=2026-02"),
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
+        assert_eq!(parsed["context"]["companyId"], "company-1");
+        assert_eq!(parsed["context"]["userId"], "user-1");
+        assert_eq!(
+            parsed["data"],
+            serde_json::json!({"chartId": "chart-1", "filingMonth": "2026-02"})
+        );
+
+        let (status, _, body) = body_text(
+            state
+                .finance_tax_entry_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "entry-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
+        assert_eq!(parsed["data"], serde_json::json!({"entry": {"id": "entry-1"}}));
+
+        let denied = fake_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "companyId": "company-1",
+                "role": "accountant",
+                "userId": "user-1",
+                "permissions": ["finance.write"],
+            })),
+        });
+        let (status, _, body) = body_text(
+            denied
+                .finance_tax_register_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn correction_and_package_detail_pin_data_and_context_envelope() {
+        let state = fake_state(FakeBackend {
+            error: None,
+            context: None,
+        });
+        let (status, _, body) = body_text(
+            state
+                .finance_vat_correction_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "corr-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
+        assert_eq!(
+            parsed["data"],
+            serde_json::json!({
+                "correction": {"id": "corr-1", "company_id": "company-1", "root_entry_id": "entry-root-1"},
+                "entries": [{"previous": {"id": "entry-prev-1"}, "replacement": {"id": "entry-root-1"}}],
+            })
+        );
+
+        let (status, _, body) = body_text(
+            state
+                .finance_vat_package_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "pkg-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["context"], fake_authorized_context());
+        assert_eq!(
+            parsed["data"],
+            serde_json::json!({
+                "package": {"id": "pkg-1", "company_id": "company-1", "chart_id": "chart-1", "filing_month": "2026-02"},
+                "snapshot": {},
+                "events": [],
+                "currentRegisterMatches": true,
+                "pendingCorrections": 0,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn vat_details_deny_wrong_company_without_envelope() {
+        let correction_denied = fake_state(FakeBackend {
+            error: Some((
+                FailureKind::NotFound,
+                "VAT_CORRECTION_NOT_FOUND",
+                "VAT correction not found in this Company.",
+            )),
+            context: None,
+        });
+        let (status, _, body) = body_text(
+            correction_denied
+                .finance_vat_correction_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "corr-other-company".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                StatusCode::NOT_FOUND,
+                r#"{"error":{"code":"VAT_CORRECTION_NOT_FOUND","message":"VAT correction not found in this Company."}}"#
+            )
+        );
+
+        let package_denied = fake_state(FakeBackend {
+            error: Some((
+                FailureKind::NotFound,
+                "VAT_PACKAGE_NOT_FOUND",
+                "VAT preparation package not found in this Company.",
+            )),
+            context: None,
+        });
+        let (status, _, body) = body_text(
+            package_denied
+                .finance_vat_package_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "pkg-other-company".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                StatusCode::NOT_FOUND,
+                r#"{"error":{"code":"VAT_PACKAGE_NOT_FOUND","message":"VAT preparation package not found in this Company."}}"#
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_context_fails_closed_without_finance_read() {
+        let denied = fake_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "companyId": "company-1",
+                "role": "accountant",
+                "userId": "user-1",
+                "permissions": ["finance.write"],
+            })),
+        });
+        let (status, _, body) = body_text(
+            denied
+                .finance_vat_package_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "pkg-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#
+            )
+        );
+
+        let unscoped = fake_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "role": "accountant",
+                "userId": "user-1",
+                "permissions": ["finance.read"],
+            })),
+        });
+        let (status, _, body) = body_text(
+            unscoped
+                .finance_vat_correction_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "corr-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":{"code":"FINANCE_TAX_WORKSPACE_CONTEXT_INVALID","message":"The Finance tax workspace context is unavailable."}}"#
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_data_company_mismatch_fails_closed() {
+        let invalid =
+            r#"{"error":{"code":"FINANCE_TAX_WORKSPACE_CONTEXT_INVALID","message":"The Finance tax workspace context is unavailable."}}"#;
+        let mismatched = fake_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "companyId": "company-2",
+                "role": "accountant",
+                "userId": "user-1",
+                "permissions": ["finance.read"],
+            })),
+        });
+        let (status, _, body) = body_text(
+            mismatched
+                .finance_vat_correction_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "corr-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, invalid)
+        );
+        let (status, _, body) = body_text(
+            mismatched
+                .finance_vat_package_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "pkg-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, invalid)
+        );
+
+        for (correction, package) in [
+            (
+                serde_json::json!({"correction": {"id": "corr-1"}}),
+                serde_json::json!({"package": {"id": "pkg-1"}}),
+            ),
+            (
+                serde_json::json!({"correction": {"id": "corr-1", "company_id": null}}),
+                serde_json::json!({"package": {"id": "pkg-1", "company_id": null}}),
+            ),
+            (
+                serde_json::json!({"correction": "corr-1"}),
+                serde_json::json!({"package": "pkg-1"}),
+            ),
+        ] {
+            let malformed = FinanceTaxWorkspaceHttpState::new(vec![
+                FinanceTaxWorkspaceHttpTarget {
+                    host: "acme.jesadakorn.com".to_owned(),
+                    holding_slug: "acme".to_owned(),
+                    origin: "https://acme.jesadakorn.com".to_owned(),
+                    backend: Arc::new(MalformedRowBackend { correction, package }),
+                },
+            ])
+            .unwrap();
+            let (status, _, body) = body_text(
+                malformed
+                    .finance_vat_correction_detail(
+                        &headers(GOOD_HOST, GOOD_ORIGIN),
+                        "acme",
+                        "corr-1".to_owned(),
+                        None,
+                    )
+                    .await,
+            )
+            .await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, invalid)
+            );
+            let (status, _, body) = body_text(
+                malformed
+                    .finance_vat_package_detail(
+                        &headers(GOOD_HOST, GOOD_ORIGIN),
+                        "acme",
+                        "pkg-1".to_owned(),
+                        None,
+                    )
+                    .await,
+            )
+            .await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, invalid)
+            );
+        }
+
+        let anonymous = fake_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "companyId": "company-1",
+                "role": "accountant",
+                "permissions": ["finance.read"],
+            })),
+        });
+        let (status, _, body) = body_text(
+            anonymous
+                .finance_vat_correction_detail(
+                    &headers(GOOD_HOST, GOOD_ORIGIN),
+                    "acme",
+                    "corr-1".to_owned(),
+                    None,
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, invalid)
         );
     }
 
     #[tokio::test]
     async fn transport_errors_pin_exact_status_and_body() {
-        let state = fake_state(FakeBackend { error: None });
+        let state = fake_state(FakeBackend {
+            error: None,
+            context: None,
+        });
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
         let query_invalid = r#"{"error":{"code":"FINANCE_TAX_WORKSPACE_QUERY_INVALID","message":"Use a valid Finance tax workspace query."}}"#;
         let origin_forbidden =

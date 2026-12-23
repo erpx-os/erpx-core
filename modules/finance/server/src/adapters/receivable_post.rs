@@ -502,6 +502,7 @@ where
             || facts.invoice_id.as_deref() != Some(id)
             || facts.source_version < 1
             || invoice.source_version != Some(facts.source_version)
+            || facts.status != "sales"
             || !facts.posted
         {
             return Err(conflict(
@@ -656,7 +657,31 @@ where
     .bind(invoice.total_minor.to_string())
     .execute(&mut *c)
     .await?;
-    if money.rows_affected() != 1 {
+    let mut affected = money.rows_affected();
+    if affected == 0 && invoice.source_type.as_deref() == Some("commerce_fulfillment") {
+        affected = sqlx::query(
+            "INSERT INTO money_transaction_snapshots(company_id,source_type,source_id,amount_kind,\
+             transaction_date,currency,currency_scale,amount_units,usd_units,fx_rate_id,\
+             used_latest_fallback,captured_at,carried_source_type,carried_source_id,carried_amount_kind) \
+             SELECT s.company_id,'finance_invoice',$2,'total',$3::date,s.currency,s.currency_scale,\
+             s.amount_units,s.usd_units,s.fx_rate_id,s.used_latest_fallback,$4,s.source_type,\
+             s.source_id,s.amount_kind \
+             FROM money_transaction_snapshots s \
+             WHERE s.company_id=$1 AND s.source_type='commerce_invoice_source' AND s.source_id=$2 \
+             AND s.amount_kind='total' AND s.amount_units=$5::numeric AND s.currency=$6 \
+             AND s.transaction_date=$3::date",
+        )
+        .bind(&actor.company_id)
+        .bind(id)
+        .bind(&invoice.invoice_date)
+        .bind(plan.now().get())
+        .bind(invoice.total_minor.to_string())
+        .bind(&invoice.currency)
+        .execute(&mut *c)
+        .await?
+        .rows_affected();
+    }
+    if affected != 1 {
         return Err(conflict(
             "MONEY_SOURCE_REQUIRED",
             "Retain the receivable invoice's draft Money evidence before posting it.",
@@ -838,12 +863,13 @@ mod tests {
              ('inv-ar-draft','company','party-cust','receivable','INV-AR-1','2026-01-02','2026-02-01','THB',25000,1750,26750,26750,'acct-ar','acct-rev','acct-vat-out','standalone',NULL,NULL,'draft',1,1,'native_lines','creator-user',0,0),\
              ('inv-ar-field','company','party-cust','receivable','INV-AR-2','2026-01-02','2026-02-01','THB',10000,0,10000,10000,'acct-ar','acct-rev',NULL,'field_service','order-9',1,'draft',1,1,'whole_document','creator-user',0,0),\
              ('inv-pay-draft','company','party-cust','payable','BILL-AR-1','2026-01-02','2026-02-01','THB',25000,1750,26750,26750,'acct-rev','acct-ar','acct-vat-out','standalone',NULL,NULL,'draft',1,1,'native_lines','creator-user',0,0),\
-             ('inv-ar-commerce','company','party-cust','receivable','INV-AR-3','2026-01-02','2026-02-01','THB',25000,1750,26750,26750,'acct-ar','acct-rev','acct-vat-out','commerce_fulfillment','ful-1',3,'draft',1,1,'whole_document','creator-user',0,0);\
+             ('inv-ar-commerce','company','party-cust','receivable','INV-AR-3','2026-01-02','2026-02-01','THB',25000,1750,26750,26750,'acct-ar','acct-rev','acct-vat-out','commerce_fulfillment','ful-1',3,'draft',1,1,'whole_document','creator-user',0,0),\
+             ('inv-ar-commerce2','company','party-cust','receivable','INV-AR-4','2026-01-02','2026-02-01','THB',25000,1750,26750,26750,'acct-ar','acct-rev','acct-vat-out','commerce_fulfillment','ful-2',3,'draft',1,1,'whole_document','creator-user',0,0);\
              INSERT INTO finance_invoice_line_versions(id,company_id,invoice_id,source_version,ordinal,description,quantity_millis,unit_price_minor,tax_bps,subtotal_minor,tax_minor,total_minor,currency,account_id,tax_account_id,source_snapshot_json,origin_kind,created_by,created_at) VALUES\
              ('inv-ar-draft:v1:0','company','inv-ar-draft',1,0,'Service',1000,25000,700,25000,1750,26750,'THB','acct-rev','acct-vat-out','{}','native_line','creator-user',0);\
              INSERT INTO money_transaction_snapshots(company_id,source_type,source_id,amount_kind,transaction_date,currency,currency_scale,amount_units,usd_units,captured_at) VALUES\
              ('company','finance_invoice','inv-ar-draft','draft:v1','2026-01-02','THB',2,26750,26750,0),\
-             ('company','finance_invoice','inv-ar-commerce','draft:v1','2026-01-02','THB',2,26750,26750,0);",
+             ('company','commerce_invoice_source','inv-ar-commerce','total','2026-01-02','THB',2,26750,26750,0);",
         )
         .execute(pool.raw())
         .await
@@ -959,6 +985,14 @@ mod tests {
                 attempt(&pool, "poster-user", "ar-post-success-01", "inv-ar-draft", false, &input(Some(2))).await,
                 "IDEMPOTENCY_CONFLICT",
             );
+            business(
+                attempt(&pool, "other-user", "ar-post-success-01", "inv-ar-draft", false, &input(Some(1))).await,
+                "IDEMPOTENCY_CONFLICT",
+            );
+            business(
+                attempt(&pool, "poster-user", "ar-post-success-01", "inv-ar-commerce", false, &input(Some(1))).await,
+                "IDEMPOTENCY_CONFLICT",
+            );
         })
         .await;
     }
@@ -979,6 +1013,7 @@ mod tests {
                 journal_actor: &FinanceActor,
                 clock: &FixedClock,
                 key: &str,
+                id: &str,
                 facts: Option<ReceivablePostSourceFacts>,
             ) -> Result<ReceivablePostResult, Error> {
                 let mut connection = pool.raw().acquire().await.unwrap();
@@ -992,7 +1027,7 @@ mod tests {
                     actor,
                     journal_actor,
                     &CommandKey::new(key).unwrap(),
-                    "inv-ar-commerce",
+                    id,
                     false,
                     &input(Some(1)),
                     clock,
@@ -1013,19 +1048,19 @@ mod tests {
             }
 
             business(
-                with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-none-00001", None).await,
+                with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-none-00001", "inv-ar-commerce", None).await,
                 "RECEIVABLE_POST_SOURCE_CHANGED",
             );
             let stale = ReceivablePostSourceFacts {
                 source_type: "commerce_fulfillment".into(),
                 source_id: "ful-1".into(),
                 source_version: 2,
-                status: "completed".into(),
+                status: "sales".into(),
                 invoice_id: Some("inv-ar-commerce".into()),
                 posted: true,
             };
             business(
-                with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-stale-0001", Some(stale)).await,
+                with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-stale-0001", "inv-ar-commerce", Some(stale)).await,
                 "RECEIVABLE_POST_SOURCE_CHANGED",
             );
             let current = ReceivablePostSourceFacts {
@@ -1034,12 +1069,29 @@ mod tests {
                     source_type: "commerce_fulfillment".into(),
                     source_id: "ful-1".into(),
                     source_version: 3,
-                    status: "completed".into(),
+                    status: "sales".into(),
                     invoice_id: Some("inv-ar-commerce".into()),
                     posted: true,
                 }
             };
-            let posted = with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-post-00001", Some(current))
+            let wrong_kind = ReceivablePostSourceFacts {
+                status: "purchase".into(),
+                ..current.clone()
+            };
+            business(
+                with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-kind-00001", "inv-ar-commerce", Some(wrong_kind)).await,
+                "RECEIVABLE_POST_SOURCE_CHANGED",
+            );
+            let missing = ReceivablePostSourceFacts {
+                source_id: "ful-2".into(),
+                invoice_id: Some("inv-ar-commerce2".into()),
+                ..current.clone()
+            };
+            business(
+                with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-money-0001", "inv-ar-commerce2", Some(missing)).await,
+                "MONEY_SOURCE_REQUIRED",
+            );
+            let posted = with_source(&pool, &actor, &journal_actor, &clock, "ar-comm-post-00001", "inv-ar-commerce", Some(current))
                 .await
                 .unwrap();
             assert_eq!(posted.status, "posted");

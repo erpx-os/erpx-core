@@ -8,9 +8,14 @@
 //! serializable owner unit (including `lock_finance_report_sources` and
 //! `read_financial_report` in `finance_reports`) remain composition
 //! responsibilities supplied through the backend trait; the router never
-//! mints a session, actor, Company scope or permission. The trial-balance
-//! `data` is the report's bare `trialBalance` array; the statements `data`
-//! is the full report object, as the TS route returns them.
+//! mints a session, actor, Company scope or permission. The backend
+//! returns the authorized read context built from that same work
+//! context (authenticated Company and viewer, effective role and held
+//! permissions); the router validates it fail-closed against the
+//! selected Company target, including `finance.read`, and never grants
+//! a permission itself. The trial-balance `data` is the report's bare
+//! `trialBalance` array; the statements `data` is the full report
+//! object, as the TS route returns them.
 use crate::adapters::finance_reports::{BalanceSheet, FinancialReport, ProfitAndLoss};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
@@ -46,6 +51,11 @@ pub struct FinanceReportHttpRequest<'a> {
     pub query: FinancialReportQuery,
 }
 
+pub struct FinanceReportHttpResponse {
+    pub data: FinancialReport,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. The backend
 /// resolves the full selected WorkContext (including `finance.read` and the
 /// Company scope), locks the report sources, and runs
@@ -54,7 +64,7 @@ pub trait FinanceReportHttpBackend: Send + Sync {
     fn financial_report<'a>(
         &'a self,
         request: FinanceReportHttpRequest<'a>,
-    ) -> FinanceReportHttpFuture<'a, FinancialReport>;
+    ) -> FinanceReportHttpFuture<'a, FinanceReportHttpResponse>;
 }
 
 pub struct FinanceReportHttpTarget {
@@ -103,6 +113,51 @@ fn query_invalid() -> BusinessError {
     )
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_REPORT_CONTEXT_INVALID",
+        "The financial report context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value, company_id: &str) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    if context.get("companyId").and_then(Value::as_str) != Some(company_id) {
+        return Err(context_invalid());
+    }
+    for key in ["role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
@@ -142,10 +197,15 @@ fn parse_query(raw: Option<&str>) -> Result<FinancialReportQuery, BusinessError>
         }
         match key.as_str() {
             "periodId" if !value.is_empty() => query.period_id = Some(value),
-            "chartId" if !value.is_empty() => query.chart_id = Some(value),
+            "chartId" | "chart" if !value.is_empty() => {
+                if query.chart_id.as_deref().is_some_and(|seen| seen != value) {
+                    return Err(query_invalid());
+                }
+                query.chart_id = Some(value);
+            }
             "startDate" if !value.is_empty() => query.start_date = Some(value),
             "endDate" if !value.is_empty() => query.end_date = Some(value),
-            "periodId" | "chartId" | "startDate" | "endDate" => {}
+            "periodId" | "chartId" | "chart" | "startDate" | "endDate" => {}
             _ => return Err(query_invalid()),
         }
     }
@@ -352,7 +412,9 @@ impl FinanceReportHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.report_inner(headers, holding_slug, query_raw).await {
-            Ok(report) => bounded(serde_json::json!({"data": trial_data(report)})),
+            Ok(response) => bounded(
+                serde_json::json!({"data": trial_data(response.data), "context": response.context}),
+            ),
             Err(error) => error_response(error),
         }
     }
@@ -365,7 +427,9 @@ impl FinanceReportHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.report_inner(headers, holding_slug, query_raw).await {
-            Ok(report) => bounded(serde_json::json!({"data": statements_data(&report)})),
+            Ok(response) => bounded(
+                serde_json::json!({"data": statements_data(&response.data), "context": response.context}),
+            ),
             Err(error) => error_response(error),
         }
     }
@@ -375,10 +439,10 @@ impl FinanceReportHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query_raw: Option<&str>,
-    ) -> Result<FinancialReport, BusinessError> {
+    ) -> Result<FinanceReportHttpResponse, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         let query = parse_query(query_raw)?;
-        target
+        let response = target
             .target
             .backend
             .financial_report(FinanceReportHttpRequest {
@@ -387,7 +451,9 @@ impl FinanceReportHttpState {
                 headers,
                 query,
             })
-            .await
+            .await?;
+        authorized_context(&response.context, &target.target.company_id)?;
+        Ok(response)
     }
 }
 
@@ -462,8 +528,12 @@ mod tests {
                 other_expenses: "0.00".to_owned(),
                 net_profit: "0.00".to_owned(),
             },
-            trial_balance: vec![serde_json::json!({"code": "1000", "balance": "10.00"})],
+            trial_balance: vec![serde_json::json!({"id": "acct-cash", "code": "1000", "name": "Cash", "category": "asset", "debit": "1000", "credit": "0", "balance": "1000"})],
         }
+    }
+
+    fn valid_context() -> Value {
+        serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read"], "role": "accountant", "userId": "user-1"})
     }
 
     #[test]
@@ -486,6 +556,18 @@ mod tests {
         assert_eq!(query.chart_id.as_deref(), Some("chart-1"));
         assert_eq!(query.start_date.as_deref(), Some("2026-01-01"));
         assert_eq!(query.end_date.as_deref(), Some("2026-01-31"));
+    }
+
+    #[test]
+    fn parse_query_accepts_chart_alias_and_rejects_conflicting_chart() {
+        let query = parse_query(Some("chart=chart-1")).unwrap();
+        assert_eq!(query.chart_id.as_deref(), Some("chart-1"));
+        let query = parse_query(Some("chart=chart-1&chartId=chart-1")).unwrap();
+        assert_eq!(query.chart_id.as_deref(), Some("chart-1"));
+        for raw in ["chart=a&chartId=b", "chartId=a&chart=b"] {
+            let error = parse_query(Some(raw)).unwrap_err();
+            assert_eq!(error.code, "FINANCE_REPORT_QUERY_INVALID", "{raw}");
+        }
     }
 
     #[test]
@@ -519,8 +601,13 @@ mod tests {
             fn financial_report<'a>(
                 &'a self,
                 _request: FinanceReportHttpRequest<'a>,
-            ) -> FinanceReportHttpFuture<'a, FinancialReport> {
-                Box::pin(async { Ok(sample_report()) })
+            ) -> FinanceReportHttpFuture<'a, FinanceReportHttpResponse> {
+                Box::pin(async {
+                    Ok(FinanceReportHttpResponse {
+                        data: sample_report(),
+                        context: valid_context(),
+                    })
+                })
             }
         }
         let target = || FinanceReportHttpTarget {
@@ -554,13 +641,14 @@ mod tests {
         seen: Mutex<Vec<String>>,
         error: Option<BusinessError>,
         dateless: bool,
+        context: Value,
     }
 
     impl FinanceReportHttpBackend for Fake {
         fn financial_report<'a>(
             &'a self,
             request: FinanceReportHttpRequest<'a>,
-        ) -> FinanceReportHttpFuture<'a, FinancialReport> {
+        ) -> FinanceReportHttpFuture<'a, FinanceReportHttpResponse> {
             let query = &request.query;
             self.seen.lock().unwrap().push(format!(
                 "{}:{}:{}:{}:{}:{}",
@@ -576,6 +664,7 @@ mod tests {
                 return Box::pin(async move { Err(error) });
             }
             let dateless = self.dateless;
+            let context = self.context.clone();
             Box::pin(async move {
                 let mut report = sample_report();
                 if dateless {
@@ -584,7 +673,10 @@ mod tests {
                         end_date: None,
                     };
                 }
-                Ok(report)
+                Ok(FinanceReportHttpResponse {
+                    data: report,
+                    context,
+                })
             })
         }
     }
@@ -593,9 +685,9 @@ mod tests {
     const ORIGIN: &str = "https://acme.jesadakorn.com";
     const QUERY: &str = "periodId=period-1&chartId=chart-1&startDate=2026-01-01&endDate=2026-01-31";
     const SEEN: &str = "acme.jesadakorn.com:acme:period-1:chart-1:2026-01-01:2026-01-31";
-    const TRIAL_BODY: &str = r#"{"data":[{"balance":"10.00","code":"1000"}]}"#;
-    const STATEMENTS_BODY: &str = r#"{"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"10.00","code":"1000"}]}}"#;
-    const STATELESS_BODY: &str = r#"{"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"10.00","code":"1000"}]}}"#;
+    const TRIAL_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}"#;
+    const STATEMENTS_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
+    const STATELESS_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
     const NOT_FOUND: (&str, &str) = ("NOT_FOUND", "Not found.");
     const ORIGIN_FORBIDDEN: (&str, &str) = ("ORIGIN_FORBIDDEN", "Use the application origin.");
     const QUERY_INVALID: (&str, &str) = (
@@ -620,10 +712,19 @@ mod tests {
         error: Option<BusinessError>,
         dateless: bool,
     ) -> (FinanceReportHttpState, Arc<Fake>) {
+        make_state_context(error, dateless, valid_context())
+    }
+
+    fn make_state_context(
+        error: Option<BusinessError>,
+        dateless: bool,
+        context: Value,
+    ) -> (FinanceReportHttpState, Arc<Fake>) {
         let fake = Arc::new(Fake {
             seen: Mutex::new(Vec::new()),
             error,
             dateless,
+            context,
         });
         let state = FinanceReportHttpState::new(vec![FinanceReportHttpTarget {
             host: HOST.to_owned(),
@@ -771,10 +872,16 @@ mod tests {
     #[tokio::test]
     async fn routes_by_context_company_and_rejects_closed() {
         fn fake() -> Arc<Fake> {
+            fake_company("acme-co")
+        }
+        fn fake_company(company_id: &str) -> Arc<Fake> {
+            let mut context = valid_context();
+            context["companyId"] = serde_json::json!(company_id);
             Arc::new(Fake {
                 seen: Mutex::new(Vec::new()),
                 error: None,
                 dateless: false,
+                context,
             })
         }
         fn company_headers(company: Option<&str>) -> HeaderMap {
@@ -785,7 +892,7 @@ mod tests {
             headers
         }
         let alpha = fake();
-        let beta = fake();
+        let beta = fake_company("beacon-co");
         let state = FinanceReportHttpState::new(vec![
             FinanceReportHttpTarget {
                 host: HOST.to_owned(),
@@ -807,7 +914,7 @@ mod tests {
             state
                 .trial_balance(&company_headers(Some("beacon-co")), "acme", Some(QUERY))
                 .await,
-            TRIAL_BODY,
+            &TRIAL_BODY.replace("acme-co", "beacon-co"),
         )
         .await;
         assert_eq!(beta.seen.lock().unwrap().as_slice(), [SEEN]);
@@ -867,6 +974,41 @@ mod tests {
         assert_eq!(fake.seen.lock().unwrap().as_slice(), [SEEN]);
     }
 
+    #[tokio::test]
+    async fn context_company_and_permission_errors_are_exact() {
+        let mut wrong_company = valid_context();
+        wrong_company["companyId"] = serde_json::json!("other-co");
+        let (state, _fake) = make_state_context(None, false, wrong_company);
+        assert_error(
+            state
+                .statements(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            (
+                "FINANCE_REPORT_CONTEXT_INVALID",
+                "The financial report context is unavailable.",
+            ),
+        )
+        .await;
+        let mut denied = valid_context();
+        denied["permissions"] = serde_json::json!(["finance.write"]);
+        let (state, _fake) = make_state_context(None, false, denied);
+        assert_error(
+            state
+                .trial_balance(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::FORBIDDEN,
+            (
+                "FINANCE_PERMISSION_REQUIRED",
+                "Finance read permission is required.",
+            ),
+        )
+        .await;
+        let query = parse_query(Some("chart=chart-1&startDate=2026-01-01&endDate=2026-01-31")).unwrap();
+        assert_eq!(query.chart_id.as_deref(), Some("chart-1"));
+        assert_eq!(query.start_date.as_deref(), Some("2026-01-01"));
+    }
+
     async fn serve_router(fake: Arc<Fake>) -> std::net::SocketAddr {
         let router = finance_report_http_router(vec![FinanceReportHttpTarget {
             host: HOST.to_owned(),
@@ -919,6 +1061,7 @@ mod tests {
             seen: Mutex::new(Vec::new()),
             error: None,
             dateless: false,
+            context: valid_context(),
         });
         let addr = serve_router(fake.clone()).await;
 

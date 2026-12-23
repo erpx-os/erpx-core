@@ -431,12 +431,14 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn unique_invoice_number(error: sqlx::Error) -> Error {
-    if error
-        .as_database_error()
-        .and_then(|value| value.code())
-        .as_deref()
-        == Some("23505")
-    {
+    let db = error.as_database_error();
+    if db.and_then(|value| value.code()).as_deref() == Some("23505") {
+        if db.and_then(|value| value.constraint()) == Some("finance_invoices_pkey") {
+            return conflict(
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to a different request.",
+            );
+        }
         return conflict(
             "INVOICE_NUMBER_CONFLICT",
             "Use a unique supplier bill number for this Company.",
@@ -608,6 +610,15 @@ fn debit_allowed_for_source(
             && account.control_kind == "none"
 }
 
+fn fx_accounts_unsupported(
+    source_type: &str,
+    fx_gain_account_id: &Option<String>,
+    fx_loss_account_id: &Option<String>,
+) -> bool {
+    source_type != "commerce_fulfillment"
+        && (fx_gain_account_id.is_some() || fx_loss_account_id.is_some())
+}
+
 fn payable_allowed(account: &Account, chart: &str, currency: &str) -> bool {
     account.status == "active"
         && account.chart_id == chart
@@ -630,6 +641,8 @@ async fn supplier_bill_posting_lines<M: PgSupplierBillMatch>(
     invoice: &Invoice,
     source_type: &str,
     matches: &mut M,
+    fx_gain_account_id: &Option<String>,
+    fx_loss_account_id: &Option<String>,
 ) -> Result<
     (
         String,
@@ -639,8 +652,8 @@ async fn supplier_bill_posting_lines<M: PgSupplierBillMatch>(
     Error,
 > {
     if source_type == "commerce_fulfillment" {
-        let base_currency: Option<String> = sqlx::query_scalar(
-            "SELECT c.base_currency FROM finance_accounts a \
+        let fx_row = sqlx::query(
+            "SELECT a.chart_id,c.base_currency FROM finance_accounts a \
              JOIN finance_charts c ON c.id=a.chart_id \
              WHERE a.id=$1 AND a.company_id=$2",
         )
@@ -648,17 +661,44 @@ async fn supplier_bill_posting_lines<M: PgSupplierBillMatch>(
         .bind(&actor.company_id)
         .fetch_optional(&mut *c)
         .await?;
-        let base_currency = base_currency.ok_or_else(|| {
+        let fx_row = fx_row.ok_or_else(|| {
             invalid(
                 "SUPPLIER_BILL_ACCOUNTS_INVALID",
                 "Use an active clearing account on this Company ledger.",
             )
         })?;
+        let chart_id: String = fx_row.try_get("chart_id")?;
+        let base_currency: String = fx_row.try_get("base_currency")?;
         if base_currency != invoice.currency {
             return Err(conflict(
                 "SUPPLIER_BILL_GOODS_FX_UNSUPPORTED",
                 "Use the retained Commerce goods FX posting path for this foreign-currency matched bill.",
             ));
+        }
+        for (account_id, category) in [
+            (fx_gain_account_id, "other_income"),
+            (fx_loss_account_id, "other_expense"),
+        ] {
+            if let Some(account_id) = account_id {
+                let valid: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM finance_accounts WHERE id=$1 \
+                     AND company_id=$2 AND chart_id=$3 AND currency=$4 AND category=$5 \
+                     AND status='active')",
+                )
+                .bind(account_id)
+                .bind(&actor.company_id)
+                .bind(&chart_id)
+                .bind(&invoice.currency)
+                .bind(category)
+                .fetch_one(&mut *c)
+                .await?;
+                if !valid {
+                    return Err(invalid(
+                        "FX_ACCOUNT_INVALID",
+                        "Use active realized FX gain and loss accounts in this Company chart and currency.",
+                    ));
+                }
+            }
         }
     }
     let matched = if source_type == "commerce_fulfillment" {
@@ -1403,13 +1443,36 @@ async fn insert_draft_money(
     Ok(())
 }
 
-async fn replay(
+fn receipt_bound(
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    authority: Option<&str>,
+    actor: &SalesInvoiceCommandActor,
+    expected_operation: &str,
+    expected_record: &str,
+) -> bool {
+    operation == expected_operation
+        && actor_id == actor.user_id
+        && record_id == expected_record
+        && authority
+            .and_then(|value| serde_json::from_str::<Value>(value).ok())
+            .and_then(|value| value.get("companyId").and_then(Value::as_str).map(str::to_owned))
+            .as_deref()
+            == Some(actor.company_id.as_str())
+}
+
+async fn replay<T: serde::de::DeserializeOwned>(
     c: &mut PgConnection,
+    actor: &SalesInvoiceCommandActor,
     command: &CommandKey,
+    operation: &str,
+    record_id: &str,
     request_hash: &str,
-) -> Result<Option<SupplierBillResult>, Error> {
+) -> Result<Option<T>, Error> {
     let existing = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(command.as_str())
     .fetch_optional(&mut *c)
@@ -1418,16 +1481,37 @@ async fn replay(
         return Ok(None);
     };
     let saved: String = row.try_get("request_hash")?;
-    if saved != request_hash {
+    let saved_operation: String = row.try_get("operation")?;
+    let saved_actor: String = row.try_get("actor_id")?;
+    let saved_record: String = row.try_get("record_id")?;
+    let saved_authority: Option<String> = row.try_get("authority_json")?;
+    let bound = receipt_bound(
+        &saved_operation,
+        &saved_actor,
+        &saved_record,
+        saved_authority.as_deref(),
+        actor,
+        operation,
+        record_id,
+    );
+    if saved != request_hash || !bound {
         return Err(conflict(
             "IDEMPOTENCY_CONFLICT",
             "This command key belongs to a different request.",
         ));
     }
     let raw: Option<String> = row.try_get("result_json")?;
-    raw.and_then(|value| serde_json::from_str::<SupplierBillResult>(&value).ok())
-        .map(Some)
-        .ok_or_else(unavailable)
+    let value: Value = raw
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .ok_or_else(unavailable)?;
+    if value.get("id").and_then(Value::as_str) != Some(record_id) {
+        return Err(conflict(
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to a different request.",
+        ));
+    }
+    serde_json::from_value(value).map(Some).map_err(|_| unavailable())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1568,7 +1652,7 @@ pub async fn void_supplier_bill(
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, operation, id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay::<SupplierBillResult>(c, actor, command, operation, id, &request_hash).await? {
         return Ok(result);
     }
     let row = sqlx::query(
@@ -1931,7 +2015,7 @@ pub async fn void_posted_supplier_bill(
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, operation, id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay::<SupplierBillResult>(c, actor, command, operation, id, &request_hash).await? {
         return Ok(result);
     }
     let row = sqlx::query(
@@ -2201,7 +2285,16 @@ pub async fn create_supplier_bill(
         &input_json,
     );
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay::<SupplierBillResult>(
+        c,
+        actor,
+        command,
+        "finance.supplier-bill.create",
+        &invoice_id,
+        &request_hash,
+    )
+    .await?
+    {
         return Ok(result);
     }
     let (_, supplier, debit, credit, tax, lines, subtotal, tax_total, mode) =
@@ -2333,7 +2426,16 @@ pub async fn edit_supplier_bill(
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, "finance.supplier-bill.update", id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay::<SupplierBillResult>(
+        c,
+        actor,
+        command,
+        "finance.supplier-bill.update",
+        id,
+        &request_hash,
+    )
+    .await?
+    {
         return Ok(Some(result));
     }
     editable(&existing, input.expected_version)?;
@@ -2567,33 +2669,20 @@ where
             "Choose up to twenty review-evidence file sets.",
         ));
     }
-    if input.fx_gain_account_id.is_some() || input.fx_loss_account_id.is_some() {
-        return Err(invalid(
-            "SUPPLIER_BILL_GOODS_FX_UNSUPPORTED",
-            "Goods FX accounts apply only to matched supplier bills.",
-        ));
-    }
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, "finance.supplier-bill.post", id, &input_json);
     let authority_evidence = authority_json(actor);
-    let saved = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+    if let Some(result) = replay::<SupplierBillPostResult>(
+        c,
+        actor,
+        command,
+        "finance.supplier-bill.post",
+        id,
+        &request_hash,
     )
-    .bind(command.as_str())
-    .fetch_optional(&mut *c)
-    .await?;
-    if let Some(row) = saved {
-        let saved_hash: String = row.try_get("request_hash")?;
-        if saved_hash != request_hash {
-            return Err(conflict(
-                "IDEMPOTENCY_CONFLICT",
-                "This command key belongs to a different request.",
-            ));
-        }
-        let raw: Option<String> = row.try_get("result_json")?;
-        return raw
-            .and_then(|value| serde_json::from_str::<SupplierBillPostResult>(&value).ok())
-            .ok_or_else(unavailable);
+    .await?
+    {
+        return Ok(result);
     }
     let invoice = existing_invoice(c, &actor.company_id, id)
         .await?
@@ -2622,6 +2711,16 @@ where
             "A postable supplier bill draft was not found.",
         )
         .into());
+    }
+    if fx_accounts_unsupported(
+        source_type,
+        &input.fx_gain_account_id,
+        &input.fx_loss_account_id,
+    ) {
+        return Err(invalid(
+            "SUPPLIER_BILL_GOODS_FX_UNSUPPORTED",
+            "Goods FX accounts apply only to matched supplier bills.",
+        ));
     }
     if source_type != "standalone" {
         let source_id = invoice
@@ -2700,8 +2799,16 @@ where
                 .await?,
         )
     };
-    let (chart, lines, matched) =
-        supplier_bill_posting_lines(c, actor, &invoice, source_type, matches).await?;
+    let (chart, lines, matched) = supplier_bill_posting_lines(
+        c,
+        actor,
+        &invoice,
+        source_type,
+        matches,
+        &input.fx_gain_account_id,
+        &input.fx_loss_account_id,
+    )
+    .await?;
     let draft = JournalDraft {
         chart_id: chart.clone(),
         period_id: input.period_id.trim().into(),
@@ -2998,7 +3105,10 @@ pub async fn read_supplier_bill(
 
 #[cfg(test)]
 mod tests {
-    use super::{valid_date, validate_header};
+    use super::{
+        SalesInvoiceCommandActor, fingerprint, fx_accounts_unsupported, receipt_bound, valid_date,
+        validate_header,
+    };
 
     /// TS `invoiceSchema` dates are `z.string().date()` and the posting
     /// `entryDate` is `z.iso.date()`: both require a real calendar day,
@@ -3065,5 +3175,108 @@ mod tests {
             None,
         );
         assert!(leap_day.is_ok());
+    }
+
+    #[test]
+    fn supplier_bill_fx_accounts_unsupported_only_for_unmatched_sources() {
+        let gain = Some("gain-1".to_owned());
+        let loss = Some("loss-1".to_owned());
+        assert!(fx_accounts_unsupported("standalone", &gain, &None));
+        assert!(fx_accounts_unsupported("standalone", &None, &loss));
+        assert!(fx_accounts_unsupported("standalone", &gain, &loss));
+        assert!(!fx_accounts_unsupported("standalone", &None, &None));
+        assert!(!fx_accounts_unsupported(
+            "commerce_fulfillment",
+            &gain,
+            &loss
+        ));
+        assert!(!fx_accounts_unsupported(
+            "commerce_fulfillment",
+            &None,
+            &None
+        ));
+    }
+
+    #[test]
+    fn supplier_bill_receipt_replay_requires_bound_tenant_actor_operation_record() {
+        let actor = SalesInvoiceCommandActor {
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "finance".into(),
+            session_id: "session-1".into(),
+            revision: 1,
+            assignment_version: 1,
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: "company-1".into(),
+            iam_json: "{}".into(),
+        };
+        let authority = r#"{"companyId":"company-1"}"#;
+        assert!(receipt_bound(
+            "finance.supplier-bill.post",
+            "user-1",
+            "invoice-1",
+            Some(authority),
+            &actor,
+            "finance.supplier-bill.post",
+            "invoice-1",
+        ));
+        for (operation, user, record, stored_authority) in [
+            (
+                "finance.supplier-bill.create",
+                "user-1",
+                "invoice-1",
+                Some(authority),
+            ),
+            (
+                "finance.supplier-bill.post",
+                "user-2",
+                "invoice-1",
+                Some(authority),
+            ),
+            (
+                "finance.supplier-bill.post",
+                "user-1",
+                "invoice-2",
+                Some(authority),
+            ),
+            (
+                "finance.supplier-bill.post",
+                "user-1",
+                "invoice-1",
+                Some(r#"{"companyId":"company-2"}"#),
+            ),
+            (
+                "finance.supplier-bill.post",
+                "user-1",
+                "invoice-1",
+                Some("{}"),
+            ),
+            ("finance.supplier-bill.post", "user-1", "invoice-1", None),
+        ] {
+            assert!(!receipt_bound(
+                operation,
+                user,
+                record,
+                stored_authority,
+                &actor,
+                "finance.supplier-bill.post",
+                "invoice-1",
+            ));
+        }
+        let mut other_tenant = actor.clone();
+        other_tenant.company_id = "company-2".into();
+        assert_ne!(
+            fingerprint(&actor, "finance.supplier-bill.post", "invoice-1", "{}"),
+            fingerprint(&other_tenant, "finance.supplier-bill.post", "invoice-1", "{}"),
+        );
+        let mut other_actor = actor.clone();
+        other_actor.user_id = "user-2".into();
+        assert_ne!(
+            fingerprint(&other_actor, "finance.supplier-bill.post", "invoice-1", "{}"),
+            fingerprint(&actor, "finance.supplier-bill.post", "invoice-1", "{}"),
+        );
     }
 }

@@ -13,7 +13,11 @@
 //! responsibilities supplied through the backend trait; the router
 //! never mints a session, actor, Company scope or permission. The
 //! composition backend runs the owner read on the Holding unit and
-//! returns its workspace object as the route's `data`.
+//! returns its workspace object as the route's `data`, together with
+//! the authorized read context built from that same work context
+//! (authenticated company and viewer, effective role and held
+//! permissions) as `context`. The router validates that context
+//! fail-closed and never grants a permission itself.
 #[cfg(test)]
 use erpx_platform_runtime_server::public::http_support::to_bytes;
 use erpx_platform_runtime_server::public::http_support::{
@@ -34,18 +38,25 @@ pub struct FinanceGroupEditionWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceGroupEditionWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter.
 /// The method resolves the full selected WorkContext (including
 /// `finance.read`, the `finance.advanced` purchased history gate,
 /// Holding scope and the enforced-mode fact), locks the workspace
 /// sources and runs the `read_finance_group_edition_workspace`
-/// reader on that unit. The returned object is the route's `data`
-/// payload.
+/// reader on that unit. The returned data is the route's `data`
+/// payload and the returned context is the route's `context`
+/// envelope, built by composition from that same authorized work
+/// context.
 pub trait FinanceGroupEditionWorkspaceHttpBackend: Send + Sync {
     fn finance_group_edition_workspace<'a>(
         &'a self,
         request: FinanceGroupEditionWorkspaceHttpRequest<'a>,
-    ) -> FinanceGroupEditionWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceGroupEditionWorkspaceHttpFuture<'a, FinanceGroupEditionWorkspaceHttpResponse>;
 }
 
 pub struct FinanceGroupEditionWorkspaceHttpTarget {
@@ -133,6 +144,53 @@ fn status_code(kind: FailureKind) -> StatusCode {
         FailureKind::Conflict => StatusCode::CONFLICT,
         FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
+}
+
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_GROUP_EDITION_WORKSPACE_CONTEXT_INVALID",
+        "The Finance group-edition workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn envelope(response: FinanceGroupEditionWorkspaceHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
 }
 
 fn error_response(error: BusinessError) -> Response {
@@ -237,7 +295,10 @@ impl FinanceGroupEditionWorkspaceHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.workspace_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(response) => match envelope(response) {
+                Ok(body) => bounded(body),
+                Err(error) => error_response(error),
+            },
             Err(error) => error_response(error),
         }
     }
@@ -247,7 +308,7 @@ impl FinanceGroupEditionWorkspaceHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query_raw: Option<&str>,
-    ) -> Result<Value, BusinessError> {
+    ) -> Result<FinanceGroupEditionWorkspaceHttpResponse, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
         parsed
@@ -298,10 +359,15 @@ mod tests {
 
     struct FakeBackend {
         error: Option<(FailureKind, &'static str, &'static str)>,
+        context: Value,
     }
 
     impl FakeBackend {
-        fn finish(&self, value: Value) -> FinanceGroupEditionWorkspaceHttpFuture<'_, Value> {
+        fn finish(
+            &self,
+            value: FinanceGroupEditionWorkspaceHttpResponse,
+        ) -> FinanceGroupEditionWorkspaceHttpFuture<'_, FinanceGroupEditionWorkspaceHttpResponse>
+        {
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
@@ -315,19 +381,39 @@ mod tests {
         fn finance_group_edition_workspace<'a>(
             &'a self,
             _request: FinanceGroupEditionWorkspaceHttpRequest<'a>,
-        ) -> FinanceGroupEditionWorkspaceHttpFuture<'a, Value> {
-            self.finish(serde_json::json!({"editions": [{"id": "edition-1"}], "pairs": []}))
+        ) -> FinanceGroupEditionWorkspaceHttpFuture<'a, FinanceGroupEditionWorkspaceHttpResponse>
+        {
+            self.finish(FinanceGroupEditionWorkspaceHttpResponse {
+                data: serde_json::json!({"editions": [{"id": "edition-1"}], "pairs": []}),
+                context: self.context.clone(),
+            })
         }
+    }
+
+    fn valid_context() -> Value {
+        serde_json::json!({
+            "companyId": "co-1",
+            "permissions": ["finance.read"],
+            "role": "accountant",
+            "userId": "user-1"
+        })
     }
 
     fn fake_state(
         error: Option<(FailureKind, &'static str, &'static str)>,
     ) -> FinanceGroupEditionWorkspaceHttpState {
+        fake_state_with_context(error, valid_context())
+    }
+
+    fn fake_state_with_context(
+        error: Option<(FailureKind, &'static str, &'static str)>,
+        context: Value,
+    ) -> FinanceGroupEditionWorkspaceHttpState {
         FinanceGroupEditionWorkspaceHttpState::new(vec![FinanceGroupEditionWorkspaceHttpTarget {
             host: "acme.jesadakorn.com".to_owned(),
             holding_slug: "acme".to_owned(),
             origin: "https://acme.jesadakorn.com".to_owned(),
-            backend: Arc::new(FakeBackend { error }),
+            backend: Arc::new(FakeBackend { error, context }),
         }])
         .unwrap()
     }
@@ -358,10 +444,52 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        let root: Value = serde_json::from_str(&body).expect("envelope json");
         assert_eq!(
-            body,
-            "{\"data\":{\"editions\":[{\"id\":\"edition-1\"}],\"pairs\":[]}}"
+            root["data"],
+            serde_json::json!({"editions": [{"id": "edition-1"}], "pairs": []})
         );
+        assert_eq!(root["context"], valid_context());
+        assert_eq!(root["context"]["companyId"], "co-1");
+        assert_eq!(root["context"]["role"], "accountant");
+        assert_eq!(root["context"]["userId"], "user-1");
+        assert_eq!(root["context"]["permissions"], serde_json::json!(["finance.read"]));
+    }
+
+    #[tokio::test]
+    async fn context_without_read_and_malformed_context_fail_closed() {
+        let denied = serde_json::json!({
+            "companyId": "co-1",
+            "permissions": ["finance.write"],
+            "role": "accountant",
+            "userId": "user-1"
+        });
+        let state = fake_state_with_context(None, denied);
+        let (status, body) = body_text(
+            state
+                .finance_group_edition_workspace(&headers(), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("FINANCE_PERMISSION_REQUIRED"));
+        assert!(!body.contains("edition-1"));
+        for malformed in [
+            serde_json::json!({"companyId": "co-1", "permissions": ["finance.read"], "role": "accountant"}),
+            serde_json::json!({"companyId": "co-1", "permissions": [""], "role": "accountant", "userId": "user-1"}),
+            serde_json::json!(["finance.read"]),
+        ] {
+            let state = fake_state_with_context(None, malformed);
+            let (status, body) = body_text(
+                state
+                    .finance_group_edition_workspace(&headers(), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(body.contains("FINANCE_GROUP_EDITION_WORKSPACE_CONTEXT_INVALID"));
+            assert!(!body.contains("edition-1"));
+        }
     }
 
     #[tokio::test]

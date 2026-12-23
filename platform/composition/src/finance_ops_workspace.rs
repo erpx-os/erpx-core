@@ -18,6 +18,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_ops_workspace::FinanceOpsReadFacts;
+use erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpResponse;
 use erpx_identity_access_server::public::work_context::WorkScopeKind;
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -60,6 +61,16 @@ fn business(
             "The Finance workspace read is unavailable.",
         ),
     }
+}
+
+fn context(current: &AuthorizedWorkContext) -> Result<Value, BusinessError> {
+    serde_json::to_value(crate::finance_journal_detail::rendered(current)?).map_err(|_| {
+        BusinessError::new(
+            FailureKind::Unavailable,
+            "FINANCE_OPS_WORKSPACE_CONTEXT_INVALID",
+            "The Finance operations workspace context is unavailable.",
+        )
+    })
 }
 
 fn holding_scope(current: &AuthorizedWorkContext) -> bool {
@@ -106,7 +117,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
         query: erpx_finance_server::public::finance_ops_workspace_http::BankMatchWorkspaceQuery,
     ) -> erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpFuture<
         'a,
-        Value,
+        FinanceOpsWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let erpx_finance_server::public::finance_ops_workspace_http::BankMatchWorkspaceQuery {
@@ -246,7 +257,10 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(FinanceOpsWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current)?,
+                            })
                         })
                     },
                 )
@@ -264,7 +278,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
         q: Option<String>,
     ) -> erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpFuture<
         'a,
-        Value,
+        FinanceOpsWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -394,7 +408,10 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(FinanceOpsWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current)?,
+                            })
                         })
                     },
                 )
@@ -410,7 +427,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
         today: String,
     ) -> erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpFuture<
         'a,
-        Value,
+        FinanceOpsWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -536,7 +553,10 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(FinanceOpsWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current)?,
+                            })
                         })
                     },
                 )
@@ -549,7 +569,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
         request: erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpRequest<'a>,
     ) -> erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpFuture<
         'a,
-        Value,
+        FinanceOpsWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -669,7 +689,10 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(FinanceOpsWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current)?,
+                            })
                         })
                     },
                 )

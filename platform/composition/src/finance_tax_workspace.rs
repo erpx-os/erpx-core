@@ -67,6 +67,18 @@ fn company_scope(current: &AuthorizedWorkContext) -> bool {
     workspace.branch_id.is_none() && workspace.department_id.is_none()
 }
 
+fn context(current: &AuthorizedWorkContext) -> Value {
+    let selected = current.selection();
+    let workspace = selected.workspace();
+    let assignment = selected.assignment();
+    serde_json::json!({
+        "companyId": workspace.company_id.as_str(),
+        "userId": current.user_id().as_str(),
+        "role": assignment.role,
+        "permissions": current.command_iam_metadata().permissions,
+    })
+}
+
 fn signature_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -125,7 +137,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
         request: erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpRequest<'a>,
     ) -> erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpFuture<
         'a,
-        Value,
+        erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -207,7 +219,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: finance_reference_capabilities(&catalogue),
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -272,7 +284,10 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .revalidate(witness, clock.now())
                                 .await?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current),
+                            })
                         })
                     },
                 )
@@ -286,7 +301,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
         payment_id: Option<String>,
     ) -> erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpFuture<
         'a,
-        Value,
+        erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -366,7 +381,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -405,7 +420,10 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current),
+                            })
                         })
                     },
                 )
@@ -419,7 +437,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
         id: String,
     ) -> erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpFuture<
         'a,
-        Value,
+        erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -499,7 +517,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -538,7 +556,10 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current),
+                            })
                         })
                     },
                 )
@@ -554,7 +575,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
         current_month: String,
     ) -> erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpFuture<
         'a,
-        Value,
+        erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -636,7 +657,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -677,7 +698,10 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current),
+                            })
                         })
                     },
                 )
@@ -691,7 +715,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
         id: String,
     ) -> erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpFuture<
         'a,
-        Value,
+        erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -771,7 +795,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -810,7 +834,10 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current),
+                            })
                         })
                     },
                 )
@@ -824,7 +851,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
         id: String,
     ) -> erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpFuture<
         'a,
-        Value,
+        erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -904,7 +931,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -943,7 +970,10 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current),
+                            })
                         })
                     },
                 )
@@ -957,7 +987,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
         id: String,
     ) -> erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpFuture<
         'a,
-        Value,
+        erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -1037,7 +1067,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -1076,7 +1106,10 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current),
+                            })
                         })
                     },
                 )

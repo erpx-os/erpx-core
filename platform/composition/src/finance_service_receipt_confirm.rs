@@ -170,8 +170,25 @@ fn confirm_purpose(disposition: CommandDisposition) -> CapabilityPurpose {
         CapabilityPurpose::SettleExisting
     }
 }
-fn confirmability_due(disposition: CommandDisposition, purchase_cached: bool) -> bool {
-    disposition == CommandDisposition::Execute && !purchase_cached
+fn confirmation_gate(
+    facts: &ServiceReceiptReviewFacts<'_>,
+    expected: i64,
+    purchase_cached: bool,
+) -> Result<(), BusinessError> {
+    if facts.status == "released" && facts.version == expected {
+        return validate_service_receipt_confirmation(facts, expected);
+    }
+    if purchase_cached
+        && facts.status == "settled"
+        && expected.checked_add(1) == Some(facts.version)
+    {
+        return Ok(());
+    }
+    Err(BusinessError::new(
+        FailureKind::Conflict,
+        "PAYMENT_NOT_CONFIRMABLE",
+        "Refresh the released payment before confirming it.",
+    ))
 }
 fn confirm_scoped(operation: &str, record_id: &str, payment: &str) -> bool {
     operation == "finance.payment.confirm"
@@ -261,7 +278,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
     ) -> Result<(), Error> {
         self.authorize(c, request).await?;
         let purpose = confirm_purpose(disposition);
-        if confirmability_due(disposition, self.purchase.is_some()) {
+        if disposition == CommandDisposition::Execute {
             let payment =
                 read_service_receipt_review(c, &finance_actor(self.current), &request.record_id)
                     .await?;
@@ -278,7 +295,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
                 same("approved_by")?,
                 same("released_by")?,
             )?;
-            validate_service_receipt_confirmation(&facts, self.expected_version)?;
+            confirmation_gate(&facts, self.expected_version, self.purchase.is_some())?;
         }
         let mut reader = PgCompanyPurchaseReader::new(
             self.config.holding.clone(),
@@ -830,10 +847,11 @@ mod tests {
         approver: bool,
         releaser: bool,
         expected: i64,
+        cached: bool,
     ) -> Result<(), BusinessError> {
         let row = serde_json::json!({"status":status,"version":version,"bank_account":bank});
         let facts = confirmation_facts(&row, creator, approver, releaser).unwrap();
-        validate_service_receipt_confirmation(&facts, expected)
+        confirmation_gate(&facts, expected, cached)
     }
     #[test]
     fn replay_uses_history_execute_uses_settlement() {
@@ -847,22 +865,46 @@ mod tests {
         );
     }
     #[test]
-    fn confirmability_runs_once_on_first_execute_only() {
-        assert!(confirmability_due(CommandDisposition::Execute, false));
-        assert!(!confirmability_due(CommandDisposition::Execute, true));
-        assert!(!confirmability_due(CommandDisposition::Replay, false));
-        assert!(!confirmability_due(CommandDisposition::Replay, true));
-    }
-    #[test]
-    fn settled_or_version_stale_fresh_confirm_is_not_confirmable() {
+    fn own_terminal_settled_admitted_only_when_cached() {
+        confirm_code("settled", 4, "bank-1", false, false, true, 3, true).unwrap();
         assert_eq!(
-            confirm_code("settled", 4, "bank-1", false, false, true, 3)
+            confirm_code("settled", 3, "bank-1", false, false, true, 3, true)
                 .unwrap_err()
                 .code,
             "PAYMENT_NOT_CONFIRMABLE"
         );
         assert_eq!(
-            confirm_code("released", 4, "bank-1", false, false, true, 3)
+            confirm_code("voided", 4, "bank-1", false, false, true, 3, true)
+                .unwrap_err()
+                .code,
+            "PAYMENT_NOT_CONFIRMABLE"
+        );
+    }
+    #[test]
+    fn concurrent_terminal_settled_rejected_without_cache() {
+        assert_eq!(
+            confirm_code("settled", 4, "bank-1", false, false, true, 3, false)
+                .unwrap_err()
+                .code,
+            "PAYMENT_NOT_CONFIRMABLE"
+        );
+        assert_eq!(
+            confirm_code("released", 4, "bank-1", false, false, true, 3, true)
+                .unwrap_err()
+                .code,
+            "PAYMENT_NOT_CONFIRMABLE"
+        );
+    }
+    #[test]
+    fn settled_or_version_stale_fresh_confirm_is_not_confirmable() {
+        assert_eq!(
+            confirm_code("settled", 4, "bank-1", false, false, true, 3, false)
+                .unwrap_err()
+                .code,
+            "PAYMENT_NOT_CONFIRMABLE"
+        );
+        assert_eq!(
+            confirm_code("released", 4, "bank-1", false, false, true, 3, false)
                 .unwrap_err()
                 .code,
             "PAYMENT_NOT_CONFIRMABLE"
@@ -871,24 +913,24 @@ mod tests {
     #[test]
     fn confirm_denies_setup_and_wrong_payer_but_admits_releaser() {
         assert_eq!(
-            confirm_code("released", 3, "", false, false, true, 3)
+            confirm_code("released", 3, "", false, false, true, 3, false)
                 .unwrap_err()
                 .code,
             "PAYMENT_SETUP_REQUIRED"
         );
         assert_eq!(
-            confirm_code("released", 3, "bank-1", false, false, false, 3)
+            confirm_code("released", 3, "bank-1", false, false, false, 3, false)
                 .unwrap_err()
                 .code,
             "INDEPENDENT_PAYER_REQUIRED"
         );
         assert_eq!(
-            confirm_code("released", 3, "bank-1", true, false, true, 3)
+            confirm_code("released", 3, "bank-1", true, false, true, 3, false)
                 .unwrap_err()
                 .code,
             "INDEPENDENT_PAYER_REQUIRED"
         );
-        confirm_code("released", 3, "bank-1", false, false, true, 3).unwrap();
+        confirm_code("released", 3, "bank-1", false, false, true, 3, false).unwrap();
     }
     #[test]
     fn malformed_review_row_fails_closed() {

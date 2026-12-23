@@ -50,6 +50,27 @@ fn scope() -> BusinessError {
     )
 }
 
+fn refund_missing() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "REFUND_NOT_FOUND",
+        "Refund obligation not found.",
+    )
+}
+
+fn refund_in_scope(
+    record_company: Option<&str>,
+    record_branch: Option<&str>,
+    record_department: Option<&str>,
+    company: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> bool {
+    record_company == Some(company)
+        && branch.is_none_or(|active| record_branch == Some(active))
+        && department.is_none_or(|active| record_department == Some(active))
+}
+
 fn business(
     unavailable_code: &'static str,
     error: PgTransactionError<BusinessError>,
@@ -328,8 +349,6 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.read")?;
-
-
                             erpx_finance_server::public::finance_refund_workspace::lock_finance_refund_workspace_sources(c).await?;
                             let purchase = workspace_port
                                 .refund_workspace_facts(
@@ -340,8 +359,33 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                                     &id,
                                     mode,
                                 )
-                                .await
-                                ?;
+                                .await?;
+                            let record: Option<(Option<String>, Option<String>, Option<String>)> =
+                                sqlx::query_as(
+                                    "SELECT company_id,branch_id,department_id FROM finance_refund_obligations WHERE id=$1",
+                                )
+                                .bind(&id)
+                                .fetch_optional(&mut *c)
+                                .await?;
+                            let workspace = current.selection().workspace();
+                            let permitted = record.as_ref().is_some_and(
+                                |(record_company, record_branch, record_department)| {
+                                    refund_in_scope(
+                                        record_company.as_deref(),
+                                        record_branch.as_deref(),
+                                        record_department.as_deref(),
+                                        company.as_str(),
+                                        workspace.branch_id.as_ref().map(|value| value.as_str()),
+                                        workspace
+                                            .department_id
+                                            .as_ref()
+                                            .map(|value| value.as_str()),
+                                    )
+                                },
+                            );
+                            if !permitted {
+                                return Err(refund_missing().into());
+                            }
                             let read_facts = ReadFacts {
                                 has_permission: current.has_permission("finance.read"),
                                 purchased: purchase.purchased,
@@ -390,5 +434,70 @@ impl FinanceRefundWorkspaceFactsPort for FailClosedRefundWorkspaceFacts {
                 "The Finance refund workspace is unavailable.",
             )))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund_in_scope;
+
+    #[test]
+    fn refund_detail_requires_record_company_and_active_scope() {
+        assert!(refund_in_scope(
+            Some("company-1"),
+            Some("branch-1"),
+            Some("department-1"),
+            "company-1",
+            None,
+            None
+        ));
+        assert!(refund_in_scope(
+            Some("company-1"),
+            Some("branch-1"),
+            Some("department-1"),
+            "company-1",
+            Some("branch-1"),
+            Some("department-1")
+        ));
+        assert!(!refund_in_scope(
+            Some("company-2"),
+            Some("branch-1"),
+            Some("department-1"),
+            "company-1",
+            None,
+            None
+        ));
+        assert!(!refund_in_scope(
+            Some("company-1"),
+            Some("branch-2"),
+            Some("department-1"),
+            "company-1",
+            Some("branch-1"),
+            None
+        ));
+        assert!(!refund_in_scope(
+            Some("company-1"),
+            Some("branch-1"),
+            Some("department-2"),
+            "company-1",
+            None,
+            Some("department-1")
+        ));
+        assert!(!refund_in_scope(
+            Some("company-1"),
+            None,
+            None,
+            "company-1",
+            Some("branch-1"),
+            None
+        ));
+        assert!(!refund_in_scope(
+            None,
+            Some("branch-1"),
+            Some("department-1"),
+            "company-1",
+            None,
+            None
+        ));
     }
 }

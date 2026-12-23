@@ -150,7 +150,7 @@ pub fn attachment_version_target(target_type: &str) -> Option<AttachmentVersionT
             "finance_collection_cases",
             "version",
             Some("status='draft'"),
-            true,
+            false,
             "finance.write",
         ),
         "finance_business_contract" => (
@@ -235,7 +235,7 @@ pub fn attachment_version_target(target_type: &str) -> Option<AttachmentVersionT
             "finance_bank_transactions",
             "version",
             None,
-            true,
+            false,
             "finance.write",
         ),
         "finance_period" => (
@@ -469,7 +469,7 @@ mod tests {
                 "finance_collection_case",
                 "finance_collection_cases",
                 "version",
-                true,
+                false,
             ),
             (
                 "finance_business_contract",
@@ -542,7 +542,7 @@ mod tests {
                 "finance_bank_transaction",
                 "finance_bank_transactions",
                 "version",
-                true,
+                false,
             ),
             ("finance_period", "finance_periods", "close_version", false),
             (
@@ -755,6 +755,38 @@ mod tests {
              AND no_charge_status='draft' AND NOT EXISTS(SELECT 1 FROM finance_business_billing_runs child WHERE child.parent_run_id=finance_business_billing_runs.id)"
         );
         assert!(attachment_version_target("finance_journal; DROP TABLE finance_journals").is_none());
+    }
+
+    #[test]
+    fn targets_without_updated_at_column_never_emit_it() {
+        let case = attachment_version_target("finance_collection_case").unwrap();
+        assert!(!case.updated_at);
+        assert_eq!(
+            case.step_update(),
+            "UPDATE finance_collection_cases SET version=version+1 WHERE id=$1 AND version=$2 AND company_id=$3 AND status='draft'"
+        );
+        assert_eq!(
+            case.step_update_unscoped_q(),
+            (
+                "UPDATE finance_collection_cases SET version=version+1 WHERE id=? AND version=? AND status='draft'"
+                    .to_owned(),
+                2
+            )
+        );
+        let transaction = attachment_version_target("finance_bank_transaction").unwrap();
+        assert!(!transaction.updated_at);
+        assert_eq!(
+            transaction.step_update(),
+            "UPDATE finance_bank_transactions SET version=version+1 WHERE id=$1 AND version=$2 AND company_id=$3"
+        );
+        assert_eq!(
+            transaction.step_update_unscoped_q(),
+            (
+                "UPDATE finance_bank_transactions SET version=version+1 WHERE id=? AND version=?"
+                    .to_owned(),
+                2
+            )
+        );
     }
 
     #[test]

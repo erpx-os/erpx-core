@@ -144,7 +144,11 @@ async fn payload(
         return Err(denied());
     }
     let journal = headers.remove(0);
-    let lines=rows(c,"SELECT (to_jsonb(l)||jsonb_build_object('code',a.code,'name',a.name))::text FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal LIMIT 10001 FOR SHARE OF l,a,j",actor.company_id.as_str(),id,&mut budget).await?;
+    let corrupt: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id LEFT JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=$1 AND j.id=$2 AND (a.id IS NULL OR a.company_id<>j.company_id OR a.chart_id<>j.chart_id))").bind(actor.company_id.as_str()).bind(id).fetch_one(&mut *c).await?;
+    if corrupt {
+        return Err(denied());
+    }
+    let lines=rows(c,"SELECT (to_jsonb(l)||jsonb_build_object('code',a.code,'name',a.name))::text FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal LIMIT 10001 FOR SHARE OF l,a,j",actor.company_id.as_str(),id,&mut budget).await?;
     let history=rows(c,"SELECT to_jsonb(h)::text FROM finance_manual_draft_editions h WHERE h.company_id=$1 AND h.journal_id=$2 ORDER BY h.journal_version LIMIT 10001 FOR SHARE OF h",actor.company_id.as_str(),id,&mut budget).await?;
     Ok(FinanceJournalDetail {
         journal,
@@ -595,6 +599,72 @@ mod tests {
                         panic!("business error must stay business")
                     }
                 }
+            }
+            transaction.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn journal_detail_cross_chart_line_denied() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+                 ('chart-cross','company','Cross chart','THB','system',0,0);\
+                 INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,is_control,control_kind,status,version,created_at,updated_at) VALUES \
+                 ('acct-valid','company','chart-1','1000','Cash','asset','THB',0,'none','active',1,0,0),\
+                 ('acct-cross','company','chart-cross','2000','Cross cash','asset','THB',0,'none','active',1,0,0);\
+                 INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,source_type,status,created_by,created_at,updated_at) VALUES \
+                 ('journal-cross','company','chart-1','period-1','JX1','2026-01-15','THB','manual','posted','creator-user',1,1),\
+                 ('journal-valid','company','chart-1','period-1','JX2','2026-01-15','THB','manual','posted','creator-user',1,1),\
+                 ('journal-reversal-valid','company','chart-1','period-1','JVX2','2026-01-16','THB','reversal','posted','creator-user',1,1);\
+                 INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) VALUES \
+                 ('line-cross-valid','journal-cross','acct-valid','',100,0,100,0,'{}',0),\
+                 ('line-cross-cross','journal-cross','acct-cross','',0,100,0,100,'{}',1),\
+                 ('line-valid-debit','journal-valid','acct-valid','',100,0,100,0,'{}',0),\
+                 ('line-valid-credit','journal-valid','acct-valid','',0,100,0,100,'{}',1),\
+                 ('line-reversal-debit','journal-reversal-valid','acct-valid','',0,100,0,100,'{}',0),\
+                 ('line-reversal-credit','journal-reversal-valid','acct-valid','',100,0,100,0,'{}',1);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let actor = FinanceActor {
+                user_id: UserId::new("user-1").unwrap(),
+                holding_id: HoldingId::new("holding-1").unwrap(),
+                company_id: CompanyId::new("company").unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            };
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut transaction = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            lock_journal_detail_sources(&mut transaction).await.unwrap();
+            let error = match payload(&mut transaction, &actor, "journal-cross").await {
+                Ok(_) => panic!("cross-chart line detail must be denied"),
+                Err(error) => error,
+            };
+            match error {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.kind, FailureKind::NotFound);
+                    assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+                }
+                PgTransactionError::Persistence(_) => {
+                    panic!("business error must stay business")
+                }
+            }
+            for id in ["journal-valid", "journal-reversal-valid"] {
+                let detail = payload(&mut transaction, &actor, id).await.unwrap();
+                assert_eq!(detail.lines.len(), 2);
+                assert_eq!(
+                    detail.lines[0].get("code"),
+                    Some(&FinanceLedgerValue::Text("1000".to_owned()))
+                );
             }
             transaction.rollback().await.unwrap();
         })

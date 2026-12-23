@@ -16,7 +16,8 @@
 //! responsibilities supplied through the backend trait; the router
 //! never mints a session, actor, Holding scope or permission. The
 //! composition backend runs the owner read on the Holding unit and
-//! returns its object.
+//! returns its object as `data`, with the authorized read context
+//! as `context`; the router validates that context fail-closed.
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     get, header, serde_json,
@@ -35,17 +36,24 @@ pub struct FinanceIntercompanyWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceIntercompanyWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. The
 /// backend resolves the full selected WorkContext (including
 /// `finance.read`, Holding scope and the write/approve/pay
 /// capabilities), locks the intercompany workspace sources, and runs
-/// `read_finance_intercompany_workspace` on that unit. The value is
-/// the route's `data` object, served identically on both paths.
+/// `read_finance_intercompany_workspace` on that unit. The returned
+/// data is the route's `data` payload and the returned context is
+/// the route's `context` envelope, built by composition from that
+/// same authorized work context, served identically on both paths.
 pub trait FinanceIntercompanyWorkspaceHttpBackend: Send + Sync {
     fn intercompany_workspace<'a>(
         &'a self,
         request: FinanceIntercompanyWorkspaceHttpRequest<'a>,
-    ) -> FinanceIntercompanyWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceIntercompanyWorkspaceHttpFuture<'a, FinanceIntercompanyWorkspaceHttpResponse>;
 }
 
 pub struct FinanceIntercompanyWorkspaceHttpTarget {
@@ -84,6 +92,61 @@ fn origin_forbidden() -> BusinessError {
         "ORIGIN_FORBIDDEN",
         "Use the application origin.",
     )
+}
+
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_INTERCOMPANY_WORKSPACE_CONTEXT_INVALID",
+        "The Finance intercompany workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(data: &Value, context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    let company = data
+        .get("companyId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(context_invalid)?;
+    if context.get("companyId").and_then(Value::as_str) != Some(company) {
+        return Err(context_invalid());
+    }
+    Ok(())
+}
+
+fn envelope(response: FinanceIntercompanyWorkspaceHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.data, &response.context)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
 }
 
 fn query_invalid() -> BusinessError {
@@ -228,8 +291,9 @@ impl FinanceIntercompanyWorkspaceHttpState {
         match self
             .intercompany_workspace_inner(headers, holding_slug, query_raw)
             .await
+            .and_then(envelope)
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -239,7 +303,7 @@ impl FinanceIntercompanyWorkspaceHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query_raw: Option<&str>,
-    ) -> Result<Value, BusinessError> {
+    ) -> Result<FinanceIntercompanyWorkspaceHttpResponse, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         parse_query(query_raw)?;
         target
@@ -311,21 +375,48 @@ mod tests {
         }
     }
 
+    fn fake_context() -> Value {
+        serde_json::json!({
+            "companyId": "company-1",
+            "userId": "user-1",
+            "role": "accountant",
+            "permissions": ["finance.read", "finance.write"]
+        })
+    }
+
     struct FakeBackend {
         data: Value,
+        context: Option<Value>,
         error: Option<(FailureKind, &'static str, &'static str)>,
+    }
+
+    impl FakeBackend {
+        fn ok(data: Value) -> Self {
+            Self {
+                data,
+                context: None,
+                error: None,
+            }
+        }
     }
 
     impl FinanceIntercompanyWorkspaceHttpBackend for FakeBackend {
         fn intercompany_workspace<'a>(
             &'a self,
             _request: FinanceIntercompanyWorkspaceHttpRequest<'a>,
-        ) -> FinanceIntercompanyWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceIntercompanyWorkspaceHttpFuture<'a, FinanceIntercompanyWorkspaceHttpResponse>
+        {
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => Box::pin(async move { Ok(self.data.clone()) }),
+                None => {
+                    let data = self.data.clone();
+                    let context = self.context.clone().unwrap_or_else(fake_context);
+                    Box::pin(async move {
+                        Ok(FinanceIntercompanyWorkspaceHttpResponse { data, context })
+                    })
+                }
             }
         }
     }
@@ -367,10 +458,7 @@ mod tests {
             host: "acme.jesadakorn.com".to_owned(),
             holding_slug: "acme".to_owned(),
             origin: "https://acme.jesadakorn.com".to_owned(),
-            backend: Arc::new(FakeBackend {
-                data: Value::Null,
-                error: None,
-            }),
+            backend: Arc::new(FakeBackend::ok(Value::Null)),
         };
         assert!(finance_intercompany_workspace_http_router(vec![target()]).is_ok());
         let duplicate = match finance_intercompany_workspace_http_router(vec![target(), target()]) {
@@ -395,19 +483,16 @@ mod tests {
 
     #[tokio::test]
     async fn success_pins_exact_body_and_no_store_headers() {
-        let state = fake_state(FakeBackend {
-            data: serde_json::json!({
-                "companyId": "company-1",
-                "transactions": [],
-                "entities": [],
-                "availableCompanies": [],
-                "canWrite": true,
-                "canApprove": false,
-                "canPay": false,
-                "statusCounts": {}
-            }),
-            error: None,
-        });
+        let state = fake_state(FakeBackend::ok(serde_json::json!({
+            "companyId": "company-1",
+            "transactions": [],
+            "entities": [],
+            "availableCompanies": [],
+            "canWrite": true,
+            "canApprove": false,
+            "canPay": false,
+            "statusCounts": {}
+        })));
         let (status, headers, body) = body_text(
             state
                 .intercompany_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
@@ -417,7 +502,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            r#"{"data":{"availableCompanies":[],"canApprove":false,"canPay":false,"canWrite":true,"companyId":"company-1","entities":[],"statusCounts":{},"transactions":[]}}"#
+            r#"{"context":{"companyId":"company-1","permissions":["finance.read","finance.write"],"role":"accountant","userId":"user-1"},"data":{"availableCompanies":[],"canApprove":false,"canPay":false,"canWrite":true,"companyId":"company-1","entities":[],"statusCounts":{},"transactions":[]}}"#
         );
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
@@ -426,10 +511,7 @@ mod tests {
 
     #[tokio::test]
     async fn transport_errors_pin_exact_status_and_body() {
-        let state = fake_state(FakeBackend {
-            data: Value::Null,
-            error: None,
-        });
+        let state = fake_state(FakeBackend::ok(Value::Null));
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
         let cases: Vec<(HeaderMap, &str, Option<&str>, StatusCode, &str)> = vec![
             (
@@ -507,7 +589,46 @@ mod tests {
         for (error, want_status, want_body) in cases {
             let state = fake_state(FakeBackend {
                 data: Value::Null,
+                context: None,
                 error: Some(error),
+            });
+            let (status, _headers, body) = body_text(
+                state
+                    .intercompany_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(status, want_status, "{body}");
+            assert_eq!(body, want_body);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_context_fails_closed() {
+        let invalid = r#"{"error":{"code":"FINANCE_INTERCOMPANY_WORKSPACE_CONTEXT_INVALID","message":"The Finance intercompany workspace context is unavailable."}}"#;
+        let cases: Vec<(Value, StatusCode, &str)> = vec![
+            (
+                serde_json::json!({"companyId":"company-2","userId":"user-1","role":"accountant","permissions":["finance.read"]}),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (
+                serde_json::json!({"companyId":"company-1","role":"accountant","permissions":["finance.read"]}),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (Value::Null, StatusCode::SERVICE_UNAVAILABLE, invalid),
+            (
+                serde_json::json!({"companyId":"company-1","userId":"user-1","role":"accountant","permissions":["finance.write"]}),
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#,
+            ),
+        ];
+        for (context, want_status, want_body) in cases {
+            let state = fake_state(FakeBackend {
+                data: serde_json::json!({"companyId": "company-1"}),
+                context: Some(context),
+                error: None,
             });
             let (status, _headers, body) = body_text(
                 state

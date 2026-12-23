@@ -55,22 +55,22 @@ const INVOICE_HISTORY_CTE: &str = r#"WITH history_cutoff AS (
     SELECT SUM(r.total_minor) transaction_minor,
       SUM((SELECT COALESCE(SUM(CASE WHEN i.kind='receivable' THEN l.base_credit_minor-l.base_debit_minor ELSE l.base_debit_minor-l.base_credit_minor END),0)
         FROM finance_journal_lines l WHERE (l.journal_id=cj.id OR l.journal_id IN (
-          SELECT fj.id FROM finance_journals fj WHERE fj.id=r.fx_journal_id AND fj.company_id=i.company_id
+          SELECT fj.id FROM finance_journals fj WHERE fj.id=r.fx_journal_id AND fj.company_id=i.company_id AND fj.chart_id=a.chart_id
             AND fj.status IN ('posted','reversed') AND fj.entry_date<=h.as_of)) AND l.account_id=a.id)) base_minor
     FROM (SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns) r
-    JOIN finance_journals cj ON cj.id=r.credit_journal_id AND cj.company_id=i.company_id
+    JOIN finance_journals cj ON cj.id=r.credit_journal_id AND cj.company_id=i.company_id AND cj.chart_id=a.chart_id
     WHERE r.invoice_id=i.id AND cj.status IN ('posted','reversed') AND cj.entry_date<=h.as_of
   ) credits ON true
   LEFT JOIN LATERAL (
     SELECT SUM(c.total_minor) transaction_minor,
       SUM((SELECT COALESCE(SUM(l.base_credit_minor-l.base_debit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=cj.id AND l.account_id=a.id)) base_minor
-    FROM finance_billing_corrections c JOIN finance_journals cj ON cj.id=c.credit_journal_id AND cj.company_id=i.company_id
+    FROM finance_billing_corrections c JOIN finance_journals cj ON cj.id=c.credit_journal_id AND cj.company_id=i.company_id AND cj.chart_id=a.chart_id
     WHERE c.invoice_id=i.id AND c.company_id=i.company_id AND c.status='posted' AND cj.status='posted' AND cj.entry_date<=h.as_of
   ) billing_credits ON true
   LEFT JOIN LATERAL (
     SELECT SUM(CASE WHEN rj.id IS NOT NULL THEN i.total_minor ELSE 0 END) transaction_minor,
       SUM(CASE WHEN rj.id IS NULL THEN 0 WHEN i.base_total_minor=0 AND i.fx_rate_micros=1000000 THEN i.total_minor ELSE i.base_total_minor END) base_minor
-    FROM finance_journals rj WHERE rj.company_id=i.company_id AND rj.source_type='reversal'
+    FROM finance_journals rj WHERE rj.company_id=i.company_id AND rj.chart_id=a.chart_id AND rj.source_type='reversal'
       AND rj.source_id=j.id AND rj.status IN ('posted','reversed') AND rj.entry_date<=h.as_of
       AND i.source_type='opening_import'
   ) opening_reversal ON true
@@ -80,8 +80,8 @@ const INVOICE_HISTORY_CTE: &str = r#"WITH history_cutoff AS (
         FROM finance_journal_lines l WHERE (l.journal_id=pj.id OR l.journal_id=rfj.id) AND l.account_id=a.id)) base_minor
     FROM finance_refund_obligations o JOIN finance_refund_instructions ri ON ri.obligation_id=o.id
     JOIN finance_payments p ON p.id=ri.payment_id AND p.company_id=i.company_id
-    JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id
-    LEFT JOIN finance_journals rfj ON rfj.id=ri.fx_journal_id AND rfj.company_id=i.company_id AND rfj.status IN ('posted','reversed') AND rfj.entry_date<=h.as_of
+    JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id AND pj.chart_id=a.chart_id
+    LEFT JOIN finance_journals rfj ON rfj.id=ri.fx_journal_id AND rfj.company_id=i.company_id AND rfj.chart_id=a.chart_id AND rfj.status IN ('posted','reversed') AND rfj.entry_date<=h.as_of
     WHERE o.invoice_id=i.id AND pj.status IN ('posted','reversed') AND pj.entry_date<=h.as_of
   ) refunds ON true
   LEFT JOIN LATERAL (
@@ -91,6 +91,7 @@ const INVOICE_HISTORY_CTE: &str = r#"WITH history_cutoff AS (
     WHERE l.invoice_id=i.id AND r.status='posted' AND rp.end_date<=h.as_of
   ) revaluation ON true
   WHERE COALESCE(j.entry_date,i.invoice_date)<=h.as_of
+    AND (j.id IS NULL OR a.chart_id=j.chart_id)
     AND (j.status IN ('posted','reversed') OR (j.id IS NULL AND i.status IN ('posted','partially_paid','paid')))
 )"#;
 
@@ -140,7 +141,7 @@ const VAT_RECONCILIATION_SQL: &str = r#"WITH tax_accounts AS (
         FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE l.account_id=a.id AND j.company_id=$5 AND j.chart_id=$6 AND j.status IN ('posted','reversed') AND j.entry_date BETWEEN $7 AND $8),0) ledger_minor,
       COALESCE((SELECT SUM(t.tax_minor) FROM finance_current_tax_entries t WHERE t.tax_account_id=a.id AND t.company_id=$9 AND t.chart_id=$10 AND t.direction=a.direction AND t.status='approved' AND t.accounting_date BETWEEN $11 AND $12),0) register_minor,
       COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM finance_current_tax_entries t WHERE t.tax_account_id=a.id AND t.company_id=$13 AND t.chart_id=$14 AND t.direction=a.direction AND t.status='approved' AND t.accounting_date BETWEEN $15 AND $16),'[]'::jsonb)::text register_evidence_json
-      FROM tax_accounts a JOIN finance_accounts ac ON ac.id=a.id ORDER BY a.id,a.direction"#;
+      FROM tax_accounts a JOIN finance_accounts ac ON ac.id=a.id AND ac.company_id=$1 AND ac.chart_id=$2 ORDER BY a.id,a.direction"#;
 
 const VAT_MISSING_SQL: &str = r#"SELECT COUNT(*) FROM (SELECT i.id FROM finance_invoices i JOIN finance_journals j ON j.id=i.journal_id
     WHERE i.company_id=$1 AND j.chart_id=$2 AND j.status IN ('posted','reversed') AND j.entry_date BETWEEN $3 AND $4 AND i.tax_account_id IS NOT NULL
@@ -545,7 +546,7 @@ async fn refund_pending(
 
 async fn control_accounts(c: &mut PgConnection, company: &str) -> Result<Vec<Value>, Error> {
     let rows = sqlx::query_scalar::<_, String>(
-        "SELECT to_jsonb(a)::text || '|' || to_jsonb(c)::text FROM finance_accounts a JOIN finance_charts c ON c.id=a.chart_id \
+        "SELECT jsonb_build_array(to_jsonb(a),to_jsonb(c))::text FROM finance_accounts a JOIN finance_charts c ON c.id=a.chart_id AND c.company_id=a.company_id \
          WHERE a.company_id=$1 AND a.status='active' AND c.status='active' AND a.control_kind IN ('receivable','payable','bank') \
          ORDER BY c.name,a.code,a.id",
     )
@@ -554,9 +555,13 @@ async fn control_accounts(c: &mut PgConnection, company: &str) -> Result<Vec<Val
     .await?;
     rows.into_iter()
         .map(|row| {
-            let (account, chart) = row.split_once('|').ok_or_else(unavailable)?;
-            let mut account = json_row(account.to_owned())?;
-            let chart = json_row(chart.to_owned())?;
+            let parsed = json_row(row)?;
+            let parts = parsed.as_array().ok_or_else(unavailable)?;
+            if parts.len() != 2 {
+                return Err(unavailable());
+            }
+            let mut account = parts[0].clone();
+            let chart = parts[1].clone();
             if let Some(object) = account.as_object_mut() {
                 object.insert(
                     "chart_name".into(),
@@ -580,6 +585,8 @@ async fn primary_book_account(
 ) -> Result<Option<String>, Error> {
     sqlx::query_scalar::<_, String>(
         "SELECT m.primary_account_id FROM finance_book_account_mappings m JOIN finance_book_rules r ON r.id=m.rule_id \
+         JOIN finance_accounts pa ON pa.id=m.primary_account_id AND pa.company_id=r.company_id AND pa.chart_id=r.primary_chart_id \
+         JOIN finance_accounts sa ON sa.id=m.secondary_account_id AND sa.company_id=r.company_id AND sa.chart_id=r.secondary_chart_id \
          WHERE r.company_id=$1 AND r.status='approved' AND m.secondary_account_id=$2 AND r.effective_date<=$3 \
          ORDER BY r.effective_date DESC LIMIT 1",
     )
@@ -594,16 +601,45 @@ async fn primary_book_account(
 async fn ledger_signed(
     c: &mut PgConnection,
     company: &str,
+    chart_id: &str,
     account_id: &str,
     end: &str,
 ) -> Result<i64, Error> {
     sqlx::query_scalar::<_, i64>(
         "SELECT COALESCE(SUM(l.base_debit_minor-l.base_credit_minor),0)::bigint FROM finance_journal_lines l \
-         JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=$1 AND l.account_id=$2 \
+         JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=$1 AND j.chart_id=$4 AND l.account_id=$2 \
          AND j.status IN ('posted','reversed') AND j.entry_date<=$3",
     )
     .bind(company)
     .bind(account_id)
+    .bind(end)
+    .bind(chart_id)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(Into::into)
+}
+
+async fn corrupt_control_refs(
+    c: &mut PgConnection,
+    company: &str,
+    end: &str,
+) -> Result<bool, Error> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM finance_journal_lines l \
+         JOIN finance_journals j ON j.id=l.journal_id \
+         JOIN finance_accounts a ON a.id=l.account_id \
+         WHERE j.company_id=$1 AND j.status IN ('posted','reversed') AND j.entry_date<=$2 \
+           AND a.control_kind IN ('receivable','payable','bank') \
+           AND (a.company_id<>j.company_id OR a.chart_id<>j.chart_id)) \
+         OR EXISTS(SELECT 1 FROM finance_invoices i \
+         JOIN finance_accounts a ON a.id=CASE WHEN i.kind='receivable' THEN i.debit_account_id ELSE i.credit_account_id END \
+         LEFT JOIN finance_journals j ON j.id=i.journal_id AND j.company_id=i.company_id \
+         WHERE i.company_id=$1 AND COALESCE(j.entry_date,i.invoice_date)<=$2 \
+           AND (j.status IN ('posted','reversed') OR i.status IN ('posted','partially_paid','paid')) \
+           AND (a.company_id<>i.company_id \
+             OR (j.id IS NOT NULL AND j.status IN ('posted','reversed') AND j.entry_date<=$2 AND a.chart_id<>j.chart_id)))",
+    )
+    .bind(company)
     .bind(end)
     .fetch_one(&mut *c)
     .await
@@ -732,7 +768,39 @@ async fn vat_evidence(
     .await?;
     let pending_corrections =
         count(c, VAT_PENDING_CORRECTIONS_SQL, &[company, &chart_id, end]).await?;
-    let ready = missing == 0
+    let corrupt_tax_account = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM finance_invoices i \
+         JOIN finance_journals j ON j.id=i.journal_id \
+         JOIN finance_accounts ac ON ac.id=i.tax_account_id \
+         WHERE i.company_id=$1 AND j.company_id=$1 AND j.chart_id=$2 \
+           AND j.status IN ('posted','reversed') AND j.entry_date BETWEEN $3 AND $4 \
+           AND i.tax_account_id IS NOT NULL \
+           AND (ac.company_id<>i.company_id OR ac.chart_id<>j.chart_id)) \
+         OR EXISTS(SELECT 1 FROM (SELECT \"id\",\"company_id\",\"invoice_id\",\"status\",\"credit_journal_id\" FROM commerce_returns) r \
+         JOIN finance_invoices i ON i.id=r.invoice_id \
+         JOIN finance_journals j ON j.id=r.credit_journal_id \
+         JOIN finance_accounts ac ON ac.id=i.tax_account_id \
+         WHERE r.company_id=$1 AND i.company_id=$1 AND j.company_id=$1 AND j.chart_id=$2 \
+           AND r.status='posted' AND j.status='posted' AND j.entry_date BETWEEN $3 AND $4 \
+           AND i.tax_account_id IS NOT NULL \
+           AND (ac.company_id<>i.company_id OR ac.chart_id<>j.chart_id)) \
+         OR EXISTS(SELECT 1 FROM finance_billing_corrections r \
+         JOIN finance_invoices i ON i.id=r.invoice_id \
+         JOIN finance_journals j ON j.id=r.credit_journal_id \
+         JOIN finance_accounts ac ON ac.id=i.tax_account_id \
+         WHERE r.company_id=$1 AND i.company_id=$1 AND j.company_id=$1 AND j.chart_id=$2 \
+           AND r.status='posted' AND j.status='posted' AND j.entry_date BETWEEN $3 AND $4 \
+           AND i.tax_account_id IS NOT NULL \
+           AND (ac.company_id<>i.company_id OR ac.chart_id<>j.chart_id))",
+    )
+    .bind(company)
+    .bind(&chart_id)
+    .bind(&effective_date)
+    .bind(end)
+    .fetch_one(&mut *c)
+    .await?;
+    let ready = !corrupt_tax_account
+        && missing == 0
         && pending_corrections == 0
         && rows.iter().all(|row| {
             row.get("ledger_minor").and_then(Value::as_i64)
@@ -761,11 +829,12 @@ async fn reconciliation(
     for account in control_accounts(c, company).await? {
         let kind = text(&account, "control_kind");
         let account_id = text(&account, "id");
+        let chart_id = text(&account, "chart_id");
         let base_currency = text(&account, "base_currency");
         let source_account_id = primary_book_account(c, company, &account_id, &end)
             .await?
             .unwrap_or_else(|| account_id.clone());
-        let signed = ledger_signed(c, company, &account_id, &end).await?;
+        let signed = ledger_signed(c, company, &chart_id, &account_id, &end).await?;
         let ledger = if kind == "payable" { -signed } else { signed };
         let (source_minor, source) = if kind == "bank" {
             let statement = bank_closing(c, company, &source_account_id, &end).await?;
@@ -838,7 +907,8 @@ async fn reconciliation(
         });
     }
     let vat = vat_evidence(c, company, &end).await?;
-    let ready = rows.iter().all(|row| {
+    let corrupt = corrupt_control_refs(c, company, &end).await?;
+    let ready = !corrupt && rows.iter().all(|row| {
         row.difference_minor == 0
             && row
                 .source

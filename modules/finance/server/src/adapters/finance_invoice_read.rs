@@ -227,8 +227,10 @@ pub async fn read_invoice_page(
         LEFT JOIN money_transaction_snapshots s ON s.company_id=i.company_id \
           AND s.source_type='finance_invoice' AND s.source_id=i.id AND s.amount_kind='total' \
         WHERE i.company_id=$1 \
-          AND ($2::text IS NULL OR EXISTS(SELECT 1 FROM finance_accounts a \
-            WHERE a.id=i.debit_account_id AND a.company_id=i.company_id AND a.chart_id=$2)) \
+          AND ($2::text IS NULL OR (EXISTS(SELECT 1 FROM finance_accounts a \
+            WHERE a.id=i.debit_account_id AND a.company_id=i.company_id AND a.chart_id=$2) \
+            AND EXISTS(SELECT 1 FROM finance_accounts c \
+            WHERE c.id=i.credit_account_id AND c.company_id=i.company_id AND c.chart_id=$2))) \
           AND ($3='' OR i.kind=$3) AND ($4='' OR i.status=$4) \
           AND ($5<>'open' OR (i.status IN ('posted','partially_paid') AND i.outstanding_minor>0)) \
           AND ($6='' OR strpos(lower(i.invoice_number||' '||p.name),lower($6))>0)";
@@ -333,32 +335,33 @@ const INVOICE_HISTORY_CTE: &str = r#"WITH history_cutoff AS (
     JOIN finance_payments p ON p.id=x.payment_id AND p.company_id=i.company_id
     LEFT JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id
     LEFT JOIN finance_payment_reversals pr ON pr.payment_id=p.id
-    LEFT JOIN finance_journals rj ON rj.id=pr.reversal_journal_id AND rj.company_id=i.company_id
+    LEFT JOIN finance_journals rj ON rj.id=pr.reversal_journal_id AND rj.company_id=i.company_id AND rj.chart_id=a.chart_id
     WHERE x.invoice_id=i.id AND COALESCE(pj.entry_date,p.payment_date)<=h.as_of
       AND (pj.status IN ('posted','reversed') OR (pj.id IS NULL AND p.status='settled'))
       AND (rj.id IS NULL OR rj.entry_date>h.as_of)
+      AND (pj.id IS NULL OR pj.chart_id=a.chart_id)
   ) settlements ON true
   LEFT JOIN LATERAL (
     SELECT SUM(r.total_minor) transaction_minor,
       SUM((SELECT COALESCE(SUM(CASE WHEN i.kind='receivable' THEN l.base_credit_minor-l.base_debit_minor ELSE l.base_debit_minor-l.base_credit_minor END),0)
         FROM finance_journal_lines l WHERE (l.journal_id=cj.id OR l.journal_id IN (
-          SELECT fj.id FROM finance_journals fj WHERE fj.id=r.fx_journal_id AND fj.company_id=i.company_id
+          SELECT fj.id FROM finance_journals fj WHERE fj.id=r.fx_journal_id AND fj.company_id=i.company_id AND fj.chart_id=a.chart_id
             AND fj.status IN ('posted','reversed') AND fj.entry_date<=h.as_of)) AND l.account_id=a.id)) base_minor
     FROM (SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns) r
-    JOIN finance_journals cj ON cj.id=r.credit_journal_id AND cj.company_id=i.company_id
+    JOIN finance_journals cj ON cj.id=r.credit_journal_id AND cj.company_id=i.company_id AND cj.chart_id=a.chart_id
     WHERE r.invoice_id=i.id AND cj.status IN ('posted','reversed') AND cj.entry_date<=h.as_of
   ) credits ON true
   LEFT JOIN LATERAL (
     SELECT SUM(c.total_minor) transaction_minor,
       SUM((SELECT COALESCE(SUM(l.base_credit_minor-l.base_debit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=cj.id AND l.account_id=a.id)) base_minor
-    FROM finance_billing_corrections c JOIN finance_journals cj ON cj.id=c.credit_journal_id AND cj.company_id=i.company_id
+    FROM finance_billing_corrections c JOIN finance_journals cj ON cj.id=c.credit_journal_id AND cj.company_id=i.company_id AND cj.chart_id=a.chart_id
     WHERE c.invoice_id=i.id AND c.company_id=i.company_id AND c.status='posted' AND cj.status='posted' AND cj.entry_date<=h.as_of
   ) billing_credits ON true
   LEFT JOIN LATERAL (
     SELECT SUM(CASE WHEN rj.id IS NOT NULL THEN i.total_minor ELSE 0 END) transaction_minor,
       SUM(CASE WHEN rj.id IS NULL THEN 0 WHEN i.base_total_minor=0 AND i.fx_rate_micros=1000000 THEN i.total_minor ELSE i.base_total_minor END) base_minor
     FROM finance_journals rj WHERE rj.company_id=i.company_id AND rj.source_type='reversal'
-      AND rj.source_id=j.id AND rj.status IN ('posted','reversed') AND rj.entry_date<=h.as_of
+      AND rj.source_id=j.id AND rj.chart_id=j.chart_id AND rj.status IN ('posted','reversed') AND rj.entry_date<=h.as_of
       AND i.source_type='opening_import'
   ) opening_reversal ON true
   LEFT JOIN LATERAL (
@@ -367,18 +370,19 @@ const INVOICE_HISTORY_CTE: &str = r#"WITH history_cutoff AS (
         FROM finance_journal_lines l WHERE (l.journal_id=pj.id OR l.journal_id=rfj.id) AND l.account_id=a.id)) base_minor
     FROM finance_refund_obligations o JOIN finance_refund_instructions ri ON ri.obligation_id=o.id
     JOIN finance_payments p ON p.id=ri.payment_id AND p.company_id=i.company_id
-    JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id
-    LEFT JOIN finance_journals rfj ON rfj.id=ri.fx_journal_id AND rfj.company_id=i.company_id AND rfj.status IN ('posted','reversed') AND rfj.entry_date<=h.as_of
+    JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id AND pj.chart_id=a.chart_id
+    LEFT JOIN finance_journals rfj ON rfj.id=ri.fx_journal_id AND rfj.company_id=i.company_id AND rfj.chart_id=a.chart_id AND rfj.status IN ('posted','reversed') AND rfj.entry_date<=h.as_of
     WHERE o.invoice_id=i.id AND pj.status IN ('posted','reversed') AND pj.entry_date<=h.as_of
   ) refunds ON true
   LEFT JOIN LATERAL (
     SELECT SUM(l.adjustment_minor) base_minor FROM finance_fx_revaluation_lines l
     JOIN finance_fx_revaluation_runs r ON r.id=l.run_id AND r.company_id=i.company_id
-    JOIN finance_periods rp ON rp.id=r.period_id
+    JOIN finance_periods rp ON rp.id=r.period_id AND rp.company_id=i.company_id
     WHERE l.invoice_id=i.id AND r.status='posted' AND rp.end_date<=h.as_of
   ) revaluation ON true
   WHERE COALESCE(j.entry_date,i.invoice_date)<=h.as_of
     AND (j.status IN ('posted','reversed') OR (j.id IS NULL AND i.status IN ('posted','partially_paid','paid')))
+    AND (j.id IS NULL OR a.chart_id=j.chart_id)
 )"#;
 
 /// Full aging payload. The owner owns every derived field; the request carries
@@ -660,5 +664,23 @@ mod tests {
             !INVOICE_BY_ID_SELECT.contains("source_type='field_service'"),
             "general read is not limited to field-service invoices"
         );
+    }
+
+    #[test]
+    fn aging_account_journal_joins_are_chart_fenced() {
+        for field in [
+            "(j.id IS NULL OR a.chart_id=j.chart_id)",
+            "(pj.id IS NULL OR pj.chart_id=a.chart_id)",
+            "rj.chart_id=a.chart_id",
+            "fj.chart_id=a.chart_id",
+            "cj.chart_id=a.chart_id",
+            "rj.chart_id=j.chart_id",
+            "rfj.chart_id=a.chart_id",
+            "rp.company_id=i.company_id",
+        ] {
+            assert!(INVOICE_HISTORY_CTE.contains(field), "missing {field}");
+        }
+        assert_eq!(INVOICE_HISTORY_CTE.matches("cj.chart_id=a.chart_id").count(), 2);
+        assert_eq!(INVOICE_HISTORY_CTE.matches("pj.chart_id=a.chart_id").count(), 2);
     }
 }

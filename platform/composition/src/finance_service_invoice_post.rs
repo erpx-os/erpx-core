@@ -82,6 +82,12 @@ struct Input {
 }
 impl Input {
     fn validate(&self) -> Result<(), BusinessError> {
+        if self.expected_version.is_none() {
+            return Err(BusinessError::invalid(
+                "VALIDATION_FAILED",
+                "Posting period, date and a valid exchange rate are required.",
+            ));
+        }
         validate_service_invoice_post_request(
             &self.period_id,
             &self.entry_date,
@@ -973,6 +979,22 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn input_validate_requires_expected_version() {
+        let base = |expected_version| Input {
+            period_id: "period-1".to_owned(),
+            entry_date: "2026-01-15".to_owned(),
+            expected_version,
+            fx_rate: None,
+            attachment_set_ids: Vec::new(),
+        };
+        let error = base(None).validate().unwrap_err();
+        assert_eq!(error.code, "VALIDATION_FAILED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert!(base(Some(2)).validate().is_ok());
+        assert_eq!(base(Some(0)).validate().unwrap_err().code, "VALIDATION_FAILED");
+    }
+
+    #[test]
     fn post_installed_covers_invoice_post_only() {
         let installed = post_installed();
         assert!(installed.contains(FlowKind::Invoice, "post"));
@@ -990,6 +1012,61 @@ mod tests {
             department_id: CommandField::Null,
         };
         assert_eq!(require_post_scope(&Some(scope.clone())).unwrap(), &scope);
+    }
+
+    #[test]
+    fn post_installed_gate_rejects_non_post_targets() {
+        let mut row = BTreeMap::new();
+        row.insert("company_id".to_owned(), serde_json::json!("company-1"));
+        let scope = record_scope(&row).unwrap();
+        let actor = invoice_actor("company-1", "holding", None, authority());
+        let installed = post_installed();
+        let target = |kind: &str, id: &str, action: &str| FlowCommandTarget {
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            action: action.to_owned(),
+        };
+        assert_eq!(
+            require_target_eligible(
+                &actor,
+                &scope,
+                &installed,
+                &target("invoice", "field-invoice-1", "post")
+            )
+            .unwrap(),
+            FlowKind::Invoice
+        );
+        for candidate in [
+            target("journal", "field-invoice-1", "post"),
+            target("invoice", "field-invoice-1", "settle"),
+            target("invoice", "field-invoice-1", "create"),
+        ] {
+            assert_eq!(
+                require_target_eligible(&actor, &scope, &installed, &candidate)
+                    .unwrap_err()
+                    .code,
+                "FLOW_ACTION_NOT_INSTALLED",
+                "{} {} {}",
+                candidate.kind,
+                candidate.id,
+                candidate.action
+            );
+        }
+        for candidate in [
+            target("invoice", "", "post"),
+            target("invoice", "field-invoice-1", ""),
+        ] {
+            assert_eq!(
+                require_target_eligible(&actor, &scope, &installed, &candidate)
+                    .unwrap_err()
+                    .code,
+                "FLOW_ACTION_UNAVAILABLE",
+                "{} {} {}",
+                candidate.kind,
+                candidate.id,
+                candidate.action
+            );
+        }
     }
 
     #[test]

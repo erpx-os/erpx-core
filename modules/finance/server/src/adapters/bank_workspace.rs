@@ -126,6 +126,41 @@ fn scope_hash(scope: &Value) -> Result<String, Error> {
         .map_err(|_| unavailable())
 }
 
+fn valid_date(value: &str) -> bool {
+    if value.chars().count() != 10
+        || value.as_bytes().get(4) != Some(&b'-')
+        || value.as_bytes().get(7) != Some(&b'-')
+        || !value
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = value[0..4].parse::<i32>().ok();
+    let month = value[5..7].parse::<usize>().ok();
+    let day = value[8..10].parse::<u32>().ok();
+    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    (1..=12).contains(&month) && day >= 1 && day <= days[month - 1]
+}
+
 fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
     if raw.is_empty() || raw.chars().count() > 4096 {
         return Err(invalid_cursor());
@@ -134,7 +169,7 @@ fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
         .decode(raw)
         .map_err(|_| invalid_cursor())?;
     let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
-    if cursor.scope.chars().count() != 64 {
+    if cursor.scope.chars().count() != 64 || !valid_date(&cursor.key) {
         return Err(invalid_cursor());
     }
     Ok(cursor)
@@ -220,7 +255,7 @@ async fn page(
     let key_position = binds.len() + 1;
     let cursor_clause = if cursor.is_some() {
         format!(
-            "WHERE (page_key,id) {comparison} (${key_position},${})",
+            "WHERE (page_key::text,id) {comparison} (${key_position},${})",
             key_position + 1
         )
     } else {
@@ -301,6 +336,7 @@ const TRANSACTION_BASE: &str = "SELECT (to_jsonb(t) || jsonb_build_object(\
     FROM finance_bank_transactions t \
     JOIN finance_bank_statements s ON s.id=t.statement_id AND s.company_id=t.company_id \
     JOIN finance_accounts a ON a.id=s.bank_account AND a.company_id=t.company_id \
+    JOIN finance_charts c ON c.id=a.chart_id AND c.company_id=t.company_id \
     WHERE t.company_id=$1 AND ($2='' OR a.chart_id=$2) \
     AND ($3<>'unmatched' OR t.match_status<>'matched') \
     AND ($4='' OR strpos(lower(t.external_id||' '||COALESCE(t.description,'')),lower($4))>0)";
@@ -380,12 +416,12 @@ pub async fn read_bank_workspace(
             c,
             "SELECT to_jsonb(p)::text FROM finance_payments p \
              JOIN finance_journals j ON j.id=p.journal_id AND j.company_id=p.company_id \
-             WHERE p.company_id=$1 AND p.status IN ('released','settled') AND j.status='posted' \
+             WHERE p.company_id=$1 AND ($2='' OR j.chart_id=$2) AND p.status IN ('released','settled') AND j.status='posted' \
              AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t \
                WHERE t.company_id=p.company_id AND t.matched_type='payment' \
                AND t.matched_id=p.id AND t.match_status='matched') \
              ORDER BY p.payment_date DESC",
-            &[company],
+            &[company, chart],
         )
         .await?
     } else {
@@ -400,8 +436,10 @@ pub async fn read_bank_workspace(
                  'bank_account',s.bank_account,'statement_number',s.statement_number))::text \
                  FROM finance_bank_transactions t \
                  JOIN finance_bank_statements s ON s.id=t.statement_id AND s.company_id=t.company_id \
-                 WHERE t.id=$1 AND t.company_id=$2",
-                &[id, company],
+                 JOIN finance_accounts a ON a.id=s.bank_account AND a.company_id=t.company_id \
+                 JOIN finance_charts c ON c.id=a.chart_id AND c.company_id=t.company_id \
+                 WHERE t.id=$1 AND t.company_id=$2 AND ($3='' OR a.chart_id=$3)",
+                &[id, company, chart],
             )
             .await?
             .into_iter()
@@ -536,6 +574,12 @@ mod tests {
             "{{\"key\":\"k\",\"id\":\"i\",\"reverse\":\"no\",\"scope\":\"{}\"}}",
             "a".repeat(64)
         ));
+        let bad_key = |key: &str| {
+            b64url(&format!(
+                "{{\"key\":\"{key}\",\"id\":\"i\",\"reverse\":false,\"scope\":\"{}\"}}",
+                "a".repeat(64)
+            ))
+        };
         for raw in [
             "".to_owned(),
             "x".repeat(4097),
@@ -543,6 +587,13 @@ mod tests {
             b64url("not json"),
             short_scope,
             wrong_type,
+            bad_key("not-a-date"),
+            bad_key(""),
+            bad_key("2026/01/15"),
+            bad_key("2026-1-15"),
+            bad_key("2026-13-01"),
+            bad_key("2026-02-30"),
+            bad_key("2023-02-29"),
         ] {
             assert_eq!(
                 business(&decode_cursor(&raw).unwrap_err()),
@@ -550,6 +601,7 @@ mod tests {
                 "cursor {raw:?} must be rejected as INVALID_CURSOR"
             );
         }
+        assert!(decode_cursor(&bad_key("2024-02-29")).is_ok());
     }
 
     #[test]
@@ -675,6 +727,7 @@ mod tests {
         for fragment in [
             "JOIN finance_bank_statements s ON s.id=t.statement_id AND s.company_id=t.company_id",
             "JOIN finance_accounts a ON a.id=s.bank_account AND a.company_id=t.company_id",
+            "JOIN finance_charts c ON c.id=a.chart_id AND c.company_id=t.company_id",
             "WHERE t.company_id=$1 AND ($2='' OR a.chart_id=$2)",
             "AND ($3<>'unmatched' OR t.match_status<>'matched')",
             "strpos(lower(t.external_id||' '||COALESCE(t.description,'')),lower($4))>0",

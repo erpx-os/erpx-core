@@ -1,23 +1,18 @@
-//! Draft (r19-finance-f3b, NOT merged): composition backend for
-//! `finance_accrual_workspace_http` (`GET finance/accrual-schedules`).
-//!
-//! Explicit expansion of the `workspace_backend!` macro shape in
-//! `platform/composition/src/finance_workspace_reads.rs` (same macro
-//! invocation would do once pasted into that file). Owner read:
-//! `read_finance_accrual_workspace(c, company, &ReadFacts) -> Value`,
-//! capability `finance.accounting` (router doc), destination
-//! `finance/accrual-schedules`.
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::downstream_reads::ReadFacts;
+use erpx_finance_server::public::finance_accrual_workspace_http::{
+    FinanceAccrualWorkspaceHttpResponse,
+};
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
     account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
-        HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
+        AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        WorkAuthorizationRequest,
     },
     work_context::HoldingWorkspaceRequest,
 };
@@ -39,6 +34,23 @@ fn scope() -> BusinessError {
         "COMPANY_FINANCE_REQUIRED",
         "Use a current Company Finance assignment.",
     )
+}
+
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_ACCRUAL_WORKSPACE_CONTEXT_INVALID",
+        "The Finance accrual workspace context is unavailable.",
+    )
+}
+
+fn context(current: &AuthorizedWorkContext) -> Result<Value, BusinessError> {
+    serde_json::to_value(crate::finance_journal_detail::rendered(current)?)
+        .map_err(|_| context_invalid())
+}
+
+fn response(data: Value, context: Value) -> FinanceAccrualWorkspaceHttpResponse {
+    FinanceAccrualWorkspaceHttpResponse { data, context }
 }
 
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -83,7 +95,10 @@ impl erpx_finance_server::public::finance_accrual_workspace_http::FinanceAccrual
     fn accrual_workspace<'a>(
         &'a self,
         request: erpx_finance_server::public::finance_accrual_workspace_http::FinanceAccrualWorkspaceHttpRequest<'a>,
-    ) -> erpx_finance_server::public::finance_accrual_workspace_http::FinanceAccrualWorkspaceHttpFuture<'a, Value>
+    ) -> erpx_finance_server::public::finance_accrual_workspace_http::FinanceAccrualWorkspaceHttpFuture<
+        'a,
+        FinanceAccrualWorkspaceHttpResponse,
+    >
 {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -191,12 +206,35 @@ impl erpx_finance_server::public::finance_accrual_workspace_http::FinanceAccrual
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(response(rows, context(current)?))
                         })
                     },
                 )
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_keeps_context_out_of_data() {
+        let out = response(
+            serde_json::json!({"schedules": [], "runs": [], "accounts": []}),
+            serde_json::json!({
+                "userId": "user-9",
+                "companyId": "co-1",
+                "role": "accountant",
+                "permissions": ["finance.read", "finance.write"]
+            }),
+        );
+        assert!(out.data.get("schedules").is_some());
+        assert!(out.data.get("context").is_none());
+        assert_eq!(out.context["userId"], "user-9");
+        assert_eq!(out.context["companyId"], "co-1");
+        assert_eq!(out.context["permissions"][1], "finance.write");
     }
 }

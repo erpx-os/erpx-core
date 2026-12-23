@@ -41,7 +41,9 @@ use erpx_identity_access_server::public::{
     },
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
@@ -64,6 +66,15 @@ fn scope() -> BusinessError {
 fn acquisition_edition(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(error)
+            if error.code == "TRANSACTION_COMMIT_AMBIGUOUS" =>
+        {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "FINANCE_ACQUISITION_EDITION_OUTCOME_UNKNOWN",
+                "The acquisition edition outcome is unknown. Retry with the same command key to resolve it.",
+            )
+        }
         PgTransactionError::Persistence(_) => BusinessError::new(
             FailureKind::Unavailable,
             "FINANCE_ACQUISITION_EDITION_COMMAND_UNAVAILABLE",
@@ -600,4 +611,41 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
         })
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_commit_maps_to_outcome_unknown() {
+        let error = acquisition_edition(PgTransactionError::Persistence(
+            PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS"),
+        ));
+        assert_eq!(error.code, "FINANCE_ACQUISITION_EDITION_OUTCOME_UNKNOWN");
+        assert!(matches!(error.kind, FailureKind::Unavailable));
+    }
+
+    #[test]
+    fn conclusive_persistence_maps_to_unavailable() {
+        let error = acquisition_edition(PgTransactionError::Persistence(
+            PersistenceError::serialization_failure("TEST_SER"),
+        ));
+        assert_eq!(
+            error.code,
+            "FINANCE_ACQUISITION_EDITION_COMMAND_UNAVAILABLE"
+        );
+        assert!(matches!(error.kind, FailureKind::Unavailable));
+    }
+
+    #[test]
+    fn business_errors_pass_through() {
+        let error = acquisition_edition(PgTransactionError::Business(BusinessError::new(
+            FailureKind::Conflict,
+            "ACQUISITION_CHANGED",
+            "Review the current acquisition draft.",
+        )));
+        assert_eq!(error.code, "ACQUISITION_CHANGED");
+        assert!(matches!(error.kind, FailureKind::Conflict));
+    }
 }

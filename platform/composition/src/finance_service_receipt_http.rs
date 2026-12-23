@@ -120,6 +120,15 @@ pub fn finance_service_receipt_router<C: Clock + Send + Sync + 'static>(
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
+fn command_shape(id: &Option<String>, action: Option<&str>) -> bool {
+    match (id.as_deref(), action) {
+        (None, None) | (None, Some("bank-import")) => true,
+        (Some(id), Some("approve" | "release" | "confirm")) => {
+            !(id.is_empty() || id.len() > BODY_LIMIT || id.chars().any(char::is_control))
+        }
+        _ => false,
+    }
+}
 /// Persisted invoice capability observation for the generic payment create
 /// entry. It grants no posting or payment authority; the create command still
 /// proves current IAM, purchase and owner facts.
@@ -369,6 +378,9 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
             Some("release" | "bank-import" | "confirm") | None => false,
             _ => return Err(missing().into()),
         };
+        if !command_shape(&id, action.as_deref()) {
+            return Err(missing().into());
+        }
         let host = unique_request_header(request.headers(), "host")?
             .ok_or_else(missing)?
             .to_owned();
@@ -544,4 +556,25 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
             .insert(name, axum::http::HeaderValue::from_static(value));
     }
     response
+}
+#[cfg(test)]
+mod tests {
+    use super::command_shape;
+    #[test]
+    fn command_shape_accepts_only_registered_routes() {
+        assert!(command_shape(&None, None));
+        assert!(command_shape(&None, Some("bank-import")));
+        assert!(command_shape(&Some("pay-1".into()), Some("approve")));
+        assert!(command_shape(&Some("pay-1".into()), Some("release")));
+        assert!(command_shape(&Some("pay-1".into()), Some("confirm")));
+    }
+    #[test]
+    fn command_shape_rejects_wrong_action_for_route_and_bad_ids() {
+        assert!(!command_shape(&Some("pay-1".into()), Some("bank-import")));
+        assert!(!command_shape(&Some("pay-1".into()), None));
+        assert!(!command_shape(&None, Some("approve")));
+        assert!(!command_shape(&None, Some("confirm")));
+        assert!(!command_shape(&Some(String::new()), Some("approve")));
+        assert!(!command_shape(&Some("pay\u{0}1".into()), Some("approve")));
+    }
 }

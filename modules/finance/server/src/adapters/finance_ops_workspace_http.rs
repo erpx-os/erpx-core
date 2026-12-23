@@ -16,7 +16,11 @@
 //! the router never mints a session, actor, Company scope or
 //! permission. The composition backend runs the owner read on the
 //! Holding unit and returns its workspace object as the route's
-//! `data`.
+//! `data`, together with the authorized read context built from
+//! the current work context (authenticated company, effective
+//! role and held permissions) as the route's `context`. The
+//! router validates that context fail-closed and never grants a
+//! permission itself.
 #[cfg(test)]
 use erpx_platform_runtime_server::public::http_support::to_bytes;
 use erpx_platform_runtime_server::public::http_support::{
@@ -37,12 +41,19 @@ pub struct FinanceOpsWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceOpsWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. Each
 /// method resolves the full selected WorkContext (including
 /// `finance.read` and the applicable purchased-read gate, plus
 /// Holding scope for consolidation), locks the workspace sources
-/// and runs the matching reader on that unit. The returned object
-/// is the route's `data` payload.
+/// and runs the matching reader on that unit. The returned data is
+/// the route's `data` payload and the returned context is the
+/// route's `context` envelope, built by composition from that same
+/// authorized work context.
 pub struct BankMatchWorkspaceQuery {
     pub bank_cursor: Option<String>,
     pub cash_cursor: Option<String>,
@@ -57,7 +68,7 @@ pub trait FinanceOpsWorkspaceHttpBackend: Send + Sync {
         &'a self,
         request: FinanceOpsWorkspaceHttpRequest<'a>,
         query: BankMatchWorkspaceQuery,
-    ) -> FinanceOpsWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse>;
     fn finance_collection_workspace<'a>(
         &'a self,
         request: FinanceOpsWorkspaceHttpRequest<'a>,
@@ -66,18 +77,18 @@ pub trait FinanceOpsWorkspaceHttpBackend: Send + Sync {
         invoice_cursor: Option<String>,
         case_cursor: Option<String>,
         q: Option<String>,
-    ) -> FinanceOpsWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse>;
     fn finance_cash_forecast<'a>(
         &'a self,
         request: FinanceOpsWorkspaceHttpRequest<'a>,
         chart_id: String,
         as_of: Option<String>,
         today: String,
-    ) -> FinanceOpsWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse>;
     fn finance_consolidation_workspace<'a>(
         &'a self,
         request: FinanceOpsWorkspaceHttpRequest<'a>,
-    ) -> FinanceOpsWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse>;
 }
 
 pub struct FinanceOpsWorkspaceHttpTarget {
@@ -290,6 +301,53 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_OPS_WORKSPACE_CONTEXT_INVALID",
+        "The Finance operations workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn envelope(response: FinanceOpsWorkspaceHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
+}
+
 fn bounded(body: impl serde::Serialize) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
@@ -388,7 +446,7 @@ impl FinanceOpsWorkspaceHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.bank_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(data) => bounded(data),
             Err(error) => error_response(error),
         }
     }
@@ -401,7 +459,7 @@ impl FinanceOpsWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         let query = parse_bank_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_bank_match_workspace(
@@ -419,7 +477,8 @@ impl FinanceOpsWorkspaceHttpState {
                     cash_query: query.cash_query,
                 },
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET collection-cases` handler used by the Router and tests.
@@ -433,7 +492,7 @@ impl FinanceOpsWorkspaceHttpState {
             .collection_inner(headers, holding_slug, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(data) => bounded(data),
             Err(error) => error_response(error),
         }
     }
@@ -446,7 +505,7 @@ impl FinanceOpsWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         let query = parse_collection_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_collection_workspace(
@@ -461,7 +520,8 @@ impl FinanceOpsWorkspaceHttpState {
                 query.case_cursor,
                 query.q,
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET cash-forecast` handler used by the Router and tests.
@@ -472,7 +532,7 @@ impl FinanceOpsWorkspaceHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.forecast_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(data) => bounded(data),
             Err(error) => error_response(error),
         }
     }
@@ -485,7 +545,7 @@ impl FinanceOpsWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         let (chart_id, as_of) = parse_forecast_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_cash_forecast(
@@ -498,7 +558,8 @@ impl FinanceOpsWorkspaceHttpState {
                 as_of,
                 current_date(),
             )
-            .await
+            .await?;
+        envelope(response)
     }
 
     /// Exact `GET consolidation-runs` handler used by the Router and tests.
@@ -512,7 +573,7 @@ impl FinanceOpsWorkspaceHttpState {
             .consolidation_inner(headers, holding_slug, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(data) => bounded(data),
             Err(error) => error_response(error),
         }
     }
@@ -525,7 +586,7 @@ impl FinanceOpsWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_consolidation_workspace(FinanceOpsWorkspaceHttpRequest {
@@ -533,7 +594,8 @@ impl FinanceOpsWorkspaceHttpState {
                 holding_slug: &parsed.target.holding_slug,
                 headers,
             })
-            .await
+            .await?;
+        envelope(response)
     }
 }
 
@@ -622,6 +684,22 @@ mod tests {
 
     struct FakeBackend {
         error: Option<(FailureKind, &'static str, &'static str)>,
+        context: Option<Value>,
+    }
+
+    fn fake_authorized_context() -> Value {
+        serde_json::json!({
+            "companyId": "company-1",
+            "role": "accountant",
+            "userId": "user-1",
+            "permissions": ["finance.read", "finance.write", "finance.approve"],
+        })
+    }
+
+    impl FakeBackend {
+        fn context(&self) -> Value {
+            self.context.clone().unwrap_or_else(fake_authorized_context)
+        }
     }
 
     impl FinanceOpsWorkspaceHttpBackend for FakeBackend {
@@ -629,7 +707,8 @@ mod tests {
             &'a self,
             _request: FinanceOpsWorkspaceHttpRequest<'a>,
             query: BankMatchWorkspaceQuery,
-        ) -> FinanceOpsWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse> {
+            let context = self.context();
             let BankMatchWorkspaceQuery {
                 bank_cursor,
                 cash_cursor,
@@ -643,14 +722,17 @@ mod tests {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(serde_json::json!({
-                        "bankCursor": bank_cursor,
-                        "cashCursor": cash_cursor,
-                        "groupCursor": group_cursor,
-                        "chart": chart,
-                        "q": q,
-                        "cashQuery": cash_query,
-                    }))
+                    Ok(FinanceOpsWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "bankCursor": bank_cursor,
+                            "cashCursor": cash_cursor,
+                            "groupCursor": group_cursor,
+                            "chart": chart,
+                            "q": q,
+                            "cashQuery": cash_query,
+                        }),
+                        context,
+                    })
                 }),
             }
         }
@@ -663,19 +745,23 @@ mod tests {
             invoice_cursor: Option<String>,
             case_cursor: Option<String>,
             q: Option<String>,
-        ) -> FinanceOpsWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(serde_json::json!({
-                        "asOf": as_of,
-                        "today": today,
-                        "invoiceCursor": invoice_cursor,
-                        "caseCursor": case_cursor,
-                        "q": q,
-                    }))
+                    Ok(FinanceOpsWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "asOf": as_of,
+                            "today": today,
+                            "invoiceCursor": invoice_cursor,
+                            "caseCursor": case_cursor,
+                            "q": q,
+                        }),
+                        context,
+                    })
                 }),
             }
         }
@@ -686,17 +772,21 @@ mod tests {
             chart_id: String,
             as_of: Option<String>,
             today: String,
-        ) -> FinanceOpsWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(serde_json::json!({
-                        "chartId": chart_id,
-                        "asOf": as_of,
-                        "today": today,
-                    }))
+                    Ok(FinanceOpsWorkspaceHttpResponse {
+                        data: serde_json::json!({
+                            "chartId": chart_id,
+                            "asOf": as_of,
+                            "today": today,
+                        }),
+                        context,
+                    })
                 }),
             }
         }
@@ -704,15 +794,17 @@ mod tests {
         fn finance_consolidation_workspace<'a>(
             &'a self,
             _request: FinanceOpsWorkspaceHttpRequest<'a>,
-        ) -> FinanceOpsWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceOpsWorkspaceHttpFuture<'a, FinanceOpsWorkspaceHttpResponse> {
+            let context = self.context();
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
                 None => Box::pin(async move {
-                    Ok(
-                        serde_json::json!({"runs": [], "accounts": [], "canWrite": true, "canApprove": false}),
-                    )
+                    Ok(FinanceOpsWorkspaceHttpResponse {
+                        data: serde_json::json!({"runs": [], "accounts": [], "canWrite": true, "canApprove": false}),
+                        context,
+                    })
                 }),
             }
         }
@@ -729,6 +821,13 @@ mod tests {
 
     fn fake_state(backend: FakeBackend) -> FinanceOpsWorkspaceHttpState {
         FinanceOpsWorkspaceHttpState::new(vec![fake_target(backend)]).unwrap()
+    }
+
+    fn fake_backend() -> FakeBackend {
+        FakeBackend {
+            error: None,
+            context: None,
+        }
     }
 
     fn headers(host: Option<&str>, origin: Option<&str>) -> HeaderMap {
@@ -817,7 +916,7 @@ mod tests {
 
     #[test]
     fn state_rejects_duplicate_and_misorigined_targets() {
-        let backend = || FakeBackend { error: None };
+        let backend = fake_backend;
         assert!(FinanceOpsWorkspaceHttpState::new(vec![fake_target(backend())]).is_ok());
         let duplicate = match FinanceOpsWorkspaceHttpState::new(vec![
             fake_target(backend()),
@@ -845,14 +944,14 @@ mod tests {
     #[test]
     fn router_constructs() {
         assert!(
-            finance_ops_workspace_http_router(vec![fake_target(FakeBackend { error: None })])
+            finance_ops_workspace_http_router(vec![fake_target(fake_backend())])
                 .is_ok()
         );
     }
 
     #[tokio::test]
     async fn picker_routes_pin_success_bodies() {
-        let state = fake_state(FakeBackend { error: None });
+        let state = fake_state(fake_backend());
 
         let (status, hdrs, body) = body_text(
             state
@@ -865,10 +964,12 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        let envelope: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
-            body,
-            r#"{"data":{"bankCursor":null,"cashCursor":null,"cashQuery":"","chart":"c-1","groupCursor":null,"q":"rent"}}"#
+            envelope["data"],
+            serde_json::json!({"bankCursor":null,"cashCursor":null,"cashQuery":"","chart":"c-1","groupCursor":null,"q":"rent"})
         );
+        assert_eq!(envelope["context"], fake_authorized_context());
         assert_eq!(hdrs[header::CACHE_CONTROL], "private, no-store");
 
         let (status, _, body) = body_text(
@@ -886,6 +987,7 @@ mod tests {
         assert_eq!(data["data"]["asOf"], "2026-01-01");
         assert_eq!(data["data"]["q"], "acme");
         assert_eq!(data["data"]["invoiceCursor"], Value::Null);
+        assert_eq!(data["context"], fake_authorized_context());
         assert!(data["data"]["today"].as_str().unwrap().chars().count() == 10);
 
         let (status, _, body) = body_text(
@@ -898,6 +1000,7 @@ mod tests {
         let data: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(data["data"]["chartId"], "c-1");
         assert_eq!(data["data"]["asOf"], Value::Null);
+        assert_eq!(data["context"], fake_authorized_context());
 
         let (status, _, body) = body_text(
             state
@@ -906,15 +1009,17 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        let envelope: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
-            body,
-            r#"{"data":{"accounts":[],"canApprove":false,"canWrite":true,"runs":[]}}"#
+            envelope["data"],
+            serde_json::json!({"accounts":[],"canApprove":false,"canWrite":true,"runs":[]})
         );
+        assert_eq!(envelope["context"], fake_authorized_context());
     }
 
     #[tokio::test]
     async fn transport_errors_pin_exact_status_and_body() {
-        let state = fake_state(FakeBackend { error: None });
+        let state = fake_state(fake_backend());
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
         let query_invalid = r#"{"error":{"code":"FINANCE_OPS_WORKSPACE_QUERY_INVALID","message":"Use a valid Finance operations workspace query."}}"#;
         let origin_forbidden =
@@ -972,5 +1077,90 @@ mod tests {
             (status, body.as_str()),
             (StatusCode::UNPROCESSABLE_ENTITY, query_invalid)
         );
+    }
+
+    #[tokio::test]
+    async fn authorized_context_scope_passes_through_and_denial_fails_closed() {
+        let scoped = serde_json::json!({
+            "companyId": "company-9",
+            "role": "treasurer",
+            "userId": "user-9",
+            "permissions": ["finance.read"],
+        });
+        let state = fake_state(FakeBackend {
+            error: None,
+            context: Some(scoped.clone()),
+        });
+        let (status, _, body) = body_text(
+            state
+                .finance_bank_match_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let envelope: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(envelope["context"], scoped);
+        let permissions = envelope["context"]["permissions"].as_array().unwrap();
+        assert_eq!(permissions.len(), 1);
+        assert_eq!(permissions[0].as_str(), Some("finance.read"));
+
+        let denied = r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#;
+        let state = fake_state(FakeBackend {
+            error: Some((
+                FailureKind::Forbidden,
+                "FINANCE_PERMISSION_REQUIRED",
+                "Finance read permission is required.",
+            )),
+            context: None,
+        });
+        let (status, _, body) = body_text(
+            state
+                .finance_bank_match_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, denied));
+
+        let state = fake_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "companyId": "company-9",
+                "role": "treasurer",
+                "permissions": ["finance.write"],
+            })),
+        });
+        let (status, _, body) = body_text(
+            state
+                .finance_bank_match_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, denied));
+        assert!(!body.contains("\"data\""));
+
+        let invalid = r#"{"error":{"code":"FINANCE_OPS_WORKSPACE_CONTEXT_INVALID","message":"The Finance operations workspace context is unavailable."}}"#;
+        for context in [
+            serde_json::json!({"role": "treasurer", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": "", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "permissions": "finance.read"}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "permissions": [7]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer"}),
+        ] {
+            let state = fake_state(FakeBackend {
+                error: None,
+                context: Some(context),
+            });
+            let (status, _, body) = body_text(
+                state
+                    .finance_collection_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, invalid)
+            );
+            assert!(!body.contains("\"data\""));
+        }
     }
 }

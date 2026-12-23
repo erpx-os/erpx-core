@@ -21,7 +21,7 @@ use erpx_identity_access_server::public::{
     account_inbound_http::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
-    work_context::HoldingWorkspaceRequest,
+    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest},
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{
@@ -3520,6 +3520,18 @@ impl<C: Clock + Send + Sync + 'static> FinanceReportBackend<C> {
     }
 }
 
+fn finance_report_context(
+    context: crate::finance_journal_detail::FinanceRenderedWorkContext,
+) -> Result<serde_json::Value, BusinessError> {
+    serde_json::to_value(context).map_err(|_| {
+        BusinessError::new(
+            FailureKind::Unavailable,
+            "FINANCE_REPORT_CONTEXT_INVALID",
+            "The financial report context is unavailable.",
+        )
+    })
+}
+
 impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_report_http::FinanceReportHttpBackend
     for FinanceReportBackend<C>
 {
@@ -3528,7 +3540,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
         request: erpx_finance_server::public::finance_report_http::FinanceReportHttpRequest<'a>,
     ) -> erpx_finance_server::public::finance_report_http::FinanceReportHttpFuture<
         'a,
-        erpx_finance_server::public::finance_reports::FinancialReport,
+        erpx_finance_server::public::finance_report_http::FinanceReportHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -3536,20 +3548,15 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
                 return Err(missing());
             }
             let (branch, department) = self.scopes.slugs(request.headers)?;
-            let selection = HoldingWorkspaceRequest {
-                company_id: self.service.company_id().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            };
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let company = self.service.company_id().clone();
             let query = request.query.clone();
             let response = self
                 .service
                 .finance_report(
                     request.host,
                     inbound.into_proof(),
-                    move || Ok(selection),
+                    move || captured.resolve_read(company),
                     query.chart_id.clone(),
                     query.period_id.clone(),
                     query.start_date.clone(),
@@ -3557,9 +3564,34 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
                 )
                 .await
                 .map_err(Self::business)?;
-            Ok(response.data)
+            Ok(
+                erpx_finance_server::public::finance_report_http::FinanceReportHttpResponse {
+                    data: response.data,
+                    context: finance_report_context(response.context)?,
+                },
+            )
         })
     }
+}
+
+fn reject_stale_selection(
+    expected: Option<&ExpectedWorkSelection>,
+    revision: i64,
+    assignment_id: &AssignmentId,
+    assignment_version: i64,
+) -> Result<(), BusinessError> {
+    if expected.is_some_and(|expected| {
+        expected.revision != revision
+            || &expected.assignment_id != assignment_id
+            || expected.assignment_version != assignment_version
+    }) {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your work role changed. Reload and review before submitting.",
+        ));
+    }
+    Ok(())
 }
 
 fn money_proof(
@@ -3608,18 +3640,12 @@ impl<C: Clock + Send + Sync + 'static> FinanceMoneyBackend<C> {
     fn selection(
         &self,
         request: &erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'_>,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let (proof, branch, department) =
             money_proof(&self.policy, &*self.scopes, request)?;
         Ok((
             proof,
-            HoldingWorkspaceRequest {
-                company_id: self.service.company_id().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(request.headers, branch, department),
         ))
     }
 
@@ -3647,12 +3673,36 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::finance_money_http::ResolvedFinanceMoneyActor,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request)?;
+            let (proof, branch, department) =
+                money_proof(&self.policy, &*self.scopes, &request)?;
+            let captured = CapturedHoldingMutation::capture(
+                request.headers,
+                branch.clone(),
+                department.clone(),
+            );
+            let company = self.service.company_id().clone();
             let inspector = self.service.receipt_entry_inspector().ok_or_else(missing)?;
             let current = inspector
-                .inspect(request.host, proof, selection)
+                .inspect(
+                    request.host,
+                    proof,
+                    HoldingWorkspaceRequest {
+                        company_id: company.clone(),
+                        branch_slug: branch,
+                        department_slug: department,
+                        expected: None,
+                        mutation: false,
+                    },
+                )
                 .await
                 .map_err(Self::business)?;
+            let selection = captured.resolve_read(company)?;
+            reject_stale_selection(
+                selection.expected.as_ref(),
+                current.revision(),
+                &current.assignment().id,
+                current.assignment().version,
+            )?;
             if current.workspace().company_id != *self.service.company_id() {
                 return Err(missing());
             }
@@ -3672,9 +3722,12 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::company_money::MoneyContext,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request)?;
+            let (proof, captured) = self.selection(&request)?;
+            let company = self.service.company_id().clone();
             self.service
-                .money_context(request.host, proof, move || Ok(selection))
+                .money_context(request.host, proof, move || {
+                    captured.resolve_read(company)
+                })
                 .await
                 .map_err(Self::business)
         })
@@ -3689,9 +3742,15 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::company_money::ConversionQuote,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request)?;
+            let (proof, captured) = self.selection(&request)?;
+            let company = self.service.company_id().clone();
             self.service
-                .money_quote(request.host, proof, move || Ok(selection), input)
+                .money_quote(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company),
+                    input,
+                )
                 .await
                 .map_err(Self::business)
         })
@@ -3787,6 +3846,18 @@ impl<C: Clock + Send + Sync + 'static> FinanceSalesWorkspaceBackend<C> {
     }
 }
 
+fn sales_workspace_context(
+    context: crate::finance_journal_detail::FinanceRenderedWorkContext,
+) -> Result<serde_json::Value, BusinessError> {
+    serde_json::to_value(context).map_err(|_| {
+        BusinessError::new(
+            FailureKind::Unavailable,
+            "FINANCE_SALES_WORKSPACE_CONTEXT_INVALID",
+            "The Finance sales workspace context is unavailable.",
+        )
+    })
+}
+
 impl<C: Clock + Send + Sync + 'static>
     erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpBackend
     for FinanceSalesWorkspaceBackend<C>
@@ -3796,7 +3867,7 @@ impl<C: Clock + Send + Sync + 'static>
         request: erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpRequest<'a>,
     ) -> erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpFuture<
         'a,
-        erpx_finance_server::public::sales_workspace::SalesWorkspace,
+        erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpResponse,
     > {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -3804,23 +3875,25 @@ impl<C: Clock + Send + Sync + 'static>
                 return Err(missing());
             }
             let (branch, department) = self.scopes.slugs(request.headers)?;
-            let selection = HoldingWorkspaceRequest {
-                company_id: self.service.company_id().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            };
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let company = self.service.company_id().clone();
             let query = request.query.clone();
-            self.service
+            let reply = self
+                .service
                 .sales_workspace(
                     request.host,
                     inbound.into_proof(),
-                    move || Ok(selection),
+                    move || captured.resolve_read(company),
                     query,
                 )
                 .await
-                .map_err(Self::business)
+                .map_err(Self::business)?;
+            Ok(
+                erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpResponse {
+                    data: reply.data,
+                    context: sales_workspace_context(reply.context)?,
+                },
+            )
         })
     }
 }
@@ -3868,7 +3941,7 @@ mod tests {
     use super::{FinanceJournalReadScopeHeaders, money_proof, revrec_proof};
     use axum::http::{HeaderMap, HeaderValue};
     use erpx_identity_access_server::public::{AccountPolicy, HoldingOrigin};
-    use erpx_platform_shared_server::public::FailureKind;
+    use erpx_platform_shared_server::public::{CompanyId, FailureKind};
 
     fn money_policy() -> AccountPolicy {
         AccountPolicy {
@@ -3989,6 +4062,179 @@ mod tests {
         ] {
             let headers = money_headers(stamps);
             let error = revrec_captured(&headers).resolve().unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    fn read_resolved(
+        headers: &HeaderMap,
+    ) -> Result<super::HoldingWorkspaceRequest, super::BusinessError> {
+        money_captured(headers).resolve_read(CompanyId::new("acme-co").unwrap())
+    }
+
+    #[test]
+    fn read_selection_without_stamps_uses_server_company() {
+        let resolved = read_resolved(&money_headers(&[])).unwrap();
+        assert!(!resolved.mutation);
+        assert_eq!(resolved.company_id.as_str(), "acme-co");
+        assert!(resolved.expected.is_none());
+    }
+
+    #[test]
+    fn read_selection_carries_matching_complete_stamps() {
+        let headers = money_headers(&[
+            ("x-erpx-context-company", "acme-co"),
+            ("x-erpx-context-revision", "1"),
+            (
+                "x-erpx-context-assignment",
+                "dev_usr_jesadakorn_acme-co_holding_owner",
+            ),
+            ("x-erpx-context-assignment-version", "2"),
+        ]);
+        let resolved = read_resolved(&headers).unwrap();
+        assert!(!resolved.mutation);
+        assert_eq!(resolved.company_id.as_str(), "acme-co");
+        let expected = resolved.expected.unwrap();
+        assert_eq!(expected.revision, 1);
+        assert_eq!(
+            expected.assignment_id.as_str(),
+            "dev_usr_jesadakorn_acme-co_holding_owner"
+        );
+        assert_eq!(expected.assignment_version, 2);
+    }
+
+    #[test]
+    fn read_selection_rejects_foreign_company_stamp() {
+        let headers = money_headers(&[
+            ("x-erpx-context-company", "beacon-co"),
+            ("x-erpx-context-revision", "1"),
+            (
+                "x-erpx-context-assignment",
+                "dev_usr_jesadakorn_beacon-co_holding_owner",
+            ),
+            ("x-erpx-context-assignment-version", "2"),
+        ]);
+        let error = read_resolved(&headers).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn read_selection_rejects_incomplete_stamps() {
+        let headers = money_headers(&[("x-erpx-context-company", "acme-co")]);
+        let error = read_resolved(&headers).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn sales_workspace_context_keeps_authoritative_permissions_top_level() {
+        use erpx_finance_server::public::journal_detail::FinanceReadInteger;
+        let rendered = crate::finance_journal_detail::FinanceRenderedWorkContext {
+            user_id: "user-9".into(),
+            holding_id: "h001".into(),
+            company_id: "acme-co".into(),
+            branch_id: None,
+            department_id: None,
+            branch_slug: None,
+            department_slug: None,
+            assignment_id: "grant-1".into(),
+            assignment_version: FinanceReadInteger::new(2).unwrap(),
+            revision: FinanceReadInteger::new(1).unwrap(),
+            role: "accountant".into(),
+            assignment_scope_kind: "holding".into(),
+            modules: vec!["finance".into()],
+            permissions: vec!["finance.read".into(), "finance.write".into()],
+            expires_at: FinanceReadInteger::new(9_999).unwrap(),
+        };
+        let value = super::sales_workspace_context(rendered).unwrap();
+        assert_eq!(value["companyId"], "acme-co");
+        assert_eq!(value["userId"], "user-9");
+        assert_eq!(value["role"], "accountant");
+        assert_eq!(
+            value["permissions"],
+            serde_json::json!(["finance.read", "finance.write"])
+        );
+        assert!(value.get("data").is_none());
+        assert!(value.get("context").is_none());
+    }
+
+    #[test]
+    fn finance_report_context_keeps_authoritative_permissions_top_level() {
+        use erpx_finance_server::public::journal_detail::FinanceReadInteger;
+        let rendered = crate::finance_journal_detail::FinanceRenderedWorkContext {
+            user_id: "user-9".into(),
+            holding_id: "h001".into(),
+            company_id: "acme-co".into(),
+            branch_id: None,
+            department_id: None,
+            branch_slug: None,
+            department_slug: None,
+            assignment_id: "grant-1".into(),
+            assignment_version: FinanceReadInteger::new(2).unwrap(),
+            revision: FinanceReadInteger::new(1).unwrap(),
+            role: "accountant".into(),
+            assignment_scope_kind: "holding".into(),
+            modules: vec!["finance".into()],
+            permissions: vec!["finance.read".into(), "finance.write".into()],
+            expires_at: FinanceReadInteger::new(9_999).unwrap(),
+        };
+        let value = super::finance_report_context(rendered).unwrap();
+        assert_eq!(value["companyId"], "acme-co");
+        assert_eq!(value["userId"], "user-9");
+        assert_eq!(value["role"], "accountant");
+        assert_eq!(
+            value["permissions"],
+            serde_json::json!(["finance.read", "finance.write"])
+        );
+        assert!(value.get("data").is_none());
+        assert!(value.get("context").is_none());
+    }
+
+    #[test]
+    fn actor_selection_without_stamps_accepts_current_selection() {
+        let assignment = super::AssignmentId::new("grant").unwrap();
+        assert!(
+            super::reject_stale_selection(None, 9, &assignment, 4).is_ok()
+        );
+    }
+
+    #[test]
+    fn actor_selection_accepts_matching_stamps() {
+        let expected = super::ExpectedWorkSelection {
+            revision: 9,
+            assignment_id: super::AssignmentId::new("grant").unwrap(),
+            assignment_version: 4,
+        };
+        let assignment = super::AssignmentId::new("grant").unwrap();
+        assert!(
+            super::reject_stale_selection(Some(&expected), 9, &assignment, 4).is_ok()
+        );
+    }
+
+    #[test]
+    fn actor_selection_rejects_stale_stamps() {
+        let assignment = super::AssignmentId::new("grant").unwrap();
+        for expected in [
+            super::ExpectedWorkSelection {
+                revision: 8,
+                assignment_id: super::AssignmentId::new("grant").unwrap(),
+                assignment_version: 4,
+            },
+            super::ExpectedWorkSelection {
+                revision: 9,
+                assignment_id: super::AssignmentId::new("other").unwrap(),
+                assignment_version: 4,
+            },
+            super::ExpectedWorkSelection {
+                revision: 9,
+                assignment_id: super::AssignmentId::new("grant").unwrap(),
+                assignment_version: 3,
+            },
+        ] {
+            let error =
+                super::reject_stale_selection(Some(&expected), 9, &assignment, 4).unwrap_err();
             assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
             assert_eq!(error.kind, FailureKind::Conflict);
         }

@@ -20,9 +20,11 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::finance_root_aggregate::{
     RootAggregate,
-    domain::{canonical_envelope, invalid_request, missing, unavailable},
+    domain::{canonical_envelope, invalid_request, missing},
     read_root_aggregate,
 };
+#[cfg(test)]
+use erpx_finance_server::public::finance_root_aggregate::domain::unavailable;
 use erpx_finance_server::public::journal_list::lock_journal_list_sources;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -564,14 +566,20 @@ mod tests {
             PackageEnforcementMode::Enforced,
         ] {
             let (accounting, banking) = purchase_requests(mode);
-            assert_eq!(accounting.capabilities, vec!["finance.accounting"]);
+            assert_eq!(
+                accounting.capabilities,
+                vec!["finance.accounting".to_owned()]
+            );
             assert_eq!(accounting.purpose, CapabilityPurpose::History);
             assert_eq!(accounting.mode, PackageEnforcementMode::Enforced);
             match mode {
                 PackageEnforcementMode::Disabled => assert!(banking.is_none()),
                 other => {
                     let banking = banking.expect("banking purchase is inspected");
-                    assert_eq!(banking.capabilities, vec!["finance.banking"]);
+                    assert_eq!(
+                        banking.capabilities,
+                        vec!["finance.banking".to_owned()]
+                    );
                     assert_eq!(banking.purpose, CapabilityPurpose::History);
                     assert_eq!(banking.mode, other);
                 }

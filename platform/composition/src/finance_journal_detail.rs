@@ -233,6 +233,12 @@ pub struct FinanceSalesInvoiceListReadResponse {
 }
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+pub struct FinanceSalesWorkspaceReadResponse {
+    pub data: SalesWorkspace,
+    pub context: FinanceRenderedWorkContext,
+}
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct FinanceSalesInvoiceCreateResponse {
     pub data: SalesInvoiceCreateResult,
 }
@@ -1721,6 +1727,15 @@ fn admit_reply(reply: &ReadResponse) -> Result<(), BusinessError> {
             "The journal exceeds this bounded read.",
         )
     })
+}
+fn require_journal_actor_company(
+    actor: &FinanceActor,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    if &actor.company_id != company {
+        return Err(scope());
+    }
+    Ok(())
 }
 fn scope() -> BusinessError {
     BusinessError::new(
@@ -6090,7 +6105,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
         proof: DeviceProof,
         input: Input,
         query: SalesWorkspaceQuery,
-    ) -> Result<SalesWorkspace, Error>
+    ) -> Result<FinanceSalesWorkspaceReadResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
@@ -6138,7 +6153,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             purchases: configuration.purchases.clone(),
                             now: clock.now(),
                         };
-                        read_sales_workspace(
+                        let data = read_sales_workspace(
                             c,
                             configuration.company.as_str(),
                             workspace.branch_id.as_ref().map(|value| value.as_str()),
@@ -6147,7 +6162,11 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             current.has_permission("commerce.read"),
                             Some(&commerce),
                         )
-                        .await
+                        .await?;
+                        Ok(FinanceSalesWorkspaceReadResponse {
+                            data,
+                            context: rendered(current)?,
+                        })
                     })
                 },
             )
@@ -6301,12 +6320,8 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         )
                         .await?;
                         let purchase = inspection.witness;
-                        let actor = FinanceActor {
-                            holding_id: current.holding_id().clone(),
-                            company_id: configuration.company.clone(),
-                            user_id: current.user_id().clone(),
-                            assignment_id: current.selection().assignment().id.clone(),
-                        };
+                        let actor = finance_actor(current);
+                        require_journal_actor_company(&actor, &configuration.company)?;
                         let source_context=crate::field_service_source_record::SourceRecordContext{purchase_locks:None,actor:current,holding:&configuration.holding,company:&configuration.company,catalogue:&configuration.purchases,clock:clock.as_ref()};
                         // A client label cannot choose this admission. Finance
                         // proves the exact invoice/book edge, then the existing
@@ -6452,6 +6467,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         // Invoice history above also retains denied-base versus
                         // included-Service status and its selected witness.
 
+                        require_selected_actor_current(c, current, clock.now().get()).await?;
                         if clock.now().get() >= current.expires_at() {
                             return Err(scope().into());
                         }
@@ -6464,9 +6480,12 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{FinanceJournalEnvironment, FinanceJournalReadConfiguration};
+    use super::{
+        FinanceActor, FinanceJournalEnvironment, FinanceJournalReadConfiguration,
+        require_journal_actor_company,
+    };
     use erpx_commercial_server::public::purchases::PackageEnforcementMode;
-    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
     use std::sync::Arc;
 
     fn configuration() -> FinanceJournalReadConfiguration {
@@ -6490,6 +6509,24 @@ mod tests {
     }
 
     #[test]
+    fn journal_actor_company_must_match_configured_company() {
+        let company = CompanyId::new("beacon-co").unwrap();
+        let actor = FinanceActor {
+            user_id: UserId::new("user").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: company.clone(),
+            assignment_id: AssignmentId::new("grant").unwrap(),
+        };
+        assert!(require_journal_actor_company(&actor, &company).is_ok());
+        let foreign = FinanceActor {
+            company_id: CompanyId::new("foreign-co").unwrap(),
+            ..actor
+        };
+        let error = require_journal_actor_company(&foreign, &company).unwrap_err();
+        assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+    }
+
+    #[test]
     fn with_purchase_mode_overrides() {
         assert_eq!(
             configuration()
@@ -6502,6 +6539,56 @@ mod tests {
                 .with_purchase_mode(PackageEnforcementMode::Shadow)
                 .purchase_mode(),
             PackageEnforcementMode::Shadow
+        );
+    }
+
+    #[test]
+    fn sales_workspace_response_carries_data_and_authorized_context() {
+        use erpx_finance_server::public::journal_detail::FinanceReadInteger;
+        use erpx_finance_server::public::sales_workspace::{SalesWorkspace, SalesWorkspaceQuery};
+        let reply = super::FinanceSalesWorkspaceReadResponse {
+            data: SalesWorkspace {
+                query: SalesWorkspaceQuery {
+                    tab: "invoices".into(),
+                    q: String::new(),
+                    status: String::new(),
+                    start_date: None,
+                    end_date: None,
+                    cursor: None,
+                    currency: None,
+                    queue: None,
+                },
+                summary: Vec::new(),
+                received: Vec::new(),
+                page: None,
+                permission_required: None,
+            },
+            context: super::FinanceRenderedWorkContext {
+                user_id: "user-9".into(),
+                holding_id: "h001".into(),
+                company_id: "acme-co".into(),
+                branch_id: None,
+                department_id: None,
+                branch_slug: None,
+                department_slug: None,
+                assignment_id: "grant-1".into(),
+                assignment_version: FinanceReadInteger::new(2).unwrap(),
+                revision: FinanceReadInteger::new(1).unwrap(),
+                role: "accountant".into(),
+                assignment_scope_kind: "holding".into(),
+                modules: vec!["finance".into()],
+                permissions: vec!["finance.read".into()],
+                expires_at: FinanceReadInteger::new(9_999).unwrap(),
+            },
+        };
+        let value = serde_json::to_value(reply).unwrap();
+        assert_eq!(value["data"]["query"]["tab"], "invoices");
+        assert_eq!(value["context"]["companyId"], "acme-co");
+        assert_eq!(value["context"]["userId"], "user-9");
+        assert_eq!(value["context"]["role"], "accountant");
+        assert_eq!(
+            value["context"]["permissions"],
+            serde_json::json!(["finance.read"])
         );
     }
 }

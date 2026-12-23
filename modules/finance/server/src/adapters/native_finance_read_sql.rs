@@ -3947,7 +3947,7 @@ const READ_INVOICE_BANK_TRANSACTIONS: NativeReadStatement = NativeReadStatement 
 };
 /// Native successor of the invoice trial balance read.
 pub const FINANCE_RD_INVOICE_TRIAL_BALANCE: &str = "finance_rd_invoice_trial_balance";
-const SQL_READ_INVOICE_TRIAL_BALANCE: &str = r#"SELECT a.id,a.code,a.name,a.category,COALESCE(SUM(l.base_debit_minor),0) AS debit,COALESCE(SUM(l.base_credit_minor),0) AS credit FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=? AND j.status IN ('posted','reversed') AND (?::text IS NULL OR j.period_id=?) AND (NOT ?::boolean OR NOT ((j.source_type='fiscal_close' OR (j.source_type='book_projection' AND EXISTS (SELECT 1 FROM finance_journals fiscal_origin WHERE fiscal_origin.id=j.source_id AND fiscal_origin.company_id=j.company_id AND fiscal_origin.source_type='fiscal_close'))))) AND (?::text IS NULL OR j.chart_id=?) AND (?::date IS NULL OR j.entry_date>=?) AND (?::date IS NULL OR j.entry_date<=?) GROUP BY a.id,a.code,a.name,a.category ORDER BY a.code"#;
+const SQL_READ_INVOICE_TRIAL_BALANCE: &str = r#"SELECT a.id,a.code,a.name,a.category,COALESCE(SUM(l.base_debit_minor),0) AS debit,COALESCE(SUM(l.base_credit_minor),0) AS credit FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=? AND j.status IN ('posted','reversed') AND (?::text IS NULL OR j.period_id=?) AND (NOT ?::boolean OR NOT ((j.source_type='fiscal_close' OR (j.source_type='book_projection' AND EXISTS (SELECT 1 FROM finance_journals fiscal_origin WHERE fiscal_origin.id=j.source_id AND fiscal_origin.company_id=j.company_id AND fiscal_origin.source_type='fiscal_close'))))) AND (?::text IS NULL OR j.chart_id=?) AND (?::date IS NULL OR j.entry_date>=?) AND (?::date IS NULL OR j.entry_date<=?) GROUP BY a.id,a.code,a.name,a.category ORDER BY a.code"#;
 const READ_INVOICE_TRIAL_BALANCE: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_INVOICE_TRIAL_BALANCE,
     sql: SQL_READ_INVOICE_TRIAL_BALANCE,
@@ -23272,6 +23272,21 @@ mod tests {
             );
             assert!(!guard.condition.contains('$'), "{}", guard.kind);
         }
+    }
+
+    #[test]
+    fn invoice_trial_balance_fences_account_company_and_chart() {
+        assert!(
+            READ_INVOICE_TRIAL_BALANCE
+                .sql
+                .contains("ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id"),
+            "{}",
+            READ_INVOICE_TRIAL_BALANCE.sql
+        );
+        assert_eq!(
+            READ_INVOICE_TRIAL_BALANCE.sql.matches('?').count(),
+            READ_INVOICE_TRIAL_BALANCE.bind_count
+        );
     }
 
     #[test]

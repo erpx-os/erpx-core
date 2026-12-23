@@ -170,7 +170,7 @@ impl erpx_finance_server::public::finance_withholding_month_workspace_http::Fina
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
@@ -299,7 +299,7 @@ impl erpx_finance_server::public::finance_withholding_month_workspace_http::Fina
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.tax".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: CapabilityPurpose::History,
                                         mode,
                                     },
                                     clock.now(),
