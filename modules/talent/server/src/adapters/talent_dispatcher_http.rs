@@ -16,10 +16,9 @@
 //!
 //! Fail-closed entity handling matches the retained route: an unregistered
 //! or missing `entity`, and a candidate change (no such subresource), return
-//! 422 `TALENT_ENTITY_REQUIRED`. The route's 503 unavailable branches are
-//! unreachable by construction: a target registers only with both backends
-//! present, so mounting this router (composition's next step) is the arm
-//! decision.
+//! 422 `TALENT_ENTITY_REQUIRED`. A router built with no targets reproduces
+//! the route's 503 unavailable branches instead; a target registers only
+//! with both backends present.
 use crate::adapters::requisition_http::{
     TalentRequisitionHttpBackend, TalentRequisitionHttpCommand, TalentRequisitionHttpRequest,
     TalentRequisitionHttpResponse,
@@ -77,6 +76,16 @@ fn entity_required() -> BusinessError {
         "TALENT_ENTITY_REQUIRED",
         "Choose a registered Recruitment record type.",
     )
+}
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin.",
+    )
+}
+fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Unavailable, code, message)
 }
 fn requisition_invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("TALENT_REQUISITION_INVALID", message)
@@ -170,11 +179,7 @@ fn target<'a>(
     // present Origin must equal the registered Holding origin exactly.
     let origin_name = HeaderName::from_static(ORIGIN_HEADER_NAME);
     if unique_header(headers, origin_name)?.is_some_and(|value| value != target.origin) {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "ORIGIN_FORBIDDEN",
-            "Use the application origin.",
-        ));
+        return Err(origin_forbidden());
     }
     Ok(target)
 }
@@ -281,12 +286,70 @@ fn respond_requisition(result: Result<TalentRequisitionHttpResponse, BusinessErr
     }
 }
 
+async fn unconfigured_command(headers: &HeaderMap, request: Request) -> Response {
+    let host = match unique_header(headers, header::HOST) {
+        Ok(Some(value)) if !value.is_empty() => value.to_owned(),
+        Ok(_) => return error_response(missing()),
+        Err(error) => return error_response(error),
+    };
+    let origin_name = HeaderName::from_static(ORIGIN_HEADER_NAME);
+    match unique_header(headers, origin_name) {
+        Ok(Some(value)) if value != format!("https://{host}") => {
+            return error_response(origin_forbidden())
+        }
+        Ok(_) => {}
+        Err(error) => return error_response(error),
+    }
+    if let Err(error) = ensure_no_query(&request) {
+        return error_response(error);
+    }
+    if let Err(error) = strict_key(headers) {
+        return error_response(error);
+    }
+    let body = match strict_body(request).await {
+        Ok(body) => body,
+        Err(error) => return error_response(error),
+    };
+    let entity = body.get("entity").and_then(Value::as_str).unwrap_or("");
+    let has_id = body.get("id").and_then(Value::as_str).is_some();
+    match entity {
+        "candidate-privacy" => match privacy_request(&body) {
+            Ok(_) => error_response(unavailable(
+                "NATIVE_TALENT_UNAVAILABLE",
+                "The native Talent service is unavailable.",
+            )),
+            Err(error) => error_response(error),
+        },
+        _ if has_id && matches!(entity, "requisition" | "application" | "proposal" | "offer") => {
+            error_response(unavailable(
+                "NATIVE_TALENT_LIFECYCLE_UNAVAILABLE",
+                "The native Talent lifecycle command is unavailable.",
+            ))
+        }
+        _ if has_id => error_response(entity_required()),
+        "requisition" => error_response(unavailable(
+            "NATIVE_TALENT_REQUISITION_UNAVAILABLE",
+            "The native Talent requisition command is unavailable.",
+        )),
+        "candidate" | "application" | "proposal" | "offer" => {
+            error_response(unavailable(
+                "NATIVE_TALENT_LIFECYCLE_UNAVAILABLE",
+                "The native Talent lifecycle command is unavailable.",
+            ))
+        }
+        _ => error_response(entity_required()),
+    }
+}
+
 async fn exact_talent_command(
     State(state): State<Arc<TalentDispatcherHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
+    if state.targets.is_empty() {
+        return unconfigured_command(&headers, request).await;
+    }
     let target = match target(&state, &headers, &slug) {
         Ok(target) => target,
         Err(error) => return error_response(error),
@@ -313,16 +376,7 @@ async fn exact_talent_command(
     }
 }
 
-async fn dispatch_candidate_privacy(
-    target: &TalentDispatcherHttpTarget,
-    headers: &HeaderMap,
-    body: &Value,
-    key: &str,
-) -> Response {
-    // Retained-route Zod contract, strict: exactly entity/id/action/
-    // expectedVersion/reason, action in the privacy enum, expectedVersion a
-    // positive integer, reason 8..=2000 after trim. Failures keep the
-    // route's 422 VALIDATION_FAILED code; the backend re-validates.
+fn privacy_request(body: &Value) -> Result<(String, Value), BusinessError> {
     let object = body.as_object().cloned().unwrap_or_default();
     let keys_exact = object.len() == 5
         && ["entity", "id", "action", "expectedVersion", "reason"]
@@ -339,24 +393,43 @@ async fn dispatch_candidate_privacy(
             (8..=2000).contains(&trimmed)
         });
     if !keys_exact || id.is_empty() {
-        return error_response(validation_failed("Review the candidate privacy request."));
+        return Err(validation_failed("Review the candidate privacy request."));
     }
     if !PRIVACY_ACTIONS.contains(&action) {
-        return error_response(validation_failed(
+        return Err(validation_failed(
             "Choose a registered candidate privacy action.",
         ));
     }
     if !expected_version.is_some_and(|value| value > 0) || !reason_ok {
-        return error_response(validation_failed("Review the candidate privacy request."));
+        return Err(validation_failed("Review the candidate privacy request."));
     }
     if !valid_id(id) {
-        return error_response(candidate_not_found());
+        return Err(candidate_not_found());
     }
-    let forwarded = serde_json::json!({
-        "action": body.get("action").cloned().unwrap_or(Value::Null),
-        "expectedVersion": body.get("expectedVersion").cloned().unwrap_or(Value::Null),
-        "reason": body.get("reason").cloned().unwrap_or(Value::Null),
-    });
+    Ok((
+        id.to_owned(),
+        serde_json::json!({
+            "action": body.get("action").cloned().unwrap_or(Value::Null),
+            "expectedVersion": body.get("expectedVersion").cloned().unwrap_or(Value::Null),
+            "reason": body.get("reason").cloned().unwrap_or(Value::Null),
+        }),
+    ))
+}
+
+async fn dispatch_candidate_privacy(
+    target: &TalentDispatcherHttpTarget,
+    headers: &HeaderMap,
+    body: &Value,
+    key: &str,
+) -> Response {
+    // Retained-route Zod contract, strict: exactly entity/id/action/
+    // expectedVersion/reason, action in the privacy enum, expectedVersion a
+    // positive integer, reason 8..=2000 after trim. Failures keep the
+    // route's 422 VALIDATION_FAILED code; the backend re-validates.
+    let (id, forwarded) = match privacy_request(body) {
+        Ok(pair) => pair,
+        Err(error) => return error_response(error),
+    };
     respond_lifecycle(
         target
             .lifecycle_backend
@@ -1121,6 +1194,108 @@ mod tests {
         assert_eq!(status, 422);
         assert_eq!(reply["error"]["code"], "TALENT_REQUISITION_INVALID");
         assert_eq!(seen.lock().unwrap().len(), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn unconfigured_router_returns_legacy_unavailable() {
+        let router = talent_dispatcher_http_router(vec![]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/talent";
+        let host = "acme.example.test";
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                path,
+                host,
+                Some("https://evil.example.test"),
+                Some("talent-unconfigured-1"),
+                r#"{"entity":"candidate","legalName":"Anong Candidate"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "ORIGIN_FORBIDDEN");
+        assert_eq!(body["error"]["message"], "Use the application origin.");
+
+        let (status, body, _) = http(
+            addr,
+            post(path, host, None, None, r#"{"entity":"candidate"}"#),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+
+        let cases: [(&str, &str, u16, &str, &str); 6] = [
+            (
+                r#"{"entity":"candidate-privacy","id":"talent-candidate-1","action":"hold","expectedVersion":1,"reason":"Independent privacy review"}"#,
+                "talent-unconfigured-2",
+                503,
+                "NATIVE_TALENT_UNAVAILABLE",
+                "The native Talent service is unavailable.",
+            ),
+            (
+                r#"{"entity":"requisition","jobTitle":"Service specialist"}"#,
+                "talent-unconfigured-3",
+                503,
+                "NATIVE_TALENT_REQUISITION_UNAVAILABLE",
+                "The native Talent requisition command is unavailable.",
+            ),
+            (
+                r#"{"entity":"requisition","id":"talent-req-1","action":"approve"}"#,
+                "talent-unconfigured-4",
+                503,
+                "NATIVE_TALENT_LIFECYCLE_UNAVAILABLE",
+                "The native Talent lifecycle command is unavailable.",
+            ),
+            (
+                r#"{"entity":"candidate","legalName":"Anong Candidate"}"#,
+                "talent-unconfigured-5",
+                503,
+                "NATIVE_TALENT_LIFECYCLE_UNAVAILABLE",
+                "The native Talent lifecycle command is unavailable.",
+            ),
+            (
+                r#"{"entity":"candidate","id":"talent-candidate-1","legalName":"Anong Candidate"}"#,
+                "talent-unconfigured-6",
+                422,
+                "TALENT_ENTITY_REQUIRED",
+                "Choose a registered Recruitment record type.",
+            ),
+            (
+                r#"{"legalName":"Anong Candidate"}"#,
+                "talent-unconfigured-7",
+                422,
+                "TALENT_ENTITY_REQUIRED",
+                "Choose a registered Recruitment record type.",
+            ),
+        ];
+        for (input, key, want_status, want_code, want_message) in cases {
+            let (status, reply, _) = http(addr, post(path, host, None, Some(key), input)).await;
+            assert_eq!(status, want_status, "{want_code}");
+            assert_eq!(reply["error"]["code"], want_code);
+            assert_eq!(reply["error"]["message"], want_message);
+        }
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                path,
+                host,
+                None,
+                Some("talent-unconfigured-8"),
+                r#"{"entity":"candidate-privacy","id":"talent-candidate-1","action":"hold","expectedVersion":1,"reason":"short","extra":true}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "VALIDATION_FAILED");
 
         server.abort();
     }
