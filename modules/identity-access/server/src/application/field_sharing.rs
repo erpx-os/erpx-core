@@ -1,17 +1,18 @@
 use crate::domain::field_sharing::{
     AppGrantBatch, AppGrantBatchOutcome, CommandEnvelope, CommandInput, CommandCallerBinding, CommandIntent,
-    CommandReceipt, CommandStatus, DecidePair, DetachApproval, DetachClearance, DetachWorkItem,
-    FieldAccessGrant, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
-    InstallationPair, PairAppGrant, PairDirection, ProposePair, PublicationRegistry,
+    CommandReceipt, CommandStatus, DEFAULT_FIELD_ID, DecidePair, DetachApproval, DetachClearance, DetachWorkItem,
+    FieldAccess, FieldAccessGrant, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
+    InstallationPair, PairAppGrant, PairDirection, ProjectedField, ProposePair, PublicationRegistry,
     ReceiptOutcome, RevocationScope, SharingDecision, SnapshotFreshness, TransportReply,
     admit_field_write, admits,
     app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch, assess_freshness,
     caller_binding_required, command_payload_hash_targeted, cross_company_forbidden,
     decide_field_sharing,
-    detach_revision_stale, field_not_registered, field_policy_stale,
+    detach_revision_stale, field_not_registered, field_policy_stale, field_publication_invalid,
     field_revoked, field_write_denied, pair_expired, pair_revision_stale, pending_tombstones_since,
-    project_publication, propose_pair, require_field_not_revoked, transport_command_not_found,
-    transport_invalid, validate_field_sharing_register, validate_revocation_tombstones,
+    project_publication, propose_pair, require_field_not_revoked_for_key, resolve_field_policy,
+    transport_command_not_found, transport_invalid, validate_field_sharing_register,
+    validate_revocation_tombstones,
 };
 use crate::domain::permission_catalog::PermissionCatalog;
 use erpx_platform_shared_server::public::{
@@ -130,11 +131,8 @@ fn current_decision(
     now: i64,
 ) -> Result<SharingDecision, BusinessError> {
     let decision = decide_field_sharing(pair, policies, key, purpose, grant_revision, now)?;
-    let policy = policies
-        .iter()
-        .find(|row| row.pair_id == pair.id && row.key() == *key)
-        .ok_or_else(field_not_registered)?;
-    require_field_not_revoked(tombstones, policy)?;
+    let policy = resolve_field_policy(policies, &pair.id, key)?.ok_or_else(field_not_registered)?;
+    require_field_not_revoked_for_key(tombstones, policy, key)?;
     Ok(decision)
 }
 
@@ -164,6 +162,116 @@ pub fn require_intent_current(
         )?;
         if matches!(decision, SharingDecision::ShareMasked) != field.masked {
             return Err(field_not_registered());
+        }
+    }
+    Ok(())
+}
+
+fn resolved_access<'a>(
+    access_grants: &'a [FieldAccessGrant],
+    key: &FieldSharingKey,
+) -> Option<&'a FieldAccessGrant> {
+    if let Some(grant) = access_grants.iter().find(|grant| grant.key == *key) {
+        return Some(grant);
+    }
+    let mut matched = access_grants.iter().filter(|grant| {
+        grant.key.field_id == DEFAULT_FIELD_ID
+            && grant.key.app_id == key.app_id
+            && grant.key.module_id == key.module_id
+            && grant.key.record_type == key.record_type
+    });
+    match (matched.next(), matched.next()) {
+        (Some(grant), None) => Some(grant),
+        _ => None,
+    }
+}
+
+fn hq_ceiling<'a>(
+    pair: &InstallationPair,
+    policies: &'a [FieldSharingPolicy],
+    tombstones: &[FieldRevocationTombstone],
+    access_grants: &'a [FieldAccessGrant],
+    key: &FieldSharingKey,
+    purpose: &str,
+    now: i64,
+) -> Option<(&'a FieldSharingPolicy, &'a FieldAccess)> {
+    let ceiling_key = FieldSharingKey {
+        app_id: key.app_id.clone(),
+        module_id: key.module_id.clone(),
+        record_type: key.record_type.clone(),
+        field_id: DEFAULT_FIELD_ID.to_owned(),
+    };
+    let mut matched = policies
+        .iter()
+        .filter(|policy| policy.pair_id == pair.id && policy.key() == ceiling_key);
+    let ceiling_policy = match (matched.next(), matched.next()) {
+        (Some(policy), None) => policy,
+        _ => return None,
+    };
+    if decide_field_sharing(
+        pair,
+        std::slice::from_ref(ceiling_policy),
+        key,
+        purpose,
+        &pair.grant_revision,
+        now,
+    )
+    .is_err()
+    {
+        return None;
+    }
+    if require_field_not_revoked_for_key(tombstones, ceiling_policy, key).is_err() {
+        return None;
+    }
+    let mut access = access_grants
+        .iter()
+        .filter(|grant| grant.key == ceiling_key);
+    let ceiling_access = match (access.next(), access.next()) {
+        (Some(grant), None) => &grant.access,
+        _ => return None,
+    };
+    Some((ceiling_policy, ceiling_access))
+}
+
+fn admit_projected_write(
+    pair: &InstallationPair,
+    policies: &[FieldSharingPolicy],
+    tombstones: &[FieldRevocationTombstone],
+    access_grants: &[FieldAccessGrant],
+    purpose: &str,
+    field: &ProjectedField<i64>,
+    now: i64,
+) -> Result<(), BusinessError> {
+    let policy =
+        resolve_field_policy(policies, &pair.id, &field.key)?.ok_or_else(field_not_registered)?;
+    require_field_not_revoked_for_key(tombstones, policy, &field.key)?;
+    let grant = resolved_access(access_grants, &field.key).ok_or_else(field_write_denied)?;
+    admit_field_write(
+        pair,
+        policy,
+        &grant.access,
+        field.value,
+        &pair.grant_revision,
+        now,
+    )?;
+    if policy.key() == field.key {
+        if let Some((ceiling_policy, ceiling_access)) = hq_ceiling(
+            pair,
+            policies,
+            tombstones,
+            access_grants,
+            &field.key,
+            purpose,
+            now,
+        ) {
+            admit_field_write(
+                pair,
+                ceiling_policy,
+                ceiling_access,
+                field.value,
+                &pair.grant_revision,
+                now,
+            )?;
         }
     }
     Ok(())
@@ -1010,6 +1118,9 @@ where
         .load_pair(input.pair_id.as_str())
         .await?
         .ok_or_else(pair_not_found)?;
+    if pair.id != input.pair_id {
+        return Err(pair_not_found().into());
+    }
     let grants = repository.load_app_grants(pair.id.as_str()).await?;
     let registry = repository
         .load_publication_registry(pair.id.as_str())
@@ -1051,6 +1162,11 @@ where
         }
     };
     if let Some(projected) = &projected {
+        if validation_error.is_none() {
+            if let Err(error) = require_package_scope(&input.package_id, projected) {
+                validation_error = Some(error);
+            }
+        }
         for field in projected {
             let step = (|| -> Result<(), BusinessError> {
                 decide_field_sharing(
@@ -1061,22 +1177,13 @@ where
                     &pair.grant_revision,
                     now,
                 )?;
-                let policy = policies
-                    .iter()
-                    .find(|row| row.pair_id == pair.id && row.key() == field.key)
-                    .ok_or_else(field_not_registered)?;
-                require_field_not_revoked(&tombstones, policy)?;
-                let access = access_grants
-                    .iter()
-                    .find(|grant| grant.key == field.key)
-                    .map(|grant| &grant.access)
-                    .ok_or_else(field_write_denied)?;
-                admit_field_write(
+                admit_projected_write(
                     &pair,
-                    policy,
-                    access,
-                    field.value,
-                    &pair.grant_revision,
+                    &policies,
+                    &tombstones,
+                    &access_grants,
+                    &input.purpose,
+                    field,
                     now,
                 )
             })();
@@ -1314,6 +1421,9 @@ where
                     .as_ref()
                     .is_some_and(|row| intent_identity_matches(row, intent))
                 {
+                    if !intent_hash_ok(intent) {
+                        return Ok(conflicted_outcome(intent, Some(receipt)));
+                    }
                     let existing = repository
                         .load_command_receipt(&intent.command_id)
                         .await?;
@@ -1460,6 +1570,9 @@ async fn persist_scoped_conflicted_receipt<R>(
 where
     R: PairCommandRepository,
 {
+    if !intent_hash_ok(intent) {
+        return Ok(());
+    }
     if repository
         .load_command_receipt(&intent.command_id)
         .await?
@@ -1520,6 +1633,13 @@ where
                     outcome.held = verify_held_current(repository, &intent, now).await?;
                     Ok(outcome)
                 } else {
+                    if !intent_hash_ok(&intent) {
+                        let mut outcome = conflicted_outcome(&intent, Some(receipt));
+                        outcome.held = verify_held_current(repository, &intent, now)
+                            .await?
+                            .or_else(|| Some(transport_invalid().code.to_owned()));
+                        return Ok(outcome);
+                    }
                     if let Some(existing) = repository
                         .load_command_receipt(&intent.command_id)
                         .await?
@@ -1624,6 +1744,28 @@ fn queued_outcome(
     }
 }
 
+fn require_package_scope(
+    package_id: &str,
+    fields: &[ProjectedField<i64>],
+) -> Result<(), BusinessError> {
+    if fields.iter().any(|field| field.key.app_id != package_id) {
+        return Err(field_publication_invalid());
+    }
+    Ok(())
+}
+
+fn intent_hash_ok(intent: &CommandIntent) -> bool {
+    command_payload_hash_targeted(
+        &intent.pair_id,
+        &intent.package_id,
+        &intent.kind,
+        &intent.purpose,
+        &intent.fields,
+        intent.target.as_ref(),
+    )
+    .is_ok_and(|hash| hash == intent.payload_hash)
+}
+
 fn receipt_matches(intent: &CommandIntent, receipt: &CommandReceipt) -> bool {
     receipt.command_id == intent.command_id
         && receipt.pair_id == intent.pair_id
@@ -1688,6 +1830,7 @@ fn revalidate_queued_intent(
         return Err(field_policy_stale());
     }
     admits(pair, grants, &intent.package_id, PairDirection::Transact, now)?;
+    require_package_scope(&intent.package_id, &intent.fields)?;
     let input_fields: Vec<(FieldSharingKey, i64)> = intent
         .fields
         .iter()
@@ -1717,22 +1860,13 @@ fn revalidate_queued_intent(
             &pair.grant_revision,
             now,
         )?;
-        let policy = policies
-            .iter()
-            .find(|row| row.pair_id == pair.id && row.key() == field.key)
-            .ok_or_else(field_not_registered)?;
-        require_field_not_revoked(&tombstones, policy)?;
-        let access = access_grants
-            .iter()
-            .find(|grant| grant.key == field.key)
-            .map(|grant| &grant.access)
-            .ok_or_else(field_write_denied)?;
-        admit_field_write(
+        admit_projected_write(
             pair,
-            policy,
-            access,
-            field.value,
-            &pair.grant_revision,
+            policies,
+            tombstones,
+            access_grants,
+            &intent.purpose,
+            field,
             now,
         )?;
     }
@@ -1883,6 +2017,15 @@ where
                         outcome, held, false,
                     )))
                 } else {
+                    if !intent_hash_ok(&intent) {
+                        let outcome = conflicted_outcome(&intent, Some(receipt));
+                        let held = verify_held_current(repository, &intent, now)
+                            .await?
+                            .or_else(|| Some(transport_invalid().code.to_owned()));
+                        return Ok(PairReplayAfterLookup::Done(queued_outcome(
+                            outcome, held, false,
+                        )));
+                    }
                     if let Some(existing) = repository
                         .load_command_receipt(&intent.command_id)
                         .await?
@@ -2092,6 +2235,13 @@ where
                         .or_else(|| Some(transport_invalid().code.to_owned()));
                     Ok(queued_outcome(outcome, held, true))
                 } else {
+                    if !intent_hash_ok(&intent) {
+                        let outcome = conflicted_outcome(&intent, Some(receipt));
+                        let held = verify_held_current(repository, &intent, now)
+                            .await?
+                            .or_else(|| Some(transport_invalid().code.to_owned()));
+                        return Ok(queued_outcome(outcome, held, true));
+                    }
                     if let Some(existing) = repository
                         .load_command_receipt(&intent.command_id)
                         .await?
@@ -2285,7 +2435,7 @@ mod tests {
             effective_at: 150,
             grant_revision: revision(),
             version: 1,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: Some(2_000_000),
         }
     }
@@ -2395,6 +2545,24 @@ mod tests {
                 .unwrap();
         assert_eq!(decision, SharingDecision::Share);
         assert_eq!(repo.saves, 2);
+    }
+
+    #[tokio::test]
+    async fn unclassified_field_never_shares() {
+        let mut repo = Fake::default();
+        propose_installation_pair(&mut repo, propose())
+            .await
+            .unwrap();
+        decide_installation_pair(&mut repo, "pair-1", &decide(), 200)
+            .await
+            .unwrap();
+        let mut row = policy();
+        row.field_class = None;
+        repo.policies = vec![row];
+        let error = field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
     }
 
     #[tokio::test]
@@ -3186,7 +3354,7 @@ mod tests {
             effective_at: 150,
             grant_revision: revision(),
             version: 1,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: Some(2_000_000),
         }
     }
@@ -3763,6 +3931,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn foreign_product_field_is_denied_before_first_send() {
+        let mut repo = cmd_repo();
+        repo.policies[0].app_id = "crm".to_owned();
+        repo.registry.as_mut().unwrap().fields[0].key.app_id = "crm".to_owned();
+        repo.access[0].key.app_id = "crm".to_owned();
+        let mut input = cmd_input(1500);
+        input.fields[0].0.app_id = "crm".to_owned();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &input, 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.intents.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn foreign_pair_row_is_denied_before_first_send() {
+        let mut repo = cmd_repo();
+        repo.pair.as_mut().unwrap().id = RecordId::new("pair-2").unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.intents.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
     async fn unregistered_field_is_dropped_and_send_proceeds_without_it() {
         let mut repo = cmd_repo();
         let mut transport = FakeTransport::new(FakeMode::Confirm);
@@ -3818,6 +4018,430 @@ mod tests {
         assert_eq!(error.code, "FIELD_SHARING_VALUE_OUT_OF_RANGE");
         assert_eq!(transport.sent.len(), 0);
         assert!(repo.intents.is_empty());
+    }
+
+    fn acc(key: FieldSharingKey, disposition: FieldDisposition) -> FieldAccessGrant {
+        FieldAccessGrant {
+            key,
+            access: FieldAccess {
+                disposition,
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            },
+        }
+    }
+
+    fn fallback_policy() -> FieldSharingPolicy {
+        let mut row = cmd_policy();
+        row.field_id = "*".to_owned();
+        row
+    }
+
+    #[tokio::test]
+    async fn fallback_only_policy_and_access_admit_before_send() {
+        let mut repo = cmd_repo();
+        repo.policies = vec![fallback_policy()];
+        repo.access = vec![acc(
+            cmd_key("*"),
+            FieldDisposition::Ranged {
+                min: 0,
+                max: 100_000,
+            },
+        )];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn exact_ranged_access_respects_hq_ceiling_before_send() {
+        let ranged = || {
+            vec![
+                acc(
+                    cmd_key("room_charge.amount"),
+                    FieldDisposition::Ranged {
+                        min: 3_000,
+                        max: 4_000,
+                    },
+                ),
+                acc(
+                    cmd_key("*"),
+                    FieldDisposition::Ranged {
+                        min: 2_000,
+                        max: 3_000,
+                    },
+                ),
+            ]
+        };
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = ranged();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_VALUE_OUT_OF_RANGE");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.intents.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = ranged();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_000), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = ranged();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(2_500), 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_VALUE_OUT_OF_RANGE");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.intents.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delegated_exact_access_cannot_widen_hq_ceiling_before_send() {
+        let delegated = || {
+            vec![
+                acc(
+                    cmd_key("room_charge.amount"),
+                    FieldDisposition::Delegated {
+                        min: 3_000,
+                        max: 4_000,
+                    },
+                ),
+                acc(
+                    cmd_key("*"),
+                    FieldDisposition::Ranged {
+                        min: 2_000,
+                        max: 3_000,
+                    },
+                ),
+            ]
+        };
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = delegated();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_VALUE_OUT_OF_RANGE");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.intents.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = delegated();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_000), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = vec![
+            acc(
+                cmd_key("room_charge.amount"),
+                FieldDisposition::Delegated {
+                    min: 3_000,
+                    max: 4_000,
+                },
+            ),
+            acc(cmd_key("*"), FieldDisposition::Locked),
+        ];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_LOCKED");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.intents.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = vec![
+            acc(
+                cmd_key("room_charge.amount"),
+                FieldDisposition::Delegated {
+                    min: 3_000,
+                    max: 4_000,
+                },
+            ),
+            acc(
+                cmd_key("*"),
+                FieldDisposition::Delegated {
+                    min: 2_000,
+                    max: 3_000,
+                },
+            ),
+        ];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_VALUE_OUT_OF_RANGE");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.intents.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stale_or_ambiguous_hq_ceiling_does_not_block_delegated_exact() {
+        let mut stale = fallback_policy();
+        stale.grant_revision = "d".repeat(64);
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), stale];
+        repo.access = vec![
+            acc(
+                cmd_key("room_charge.amount"),
+                FieldDisposition::Delegated {
+                    min: 3_000,
+                    max: 4_000,
+                },
+            ),
+            acc(
+                cmd_key("*"),
+                FieldDisposition::Ranged {
+                    min: 2_000,
+                    max: 3_000,
+                },
+            ),
+        ];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = vec![
+            acc(
+                cmd_key("room_charge.amount"),
+                FieldDisposition::Delegated {
+                    min: 3_000,
+                    max: 4_000,
+                },
+            ),
+            acc(
+                cmd_key("*"),
+                FieldDisposition::Ranged {
+                    min: 2_000,
+                    max: 3_000,
+                },
+            ),
+            acc(cmd_key("*"), FieldDisposition::Locked),
+        ];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ineligible_hq_ceiling_does_not_block_delegated_exact_before_send() {
+        let delegated = || {
+            vec![
+                acc(
+                    cmd_key("room_charge.amount"),
+                    FieldDisposition::Delegated {
+                        min: 3_000,
+                        max: 4_000,
+                    },
+                ),
+                acc(
+                    cmd_key("*"),
+                    FieldDisposition::Ranged {
+                        min: 2_000,
+                        max: 3_000,
+                    },
+                ),
+            ]
+        };
+        let mut not_shareable = fallback_policy();
+        not_shareable.sharing = SharingDisposition::NotShareable;
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), not_shareable];
+        repo.access = delegated();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+
+        let mut other_purpose = fallback_policy();
+        other_purpose.purpose = "other".to_owned();
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), other_purpose];
+        repo.access = delegated();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+
+        let mut exact = cmd_policy();
+        exact.version = 2;
+        let mut repo = cmd_repo();
+        repo.policies = vec![exact, fallback_policy()];
+        repo.tombstones = vec![FieldRevocationTombstone {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            scope: RevocationScope::Field {
+                key: cmd_key("room_charge.amount"),
+            },
+            grant_revision: revision(),
+            field_version: Some(1),
+            revoked_at: 100,
+            approver_person_id: "person-approver".to_owned(),
+            reason: "agreement-ended".to_owned(),
+            retention: CentralCopyRetention::Retain,
+            evidence_under_hold: false,
+        }];
+        repo.access = delegated();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(3_500), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+
+        let mut not_shareable = fallback_policy();
+        not_shareable.sharing = SharingDisposition::NotShareable;
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), not_shareable];
+        repo.access = delegated();
+        repo.intents = vec![cmd_intent(3_500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn queued_replay_delegated_exact_respects_hq_ceiling() {
+        let delegated = || {
+            vec![
+                acc(
+                    cmd_key("room_charge.amount"),
+                    FieldDisposition::Delegated {
+                        min: 3_000,
+                        max: 4_000,
+                    },
+                ),
+                acc(
+                    cmd_key("*"),
+                    FieldDisposition::Ranged {
+                        min: 2_000,
+                        max: 3_000,
+                    },
+                ),
+            ]
+        };
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = delegated();
+        repo.intents = vec![cmd_intent(3_500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::NotYetSent);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_VALUE_OUT_OF_RANGE")
+        );
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = delegated();
+        repo.intents = vec![cmd_intent(3_000, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+
+        let mut repo = cmd_repo();
+        repo.policies = vec![cmd_policy(), fallback_policy()];
+        repo.access = vec![
+            acc(
+                cmd_key("room_charge.amount"),
+                FieldDisposition::Ranged {
+                    min: 3_000,
+                    max: 4_000,
+                },
+            ),
+            acc(
+                cmd_key("*"),
+                FieldDisposition::Ranged {
+                    min: 2_000,
+                    max: 3_000,
+                },
+            ),
+        ];
+        repo.intents = vec![cmd_intent(3_500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::NotYetSent);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_VALUE_OUT_OF_RANGE")
+        );
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]
@@ -4349,6 +4973,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn split_verify_finalize_never_saves_receipt_for_tampered_payload_hash() {
+        let mut repo = cmd_repo();
+        let mut intent = cmd_intent(1500, Some(210));
+        intent.payload_hash = cmd_intent(9999, Some(210)).payload_hash;
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("PAIR_COMMAND_INVALID")
+        );
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
     async fn split_verify_finalize_holds_receipt_revoked_while_awaiting() {
         let mut repo = cmd_repo();
         let intent = cmd_intent(1500, Some(210));
@@ -4777,6 +5429,82 @@ mod tests {
         }
         assert!(repo.receipts.is_empty());
         assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn split_replay_lookup_found_never_saves_receipt_for_tampered_payload_hash() {
+        let mut repo = cmd_repo();
+        let mut intent = cmd_intent(1500, Some(210));
+        intent.payload_hash = cmd_intent(9999, Some(210)).payload_hash;
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_replay_lookup(&mut repo, "pair-1", "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairReplayPrepare::Lookup(prepared) => prepared,
+            PairReplayPrepare::Done(_) => panic!("expected replay lookup"),
+        };
+        let lookup = lookup_prepared_replay(&mut transport, &prepared).await;
+        let after = finalize_replay_lookup(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        match after {
+            PairReplayAfterLookup::Done(outcome) => {
+                assert_eq!(outcome.status, CommandStatus::Conflicted);
+                assert_eq!(
+                    outcome.held.as_deref(),
+                    Some("PAIR_COMMAND_INVALID")
+                );
+                assert!(!outcome.resent);
+            }
+            PairReplayAfterLookup::Send(_) => panic!("expected done replay"),
+        }
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn split_replay_miss_holds_foreign_product_intent_without_send() {
+        let mut repo = cmd_repo();
+        repo.policies[0].app_id = "crm".to_owned();
+        repo.registry.as_mut().unwrap().fields[0].key.app_id = "crm".to_owned();
+        repo.access[0].key.app_id = "crm".to_owned();
+        let mut intent = cmd_intent(1500, None);
+        intent.fields[0].key.app_id = "crm".to_owned();
+        intent.payload_hash = command_payload_hash_targeted(
+            &intent.pair_id,
+            &intent.package_id,
+            &intent.kind,
+            &intent.purpose,
+            &intent.fields,
+            intent.target.as_ref(),
+        )
+        .unwrap();
+        repo.intents = vec![intent];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_miss = true;
+        let prepared = match prepare_replay_lookup(&mut repo, "pair-1", "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairReplayPrepare::Lookup(prepared) => prepared,
+            PairReplayPrepare::Done(_) => panic!("expected replay lookup"),
+        };
+        let lookup = lookup_prepared_replay(&mut transport, &prepared).await;
+        let after = finalize_replay_lookup(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        match after {
+            PairReplayAfterLookup::Done(outcome) => {
+                assert_eq!(outcome.held.as_deref(), Some("FIELD_PUBLICATION_INVALID"));
+                assert!(!outcome.resent);
+            }
+            PairReplayAfterLookup::Send(_) => panic!("expected held replay"),
+        }
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]
@@ -5585,6 +6313,47 @@ mod tests {
         assert!(transport.dest.is_empty());
         assert!(repo.intents.is_empty());
         assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fallback_decision_holds_exact_tombstone_for_successor() {
+        let mut fallback = policy();
+        fallback.field_id = "*".to_owned();
+        let mut repo = Fake {
+            pair: Some(active_pair()),
+            policies: vec![fallback.clone(), policy(), fallback.clone()],
+            tombstones: vec![],
+            ..Fake::default()
+        };
+        let decision =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 200)
+                .await
+                .unwrap();
+        assert_eq!(decision, SharingDecision::Share);
+
+        repo.policies = vec![fallback.clone()];
+        let decision =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 200)
+                .await
+                .unwrap();
+        assert_eq!(decision, SharingDecision::Share);
+
+        repo.tombstones = vec![tombstone_for(&policy())];
+        let error =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 200)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+
+        let mut successor = fallback;
+        successor.version = 2;
+        successor.effective_at = 400;
+        repo.policies = vec![successor];
+        let error =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 400)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
     }
 
     #[tokio::test]

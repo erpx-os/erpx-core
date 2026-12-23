@@ -80,7 +80,7 @@ impl QueuedWorkBinding {
             role_revision: selection.role_revision(),
             hr_appointment_version: context.hr_appointment_version(),
             emergency_until: context.emergency_until(),
-            expires_at: selection.expires_at(),
+            expires_at: selection.expires_at().min(context.expires_at()),
         }
     }
     pub(crate) fn request(
@@ -127,6 +127,8 @@ impl QueuedWorkBinding {
             && self.company_id == w.company_id
             && self.branch_id == w.branch_id
             && self.department_id == w.department_id
+            && self.branch_slug == w.branch_slug
+            && self.department_slug == w.department_slug
             && self.assignment_id == s.assignment().id
             && self.assignment_version == s.assignment().version
             && self.role == s.assignment().role
@@ -134,9 +136,7 @@ impl QueuedWorkBinding {
             && self.selection_revision == s.revision()
             && self.identity_version == current.identity_version()
             && self.emergency_until == current.emergency_until()
-            && self
-                .hr_appointment_version
-                .is_none_or(|v| Some(v) == current.hr_appointment_version())
+            && self.hr_appointment_version == current.hr_appointment_version()
     }
     pub(crate) fn require_reconnect_fresh(
         &self,
@@ -272,6 +272,23 @@ mod tests {
     }
 
     #[test]
+    fn queued_grant_expires_at_context_deadline() {
+        let mut granted = ctx();
+        granted.expires_at = NOW + 10_000;
+        let binding = QueuedWorkBinding::from_current(&granted);
+        assert_eq!(binding.expires_at, NOW + 10_000);
+        let current = ctx();
+        assert!(binding
+            .require_reconnect_fresh(&current, NOW + 9_999)
+            .is_ok());
+        denied(&binding, &current, NOW + 10_000);
+        let holding = current.holding_id().clone();
+        let request = binding.request(&holding, NOW + 9_999).unwrap();
+        assert_eq!(request.session_expires_at, NOW + 10_000);
+        assert!(binding.request(&holding, NOW + 10_000).is_err());
+    }
+
+    #[test]
     fn expired_grant_rejected_at_reconnect() {
         let current = ctx();
         let mut binding = QueuedWorkBinding::from_current(&current);
@@ -311,5 +328,43 @@ mod tests {
         let mut binding = QueuedWorkBinding::from_current(&current);
         binding.role_revision = 0;
         denied(&binding, &current, NOW);
+    }
+
+    #[test]
+    fn drifted_or_missing_slug_and_hr_witness_rejected_at_reconnect() {
+        fn branched() -> AuthorizedWorkContext {
+            let mut current = ctx();
+            current.selection.workspace.branch_id =
+                Some(RecordId::new("branch-1").unwrap());
+            current.selection.workspace.branch_slug = Some("north".into());
+            current.selection.workspace.department_id =
+                Some(RecordId::new("department-1").unwrap());
+            current.selection.workspace.department_slug = Some("engineering".into());
+            current
+        }
+        let current = branched();
+        let binding = QueuedWorkBinding::from_current(&current);
+        assert!(binding.require_reconnect_fresh(&current, NOW).is_ok());
+        let mut drifted = branched();
+        drifted.selection.workspace.branch_slug = Some("south".into());
+        denied(&binding, &drifted, NOW);
+        let mut drifted = branched();
+        drifted.selection.workspace.department_slug = Some("operations".into());
+        denied(&binding, &drifted, NOW);
+        let mut incomplete = binding.clone();
+        incomplete.branch_slug = None;
+        denied(&incomplete, &current, NOW);
+        let mut incomplete = binding.clone();
+        incomplete.department_slug = None;
+        denied(&incomplete, &current, NOW);
+        let mut no_hr_current = ctx();
+        no_hr_current.hr_appointment_version = None;
+        let mut no_hr_binding = QueuedWorkBinding::from_current(&no_hr_current);
+        assert!(no_hr_binding
+            .require_reconnect_fresh(&no_hr_current, NOW)
+            .is_ok());
+        denied(&no_hr_binding, &ctx(), NOW);
+        no_hr_binding.hr_appointment_version = Some(2);
+        denied(&no_hr_binding, &no_hr_current, NOW);
     }
 }

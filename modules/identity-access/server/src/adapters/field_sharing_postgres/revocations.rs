@@ -186,6 +186,16 @@ pub(crate) fn terminal_tombstone(
     )?)
 }
 
+fn reconcile_retry(
+    stored: &FieldRevocationTombstone,
+    incoming: &FieldRevocationTombstone,
+) -> Result<FieldRevocationTombstone, FieldSharingError> {
+    if stored != incoming {
+        return Err(revocation_tombstone_invalid().into());
+    }
+    Ok(stored.clone())
+}
+
 impl PgFieldSharing<'_> {
     pub(crate) async fn require_terminal_tombstone_evidence(
         &mut self,
@@ -283,6 +293,42 @@ impl PgFieldSharing<'_> {
         Ok(tombstones)
     }
 
+    async fn load_conflict_tombstone(
+        &mut self,
+        pair_id: &str,
+        scope: &str,
+        app_id: &str,
+        module_id: &str,
+        record_type: &str,
+        field_id: &str,
+        field_version: i64,
+    ) -> Result<Option<FieldRevocationTombstone>, FieldSharingError> {
+        let fetched = sqlx::query(
+            "SELECT pair_id,scope,app_id,module_id,record_type,field_id,grant_revision,\
+             field_version,revoked_at,approver_person_id,reason,retention,evidence_under_hold \
+             FROM installation_pair_field_revocations \
+             WHERE pair_id=$1 AND scope=$2 AND app_id=$3 AND module_id=$4 AND record_type=$5 \
+             AND field_id=$6 AND field_version=$7 FOR UPDATE",
+        )
+        .bind(pair_id)
+        .bind(scope)
+        .bind(app_id)
+        .bind(module_id)
+        .bind(record_type)
+        .bind(field_id)
+        .bind(field_version)
+        .fetch_optional(&mut *self.connection)
+        .await;
+        let row = match fetched {
+            Ok(row) => row,
+            Err(error) if is_unsupported(&error) => {
+                return Err(revocation_register_unsupported());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        row.as_ref().map(map_tombstone).transpose()
+    }
+
     pub(crate) async fn record_revocation_tombstone(
         &mut self,
         tombstone: &FieldRevocationTombstone,
@@ -294,6 +340,22 @@ impl PgFieldSharing<'_> {
         else {
             return Err(detach_pair_not_found());
         };
+        let (scope, app_id, module_id, record_type, field_id, field_version) =
+            stored_columns(tombstone);
+        if let Some(stored) = self
+            .load_conflict_tombstone(
+                pair.id.as_str(),
+                scope,
+                &app_id,
+                &module_id,
+                &record_type,
+                &field_id,
+                field_version,
+            )
+            .await?
+        {
+            return reconcile_retry(&stored, tombstone);
+        }
         let now = sqlx::query_scalar::<_, i64>(
             "SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint",
         )
@@ -391,8 +453,6 @@ impl PgFieldSharing<'_> {
         if !basis {
             return Err(revocation_tombstone_invalid().into());
         }
-        let (scope, app_id, module_id, record_type, field_id, field_version) =
-            stored_columns(tombstone);
         let inserted = sqlx::query(
             "INSERT INTO installation_pair_field_revocations(pair_id,scope,app_id,module_id,\
              record_type,field_id,grant_revision,field_version,revoked_at,approver_person_id,\
@@ -428,30 +488,21 @@ impl PgFieldSharing<'_> {
         if written.rows_affected() == 1 {
             return Ok(tombstone.clone());
         }
-        let row = sqlx::query(
-            "SELECT pair_id,scope,app_id,module_id,record_type,field_id,grant_revision,\
-             field_version,revoked_at,approver_person_id,reason,retention,evidence_under_hold \
-             FROM installation_pair_field_revocations \
-             WHERE pair_id=$1 AND scope=$2 AND app_id=$3 AND module_id=$4 AND record_type=$5 \
-             AND field_id=$6 AND field_version=$7 FOR UPDATE",
-        )
-        .bind(pair.id.as_str())
-        .bind(scope)
-        .bind(&app_id)
-        .bind(&module_id)
-        .bind(&record_type)
-        .bind(&field_id)
-        .bind(field_version)
-        .fetch_optional(&mut *self.connection)
-        .await?;
-        let Some(row) = row else {
+        let Some(stored) = self
+            .load_conflict_tombstone(
+                pair.id.as_str(),
+                scope,
+                &app_id,
+                &module_id,
+                &record_type,
+                &field_id,
+                field_version,
+            )
+            .await?
+        else {
             return Err(stored_invalid());
         };
-        let stored = map_tombstone(&row)?;
-        if stored != *tombstone {
-            return Err(revocation_tombstone_invalid().into());
-        }
-        Ok(stored)
+        reconcile_retry(&stored, tombstone)
     }
 }
 
@@ -659,5 +710,41 @@ mod tests {
         let tombstone = terminal_tombstone(&proposed_revoked, "person-init").unwrap();
         assert_eq!(tombstone.approver_person_id, "person-init");
         assert_eq!(tombstone.reason, "pair-revoked");
+    }
+
+    #[test]
+    fn retry_preserves_stored_retention_and_rejects_divergent_retry() {
+        let stored = FieldRevocationTombstone {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            scope: RevocationScope::Field {
+                key: FieldSharingKey {
+                    app_id: "crm".to_owned(),
+                    module_id: "crm".to_owned(),
+                    record_type: "customer".to_owned(),
+                    field_id: "phone".to_owned(),
+                },
+            },
+            grant_revision: "a".repeat(64),
+            field_version: Some(1),
+            revoked_at: 300,
+            approver_person_id: "person-peer".to_owned(),
+            reason: "field-exception".to_owned(),
+            retention: CentralCopyRetention::RevokeCentralCopy,
+            evidence_under_hold: false,
+        };
+        assert_eq!(reconcile_retry(&stored, &stored.clone()).unwrap(), stored);
+        let mut defaulted = stored.clone();
+        defaulted.retention = CentralCopyRetention::Retain;
+        defaulted.evidence_under_hold = true;
+        assert_eq!(
+            code(&reconcile_retry(&stored, &defaulted).unwrap_err()),
+            "FIELD_REVOCATION_INVALID"
+        );
+        let mut newer = stored.clone();
+        newer.grant_revision = "b".repeat(64);
+        assert_eq!(
+            code(&reconcile_retry(&stored, &newer).unwrap_err()),
+            "FIELD_REVOCATION_INVALID"
+        );
     }
 }

@@ -5,6 +5,7 @@ pub enum InboxSyncSkip {
     FactsUnavailable { code: String },
     PolicyConflict,
     InvalidAtCreation,
+    StaleReceipt,
 }
 
 impl InboxSyncSkip {
@@ -15,6 +16,7 @@ impl InboxSyncSkip {
             Self::FactsUnavailable { code } => code.clone(),
             Self::PolicyConflict => "PAIR_INBOX_SYNC_SKIPPED_POLICY_CONFLICT".to_owned(),
             Self::InvalidAtCreation => "PAIR_INBOX_SYNC_SKIPPED_INVALID_AT_CREATION".to_owned(),
+            Self::StaleReceipt => "PAIR_INBOX_SYNC_SKIPPED_STALE_RECEIPT".to_owned(),
         }
     }
 }
@@ -69,6 +71,25 @@ pub fn offline_disposition(facts: &OfflineSyncFacts) -> OfflineDisposition {
         return OfflineDisposition::IsolateConflict;
     }
     OfflineDisposition::Preserve
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptStamp {
+    pub branch: String,
+    pub pairing: String,
+    pub generation: i64,
+    pub version: i64,
+}
+
+pub fn receipt_is_stale(incoming: &ReceiptStamp, existing: &ReceiptStamp) -> bool {
+    if incoming.branch != existing.branch {
+        return false;
+    }
+    if incoming.generation < existing.generation {
+        return true;
+    }
+    incoming.generation == existing.generation
+        && (incoming.pairing != existing.pairing || incoming.version <= existing.version)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -128,6 +149,10 @@ impl InboxSyncOutcome {
 
     pub fn skipped_invalid_at_creation(command_id: &str) -> Self {
         Self::skipped(command_id, InboxSyncSkip::InvalidAtCreation)
+    }
+
+    pub fn skipped_stale_receipt(command_id: &str) -> Self {
+        Self::skipped(command_id, InboxSyncSkip::StaleReceipt)
     }
 
     pub fn is_isolated(&self) -> bool {
@@ -192,6 +217,19 @@ impl InboxSyncOutcome {
     }
 }
 
+fn stale_skip(
+    command_id: &str,
+    incoming: Option<&ReceiptStamp>,
+    existing: Option<&ReceiptStamp>,
+) -> Option<InboxSyncOutcome> {
+    match (incoming, existing) {
+        (Some(incoming), Some(existing)) if receipt_is_stale(incoming, existing) => {
+            Some(InboxSyncOutcome::skipped_stale_receipt(command_id))
+        }
+        _ => None,
+    }
+}
+
 pub fn classify_inbox_sync(
     command_id: &str,
     binding_present: bool,
@@ -199,6 +237,28 @@ pub fn classify_inbox_sync(
     facts_error: Option<&str>,
     sync_error: Option<&str>,
     case_opened: bool,
+) -> InboxSyncOutcome {
+    classify_inbox_sync_guarded(
+        command_id,
+        binding_present,
+        assignment_present,
+        facts_error,
+        sync_error,
+        case_opened,
+        None,
+        None,
+    )
+}
+
+pub fn classify_inbox_sync_guarded(
+    command_id: &str,
+    binding_present: bool,
+    assignment_present: bool,
+    facts_error: Option<&str>,
+    sync_error: Option<&str>,
+    case_opened: bool,
+    incoming: Option<&ReceiptStamp>,
+    existing: Option<&ReceiptStamp>,
 ) -> InboxSyncOutcome {
     if let Some(code) = facts_error {
         return InboxSyncOutcome::skipped_facts_unavailable(command_id, code);
@@ -208,6 +268,9 @@ pub fn classify_inbox_sync(
     }
     if !assignment_present {
         return InboxSyncOutcome::skipped_no_unique_assignment(command_id);
+    }
+    if let Some(stale) = stale_skip(command_id, incoming, existing) {
+        return stale;
     }
     if let Some(code) = sync_error {
         return InboxSyncOutcome::failed(command_id, code);
@@ -224,6 +287,30 @@ pub fn classify_offline_inbox_sync(
     sync_error: Option<&str>,
     case_opened: bool,
 ) -> InboxSyncOutcome {
+    classify_offline_inbox_sync_guarded(
+        command_id,
+        facts,
+        binding_present,
+        assignment_present,
+        facts_error,
+        sync_error,
+        case_opened,
+        None,
+        None,
+    )
+}
+
+pub fn classify_offline_inbox_sync_guarded(
+    command_id: &str,
+    facts: &OfflineSyncFacts,
+    binding_present: bool,
+    assignment_present: bool,
+    facts_error: Option<&str>,
+    sync_error: Option<&str>,
+    case_opened: bool,
+    incoming: Option<&ReceiptStamp>,
+    existing: Option<&ReceiptStamp>,
+) -> InboxSyncOutcome {
     if let Some(code) = facts_error {
         return InboxSyncOutcome::skipped_facts_unavailable(command_id, code);
     }
@@ -232,6 +319,9 @@ pub fn classify_offline_inbox_sync(
     }
     if !assignment_present {
         return InboxSyncOutcome::skipped_no_unique_assignment(command_id);
+    }
+    if let Some(stale) = stale_skip(command_id, incoming, existing) {
+        return stale;
     }
     match offline_disposition(facts) {
         OfflineDisposition::IsolateInvalid => {
@@ -487,6 +577,44 @@ mod tests {
     }
 
     #[test]
+    fn offline_revoked_before_creation_blocks_via_version_clause() {
+        let mut facts = preserved_facts();
+        facts.revocation = Some(RevocationFacts {
+            revoked_at: 80,
+            version: 2,
+            known_version: 2,
+            record_version: 2,
+            record_effective_at: 90,
+        });
+        let revocation = facts.revocation.as_ref().unwrap();
+        assert!(revocation_blocks(revocation));
+        assert_eq!(
+            offline_disposition(&facts),
+            OfflineDisposition::IsolateConflict
+        );
+        let outcome = classify_offline_inbox_sync("cmd-rev", &facts, true, true, None, None, true);
+        assert_eq!(outcome, InboxSyncOutcome::skipped_policy_conflict("cmd-rev"));
+        assert_eq!(outcome.code(), "PAIR_INBOX_SYNC_SKIPPED_POLICY_CONFLICT");
+        assert!(outcome.is_isolated());
+        assert!(!outcome.is_synced());
+        assert!(!outcome.case_opened());
+        let mut at_creation = facts.clone();
+        let revocation = at_creation.revocation.as_mut().unwrap();
+        revocation.revoked_at = 100;
+        revocation.record_effective_at = 101;
+        assert!(revocation_blocks(revocation));
+        assert_eq!(
+            offline_disposition(&at_creation),
+            OfflineDisposition::IsolateConflict
+        );
+        let mut successor = facts;
+        let revocation = successor.revocation.as_mut().unwrap();
+        revocation.record_version = 3;
+        assert!(!revocation_blocks(revocation));
+        assert_eq!(offline_disposition(&successor), OfflineDisposition::Preserve);
+    }
+
+    #[test]
     fn offline_classifier_keeps_existing_skip_precedence_over_isolation() {
         let mut facts = preserved_facts();
         facts.current_allows = false;
@@ -579,5 +707,158 @@ mod tests {
             offline_disposition(&successor),
             OfflineDisposition::Preserve
         );
+    }
+
+    fn stamp(branch: &str, pairing: &str, generation: i64, version: i64) -> ReceiptStamp {
+        ReceiptStamp {
+            branch: branch.to_owned(),
+            pairing: pairing.to_owned(),
+            generation,
+            version,
+        }
+    }
+
+    #[test]
+    fn stale_receipt_blocks_previous_pairing_overwrite_on_same_branch() {
+        let existing = stamp("main", "pair-b", 2, 2);
+        let previous = stamp("main", "pair-a", 1, 9);
+        assert!(receipt_is_stale(&previous, &existing));
+        let outcome = InboxSyncOutcome::skipped_stale_receipt("cmd-stale");
+        assert_eq!(outcome.outcome_str(), "skipped");
+        assert_eq!(outcome.code(), "PAIR_INBOX_SYNC_SKIPPED_STALE_RECEIPT");
+        assert_eq!(InboxSyncSkip::StaleReceipt.code(), outcome.code());
+        assert!(!outcome.is_synced());
+        assert!(!outcome.is_isolated());
+        assert!(!outcome.case_opened());
+        assert!(receipt_is_stale(&stamp("main", "pair-b", 1, 99), &existing));
+        assert!(receipt_is_stale(&stamp("main", "pair-b", 2, 1), &existing));
+        assert!(receipt_is_stale(&existing.clone(), &existing));
+        assert!(!receipt_is_stale(&stamp("main", "pair-b", 2, 3), &existing));
+        assert!(!receipt_is_stale(&stamp("main", "pair-c", 3, 1), &existing));
+        assert!(!receipt_is_stale(
+            &stamp("other", "pair-a", 1, 9),
+            &existing
+        ));
+        assert!(receipt_is_stale(
+            &stamp("main", "pair-a", 2, 2),
+            &existing
+        ));
+    }
+
+    #[test]
+    fn offline_reconnect_stale_duplicate_cannot_overwrite_newer_resolution() {
+        let existing = stamp("main", "pair-b", 2, 2);
+        for incoming in [
+            stamp("main", "pair-a", 1, 9),
+            stamp("main", "pair-b", 2, 1),
+            existing.clone(),
+        ] {
+            for _ in 0..2 {
+                let outcome = classify_offline_inbox_sync_guarded(
+                    "cmd-off",
+                    &preserved_facts(),
+                    true,
+                    true,
+                    None,
+                    None,
+                    true,
+                    Some(&incoming),
+                    Some(&existing),
+                );
+                assert_eq!(outcome, InboxSyncOutcome::skipped_stale_receipt("cmd-off"));
+                assert_eq!(outcome.code(), "PAIR_INBOX_SYNC_SKIPPED_STALE_RECEIPT");
+                assert!(!outcome.is_synced());
+                assert!(!outcome.case_opened());
+                assert!(!outcome.is_isolated());
+            }
+        }
+        for incoming in [stamp("main", "pair-b", 2, 3), stamp("main", "pair-c", 3, 1)] {
+            let outcome = classify_offline_inbox_sync_guarded(
+                "cmd-off",
+                &preserved_facts(),
+                true,
+                true,
+                None,
+                None,
+                true,
+                Some(&incoming),
+                Some(&existing),
+            );
+            assert_eq!(outcome, InboxSyncOutcome::synced("cmd-off", true));
+        }
+        let unstamped = classify_offline_inbox_sync_guarded(
+            "cmd-off",
+            &preserved_facts(),
+            true,
+            true,
+            None,
+            None,
+            true,
+            None,
+            Some(&existing),
+        );
+        assert_eq!(unstamped, InboxSyncOutcome::synced("cmd-off", true));
+        let stale = stamp("main", "pair-a", 1, 9);
+        let facts_first = classify_offline_inbox_sync_guarded(
+            "cmd-off",
+            &preserved_facts(),
+            true,
+            true,
+            Some("PAIR_INBOX_UNAVAILABLE"),
+            None,
+            true,
+            Some(&stale),
+            Some(&existing),
+        );
+        assert_eq!(facts_first.code(), "PAIR_INBOX_UNAVAILABLE");
+        let mut conflict = preserved_facts();
+        conflict.current_allows = false;
+        conflict.known_current_from = Some(50);
+        let stale_over_conflict = classify_offline_inbox_sync_guarded(
+            "cmd-off",
+            &conflict,
+            true,
+            true,
+            None,
+            Some("PAIR_OUTCOME_CASE_CONFLICT"),
+            true,
+            Some(&stale),
+            Some(&existing),
+        );
+        assert_eq!(
+            stale_over_conflict,
+            InboxSyncOutcome::skipped_stale_receipt("cmd-off")
+        );
+    }
+
+    #[test]
+    fn online_guarded_classification_skips_stale_and_syncs_newer() {
+        let existing = stamp("main", "pair-b", 2, 2);
+        let stale = stamp("main", "pair-b", 2, 2);
+        let skipped = classify_inbox_sync_guarded(
+            "cmd-on",
+            true,
+            true,
+            None,
+            Some("PAIR_OUTCOME_CASE_CONFLICT"),
+            true,
+            Some(&stale),
+            Some(&existing),
+        );
+        assert_eq!(skipped, InboxSyncOutcome::skipped_stale_receipt("cmd-on"));
+        assert!(!skipped.is_synced());
+        assert!(!skipped.case_opened());
+        let newer = stamp("main", "pair-b", 2, 3);
+        let synced = classify_inbox_sync_guarded(
+            "cmd-on",
+            true,
+            true,
+            None,
+            None,
+            false,
+            Some(&newer),
+            Some(&existing),
+        );
+        assert_eq!(synced, InboxSyncOutcome::synced("cmd-on", false));
     }
 }

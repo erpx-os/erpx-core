@@ -226,6 +226,45 @@ fn map_access(row: &sqlx::postgres::PgRow) -> Result<FieldAccessGrant, FieldShar
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn published_field(
+    app_id: String,
+    module_id: String,
+    record_type: String,
+    field_id: String,
+    sharing: &str,
+    purpose: String,
+    effective_at: i64,
+    field_class: Option<String>,
+    fresh_until: Option<i64>,
+) -> Result<(PublishedField, Option<i64>), FieldSharingError> {
+    let sharing = SharingDisposition::parse(sharing).ok_or_else(stored_invalid)?;
+    let kind = match field_class {
+        Some(value) => FieldClass::parse(&value).ok_or_else(stored_invalid)?,
+        None => FieldClass::Core,
+    };
+    let until = if kind.is_publishable() && sharing != SharingDisposition::NotShareable {
+        fresh_until
+    } else {
+        None
+    };
+    Ok((
+        PublishedField {
+            key: FieldSharingKey {
+                app_id,
+                module_id,
+                record_type,
+                field_id,
+            },
+            sharing,
+            purpose,
+            kind,
+            effective_at,
+        },
+        until,
+    ))
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct StoredTarget {
     property_id: String,
@@ -344,6 +383,55 @@ fn map_receipt(row: &sqlx::postgres::PgRow) -> Result<CommandReceipt, FieldShari
     };
     receipt.validate().map_err(|_| stored_invalid())?;
     Ok(receipt)
+}
+
+fn receipt_core_matches(stored: &CommandReceipt, receipt: &CommandReceipt) -> bool {
+    stored.command_id == receipt.command_id
+        && stored.pair_id == receipt.pair_id
+        && stored.package_id == receipt.package_id
+        && stored.kind == receipt.kind
+        && stored.payload_hash == receipt.payload_hash
+}
+
+fn receipt_identity_matches(stored: &CommandReceipt, receipt: &CommandReceipt) -> bool {
+    receipt_core_matches(stored, receipt) && stored.outcome == receipt.outcome
+}
+
+fn stale_denied(receipt: &CommandReceipt) -> bool {
+    receipt.outcome == ReceiptOutcome::Denied
+        && receipt.reason.as_deref() == Some("FIELD_SHARING_POLICY_STALE")
+}
+
+fn stale_reconciles(stored: &CommandReceipt, receipt: &CommandReceipt) -> bool {
+    stale_denied(stored) && receipt_core_matches(stored, receipt)
+}
+
+const RESTORED_PAIR_UPDATE_SQL: &str = "UPDATE installation_pairs SET state=$2,version=$3,\
+    peer_approver_person_id=$4,peer_approver_user_id=$5,effective_at=$6,expires_at=$7,\
+    decided_at=$8,terminal_at=$9,\
+    updated_at=floor(extract(epoch from clock_timestamp())*1000)::bigint \
+    WHERE id=$1 AND version=$10 AND state=$11 AND holding_id=$12 AND company_id=$13 \
+    AND initiator_company_id=$14 AND peer_company_id=$15 AND initiator_installation_id=$16 \
+    AND peer_installation_id=$17 AND peer_fingerprint=$18 AND agreement_ref=$19 \
+    AND grant_revision=$20 AND initiator_person_id=$21 AND initiator_user_id=$22 \
+    AND proposed_at=$23";
+
+fn restored_pair_reconciles(stored: &InstallationPair, pair: &InstallationPair) -> bool {
+    pair.id == stored.id
+        && !stored.state.is_terminal()
+        && pair.version > stored.version
+        && pair.holding_id == stored.holding_id
+        && pair.company_id == stored.company_id
+        && pair.initiator_company_id == stored.initiator_company_id
+        && pair.peer_company_id == stored.peer_company_id
+        && pair.initiator_installation_id == stored.initiator_installation_id
+        && pair.peer_installation_id == stored.peer_installation_id
+        && pair.peer_fingerprint == stored.peer_fingerprint
+        && pair.agreement_ref == stored.agreement_ref
+        && pair.grant_revision == stored.grant_revision
+        && pair.initiator_person_id == stored.initiator_person_id
+        && pair.initiator_user_id == stored.initiator_user_id
+        && pair.proposed_at == stored.proposed_at
 }
 
 fn map_successor_proof(
@@ -556,36 +644,21 @@ impl<'c> PgFieldSharing<'c> {
         let mut fields = Vec::new();
         let mut freshest: Option<i64> = None;
         for row in &rows {
-            let Some(class) = row
-                .try_get::<Option<String>, _>("field_class")?
-                .and_then(|value| FieldClass::parse(&value))
-            else {
-                continue;
-            };
-            if !class.is_publishable() {
-                continue;
+            let (field, until) = published_field(
+                row.try_get("app_id")?,
+                row.try_get("module_id")?,
+                row.try_get("record_type")?,
+                row.try_get("field_id")?,
+                &row.try_get::<String, _>("sharing")?,
+                row.try_get("purpose")?,
+                row.try_get("effective_at")?,
+                row.try_get("field_class")?,
+                row.try_get("fresh_until")?,
+            )?;
+            if let Some(until) = until {
+                freshest = Some(freshest.map_or(until, |current: i64| current.min(until)));
             }
-            let sharing = SharingDisposition::parse(&row.try_get::<String, _>("sharing")?)
-                .ok_or_else(stored_invalid)?;
-            if sharing == SharingDisposition::NotShareable {
-                continue;
-            }
-            let Some(until) = row.try_get::<Option<i64>, _>("fresh_until")? else {
-                continue;
-            };
-            freshest = Some(freshest.map_or(until, |current: i64| current.min(until)));
-            fields.push(PublishedField {
-                key: FieldSharingKey {
-                    app_id: row.try_get("app_id")?,
-                    module_id: row.try_get("module_id")?,
-                    record_type: row.try_get("record_type")?,
-                    field_id: row.try_get("field_id")?,
-                },
-                sharing,
-                purpose: row.try_get("purpose")?,
-                kind: class,
-                effective_at: row.try_get("effective_at")?,
-            });
+            fields.push(field);
         }
         let mut freshness = freshness;
         if let Some(until) = freshest {
@@ -1515,7 +1588,6 @@ impl PairCommandRepository for PgFieldSharing<'_> {
                 return Ok(None);
             };
             let intent = map_intent(&row)?;
-            self.require_intent_fields_registered(&intent).await?;
             Ok(Some(intent))
         })
     }
@@ -1718,12 +1790,22 @@ impl PairCommandRepository for PgFieldSharing<'_> {
                 return Err(stored_invalid());
             };
             let stored = map_receipt(&row)?;
-            if stored.pair_id != receipt.pair_id
-                || stored.package_id != receipt.package_id
-                || stored.kind != receipt.kind
-                || stored.payload_hash != receipt.payload_hash
-                || stored.outcome != receipt.outcome
-            {
+            if stale_reconciles(&stored, receipt) {
+                if receipt.checked_at >= stored.checked_at {
+                    sqlx::query(
+                        "UPDATE installation_pair_command_receipts SET outcome=$1,reason=$2,\
+                         checked_at=$3 WHERE command_id=$4 AND checked_at <= $3",
+                    )
+                    .bind(receipt.outcome.as_str())
+                    .bind(&receipt.reason)
+                    .bind(receipt.checked_at)
+                    .bind(&receipt.command_id)
+                    .execute(&mut *self.connection)
+                    .await?;
+                }
+                return Ok(());
+            }
+            if !receipt_identity_matches(&stored, receipt) {
                 return Err(command_conflict());
             }
             if receipt.checked_at > stored.checked_at {
@@ -1877,6 +1959,12 @@ impl RestoreBarrierRepository for PgFieldSharing<'_> {
     ) -> PairFuture<'a, FieldRevocationTombstone, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
+            if Self::fetch_pair(&mut *self.connection, tombstone.pair_id.as_str(), true)
+                .await?
+                .is_none()
+            {
+                return Err(detach_pair_not_found());
+            }
             let restored = self
                 .load_persisted_revocation_tombstones(tombstone.pair_id.as_str())
                 .await?;
@@ -1904,45 +1992,39 @@ impl RestoreBarrierRepository for PgFieldSharing<'_> {
             let Some(stored) = stored else {
                 return Err(detach_pair_not_found());
             };
-            if stored.holding_id != pair.holding_id
-                || stored.company_id != pair.company_id
-                || stored.initiator_company_id != pair.initiator_company_id
-                || stored.peer_company_id != pair.peer_company_id
-                || stored.initiator_installation_id != pair.initiator_installation_id
-                || stored.peer_installation_id != pair.peer_installation_id
-                || stored.peer_fingerprint != pair.peer_fingerprint
-                || stored.agreement_ref != pair.agreement_ref
-                || stored.grant_revision != pair.grant_revision
-                || stored.initiator_person_id != pair.initiator_person_id
-                || stored.initiator_user_id != pair.initiator_user_id
-                || stored.proposed_at != pair.proposed_at
-                || pair.version <= stored.version
-                || (stored.state.is_terminal() && stored.state != pair.state)
-            {
+            if !restored_pair_reconciles(&stored, pair) {
                 return Err(restore_barrier_conflict());
             }
-            let written = sqlx::query(
-                "UPDATE installation_pairs SET state=$2,version=$3,peer_approver_person_id=$4,\
-                 peer_approver_user_id=$5,effective_at=$6,expires_at=$7,decided_at=$8,\
-                 terminal_at=$9,updated_at=floor(extract(epoch from clock_timestamp())*1000)::bigint \
-                 WHERE id=$1 AND version=$10 AND state NOT IN ('revoked','detached')",
-            )
-            .bind(pair.id.as_str())
-            .bind(pair.state.as_str())
-            .bind(pair.version)
-            .bind(&pair.peer_approver_person_id)
-            .bind(
-                pair.peer_approver_user_id
-                    .as_ref()
-                    .map(|value| value.as_str()),
-            )
-            .bind(pair.effective_at)
-            .bind(pair.expires_at)
-            .bind(pair.decided_at)
-            .bind(pair.terminal_at)
-            .bind(stored.version)
-            .execute(&mut *self.connection)
-            .await?;
+            let written = sqlx::query(RESTORED_PAIR_UPDATE_SQL)
+                .bind(pair.id.as_str())
+                .bind(pair.state.as_str())
+                .bind(pair.version)
+                .bind(&pair.peer_approver_person_id)
+                .bind(
+                    pair.peer_approver_user_id
+                        .as_ref()
+                        .map(|value| value.as_str()),
+                )
+                .bind(pair.effective_at)
+                .bind(pair.expires_at)
+                .bind(pair.decided_at)
+                .bind(pair.terminal_at)
+                .bind(stored.version)
+                .bind(stored.state.as_str())
+                .bind(stored.holding_id.as_str())
+                .bind(stored.company_id.as_str())
+                .bind(stored.initiator_company_id.as_str())
+                .bind(stored.peer_company_id.as_str())
+                .bind(stored.initiator_installation_id.as_str())
+                .bind(stored.peer_installation_id.as_str())
+                .bind(&stored.peer_fingerprint)
+                .bind(&stored.agreement_ref)
+                .bind(&stored.grant_revision)
+                .bind(&stored.initiator_person_id)
+                .bind(stored.initiator_user_id.as_str())
+                .bind(stored.proposed_at)
+                .execute(&mut *self.connection)
+                .await?;
             if written.rows_affected() != 1 {
                 return Err(restore_barrier_conflict());
             }
@@ -1950,6 +2032,9 @@ impl RestoreBarrierRepository for PgFieldSharing<'_> {
             let Some(saved) = saved else {
                 return Err(restore_barrier_conflict());
             };
+            if saved != *pair {
+                return Err(restore_barrier_conflict());
+            }
             Ok(saved)
         })
     }
@@ -1958,9 +2043,12 @@ impl RestoreBarrierRepository for PgFieldSharing<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommandIntent, CompanyId, FieldRevocationTombstone, FieldSharingPolicy,
-        QUEUED_COUNT_SQL, QUEUED_PAGE_SQL, RecordId, RevocationScope, SharingDisposition,
-        detach_retention_exceptions_current, intent_identity_matches, restamped,
+        CommandIntent, CommandReceipt, CompanyId, FieldClass, FieldRevocationTombstone,
+        FieldSharingPolicy, HoldingId, InstallationId, InstallationPair, PairState,
+        QUEUED_COUNT_SQL, QUEUED_PAGE_SQL, RESTORED_PAIR_UPDATE_SQL, ReceiptOutcome, RecordId,
+        RevocationScope, SharingDisposition, UserId, detach_retention_exceptions_current,
+        intent_identity_matches, published_field, receipt_identity_matches, restamped,
+        restored_pair_reconciles, stale_denied, stale_reconciles,
     };
     use crate::domain::field_sharing::CentralCopyRetention;
 
@@ -2003,6 +2091,79 @@ mod tests {
     }
 
     #[test]
+    fn forbidden_published_rows_are_retained() {
+        let (ancestor, until) = published_field(
+            "crm".to_owned(),
+            "crm".to_owned(),
+            "lead".to_owned(),
+            "lead.contact_detail".to_owned(),
+            "not_shareable",
+            "contact".to_owned(),
+            150,
+            Some("normal".to_owned()),
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(ancestor.key.field_id, "lead.contact_detail");
+        assert_eq!(ancestor.sharing, SharingDisposition::NotShareable);
+        assert_eq!(ancestor.kind, FieldClass::Normal);
+        assert_eq!(until, None);
+        let (core, until) = published_field(
+            "crm".to_owned(),
+            "crm".to_owned(),
+            "lead".to_owned(),
+            "lead.contact_name".to_owned(),
+            "shareable",
+            "contact".to_owned(),
+            150,
+            Some("core".to_owned()),
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(core.kind, FieldClass::Core);
+        assert_eq!(until, None);
+        let (unclassified, _) = published_field(
+            "crm".to_owned(),
+            "crm".to_owned(),
+            "lead".to_owned(),
+            "lead.brief".to_owned(),
+            "shareable",
+            "contact".to_owned(),
+            150,
+            None,
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(unclassified.kind, FieldClass::Core);
+        let (shareable, until) = published_field(
+            "crm".to_owned(),
+            "crm".to_owned(),
+            "lead".to_owned(),
+            "lead.contact_name".to_owned(),
+            "shareable",
+            "contact".to_owned(),
+            150,
+            Some("normal".to_owned()),
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(shareable.sharing, SharingDisposition::Shareable);
+        assert_eq!(until, Some(1_000));
+        assert!(published_field(
+            "crm".to_owned(),
+            "crm".to_owned(),
+            "lead".to_owned(),
+            "lead.contact_name".to_owned(),
+            "shareable",
+            "contact".to_owned(),
+            150,
+            Some("bogus".to_owned()),
+            Some(1_000),
+        )
+        .is_err());
+    }
+
+    #[test]
     fn restamp_requires_matching_identity() {
         let stored = intent(Some(200));
         assert!(intent_identity_matches(&stored, &intent(Some(210))));
@@ -2021,6 +2182,106 @@ mod tests {
         assert!(!restamped(&stored, &tampered));
     }
 
+    fn receipt() -> CommandReceipt {
+        CommandReceipt {
+            command_id: "cmd-1".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: "a".repeat(64),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 200,
+            checked_at: 200,
+        }
+    }
+
+    #[test]
+    fn matching_receipt_identity_matches_despite_stamp() {
+        let stored = receipt();
+        let mut retry = receipt();
+        retry.checked_at = 300;
+        assert!(receipt_identity_matches(&stored, &retry));
+    }
+
+    #[test]
+    fn tampered_receipt_amount_is_not_match() {
+        let stored = receipt();
+        let mut retry = receipt();
+        retry.payload_hash = "b".repeat(64);
+        assert!(!receipt_identity_matches(&stored, &retry));
+    }
+
+    #[test]
+    fn tampered_receipt_identity_is_not_match() {
+        let stored = receipt();
+        let mut wrong_pair = receipt();
+        wrong_pair.pair_id = RecordId::new("pair-2").unwrap();
+        assert!(!receipt_identity_matches(&stored, &wrong_pair));
+        let mut wrong_outcome = receipt();
+        wrong_outcome.outcome = ReceiptOutcome::Denied;
+        assert!(!receipt_identity_matches(&stored, &wrong_outcome));
+    }
+
+    fn stale_receipt() -> CommandReceipt {
+        let mut stored = receipt();
+        stored.outcome = ReceiptOutcome::Denied;
+        stored.reason = Some("FIELD_SHARING_POLICY_STALE".to_owned());
+        stored
+    }
+
+    #[test]
+    fn stale_denied_receipt_reconciles_to_confirmed_on_core_match() {
+        let stored = stale_receipt();
+        assert!(stale_denied(&stored));
+        let mut retry = stored.clone();
+        retry.outcome = ReceiptOutcome::Confirmed;
+        retry.reason = None;
+        retry.checked_at = 300;
+        assert!(stale_reconciles(&stored, &retry));
+        assert!(!receipt_identity_matches(&stored, &retry));
+    }
+
+    #[test]
+    fn stale_denied_receipt_reconciles_same_outcome_new_reason() {
+        let stored = stale_receipt();
+        let mut retry = stored.clone();
+        retry.reason = Some("PAIR_DESTINATION_OWNER_NOT_CONFIGURED".to_owned());
+        retry.checked_at = 300;
+        assert!(stale_reconciles(&stored, &retry));
+        assert!(receipt_identity_matches(&stored, &retry));
+    }
+
+    #[test]
+    fn accepted_receipt_never_reconciles_to_other_outcome() {
+        let stored = receipt();
+        let mut retry = stored.clone();
+        retry.outcome = ReceiptOutcome::Denied;
+        retry.reason = Some("FIELD_SHARING_POLICY_STALE".to_owned());
+        retry.checked_at = 300;
+        assert!(!stale_reconciles(&stored, &retry));
+        let mut denied = receipt();
+        denied.outcome = ReceiptOutcome::Denied;
+        denied.reason = Some("PAIR_DESTINATION_OWNER_NOT_CONFIGURED".to_owned());
+        assert!(!stale_denied(&denied));
+        assert!(!stale_reconciles(&denied, &stored));
+    }
+
+    #[test]
+    fn tampered_receipt_never_reconciles_stale_denied() {
+        let stored = stale_receipt();
+        let mut retry = stored.clone();
+        retry.outcome = ReceiptOutcome::Confirmed;
+        retry.reason = None;
+        retry.checked_at = 300;
+        retry.payload_hash = "b".repeat(64);
+        assert!(!stale_reconciles(&stored, &retry));
+        let mut wrong_pair = retry.clone();
+        wrong_pair.payload_hash = stored.payload_hash.clone();
+        wrong_pair.pair_id = RecordId::new("pair-2").unwrap();
+        assert!(!stale_reconciles(&stored, &wrong_pair));
+    }
+
     fn policy(version: i64, grant_revision: &str) -> FieldSharingPolicy {
         FieldSharingPolicy {
             pair_id: RecordId::new("pair-1").unwrap(),
@@ -2034,7 +2295,7 @@ mod tests {
             effective_at: 150,
             grant_revision: grant_revision.to_owned(),
             version,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: None,
         }
     }
@@ -2104,5 +2365,128 @@ mod tests {
             &[pair_tombstone],
             &[]
         ));
+    }
+
+    fn restored_pair(state: PairState, version: i64) -> InstallationPair {
+        InstallationPair {
+            id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            initiator_company_id: CompanyId::new("company-1").unwrap(),
+            peer_company_id: CompanyId::new("company-1").unwrap(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint: "a".repeat(64),
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: "b".repeat(64),
+            state,
+            version,
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: UserId::new("user-initiator").unwrap(),
+            peer_approver_person_id: None,
+            peer_approver_user_id: None,
+            proposed_at: 100,
+            effective_at: None,
+            expires_at: None,
+            decided_at: None,
+            terminal_at: None,
+        }
+    }
+
+    #[test]
+    fn authoritative_advance_reconciles_stale_pair() {
+        let stored = restored_pair(PairState::Active, 2);
+        let mut authoritative = restored_pair(PairState::Revoked, 5);
+        authoritative.peer_approver_person_id = Some("person-peer".to_owned());
+        authoritative.peer_approver_user_id = Some(UserId::new("user-peer").unwrap());
+        authoritative.effective_at = Some(150);
+        authoritative.decided_at = Some(400);
+        authoritative.terminal_at = Some(500);
+        assert!(restored_pair_reconciles(&stored, &authoritative));
+    }
+
+    #[test]
+    fn terminal_stored_pair_never_reconciles() {
+        for state in [PairState::Revoked, PairState::Detached] {
+            let stored = restored_pair(state, 2);
+            assert!(!restored_pair_reconciles(
+                &stored,
+                &restored_pair(state, 3)
+            ));
+            assert!(!restored_pair_reconciles(
+                &stored,
+                &restored_pair(PairState::Active, 3)
+            ));
+        }
+    }
+
+    #[test]
+    fn non_advancing_version_never_reconciles() {
+        let stored = restored_pair(PairState::Active, 2);
+        assert!(!restored_pair_reconciles(
+            &stored,
+            &restored_pair(PairState::Suspended, 2)
+        ));
+        assert!(!restored_pair_reconciles(
+            &stored,
+            &restored_pair(PairState::Suspended, 1)
+        ));
+    }
+
+    #[test]
+    fn identity_mismatch_never_reconciles() {
+        let stored = restored_pair(PairState::Active, 2);
+        let mut mismatches = Vec::new();
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.id = RecordId::new("pair-2").unwrap();
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.holding_id = HoldingId::new("holding-2").unwrap();
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.peer_company_id = CompanyId::new("company-2").unwrap();
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.peer_installation_id = InstallationId::new("install-z").unwrap();
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.peer_fingerprint = "c".repeat(64);
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.agreement_ref = "agreement-2".to_owned();
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.grant_revision = "d".repeat(64);
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.initiator_user_id = UserId::new("user-other").unwrap();
+        mismatches.push(pair);
+        let mut pair = restored_pair(PairState::Revoked, 3);
+        pair.proposed_at = 101;
+        mismatches.push(pair);
+        for pair in &mismatches {
+            assert!(!restored_pair_reconciles(&stored, pair));
+        }
+    }
+
+    #[test]
+    fn restored_update_binds_stored_identity() {
+        for fragment in [
+            "version=$10 AND state=$11",
+            "holding_id=$12",
+            "company_id=$13",
+            "initiator_company_id=$14",
+            "peer_company_id=$15",
+            "initiator_installation_id=$16",
+            "peer_installation_id=$17",
+            "peer_fingerprint=$18",
+            "agreement_ref=$19",
+            "grant_revision=$20",
+            "initiator_person_id=$21",
+            "initiator_user_id=$22",
+            "proposed_at=$23",
+        ] {
+            assert!(RESTORED_PAIR_UPDATE_SQL.contains(fragment), "{fragment}");
+        }
     }
 }

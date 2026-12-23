@@ -2,12 +2,14 @@ use super::{FieldSharingError, PgFieldSharing};
 use crate::application::field_sharing::InstallationPairRepository;
 use crate::domain::field_sharing::{
     CommandIntent, FieldSharingPolicy, ProjectedField, SharingDisposition, field_not_registered,
-    field_not_shareable, field_policy_ambiguous,
+    field_not_shareable, field_policy_ambiguous, field_policy_stale, field_purpose_denied,
 };
 use erpx_platform_shared_server::public::{BusinessError, RecordId};
 
 pub(crate) fn require_fields_registered(
     pair_id: &RecordId,
+    grant_revision: &str,
+    purpose: &str,
     fields: &[ProjectedField<i64>],
     policies: &[FieldSharingPolicy],
 ) -> Result<(), BusinessError> {
@@ -23,8 +25,21 @@ pub(crate) fn require_fields_registered(
         }
         let policy = matched.ok_or_else(field_not_registered)?;
         policy.validate()?;
+        match policy.field_class {
+            Some(kind) if kind.is_publishable() => {}
+            _ => return Err(field_not_shareable()),
+        }
+        if policy.grant_revision != grant_revision {
+            return Err(field_policy_stale());
+        }
         if policy.sharing == SharingDisposition::NotShareable {
             return Err(field_not_shareable());
+        }
+        if policy.purpose != purpose {
+            return Err(field_purpose_denied());
+        }
+        if (policy.sharing == SharingDisposition::ShareableMasked) != field.masked {
+            return Err(field_not_registered());
         }
     }
     Ok(())
@@ -39,7 +54,13 @@ impl PgFieldSharing<'_> {
         let policies =
             <Self as InstallationPairRepository>::load_policies(self, intent.pair_id.as_str())
                 .await?;
-        require_fields_registered(&intent.pair_id, &intent.fields, &policies)?;
+        require_fields_registered(
+            &intent.pair_id,
+            &intent.grant_revision,
+            &intent.purpose,
+            &intent.fields,
+            &policies,
+        )?;
         Ok(())
     }
 }
@@ -47,10 +68,14 @@ impl PgFieldSharing<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::field_sharing::FieldSharingKey;
+    use crate::domain::field_sharing::{FieldClass, FieldSharingKey};
 
     fn pair_id() -> RecordId {
         RecordId::new("pair-1").unwrap()
+    }
+
+    fn revision() -> String {
+        "a".repeat(64)
     }
 
     fn key(field_id: &str) -> FieldSharingKey {
@@ -75,7 +100,7 @@ mod tests {
             effective_at: 100,
             grant_revision: "a".repeat(64),
             version: 1,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: Some(200),
         }
     }
@@ -94,9 +119,13 @@ mod tests {
             policy("customer.phone", SharingDisposition::Shareable),
             policy("customer.date_of_birth", SharingDisposition::ShareableMasked),
         ];
+        let mut masked = field("customer.date_of_birth");
+        masked.masked = true;
         require_fields_registered(
             &pair_id(),
-            &[field("customer.phone"), field("customer.date_of_birth")],
+            &revision(),
+            &"contact",
+            &[field("customer.phone"), masked],
             &policies,
         )
         .unwrap();
@@ -105,8 +134,14 @@ mod tests {
     #[test]
     fn unregistered_field_is_denied() {
         let policies = vec![policy("customer.phone", SharingDisposition::Shareable)];
-        let error = require_fields_registered(&pair_id(), &[field("customer.email")], &policies)
-            .unwrap_err();
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.email")],
+            &policies,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
     }
 
@@ -116,9 +151,14 @@ mod tests {
             "customer.date_of_birth",
             SharingDisposition::NotShareable,
         )];
-        let error =
-            require_fields_registered(&pair_id(), &[field("customer.date_of_birth")], &policies)
-                .unwrap_err();
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.date_of_birth")],
+            &policies,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
     }
 
@@ -127,6 +167,8 @@ mod tests {
         let policies = vec![policy("customer.phone", SharingDisposition::Shareable)];
         let error = require_fields_registered(
             &pair_id(),
+            &revision(),
+            &"contact",
             &[field("customer.phone"), field("customer.email")],
             &policies,
         )
@@ -138,9 +180,14 @@ mod tests {
     fn policy_for_another_pair_does_not_register_the_field() {
         let mut foreign = policy("customer.phone", SharingDisposition::Shareable);
         foreign.pair_id = RecordId::new("pair-2").unwrap();
-        let error =
-            require_fields_registered(&pair_id(), &[field("customer.phone")], &[foreign])
-                .unwrap_err();
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &[foreign],
+        )
+        .unwrap_err();
         assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
     }
 
@@ -150,9 +197,14 @@ mod tests {
             policy("customer.phone", SharingDisposition::Shareable),
             policy("customer.phone", SharingDisposition::Shareable),
         ];
-        let error =
-            require_fields_registered(&pair_id(), &[field("customer.phone")], &policies)
-                .unwrap_err();
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &policies,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "FIELD_SHARING_POLICY_AMBIGUOUS");
     }
 
@@ -160,9 +212,131 @@ mod tests {
     fn invalid_registered_policy_is_denied() {
         let mut invalid = policy("customer.phone", SharingDisposition::Shareable);
         invalid.purpose = String::new();
-        let error =
-            require_fields_registered(&pair_id(), &[field("customer.phone")], &[invalid])
-                .unwrap_err();
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &[invalid],
+        )
+        .unwrap_err();
         assert_eq!(error.code, "FIELD_SHARING_POLICY_INVALID");
+    }
+
+    #[test]
+    fn stale_revision_policy_is_denied() {
+        let mut stale = policy("customer.phone", SharingDisposition::Shareable);
+        stale.grant_revision = "b".repeat(64);
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &[stale],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_STALE");
+    }
+
+    #[test]
+    fn duplicate_registration_across_revisions_is_denied() {
+        let mut revised = policy("customer.phone", SharingDisposition::Shareable);
+        revised.grant_revision = "b".repeat(64);
+        let policies = vec![
+            policy("customer.phone", SharingDisposition::Shareable),
+            revised,
+        ];
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &policies,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_AMBIGUOUS");
+    }
+
+    #[test]
+    fn replacement_for_another_app_does_not_reuse_obsolete_grant() {
+        let mut replacement = policy("customer.phone", SharingDisposition::Shareable);
+        replacement.app_id = "pos".to_owned();
+        replacement.module_id = "pos".to_owned();
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &[replacement.clone()],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        let mut obsolete = policy("customer.phone", SharingDisposition::Shareable);
+        obsolete.grant_revision = "b".repeat(64);
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &[replacement, obsolete],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_STALE");
+    }
+
+    #[test]
+    fn retry_with_reclassified_policy_is_denied() {
+        for class in [None, Some(FieldClass::Core), Some(FieldClass::Private)] {
+            let mut row = policy("customer.phone", SharingDisposition::Shareable);
+            row.field_class = class;
+            let error = require_fields_registered(
+                &pair_id(),
+                &revision(),
+                &"contact",
+                &[field("customer.phone")],
+                &[row],
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        }
+    }
+
+    #[test]
+    fn retry_with_flipped_sharing_is_denied() {
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &[policy("customer.phone", SharingDisposition::ShareableMasked)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        let mut masked = field("customer.phone");
+        masked.masked = true;
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[masked],
+            &[policy("customer.phone", SharingDisposition::Shareable)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+    }
+
+    #[test]
+    fn retry_with_different_purpose_is_denied() {
+        let mut row = policy("customer.phone", SharingDisposition::Shareable);
+        row.purpose = "billing".to_owned();
+        let error = require_fields_registered(
+            &pair_id(),
+            &revision(),
+            &"contact",
+            &[field("customer.phone")],
+            &[row],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_PURPOSE_DENIED");
     }
 }

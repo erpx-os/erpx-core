@@ -532,6 +532,13 @@ fn require_pair_unexpired(pair: &InstallationPair, now: i64) -> Result<(), Busin
     Ok(())
 }
 
+fn require_publishable(policy: &FieldSharingPolicy) -> Result<(), BusinessError> {
+    match policy.field_class {
+        Some(kind) if kind.is_publishable() => Ok(()),
+        _ => Err(field_not_shareable()),
+    }
+}
+
 pub fn decide_field_sharing(
     pair: &InstallationPair,
     policies: &[FieldSharingPolicy],
@@ -547,6 +554,7 @@ pub fn decide_field_sharing(
     }
     let policy = resolve_field_policy(policies, &pair.id, key)?.ok_or_else(field_not_registered)?;
     policy.validate()?;
+    require_publishable(policy)?;
     if policy.grant_revision != pair.grant_revision || policy.grant_revision != grant_revision {
         return Err(field_policy_stale());
     }
@@ -603,6 +611,7 @@ fn field_access_gate(
         return Err(field_not_registered());
     }
     policy.validate()?;
+    require_publishable(policy)?;
     if policy.grant_revision != pair.grant_revision || policy.grant_revision != grant_revision {
         return Err(field_policy_stale());
     }
@@ -706,6 +715,33 @@ pub struct DelegatedAccess {
     pub access: FieldAccess,
 }
 
+fn freshest_fresh_candidate<'a>(
+    pool: &[&'a DelegatedAccess],
+    now: i64,
+) -> Result<Option<&'a DelegatedAccess>, BusinessError> {
+    let mut freshest: Option<&DelegatedAccess> = None;
+    for candidate in pool.iter().copied() {
+        if candidate.policy.effective_at > now
+            || candidate.policy.fresh_until.is_none_or(|until| now >= until)
+        {
+            continue;
+        }
+        match freshest {
+            None => freshest = Some(candidate),
+            Some(current) => {
+                let rank = (candidate.policy.version, candidate.policy.effective_at);
+                let held = (current.policy.version, current.policy.effective_at);
+                if rank > held {
+                    freshest = Some(candidate);
+                } else if rank == held && candidate.access != current.access {
+                    return Err(field_policy_ambiguous());
+                }
+            }
+        }
+    }
+    Ok(freshest)
+}
+
 pub fn admit_field_write_most_recent_fresh(
     pair: &InstallationPair,
     candidates: &[DelegatedAccess],
@@ -742,6 +778,7 @@ pub fn admit_field_write_most_recent_fresh(
         candidate.access.validate()?;
         pool.push(candidate);
     }
+    let selected_is_exact = !exact.is_empty();
     let pool: &[&DelegatedAccess] = if exact.is_empty() {
         &fallback
     } else {
@@ -750,27 +787,12 @@ pub fn admit_field_write_most_recent_fresh(
     if pool.is_empty() {
         return Err(field_not_registered());
     }
-    let mut freshest: Option<&DelegatedAccess> = None;
-    for candidate in pool.iter().copied() {
-        if candidate.policy.effective_at > now
-            || candidate.policy.fresh_until.is_none_or(|until| now >= until)
-        {
-            continue;
-        }
-        match freshest {
-            None => freshest = Some(candidate),
-            Some(current) => {
-                let rank = (candidate.policy.version, candidate.policy.effective_at);
-                let held = (current.policy.version, current.policy.effective_at);
-                if rank > held {
-                    freshest = Some(candidate);
-                } else if rank == held && candidate.access != current.access {
-                    return Err(field_policy_ambiguous());
-                }
-            }
-        }
-    }
-    let selected = freshest.ok_or_else(field_policy_expired)?;
+    let selected = freshest_fresh_candidate(pool, now)?.ok_or_else(field_policy_expired)?;
+    let ceiling = if selected_is_exact {
+        freshest_fresh_candidate(&fallback, now)?
+    } else {
+        None
+    };
     if selected.policy.grant_revision != pair.grant_revision
         || selected.policy.grant_revision != grant_revision
     {
@@ -781,6 +803,29 @@ pub fn admit_field_write_most_recent_fresh(
         .any(|tombstone| tombstone.blocks_replay_for_key(&selected.policy, key))
     {
         return Err(field_locked());
+    }
+    if let Some(ceiling) = ceiling {
+        require_publishable(&ceiling.policy)?;
+        if ceiling.policy.sharing == SharingDisposition::NotShareable {
+            return Err(field_not_shareable());
+        }
+        if ceiling.policy.grant_revision != pair.grant_revision
+            || ceiling.policy.grant_revision != grant_revision
+        {
+            return Err(field_policy_stale());
+        }
+        if tombstones
+            .iter()
+            .any(|tombstone| tombstone.blocks_replay_for_key(&ceiling.policy, key))
+        {
+            return Err(field_locked());
+        }
+        if !ceiling.access.can_write {
+            return Err(field_write_denied());
+        }
+        if !ceiling.access.disposition.contains(value) {
+            return Err(field_value_out_of_range());
+        }
     }
     admit_field_write(
         pair,
@@ -955,6 +1000,17 @@ impl FieldRevocationTombstone {
     }
 
     pub fn blocks_replay(&self, candidate: &FieldSharingPolicy) -> bool {
+        if let RevocationScope::Field { key } = &self.scope {
+            if self.pair_id == candidate.pair_id
+                && candidate.field_id == DEFAULT_FIELD_ID
+                && *key != candidate.key()
+                && key.app_id == candidate.app_id
+                && key.module_id == candidate.module_id
+                && key.record_type == candidate.record_type
+            {
+                return true;
+            }
+        }
         if !self.scope_matches(candidate) {
             return false;
         }
@@ -987,6 +1043,11 @@ impl FieldRevocationTombstone {
         }
         match &self.scope {
             RevocationScope::Pair => true,
+            RevocationScope::Field { key }
+                if *key == *requested_key && *key != candidate.key() =>
+            {
+                true
+            }
             _ => {
                 candidate.version <= self.field_version.unwrap_or(0)
                     || candidate.effective_at <= self.revoked_at
@@ -1574,6 +1635,26 @@ impl PublishedField {
         }
         Ok(())
     }
+
+    fn is_forbidden(&self) -> bool {
+        !self.kind.is_publishable() || self.sharing == SharingDisposition::NotShareable
+    }
+
+    fn validate_registry_entry(&self) -> Result<(), BusinessError> {
+        if self.is_forbidden() {
+            if !valid_text(&self.key.app_id)
+                || self.key.module_id.chars().count() > 200
+                || self.key.module_id.chars().any(char::is_control)
+                || !valid_text(&self.key.record_type)
+                || !valid_text(&self.key.field_id)
+                || self.effective_at <= 0
+            {
+                return Err(field_publication_invalid());
+            }
+            return Ok(());
+        }
+        self.validate()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1600,7 +1681,7 @@ impl PublicationRegistry {
         }
         let mut seen = Vec::with_capacity(self.fields.len());
         for field in &self.fields {
-            field.validate()?;
+            field.validate_registry_entry()?;
             if seen.contains(&field.key) {
                 return Err(field_publication_invalid());
             }
@@ -1681,9 +1762,8 @@ pub fn project_publication<V: Clone>(
         let Some(entry) = matched.or(fallback) else {
             continue;
         };
-        if entry.validate().is_err()
-            || !entry.kind.is_publishable()
-            || entry.sharing == SharingDisposition::NotShareable
+        if entry.is_forbidden()
+            || entry.validate().is_err()
             || entry.purpose != purpose
             || entry.effective_at > now
         {
@@ -3014,7 +3094,7 @@ mod tests {
             effective_at: 150,
             grant_revision: revision(),
             version: 1,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: Some(2_000_000),
         }
     }
@@ -3266,6 +3346,63 @@ mod tests {
             .unwrap(),
             SharingDecision::ShareMasked
         );
+    }
+
+    #[test]
+    fn non_publishable_or_unclassified_policy_never_shares_or_admits() {
+        let pair = active();
+        let rule = ranged(2_000, 3_000);
+        for class in [None, Some(FieldClass::Core), Some(FieldClass::Private)] {
+            for sharing in [
+                SharingDisposition::Shareable,
+                SharingDisposition::ShareableMasked,
+            ] {
+                let mut row = policy(sharing, "customer.phone");
+                row.field_class = class;
+                row.validate().unwrap();
+                assert_eq!(
+                    code(
+                        &decide_field_sharing(
+                            &pair,
+                            &[row.clone()],
+                            &key("customer.phone"),
+                            "contact",
+                            &revision(),
+                            200,
+                        )
+                        .unwrap_err()
+                    ),
+                    "FIELD_SHARING_NOT_SHAREABLE"
+                );
+                assert_eq!(
+                    code(&admit_field_write(&pair, &row, &rule, 2_500, &revision(), 200).unwrap_err()),
+                    "FIELD_SHARING_NOT_SHAREABLE"
+                );
+                assert_eq!(
+                    code(&admit_field_read(&pair, &row, &rule, &revision(), 200).unwrap_err()),
+                    "FIELD_SHARING_NOT_SHAREABLE"
+                );
+                assert_eq!(
+                    code(&admit_field_export(&pair, &row, &rule, &revision(), 200).unwrap_err()),
+                    "FIELD_SHARING_NOT_SHAREABLE"
+                );
+            }
+        }
+        let mut normal = policy(SharingDisposition::ShareableMasked, "customer.phone");
+        normal.field_class = Some(FieldClass::Normal);
+        assert_eq!(
+            decide_field_sharing(
+                &pair,
+                &[normal.clone()],
+                &key("customer.phone"),
+                "contact",
+                &revision(),
+                200,
+            )
+            .unwrap(),
+            SharingDecision::ShareMasked
+        );
+        admit_field_write(&pair, &normal, &rule, 2_500, &revision(), 200).unwrap();
     }
 
     #[test]
@@ -3711,21 +3848,23 @@ mod tests {
     }
 
     #[test]
-    fn core_and_private_publications_fail_validation_and_never_project() {
+    fn core_and_private_publications_are_retained_denies_that_never_project() {
         let pair = active();
         for kind in [FieldClass::Core, FieldClass::Private] {
+            let forbidden = entry("customer.email", SharingDisposition::Shareable, kind);
+            assert_eq!(
+                code(&forbidden.validate().unwrap_err()),
+                "FIELD_PUBLICATION_INVALID"
+            );
             let registry = publication(vec![
                 entry(
                     "customer.phone",
                     SharingDisposition::Shareable,
                     FieldClass::Normal,
                 ),
-                entry("customer.email", SharingDisposition::Shareable, kind),
+                forbidden,
             ]);
-            assert_eq!(
-                code(&registry.validate().unwrap_err()),
-                "FIELD_PUBLICATION_INVALID"
-            );
+            registry.validate().unwrap();
             let projected =
                 project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
             assert_eq!(ids(&projected), ["customer.phone"]);
@@ -3742,17 +3881,19 @@ mod tests {
     }
 
     #[test]
-    fn not_shareable_and_duplicate_publications_fail_closed() {
+    fn not_shareable_publications_are_retained_denies_and_duplicates_fail_closed() {
         let pair = active();
-        let registry = publication(vec![entry(
+        let forbidden = entry(
             "customer.phone",
             SharingDisposition::NotShareable,
             FieldClass::Normal,
-        )]);
+        );
         assert_eq!(
-            code(&registry.validate().unwrap_err()),
+            code(&forbidden.validate().unwrap_err()),
             "FIELD_PUBLICATION_INVALID"
         );
+        let registry = publication(vec![forbidden]);
+        registry.validate().unwrap();
         let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
         assert!(projected.is_empty());
 
@@ -3911,6 +4052,135 @@ mod tests {
         pair.detach(2, 500).unwrap();
         let error = project_publication(&pair, &registry, "contact", 600, &record()).unwrap_err();
         assert_eq!(code(&error), "INSTALLATION_PAIR_DETACHED");
+    }
+
+    #[test]
+    fn explicit_deny_beats_allowed_wildcard_and_forbidden_wildcard_never_publishes() {
+        let pair = active();
+        let registry = publication(vec![
+            entry(
+                DEFAULT_FIELD_ID,
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+            entry(
+                "customer.phone",
+                SharingDisposition::NotShareable,
+                FieldClass::Normal,
+            ),
+            entry("customer.email", SharingDisposition::Shareable, FieldClass::Core),
+        ]);
+        registry.validate().unwrap();
+        let projected =
+            project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.date_of_birth"]);
+        assert!(projected[0].masked);
+        for forbidden in [
+            entry(
+                DEFAULT_FIELD_ID,
+                SharingDisposition::NotShareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                DEFAULT_FIELD_ID,
+                SharingDisposition::Shareable,
+                FieldClass::Private,
+            ),
+        ] {
+            let registry = publication(vec![forbidden]);
+            registry.validate().unwrap();
+            let projected =
+                project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+            assert!(projected.is_empty());
+        }
+    }
+
+    #[test]
+    fn retained_forbidden_rows_keep_binding_freshness_and_publishable_validation() {
+        let pair = active();
+        let mut bad_publishable = entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        );
+        bad_publishable.purpose = String::new();
+        let registry = publication(vec![
+            bad_publishable,
+            entry(
+                "customer.email",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_INVALID"
+        );
+        let mut bad_forbidden = entry(
+            "customer.phone",
+            SharingDisposition::NotShareable,
+            FieldClass::Normal,
+        );
+        bad_forbidden.effective_at = 0;
+        let registry = publication(vec![bad_forbidden]);
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_INVALID"
+        );
+        let registry = publication(vec![
+            entry(
+                "customer.phone",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "customer.phone",
+                SharingDisposition::NotShareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_INVALID"
+        );
+        let mut deny = entry(
+            "customer.phone",
+            SharingDisposition::NotShareable,
+            FieldClass::Normal,
+        );
+        deny.purpose = String::new();
+        let mut registry = publication(vec![
+            deny,
+            entry(
+                "customer.email",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        registry.validate().unwrap();
+        let projected =
+            project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.email"]);
+        registry.freshness.source_installation_id =
+            InstallationId::new("install-b").unwrap();
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_BINDING_INVALID"
+        );
+        let registry = publication(vec![
+            entry(
+                "customer.phone",
+                SharingDisposition::NotShareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "customer.email",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error = project_publication(&pair, &registry, "contact", 1_000, &record()).unwrap_err();
+        assert_eq!(code(&error), "SNAPSHOT_STALE");
     }
 
     fn declaration(field_id: &str, kind: FieldClass) -> FieldPublication {
@@ -5939,6 +6209,94 @@ mod tests {
     }
 
     #[test]
+    fn exact_field_exception_cannot_widen_the_default_module_range() {
+        let pair = active();
+        let mut default = fresh_policy(2_000);
+        default.field_id = DEFAULT_FIELD_ID.to_owned();
+        let candidates = vec![
+            DelegatedAccess {
+                policy: default,
+                access: ranged(2_000, 3_000),
+            },
+            DelegatedAccess {
+                policy: fresh_policy(2_000),
+                access: ranged(3_000, 4_000),
+            },
+        ];
+        assert_eq!(
+            code(&admit_freshest(&pair, &candidates, &[], 3_500, 200).unwrap_err()),
+            "FIELD_SHARING_VALUE_OUT_OF_RANGE"
+        );
+        admit_freshest(&pair, &candidates, &[], 3_000, 200).unwrap();
+    }
+
+    #[test]
+    fn non_publishable_ceiling_never_bounds_exact_write() {
+        let pair = active();
+        let mut default = fresh_policy(2_000);
+        default.field_id = DEFAULT_FIELD_ID.to_owned();
+        default.field_class = Some(FieldClass::Private);
+        let candidates = vec![
+            DelegatedAccess {
+                policy: default,
+                access: ranged(2_000, 3_000),
+            },
+            DelegatedAccess {
+                policy: fresh_policy(2_000),
+                access: ranged(3_000, 4_000),
+            },
+        ];
+        assert_eq!(
+            code(&admit_freshest(&pair, &candidates, &[], 3_000, 200).unwrap_err()),
+            "FIELD_SHARING_NOT_SHAREABLE"
+        );
+    }
+
+    #[test]
+    fn not_shareable_ceiling_never_bounds_exact_write() {
+        let pair = active();
+        let mut default = fresh_policy(2_000);
+        default.field_id = DEFAULT_FIELD_ID.to_owned();
+        default.sharing = SharingDisposition::NotShareable;
+        let candidates = vec![
+            DelegatedAccess {
+                policy: default,
+                access: ranged(2_000, 3_000),
+            },
+            DelegatedAccess {
+                policy: fresh_policy(2_000),
+                access: ranged(3_000, 4_000),
+            },
+        ];
+        assert_eq!(
+            code(&admit_freshest(&pair, &candidates, &[], 3_000, 200).unwrap_err()),
+            "FIELD_SHARING_NOT_SHAREABLE"
+        );
+    }
+
+    #[test]
+    fn revoked_ceiling_never_bounds_exact_write() {
+        let pair = active();
+        let mut default = fresh_policy(2_000);
+        default.field_id = DEFAULT_FIELD_ID.to_owned();
+        let tombstone = tombstone_for(&default);
+        let candidates = vec![
+            DelegatedAccess {
+                policy: default,
+                access: ranged(2_000, 3_000),
+            },
+            DelegatedAccess {
+                policy: fresh_policy(2_000),
+                access: ranged(3_000, 4_000),
+            },
+        ];
+        assert_eq!(
+            code(&admit_freshest(&pair, &candidates, &[tombstone], 3_000, 200).unwrap_err()),
+            "FIELD_SHARING_LOCKED"
+        );
+    }
+
+    #[test]
     fn field_tombstone_blocks_default_covered_field_only() {
         let pair = active();
         let default = policy(SharingDisposition::Shareable, DEFAULT_FIELD_ID);
@@ -5976,8 +6334,59 @@ mod tests {
         let mut successor = default;
         successor.version = 2;
         successor.effective_at = 400;
-        require_field_not_revoked_for_key(&[tombstone], &successor, &key("customer.email"))
+        assert_eq!(
+            code(
+                &require_field_not_revoked_for_key(
+                    &[tombstone.clone()],
+                    &successor,
+                    &key("customer.email")
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_REVOKED"
+        );
+        let mut exact_successor = exact;
+        exact_successor.version = 2;
+        exact_successor.effective_at = 400;
+        require_field_not_revoked_for_key(&[tombstone], &exact_successor, &key("customer.email"))
             .unwrap();
+    }
+
+    #[test]
+    fn field_tombstone_blocks_fallback_successor_in_candidate_only_replay_check() {
+        let pair = active();
+        let exact = policy(SharingDisposition::Shareable, "customer.email");
+        let tombstone = tombstone_for(&exact);
+        let mut successor = exact.clone();
+        successor.field_id = DEFAULT_FIELD_ID.to_owned();
+        successor.version = 2;
+        successor.effective_at = 400;
+        assert_eq!(
+            code(&require_field_not_revoked(&[tombstone.clone()], &successor).unwrap_err()),
+            "FIELD_SHARING_REVOKED"
+        );
+        assert_eq!(
+            code(
+                &admit_field_write_with_tombstones(
+                    &pair,
+                    &successor,
+                    &[tombstone.clone()],
+                    &ranged(2_000, 3_000),
+                    2_500,
+                    &revision(),
+                    500
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_REVOKED"
+        );
+        let mut other_pair = successor.clone();
+        other_pair.pair_id = RecordId::new("pair-2").unwrap();
+        require_field_not_revoked(&[tombstone.clone()], &other_pair).unwrap();
+        assert!(!central_copy_removal_allowed(&[tombstone.clone()], &other_pair).unwrap());
+        let mut other_record = successor;
+        other_record.record_type = "order".to_owned();
+        require_field_not_revoked(&[tombstone], &other_record).unwrap();
     }
 
     #[test]
@@ -6001,6 +6410,29 @@ mod tests {
                     2_500,
                     &revision(),
                     200
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_LOCKED"
+        );
+        let mut successor_policy = fresh_policy(2_000);
+        successor_policy.field_id = DEFAULT_FIELD_ID.to_owned();
+        successor_policy.version = 2;
+        successor_policy.effective_at = 400;
+        let successor = DelegatedAccess {
+            policy: successor_policy,
+            access: ranged(2_000, 3_000),
+        };
+        assert_eq!(
+            code(
+                &admit_field_write_most_recent_fresh(
+                    &pair,
+                    &[successor],
+                    &[tombstone.clone()],
+                    &key("customer.email"),
+                    2_500,
+                    &revision(),
+                    500
                 )
                 .unwrap_err()
             ),

@@ -229,7 +229,13 @@ fn payload(
     push_field(&mut out, DOMAIN);
     push_field(&mut out, b"detach-successor-approval");
     push_field(&mut out, pair.id.as_str().as_bytes());
+    push_field(&mut out, pair.holding_id.as_str().as_bytes());
     push_field(&mut out, pair.company_id.as_str().as_bytes());
+    push_field(&mut out, pair.initiator_company_id.as_str().as_bytes());
+    push_field(&mut out, pair.peer_company_id.as_str().as_bytes());
+    push_field(&mut out, pair.initiator_installation_id.as_str().as_bytes());
+    push_field(&mut out, pair.peer_installation_id.as_str().as_bytes());
+    push_field(&mut out, pair.peer_fingerprint.as_bytes());
     push_number(&mut out, pair.version);
     push_field(&mut out, pair.agreement_ref.as_bytes());
     push_field(&mut out, pair.grant_revision.as_bytes());
@@ -256,6 +262,9 @@ fn verify_attestation(
         || attestation.signed_at_ms > now
         || now.saturating_sub(attestation.signed_at_ms) > MAX_AGE_MS
         || attestation.signed_at_ms < pair.proposed_at
+        || pair
+            .decided_at
+            .is_none_or(|decided_at| attestation.signed_at_ms < decided_at)
     {
         return Err(detach_successor_proof_invalid());
     }
@@ -287,6 +296,10 @@ fn verify_attestation(
         }
     }
     Err(detach_successor_proof_invalid())
+}
+
+fn verified_at(branch: &ApproverAttestation, centre: &ApproverAttestation) -> i64 {
+    branch.signed_at_ms.max(centre.signed_at_ms)
 }
 
 impl PgFieldSharing<'_> {
@@ -337,7 +350,7 @@ impl PgFieldSharing<'_> {
             manifest_ref: manifest_ref.to_owned(),
             rollback_plan_ref: rollback_plan_ref.to_owned(),
             replacement_sign_in_approved: true,
-            verified_at: branch.signed_at_ms.min(centre.signed_at_ms),
+            verified_at: verified_at(branch, centre),
         };
         self.record_detach_successor_proof(pair_id, pair.version, &pair.grant_revision, now, &write)
             .await
@@ -471,6 +484,29 @@ mod tests {
         assert_eq!(branch_key, public_key(&SEED_BRANCH));
         assert_eq!(centre_key, public_key(&SEED_CENTRE));
         assert_ne!(branch_key, centre_key);
+    }
+
+    #[test]
+    fn verified_at_is_later_signature_time() {
+        let pair = pair(2);
+        let branch_early = attestation(
+            &pair,
+            ApproverRole::Branch,
+            "person-branch",
+            "user-branch",
+            &SEED_BRANCH,
+            NOW - 1_000,
+        );
+        let centre_late = attestation(
+            &pair,
+            ApproverRole::Centre,
+            "person-centre",
+            "user-centre",
+            &SEED_CENTRE,
+            NOW - 500,
+        );
+        assert_eq!(verified_at(&branch_early, &centre_late), NOW - 500);
+        assert_eq!(verified_at(&centre_late, &branch_early), NOW - 500);
     }
 
     #[test]
@@ -615,6 +651,57 @@ mod tests {
     }
 
     #[test]
+    fn attestation_signed_before_current_agreement_decision_fails() {
+        let pair = pair(2);
+        let pins = pins();
+        let old_decision = attestation(
+            &pair,
+            ApproverRole::Branch,
+            "person-branch",
+            "user-branch",
+            &SEED_BRANCH,
+            150,
+        );
+        assert!(
+            verify_attestation(&pins, &pair, &old_decision, "manifest-1", "rollback-1", NOW)
+                .is_err()
+        );
+        let current_decision = attestation(
+            &pair,
+            ApproverRole::Branch,
+            "person-branch",
+            "user-branch",
+            &SEED_BRANCH,
+            200,
+        );
+        assert!(
+            verify_attestation(
+                &pins,
+                &pair,
+                &current_decision,
+                "manifest-1",
+                "rollback-1",
+                NOW
+            )
+            .is_ok()
+        );
+        let mut undecided = pair.clone();
+        undecided.decided_at = None;
+        let fresh = attestation(
+            &undecided,
+            ApproverRole::Branch,
+            "person-branch",
+            "user-branch",
+            &SEED_BRANCH,
+            NOW,
+        );
+        assert!(
+            verify_attestation(&pins, &undecided, &fresh, "manifest-1", "rollback-1", NOW)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn signature_for_other_pair_version_fails() {
         let branch = attestation(
             &pair(2),
@@ -627,6 +714,88 @@ mod tests {
         assert!(
             verify_attestation(&pins(), &pair(3), &branch, "manifest-1", "rollback-1", NOW)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn signature_for_other_participant_pair_or_agreement_revision_fails() {
+        let branch = attestation(
+            &pair(2),
+            ApproverRole::Branch,
+            "person-branch",
+            "user-branch",
+            &SEED_BRANCH,
+            NOW,
+        );
+        let pins = pins();
+        let mut other_peer = pair(2);
+        other_peer.peer_installation_id = InstallationId::new("install-c").unwrap();
+        assert!(
+            verify_attestation(&pins, &other_peer, &branch, "manifest-1", "rollback-1", NOW)
+                .is_err()
+        );
+        let mut other_fingerprint = pair(2);
+        other_fingerprint.peer_fingerprint = "c".repeat(64);
+        assert!(
+            verify_attestation(
+                &pins,
+                &other_fingerprint,
+                &branch,
+                "manifest-1",
+                "rollback-1",
+                NOW
+            )
+            .is_err()
+        );
+        let mut other_agreement = pair(2);
+        other_agreement.agreement_ref = "agreement-2".to_owned();
+        assert!(
+            verify_attestation(
+                &pins,
+                &other_agreement,
+                &branch,
+                "manifest-1",
+                "rollback-1",
+                NOW
+            )
+            .is_err()
+        );
+        let mut other_revision = pair(2);
+        other_revision.grant_revision = "b".repeat(64);
+        assert!(
+            verify_attestation(&pins, &other_revision, &branch, "manifest-1", "rollback-1", NOW)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn signature_replayed_on_reversed_direction_pair_fails() {
+        let branch = attestation(
+            &pair(2),
+            ApproverRole::Branch,
+            "person-branch",
+            "user-branch",
+            &SEED_BRANCH,
+            NOW,
+        );
+        let pins = pins();
+        let mut reversed = pair(2);
+        reversed.initiator_installation_id = InstallationId::new("install-b").unwrap();
+        reversed.peer_installation_id = InstallationId::new("install-a").unwrap();
+        assert!(
+            verify_attestation(&pins, &reversed, &branch, "manifest-1", "rollback-1", NOW)
+                .is_err()
+        );
+        let fresh = attestation(
+            &reversed,
+            ApproverRole::Branch,
+            "person-branch",
+            "user-branch",
+            &SEED_BRANCH,
+            NOW,
+        );
+        assert!(
+            verify_attestation(&pins, &reversed, &fresh, "manifest-1", "rollback-1", NOW).is_ok()
         );
     }
 
