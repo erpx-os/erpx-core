@@ -342,6 +342,16 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             _ => Entry::Unavailable,
         };
     }
+    if let Some(rest) = path.strip_prefix("/services/field-service/") {
+        let suffix = raw
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_once('?')
+            .map(|(_, query)| format!("?{query}"))
+            .unwrap_or_default();
+        return entry_for(slug, Some(format!("/field-service/{rest}{suffix}")));
+    }
     if !path.starts_with("/service/") {
         return Entry::Nav;
     }
@@ -1314,6 +1324,46 @@ mod tests {
         }
         assert_eq!(
             entry_for("acme", Some(format!("/field-service/{}", "x".repeat(257)))),
+            Entry::Unavailable
+        );
+    }
+    #[test]
+    fn bare_services_field_service_deep_link_opens_its_job_and_fails_closed() {
+        let bare = entry_for("acme", Some("/field-service/job-1".to_owned()));
+        let services = entry_for("acme", Some("/services/field-service/job-1".to_owned()));
+        assert_eq!(services, Entry::Link(Link::Job("job-1".to_owned(), "overview")));
+        assert_eq!(services, bare);
+        assert_eq!(screen_for(&services), Screen::Job);
+        assert_eq!(
+            entry_for("acme", Some("/services/field-service/job-1/overview".to_owned())),
+            bare
+        );
+        assert_eq!(
+            entry_for("acme", Some("/services/field-service/job-1?tab=visits".to_owned())),
+            bare
+        );
+        assert_eq!(
+            entry_for("acme", Some("/services/field-service/settings".to_owned())),
+            entry_for("acme", Some("/field-service/settings".to_owned()))
+        );
+        for malformed in [
+            "/services/field-service/",
+            "/services/field-service/job/1",
+            "/services/field-service/has space",
+            "/services/field-service/.",
+            "/services/field-service/..",
+            "/services/field-service/job-1/bogus",
+            "/services/field-service/job-1/history",
+            "/services/field-service/job-1?recordSection=bogus",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(malformed.to_owned())),
+                Entry::Unavailable,
+                "{malformed}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some(format!("/services/field-service/{}", "x".repeat(257)))),
             Entry::Unavailable
         );
     }

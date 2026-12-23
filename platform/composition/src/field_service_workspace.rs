@@ -451,14 +451,15 @@ pub(crate) async fn prepare_workspace<C: Clock>(
     for row in &field.data().agreements {
         let mut g = row.clone();
         let customer = string(row, "customer_id")?;
-        let customer_name = customer_names.get(customer).ok_or_else(invalid)?;
+        let Some(customer_name) = customer_names.get(customer) else {
+            continue;
+        };
         let b = string(row, "branch_id")?;
         let d = optional(row, "department_id")?;
         let asset = optional(row, "asset_id")?;
         let code = asset
-            .map(|id| asset_codes.get(id).copied().ok_or_else(invalid))
-            .transpose()?;
-        let code = asset_code(code, b);
+            .and_then(|id| asset_codes.get(id).copied())
+            .and_then(|entry| asset_code(Some(entry), b));
         let shown = if rights.parts_history {
             asset.filter(|_| code.is_some())
         } else {
@@ -500,14 +501,14 @@ pub(crate) async fn prepare_workspace<C: Clock>(
     for row in &field.data().orders {
         let mut o = row.clone();
         let id = string(row, "id")?;
-        let ticket = req(ticket_map.get(string(row, "ticket_id")?))?;
-        let customer = req(
-            ticket
-                .customer_id
-                .as_deref()
-                .and_then(|id| customer_names.get(id)),
-        )?;
-        let linked = req(titles.get(string(row, "agreement_id")?))?;
+        let ticket_id = string(row, "ticket_id")?;
+        let agreement_id = string(row, "agreement_id")?;
+        let Some(ticket) = ticket_map.get(ticket_id).copied() else {
+            continue;
+        };
+        let Some(linked) = titles.get(agreement_id).copied() else {
+            continue;
+        };
         let b = string(row, "branch_id")?;
         let d = optional(row, "department_id")?;
         if !order_link_ok(
@@ -522,11 +523,18 @@ pub(crate) async fn prepare_workspace<C: Clock>(
         ) {
             continue;
         }
+        let customer = match req(ticket
+            .customer_id
+            .as_deref()
+            .and_then(|id| customer_names.get(id)))
+        {
+            Ok(customer) => customer,
+            Err(_) => continue,
+        };
         let asset = optional(row, "asset_id")?;
         let code = asset
-            .map(|id| asset_codes.get(id).copied().ok_or_else(invalid))
-            .transpose()?;
-        let code = asset_code(code, b);
+            .and_then(|id| asset_codes.get(id).copied())
+            .and_then(|entry| asset_code(Some(entry), b));
         let shown = if rights.parts_history {
             asset.filter(|_| code.is_some())
         } else {
