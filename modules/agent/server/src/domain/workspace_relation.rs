@@ -1,5 +1,6 @@
 use super::supplementary_menu::{
-    ApprovedFields, MenuDefinition, MenuField, MenuFieldKind, core_reference, identifier,
+    ApprovedFields, MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind,
+    core_reference, identifier,
 };
 use super::workspace_collection::{CollectionRecord, check_record};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -21,6 +22,22 @@ fn scope_mismatch() -> BusinessError {
         FailureKind::Conflict,
         "WORKSPACE_RELATION_SCOPE_MISMATCH",
         "A collection relation binds records within one Company owner scope only.",
+    )
+}
+
+fn not_published() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORKSPACE_RELATION_MENU_NOT_PUBLISHED",
+        "Use a collection relation only against published supplementary menu versions.",
+    )
+}
+
+fn version_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORKSPACE_RELATION_VERSION_MISMATCH",
+        "A self-referencing collection relation must bind one published schema revision of its collection.",
     )
 }
 
@@ -314,6 +331,14 @@ impl CollectionRelation {
             || self.target_collection != target.storage.collection
         {
             return Err(scope_mismatch());
+        }
+        if source.state != MenuDefinitionState::Published
+            || target.state != MenuDefinitionState::Published
+        {
+            return Err(not_published());
+        }
+        if self_relation(self) && source.version != target.version {
+            return Err(version_mismatch());
         }
         if !identifier(&self.source_field) || !identifier(&self.target_key_field) {
             return Err(invalid(
@@ -675,6 +700,9 @@ fn check_relation_write_inner(
                 .and_then(key_text),
             record.values.get(&relation.source_field).and_then(key_text),
         ) {
+            if existing_key.as_deref() == Some(record_key.as_str()) {
+                continue;
+            }
             insert_edge(&mut edges, record_key, next)?;
         }
     }
@@ -803,7 +831,14 @@ pub fn plan_relation_delete(
     sources: &[CollectionRecord],
 ) -> Result<RelationDeletionPlan, BusinessError> {
     relation.validate(source, target, approved)?;
-    check_record(target_record, target, approved)?;
+    if let Err(error) = check_record(target_record, target, approved) {
+        let key_absent = !target_record
+            .values
+            .contains_key(&relation.target_key_field);
+        if !(error.code == "WORKSPACE_COLLECTION_REQUIRED_MISSING" && key_absent) {
+            return Err(error);
+        }
+    }
     check_records(sources, source, approved)?;
     let Some(key) = target_record.values.get(&relation.target_key_field) else {
         return Err(target_key_missing());
@@ -883,12 +918,7 @@ pub fn plan_relation_delete(
                             {
                                 continue;
                             }
-                            if !mark_seen(
-                                &mut seen_keys,
-                                &mut seen_records,
-                                record,
-                                relation,
-                            ) {
+                            if !mark_seen(&mut seen_keys, &mut seen_records, record, relation) {
                                 continue;
                             }
                             next.push(record.clone());
@@ -2220,13 +2250,14 @@ mod tests {
             category_record("beta", Some("alpha")),
         ];
         assert_eq!(
-            check_relation_write(
+            check_relation_write_with_existing(
                 &category_relation(),
                 &category_menu(),
                 &category_menu(),
                 &approved(),
                 &roles(&["staff"]),
                 &authorized("parent"),
+                Some(&records[0]),
                 &records[0],
                 &records,
             )
@@ -2236,13 +2267,14 @@ mod tests {
         );
         let self_loop = vec![category_record("alpha", Some("alpha"))];
         assert_eq!(
-            check_relation_write(
+            check_relation_write_with_existing(
                 &category_relation(),
                 &category_menu(),
                 &category_menu(),
                 &approved(),
                 &roles(&["staff"]),
                 &authorized("parent"),
+                Some(&self_loop[0]),
                 &self_loop[0],
                 &self_loop,
             )
@@ -2254,17 +2286,71 @@ mod tests {
             category_record("root", None),
             category_record("leaf", Some("root")),
         ];
-        check_relation_write(
+        check_relation_write_with_existing(
             &category_relation(),
             &category_menu(),
             &category_menu(),
             &approved(),
             &roles(&["staff"]),
             &authorized("parent"),
+            Some(&chain[1]),
             &chain[1],
             &chain,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn resolve_rejects_self_relation_cycles_before_returning_the_target() {
+        let cyclic = vec![
+            category_record("alpha", Some("beta")),
+            category_record("beta", Some("alpha")),
+        ];
+        assert_eq!(
+            resolve_relation(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &cyclic[0],
+                &cyclic,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CYCLE"
+        );
+        let self_loop = vec![category_record("alpha", Some("alpha"))];
+        assert_eq!(
+            resolve_relation(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &self_loop[0],
+                &self_loop,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CYCLE"
+        );
+        let chain = vec![
+            category_record("root", None),
+            category_record("beta", Some("root")),
+            category_record("alpha", Some("beta")),
+        ];
+        let resolved = resolve_relation(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &chain[2],
+            &chain,
+        )
+        .unwrap();
+        assert_eq!(resolved.target, Some(category_record("beta", Some("root"))));
     }
 
     #[test]
@@ -2379,6 +2465,39 @@ mod tests {
             .code,
             "WORKSPACE_RELATION_TARGET_KEY_MISSING"
         );
+        let mut strict_target = target_menu();
+        named(&mut strict_target, "display").required = true;
+        let mut missing_other = target_record("crew-1");
+        missing_other.values.remove("display");
+        assert_eq!(
+            plan_relation_delete(
+                &relation(),
+                &source_menu(),
+                &strict_target,
+                &approved(),
+                &missing_other,
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_COLLECTION_REQUIRED_MISSING"
+        );
+        let mut foreign_keyless = target_record("crew-1");
+        foreign_keyless.company_id = "other".to_owned();
+        foreign_keyless.values.remove("code");
+        assert_eq!(
+            plan_relation_delete(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &approved(),
+                &foreign_keyless,
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_COLLECTION_SCOPE_MISMATCH"
+        );
     }
 
     #[test]
@@ -2409,13 +2528,14 @@ mod tests {
             category_record("beta", Some("alpha")),
         ];
         assert_eq!(
-            check_relation_write(
+            check_relation_write_with_existing(
                 &category_relation(),
                 &category_menu(),
                 &category_menu(),
                 &approved(),
                 &roles(&["staff"]),
                 &authorized("parent"),
+                Some(&stored[0]),
                 &proposed,
                 &stored,
             )
@@ -2627,6 +2747,62 @@ mod tests {
     }
 
     #[test]
+    fn write_guard_rejects_duplicate_self_target_key_on_create() {
+        let mut one_to_one = category_relation();
+        one_to_one.cardinality = RelationCardinality::OneToOne;
+        let stored = vec![
+            category_record("root", None),
+            category_record("alpha", Some("root")),
+        ];
+        for relation in [category_relation(), one_to_one] {
+            assert_eq!(
+                check_relation_write(
+                    &relation,
+                    &category_menu(),
+                    &category_menu(),
+                    &approved(),
+                    &roles(&["staff"]),
+                    &authorized("parent"),
+                    &category_record("alpha", Some("root")),
+                    &stored,
+                )
+                .unwrap_err()
+                .code,
+                "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+            );
+            assert_eq!(
+                check_relation_write_set_with_existing(
+                    &relation,
+                    &category_menu(),
+                    &category_menu(),
+                    &approved(),
+                    &roles(&["staff"]),
+                    &authorized("parent"),
+                    None,
+                    &category_record("alpha", Some("root")),
+                    &stored,
+                    &stored,
+                )
+                .unwrap_err()
+                .code,
+                "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+            );
+        }
+        check_relation_write_with_existing(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &authorized("parent"),
+            Some(&stored[1]),
+            &category_record("alpha", Some("root")),
+            &stored,
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn delete_cascade_dedupes_duplicate_descendant_rows() {
         let records = vec![
             category_record("root", None),
@@ -2652,5 +2828,59 @@ mod tests {
             ]
         );
         assert!(plan.cleared.is_empty());
+    }
+
+    #[test]
+    fn resolve_strips_target_fields_the_actor_cannot_read() {
+        let mut target = target_menu();
+        named(&mut target, "display").read_audience = vec!["supervisors".to_owned()];
+        let mut stored = target_record("crew-1");
+        stored
+            .preserved
+            .insert("legacy_display".to_owned(), json!("Crew lead"));
+        let resolved = resolve_relation(
+            &relation(),
+            &source_menu(),
+            &target,
+            &approved(),
+            &roles(&["managers"]),
+            &source_record(Some("crew-1")),
+            &[stored],
+        )
+        .unwrap();
+        let resolved_target = resolved.target.unwrap();
+        assert_eq!(resolved_target.values.get("code"), Some(&json!("crew-1")));
+        assert!(!resolved_target.values.contains_key("display"));
+        assert!(resolved_target.preserved.is_empty());
+    }
+
+    #[test]
+    fn write_guard_rejects_linking_when_actor_cannot_read_source_field() {
+        let mut source = source_menu();
+        named(&mut source, "lead").read_audience = vec!["supervisors".to_owned()];
+        let denied = check_relation_write(
+            &relation(),
+            &source,
+            &target_menu(),
+            &approved(),
+            &roles(&["managers"]),
+            &authorized("lead"),
+            &source_record(Some("crew-1")),
+            &[target_record("crew-1")],
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        check_relation_write(
+            &relation(),
+            &source,
+            &target_menu(),
+            &approved(),
+            &roles(&["managers"]),
+            &authorized("lead"),
+            &source_record(None),
+            &[target_record("crew-1")],
+        )
+        .unwrap();
     }
 }
