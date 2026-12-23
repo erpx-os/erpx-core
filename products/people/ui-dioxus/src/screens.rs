@@ -24453,6 +24453,172 @@ pub fn ExplorerList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     }
 }
 
+pub fn company_record_section_ok(section: &str) -> bool {
+    matches!(
+        section,
+        "" | "overview" | "people" | "positions" | "changes" | "settings"
+    )
+}
+
+pub fn company_record_tab(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("Overview"),
+        "people" => Some("People"),
+        "positions" => Some("Positions"),
+        "changes" => Some("Changes"),
+        "settings" => Some("Settings"),
+        _ => None,
+    }
+}
+
+pub fn company_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/directory/company")
+}
+
+fn company_record_denied(holding_slug: &str) -> Element {
+    let back = company_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Company", holding_slug)}
+            section { class: "ppl-card", aria_label: "Company record",
+                {not_found("Company")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to companies" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CompanyRecord(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    explorer_section: String,
+) -> Element {
+    match company_record_tab(&explorer_section) {
+        Some(tab) if record_id_ok(id.trim()) => {
+            CompanyRecordDetail(port, holding_slug, id, tab.to_owned())
+        }
+        _ => company_record_denied(&holding_slug),
+    }
+}
+
+#[allow(non_snake_case)]
+fn CompanyRecordDetail(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    tab: String,
+) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let mut tab_pick = use_signal(|| tab.clone());
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let want_id = id.trim().to_owned();
+    let first = port.clone();
+    let detail_res = use_resource(move || {
+        let p = first.clone();
+        let want = want_id.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let active_tab = tab_pick.read().clone();
+            if want.is_empty() || active_tab.is_empty() {
+                return None;
+            }
+            let result = p.get_explorer_detail("company", &want, &active_tab).await;
+            Some((fetched, "company".to_owned(), want, active_tab, result))
+        }
+    });
+    let got_detail = detail_res.read();
+    let tab_text = tab_pick.read().clone();
+    let detail_now = explorer_view(
+        &(*got_detail).clone().flatten(),
+        scope_now,
+        "company",
+        id.trim(),
+        &tab_text,
+    )
+    .cloned();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let open_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let id_text = id.trim().to_owned();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Company", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Company record",
+                h2 { class: "ppl-h2", "Company record" }
+                match &detail_now {
+                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    Some(Err(error)) if *error == PeopleError::NotFound => {
+                        rsx! {
+                            div {
+                                {not_found("Company")}
+                                a {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    href: "{company_list_path(&holding_slug)}",
+                                    "Back to companies"
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(error)) => fail_block(error, retry_detail),
+                    Some(Ok(detail))
+                        if detail.kind == "company"
+                            && detail.id == id_text
+                            && detail.tab == tab_text =>
+                    {
+                        rsx! {
+                            p { class: "ppl-muted", "Opened {detail.kind} {detail.id} · {detail.tab}" }
+                            div { class: "ppl-filters",
+                                for tab_name in detail.tabs.clone() {
+                                    button {
+                                        key: "{tab_name}",
+                                        class: if tab_name == tab_text { "ppl-btn" } else { "ppl-btn ppl-btn-ghost" },
+                                        disabled: !can_open_explorer_tab(detail, &tab_name),
+                                        onclick: {
+                                            let next_tab = tab_name.clone();
+                                            move |_| {
+                                                tab_pick.set(next_tab.clone());
+                                                open_detail.call(());
+                                            }
+                                        },
+                                        "{tab_name}"
+                                    }
+                                }
+                            }
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{company_list_path(&holding_slug)}",
+                                "Back to companies"
+                            }
+                        }
+                    }
+                    Some(Ok(_)) => rsx! {
+                        div {
+                            {not_found("Company")}
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{company_list_path(&holding_slug)}",
+                                "Back to companies"
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 pub fn country_pack_row(pack: &CountryPack) -> Row {
     let span = match (&pack.effective_from, &pack.effective_to) {
         (Some(from), Some(to)) => format!("{from} – {to}"),
@@ -37751,5 +37917,208 @@ mod roster_exit_tests {
         );
         let rows = roster_shift_rows(&found.shifts, &found.assignments);
         assert!(rows[0].sub.contains("(+1 day)"));
+    }
+}
+
+#[cfg(test)]
+mod company_exit_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    struct CompanyPort {
+        reads: Arc<AtomicUsize>,
+        denied: bool,
+        missing: bool,
+    }
+
+    impl PeoplePort for CompanyPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_explorer_detail<'a>(
+            &'a self,
+            kind: &'a str,
+            id: &'a str,
+            tab: &'a str,
+        ) -> Fut<'a, ExplorerDetail> {
+            let reads = Arc::clone(&self.reads);
+            let denied = self.denied;
+            let missing = self.missing;
+            let kind = kind.to_owned();
+            let id = id.to_owned();
+            let tab = tab.to_owned();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if denied {
+                    return Err(PeopleError::Unauthorized);
+                }
+                if missing {
+                    return Err(PeopleError::NotFound);
+                }
+                Ok(ExplorerDetail {
+                    kind,
+                    id,
+                    tab,
+                    tabs: vec![
+                        "Overview".to_owned(),
+                        "People".to_owned(),
+                        "Positions".to_owned(),
+                        "Changes".to_owned(),
+                        "Settings".to_owned(),
+                    ],
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct CompanyProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+        section: String,
+    }
+
+    impl PartialEq for CompanyProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.id == other.id
+                && self.section == other.section
+        }
+    }
+
+    fn company_root(props: CompanyProps) -> Element {
+        CompanyRecord(props.port, props.slug, props.id, props.section)
+    }
+
+    fn company_texts(props: CompanyProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(company_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn company_port(denied: bool, missing: bool) -> (Arc<dyn PeoplePort>, Arc<AtomicUsize>) {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(CompanyPort {
+            reads: Arc::clone(&reads),
+            denied,
+            missing,
+        });
+        (port, reads)
+    }
+
+    fn company_props(port: Arc<dyn PeoplePort>, section: &str) -> CompanyProps {
+        CompanyProps {
+            port,
+            slug: "acme".to_owned(),
+            id: "company-1".to_owned(),
+            section: section.to_owned(),
+        }
+    }
+
+    #[test]
+    fn company_section_denies_unknown_without_reading() {
+        assert!(company_record_section_ok("overview"));
+        assert!(company_record_section_ok("people"));
+        assert!(company_record_section_ok("positions"));
+        assert!(company_record_section_ok("changes"));
+        assert!(company_record_section_ok("settings"));
+        assert!(company_record_section_ok(""));
+        assert!(!company_record_section_ok("Overview"));
+        assert!(!company_record_section_ok("profile"));
+        assert!(!company_record_section_ok(" overview"));
+        assert_eq!(company_record_tab(""), Some("Overview"));
+        assert_eq!(company_record_tab("overview"), Some("Overview"));
+        assert_eq!(company_record_tab("people"), Some("People"));
+        assert_eq!(company_record_tab("positions"), Some("Positions"));
+        assert_eq!(company_record_tab("changes"), Some("Changes"));
+        assert_eq!(company_record_tab("settings"), Some("Settings"));
+        assert_eq!(company_record_tab("history"), None);
+        assert_eq!(
+            company_list_path("acme"),
+            "/holdings/acme/people-organization/people/directory/company"
+        );
+        let (port, reads) = company_port(false, false);
+        let denied_texts = company_texts(company_props(port.clone(), "profile"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(denied_texts.iter().any(|text| {
+            text.contains("/holdings/acme/people-organization/people/directory/company")
+        }));
+        assert!(!denied_texts.iter().any(|text| text.contains("Opened company")));
+        let overview = company_texts(company_props(port.clone(), "overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(
+            overview
+                .iter()
+                .any(|text| text.contains("Opened company company-1 · Overview"))
+        );
+        for tab in ["People", "Positions", "Changes", "Settings"] {
+            assert!(overview.iter().any(|text| text.contains(tab)));
+        }
+        let bare = company_texts(company_props(port.clone(), ""));
+        assert!(
+            bare.iter()
+                .any(|text| text.contains("Opened company company-1 · Overview"))
+        );
+        for (section, tab) in [
+            ("people", "People"),
+            ("positions", "Positions"),
+            ("changes", "Changes"),
+            ("settings", "Settings"),
+        ] {
+            let texts = company_texts(company_props(port.clone(), section));
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.contains(&format!("Opened company company-1 · {tab}")))
+            );
+        }
     }
 }

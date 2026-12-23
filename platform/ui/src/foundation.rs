@@ -14971,6 +14971,7 @@ enum PeopleScreen {
     PayrollSettings,
     PayrollPosting,
     Explorer,
+    Company,
     CountryPacks,
     TimeEntries,
     LeaveAdmin,
@@ -15017,6 +15018,30 @@ fn people_id_trims_and_rejects_blank_control_or_overlong_text() {
     assert_eq!(people_id("person\n1"), None);
     assert_eq!(people_id(&"x".repeat(200)), Some("x".repeat(200)));
     assert_eq!(people_id(&"x".repeat(201)), None);
+}
+
+fn company_section(text: &str) -> Option<String> {
+    let section = text.trim();
+    erpx_people_product_ui::screens::company_record_section_ok(section).then(|| {
+        if section.is_empty() {
+            "overview".to_owned()
+        } else {
+            section.to_owned()
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn company_section_defaults_to_overview_and_rejects_unknown() {
+    assert_eq!(company_section(""), Some("overview".to_owned()));
+    assert_eq!(company_section(" overview "), Some("overview".to_owned()));
+    assert_eq!(company_section("people"), Some("people".to_owned()));
+    assert_eq!(company_section("positions"), Some("positions".to_owned()));
+    assert_eq!(company_section("changes"), Some("changes".to_owned()));
+    assert_eq!(company_section("settings"), Some("settings".to_owned()));
+    assert_eq!(company_section("history"), None);
+    assert_eq!(company_section("bogus"), None);
 }
 
 #[cfg(test)]
@@ -15214,6 +15239,11 @@ fn PplExplorerListView(port: PeoplePort, slug: String) -> Element {
 }
 
 #[component]
+fn PplCompanyRecordView(port: PeoplePort, slug: String, id: String, section: String) -> Element {
+    erpx_people_product_ui::CompanyRecord(port.0, slug, id, section)
+}
+
+#[component]
 fn PplCountryPacksListView(port: PeoplePort, slug: String) -> Element {
     erpx_people_product_ui::CountryPacksList(port.0, slug)
 }
@@ -15325,6 +15355,10 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let mut benefit_id = use_signal(|| None::<String>);
     let mut benefit_section_text = use_signal(String::new);
     let mut benefit_section_pick = use_signal(|| None::<String>);
+    let mut company_text = use_signal(String::new);
+    let mut company_id = use_signal(|| None::<String>);
+    let mut company_section_text = use_signal(String::new);
+    let mut company_section_pick = use_signal(|| None::<String>);
     let mut org_draft_text = use_signal(String::new);
     let mut org_draft_id = use_signal(|| None::<String>);
     let mut org_move_text = use_signal(String::new);
@@ -15358,6 +15392,9 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let benefit_value = benefit_text.read().clone();
     let benefit_section_value = benefit_section_text.read().clone();
     let benefit_section_picked = benefit_section_pick.read().clone();
+    let company_value = company_text.read().clone();
+    let company_section_value = company_section_text.read().clone();
+    let company_section_picked = company_section_pick.read().clone();
     let org_draft_value = org_draft_text.read().clone();
     let org_move_value = org_move_text.read().clone();
     let hire_value = hire_text.read().clone();
@@ -15377,6 +15414,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let run_payslips = run_payslips_id.read().clone();
     let payslip = payslip_id.read().clone();
     let benefit = benefit_id.read().clone();
+    let company = company_id.read().clone();
     let org_draft = org_draft_id.read().clone();
     let org_move = org_move_id.read().clone();
     let hire = hire_id.read().clone();
@@ -15676,6 +15714,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open explorer",
                     onclick: move |_| screen.set(PeopleScreen::Explorer),
                     span { class: "fx-tile-label", "Explorer" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == PeopleScreen::Company { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::Company { "true" } else { "false" },
+                    aria_label: "Open company",
+                    onclick: move |_| screen.set(PeopleScreen::Company),
+                    span { class: "fx-tile-label", "Company" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
@@ -16228,6 +16274,45 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                 },
                 PeopleScreen::Explorer => rsx! {
                     PplExplorerListView { port: port.clone(), slug: slug.clone() }
+                },
+                PeopleScreen::Company => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{company_value}",
+                            placeholder: "Company ID",
+                            aria_label: "Company ID",
+                            oninput: move |evt| company_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{company_section_value}",
+                            placeholder: "Section (leave blank for overview)",
+                            aria_label: "Company section",
+                            oninput: move |evt| company_section_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: people_id(&company_value).is_none(),
+                            onclick: move |_| {
+                                company_id.set(people_id(&company_text.read()));
+                                company_section_pick.set(company_section(&company_section_text.read()));
+                            },
+                            "Open company"
+                        }
+                    }
+                    if let (Some(id), Some(section)) = (&company, &company_section_picked) {
+                        div { key: "people-company-{section}-{id}",
+                            PplCompanyRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                        }
+                    } else if company.is_some() {
+                        p { class: "fx-muted", "Enter a supported company section: overview, people, positions, changes, settings, or leave it blank." }
+                    } else {
+                        p { class: "fx-muted", "Enter a company ID to open the company." }
+                    }
                 },
                 PeopleScreen::CountryPacks => rsx! {
                     PplCountryPacksListView { port: port.clone(), slug: slug.clone() }
@@ -37981,6 +38066,7 @@ mod tests {
         live.click("Open payroll settings");
         live.click("Open payroll posting");
         live.click("Open explorer");
+        live.click("Open company");
         live.click("Open country packs");
         live.click("Open time entries");
         live.click("Open leave admin");
@@ -41048,6 +41134,25 @@ mod tests {
         assert!(panel.contains("PeopleScreen::UsersAccessLanding"));
         assert!(panel.contains("Open access landing"));
         assert!(panel.contains("PplUsersAccessLandingView { port: port.clone(), slug: slug.clone() }"));
+    }
+
+    #[test]
+    fn people_company_record_mounts_owner_component_behind_tile() {
+        let source = include_str!("foundation.rs");
+        let view_at = source.find("fn PplCompanyRecordView").expect("view");
+        let next_at = source.find("fn PplCountryPacksListView").expect("next");
+        let view = &source[view_at..next_at];
+        assert!(view.contains("erpx_people_product_ui::CompanyRecord(port.0, slug, id, section)"));
+        assert!(!view.contains("EmptyState"));
+        let panel_at = source.find("fn PeoplePanel").expect("panel");
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct SupplyPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("PeopleScreen::Company"));
+        assert!(panel.contains("Open company"));
+        assert!(panel.contains("PplCompanyRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.clone() }"));
     }
 
     #[test]
