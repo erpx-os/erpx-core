@@ -22375,7 +22375,7 @@ mod scope_tests {
             .lines()
             .filter(|line| line.contains("BodyView { key:") && !line.contains("contains("))
             .count();
-        assert_eq!(keyed, 34);
+        assert_eq!(keyed, 35);
     }
 }
 
