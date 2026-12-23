@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+erpx-files-server.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
@@ -105,3 +106,7 @@ path = "../../../tests/unit/projects/rust-project-catchall-http.test.rs"
 [[test]]
 name = "project_handoff_work_postgres"
 path = "../../../tests/integration/projects/rust-project-handoff-work-postgres.test.rs"
+
+[[test]]
+name = "project_attachment_postgres"
+path = "../../../tests/integration/projects/rust-project-attachment-postgres.test.rs"

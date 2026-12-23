@@ -277,7 +277,7 @@ async fn cross_company_same_id_bind_is_denied_and_leaves_state_unchanged() {
              JOIN attachment_links l ON l.set_id=s.id AND l.id='link-1' \
              WHERE p.id='project-1'",
         )
-        .fetch_one(&mut tx)
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
         assert_eq!(state, (3, "draft".into(), "draft".into(), None, 0));

@@ -3298,6 +3298,7 @@ name = "erpx-projects-server"
 version = "0.1.0"
 dependencies = [
  "erpx-commercial-server",
+ "erpx-files-server",
  "erpx-people-payroll-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
