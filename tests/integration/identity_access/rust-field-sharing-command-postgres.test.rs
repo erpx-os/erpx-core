@@ -3,8 +3,9 @@ use erpx_identity_access_server::public::field_sharing::{
     CommandInput, CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
     DecidePair, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
     FieldRevocationTombstone, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
-    InstallationId, InstallationPair, PairCommandRepository, PairCommandTransport, PairDirection,
-    PairFuture, PairState, PgFieldSharing, ProjectedField, ProposePair, QueuedReplayReport,
+    InstallationId, InstallationPair, PairAppGrant, PairCommandRepository, PairCommandTransport,
+    PairDirection, PairFuture, PairState, PgFieldSharing, ProjectedField,
+    ProposePair, QueuedReplayReport,
     QueuedReplayTrigger, ReceiptOutcome, RestoreBarrierRepository, RevocationScope,
     SharingDisposition, TransportReply, apply_pair_app_grant_batch, command_payload_hash,
     decide_installation_pair, drain_pair_command_queue, pair_app_grant_revision,
@@ -1265,6 +1266,161 @@ fn expired_policy_holds_queued_drain_after_restart() {
             assert_eq!(
                 load_intent(&pool, "cmd-exp").await,
                 Some(expected_intent("cmd-exp", 1500, 200, Some(200)))
+            );
+        })
+    });
+}
+
+async fn read_grants(pool: &DatabasePool) -> Vec<PairAppGrant> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<Vec<PairAppGrant>, BusinessError, _>(TransactionOptions::default(), |connection| {
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                erpx_identity_access_server::public::field_sharing::PairAppGrantRepository::load_app_grants(&mut repository, "pair-1").await
+            })
+        })
+        .await
+        .unwrap()
+}
+
+async fn revoke_grant(pool: &DatabasePool) {
+    let current = read_grants(pool).await;
+    let expected = pair_app_grant_revision(&pair_id(), &current).unwrap();
+    let batch = AppGrantBatch {
+        pair_id: pair_id(),
+        expected_revision: expected,
+        changes: vec![AppGrantChange::Revoke {
+            package_id: "pos".to_owned(),
+            expected_version: 1,
+        }],
+        idempotency_key: "cmd-grant-revoke-0001".to_owned(),
+    };
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let batch = batch.clone();
+            Box::pin(async move {
+                let catalog = catalog();
+                let mut repository = PgFieldSharing::new(connection);
+                apply_pair_app_grant_batch(&mut repository, &catalog, &batch, 400).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+#[test]
+fn expired_pair_holds_queued_drain_after_restart() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            let mut proposed_in = propose();
+            proposed_in.expires_at = Some(500);
+            let proposed = run_propose(&pool, proposed_in).await.unwrap();
+            assert_eq!(proposed.state, PairState::Proposed);
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+            seed_grant(&pool).await;
+            seed_policies(&pool).await;
+            let mut t_lost = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let lost = run_prepare(
+                &pool,
+                &mut t_lost,
+                cmd_input("cmd-grant-exp", "room_charge.amount", 1500),
+                200,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome);
+            save_binding(&pool, binding("cmd-grant-exp", 180)).await;
+            let mut t_drain = FakeTransport::default();
+            let report = run_drain(&pool, &mut t_drain, 600).await.unwrap();
+            assert_eq!(report.outcomes.len(), 1);
+            assert_eq!(report.outcomes[0].command_id, "cmd-grant-exp");
+            assert_eq!(report.outcomes[0].status, CommandStatus::AwaitingOutcome);
+            assert_eq!(
+                report.outcomes[0].held.as_deref(),
+                Some("INSTALLATION_PAIR_EXPIRED")
+            );
+            assert!(!report.outcomes[0].resent);
+            assert!(report.outcomes[0].receipt.is_none());
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(load_receipt(&pool, "cmd-grant-exp").await, None);
+            let report = run_drain(&pool, &mut t_drain, 610).await.unwrap();
+            assert_eq!(report.outcomes.len(), 1);
+            assert_eq!(report.outcomes[0].command_id, "cmd-grant-exp");
+            assert_eq!(
+                report.outcomes[0].held.as_deref(),
+                Some("INSTALLATION_PAIR_EXPIRED")
+            );
+            assert!(!report.outcomes[0].resent);
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(load_receipt(&pool, "cmd-grant-exp").await, None);
+            assert_eq!(
+                load_intent(&pool, "cmd-grant-exp").await,
+                Some(expected_intent("cmd-grant-exp", 1500, 200, Some(200)))
+            );
+        })
+    });
+}
+
+#[test]
+fn revoked_app_grant_holds_queued_drain_after_restart() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            let proposed = run_propose(&pool, propose()).await.unwrap();
+            assert_eq!(proposed.state, PairState::Proposed);
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+            seed_grant(&pool).await;
+            seed_policies(&pool).await;
+            let mut t_lost = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let lost = run_prepare(
+                &pool,
+                &mut t_lost,
+                cmd_input("cmd-grant-revoked", "room_charge.amount", 1500),
+                200,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome);
+            save_binding(&pool, binding("cmd-grant-revoked", 180)).await;
+            revoke_grant(&pool).await;
+            let grants = read_grants(&pool).await;
+            assert_eq!(grants.len(), 1);
+            assert_eq!(grants[0].state.as_str(), "revoked");
+            let mut t_drain = FakeTransport::default();
+            let report = run_drain(&pool, &mut t_drain, 600).await.unwrap();
+            assert_eq!(report.outcomes.len(), 1);
+            assert_eq!(report.outcomes[0].command_id, "cmd-grant-revoked");
+            assert_eq!(report.outcomes[0].status, CommandStatus::AwaitingOutcome);
+            assert_eq!(
+                report.outcomes[0].held.as_deref(),
+                Some("PAIR_APP_GRANT_REVOKED")
+            );
+            assert!(!report.outcomes[0].resent);
+            assert!(report.outcomes[0].receipt.is_none());
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(load_receipt(&pool, "cmd-grant-revoked").await, None);
+            let report = run_drain(&pool, &mut t_drain, 610).await.unwrap();
+            assert_eq!(report.outcomes.len(), 1);
+            assert_eq!(report.outcomes[0].command_id, "cmd-grant-revoked");
+            assert_eq!(
+                report.outcomes[0].held.as_deref(),
+                Some("PAIR_APP_GRANT_REVOKED")
+            );
+            assert!(!report.outcomes[0].resent);
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(load_receipt(&pool, "cmd-grant-revoked").await, None);
+            assert_eq!(
+                load_intent(&pool, "cmd-grant-revoked").await,
+                Some(expected_intent("cmd-grant-revoked", 1500, 200, Some(200)))
             );
         })
     });
