@@ -29969,6 +29969,57 @@ mod tests {
     }
 
     #[test]
+    fn it_role_without_iam_read_has_no_tile_nav_or_deep_link() {
+        let finance = work_context(true, &["finance.read"]);
+        let finance_sections = ordered_sections(Some(&finance), None);
+        let finance_tiles = area_tiles(Some(&finance));
+        assert_eq!(
+            finance_tiles
+                .iter()
+                .map(area_term)
+                .collect::<Vec<_>>(),
+            vec!["finance".to_owned()]
+        );
+        assert!(nav_items(Some(&finance), None)
+            .iter()
+            .all(|item| item.term != "identity_access"));
+        assert_eq!(
+            denied_area(Some("identity_access"), Some(&finance), None),
+            Some("identity_access".to_owned())
+        );
+        assert_eq!(visible_area(Some("identity_access"), Some(&finance), None), None);
+        assert!(!it_active(
+            Some("identity_access"),
+            &finance_sections,
+            &finance_tiles
+        ));
+        let iam = work_context(true, &["iam.read"]);
+        let iam_tiles = area_tiles(Some(&iam));
+        assert!(iam_tiles.iter().all(|tile| area_term(tile) != "identity_access"));
+        assert_eq!(
+            denied_area(Some("identity_access"), Some(&iam), None),
+            Some("identity_access".to_owned())
+        );
+        assert_eq!(visible_area(Some("identity_access"), Some(&iam), None), None);
+        assert!(!it_active(
+            Some("identity_access"),
+            &ordered_sections(Some(&iam), None),
+            &iam_tiles
+        ));
+        let entitled = work_context(true, &["identity_access.read"]);
+        assert_eq!(denied_area(Some("identity_access"), Some(&entitled), None), None);
+        assert_eq!(
+            visible_area(Some("identity_access"), Some(&entitled), None),
+            Some("identity_access".to_owned())
+        );
+        assert!(it_active(
+            Some("identity_access"),
+            &ordered_sections(Some(&entitled), None),
+            &area_tiles(Some(&entitled))
+        ));
+    }
+
+    #[test]
     fn people_active_requires_the_people_payroll_area_and_an_entitlement() {
         let work = work_context(true, &["module.people_payroll.read", "people.read"])
             .with_sections(vec![erpx_client::Section::new(

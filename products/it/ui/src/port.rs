@@ -3,7 +3,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::legal_wire::scoped_headers;
-use erpx_client::wire::{command_key, cursor_suffix, escape, valid_command_key};
+use erpx_client::wire::{
+    command_key, cursor_suffix, error_code, error_message, escape, valid_command_key,
+};
 use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -1275,6 +1277,29 @@ impl<T: Transport> HttpItPort<T> {
         Err(map_status(reply.status, &reply.body))
     }
 
+    fn get_approval(&self, suffix: &str) -> Result<TransportResponse, ItError> {
+        if self.slug.is_empty() {
+            return Err(ItError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(&self.url(suffix), &self.send_headers())
+            .map_err(ItError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        if reply.status == 404
+            && error_code(&reply.body).is_none()
+            && error_message(&reply.body).is_none()
+        {
+            return Err(ItError::Unavailable(
+                "approval route is not available through the gateway; reload when the gateway route is active"
+                    .into(),
+            ));
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
     fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, ItError> {
         match self.get(suffix) {
             Ok(reply) => Ok(Some(reply)),
@@ -2473,7 +2498,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
 
     fn list_approvals<'a>(&'a self) -> Fut<'a, ApprovalQueue> {
         Box::pin(async move {
-            let reply = self.get("/workflow/approvals")?;
+            let reply = self.get_approval("/workflow/approvals")?;
             parse_queue(&reply.body, self.company().as_deref())
         })
     }
@@ -2494,7 +2519,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                 escape(kind),
                 escape(record_id)
             );
-            let reply = self.get(&suffix)?;
+            let reply = self.get_approval(&suffix)?;
             parse_evidence(&reply.body, kind, record_id, self.company().as_deref())
         })
     }
@@ -2720,7 +2745,15 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
     fn get_readiness<'a>(&'a self) -> Fut<'a, Readiness> {
         Box::pin(async move {
             let port = self.readiness_adapter();
-            port.readiness().await
+            match port.readiness().await {
+                Err(ItError::Invalid(message)) if message != "holding slug is required" => {
+                    Err(ItError::Denied(
+                        "Business readiness is not available for this access. Reopen IT with a Company workspace that can read readiness."
+                            .into(),
+                    ))
+                }
+                other => other,
+            }
         })
     }
 
@@ -4322,6 +4355,72 @@ mod agent_tests {
                 .get_approval_evidence("expense", "exp-1"),
         );
         assert!(matches!(down, Err(ItError::Unavailable(_))));
+    }
+
+    #[test]
+    fn approval_list_distinguishes_gateway_404_from_typed_and_empty() {
+        let bare = run(http(rec_at(404, "Not Found\n", "")).list_approvals());
+        assert_eq!(
+            bare,
+            Err(ItError::Unavailable(
+                "approval route is not available through the gateway; reload when the gateway route is active"
+                    .to_owned()
+            ))
+        );
+        let typed = run(
+            http(rec_at(
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"missing"}}"#,
+                "",
+            ))
+            .list_approvals(),
+        );
+        assert_eq!(typed, Err(ItError::NotFound));
+        let empty = run(http(rec_at(
+            200,
+            r#"{"data":{"evaluatedAt":2000,"approvals":[]}}"#,
+            "",
+        ))
+        .list_approvals())
+        .expect("empty queue");
+        assert_eq!(empty.evaluated_at, 2000);
+        assert!(empty.approvals.is_empty());
+        let bare_evidence =
+            run(http(rec_at(404, "Not Found\n", "")).get_approval_evidence("expense", "exp-1"));
+        assert_eq!(
+            bare_evidence,
+            Err(ItError::Unavailable(
+                "approval route is not available through the gateway; reload when the gateway route is active"
+                    .to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn readiness_read_invalid_is_denied_at_it_port() {
+        let denied = "Business readiness is not available for this access. Reopen IT with a Company workspace that can read readiness.".to_owned();
+        let invalid = run(http(rec_at(
+            422,
+            r#"{"error":{"code":"ORGANIZATION_BUSINESS_READINESS_READ_INVALID","message":"Use one bounded business-readiness read."}}"#,
+            "",
+        ))
+        .get_readiness());
+        assert_eq!(invalid, Err(ItError::Denied(denied.clone())));
+        let access = run(http(rec_at(
+            422,
+            r#"{"error":{"code":"COMPANY_READINESS_ACCESS_REQUIRED","message":"No access"}}"#,
+            "",
+        ))
+        .get_readiness());
+        assert_eq!(access, Err(ItError::Denied("No access".to_owned())));
+        let slug = run(
+            HttpItPort::new("http://127.0.0.1:4100", "", Vec::new(), rec_at(200, "{}", ""))
+                .get_readiness(),
+        );
+        assert_eq!(
+            slug,
+            Err(ItError::Invalid("holding slug is required".to_owned()))
+        );
     }
 
     #[test]

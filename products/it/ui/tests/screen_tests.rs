@@ -4976,3 +4976,61 @@ fn readiness_stays_visible_when_approval_source_incomplete() {
     );
     assert!(!suite_open(denied_probes).contains(&Section::Readiness));
 }
+
+#[test]
+fn approvals_gateway_404_stays_visible_and_empty_queue_opens() {
+    let bare_port = http(Rec::new(404, "Not Found\n"));
+    let bare = run(bare_port.list_approvals());
+    assert_eq!(
+        bare,
+        Err(ItError::Unavailable(
+            "approval route is not available through the gateway; reload when the gateway route is active"
+                .to_owned()
+        ))
+    );
+    let bare_line = error_line(bare.as_ref().expect_err("bare 404"));
+    assert_ne!(bare_line, "That record was not found.");
+    assert!(retryable(bare.as_ref().expect_err("bare 404")));
+    let bare_probes = Probes {
+        approvals: Some(&bare),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Approvals, bare_probes), Grant::Unknown);
+    assert!(suite_open(bare_probes).contains(&Section::Approvals));
+    let empty_port = http(Rec::new(
+        200,
+        r#"{"data":{"evaluatedAt":2000,"approvals":[]}}"#,
+    ));
+    let empty = run(empty_port.list_approvals()).expect("empty queue");
+    assert!(empty.approvals.is_empty());
+    let empty_result = Ok(empty);
+    let empty_probes = Probes {
+        approvals: Some(&empty_result),
+        ..Default::default()
+    };
+    assert_eq!(
+        suite_grant(Section::Approvals, empty_probes),
+        Grant::Granted
+    );
+    assert!(suite_open(empty_probes).contains(&Section::Approvals));
+}
+
+#[test]
+fn readiness_read_invalid_is_denied_and_closed() {
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"ORGANIZATION_BUSINESS_READINESS_READ_INVALID","message":"Use one bounded business-readiness read."}}"#,
+    ));
+    let ready = run(port.get_readiness());
+    let denied =
+        "Business readiness is not available for this access. Reopen IT with a Company workspace that can read readiness.".to_owned();
+    assert_eq!(ready, Err(ItError::Denied(denied.clone())));
+    assert_eq!(error_line(ready.as_ref().expect_err("read invalid")), denied);
+    let probes = Probes {
+        ready: Some(&ready),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Readiness, probes), Grant::Denied);
+    assert!(!suite_open(probes).contains(&Section::Readiness));
+    assert!(!retryable(ready.as_ref().expect_err("read invalid")));
+}

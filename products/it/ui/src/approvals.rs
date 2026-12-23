@@ -264,6 +264,15 @@ impl<T: Transport + Send + Sync> ApprovalPort for HttpApprovalPort<T> {
             if (200..300).contains(&reply.status) {
                 return parse_queue(&reply.body, self.company().as_deref());
             }
+            if reply.status == 404
+                && error_code(&reply.body).is_none()
+                && error_message(&reply.body).is_none()
+            {
+                return Err(ItError::Unavailable(
+                    "approval route is not available through the gateway; reload when the gateway route is active"
+                        .into(),
+                ));
+            }
             Err(map_status(reply.status, &reply.body))
         })
     }
@@ -286,6 +295,15 @@ impl<T: Transport + Send + Sync> ApprovalPort for HttpApprovalPort<T> {
                 .map_err(ItError::Unavailable)?;
             if (200..300).contains(&reply.status) {
                 return parse_evidence(&reply.body, kind, record_id, self.company().as_deref());
+            }
+            if reply.status == 404
+                && error_code(&reply.body).is_none()
+                && error_message(&reply.body).is_none()
+            {
+                return Err(ItError::Unavailable(
+                    "approval route is not available through the gateway; reload when the gateway route is active"
+                        .into(),
+                ));
             }
             Err(map_status(reply.status, &reply.body))
         })
@@ -1904,6 +1922,29 @@ mod tests {
         let outcome = run(port.reroute_approval(&input, &reroute_key(&input)));
         assert!(matches!(outcome, Err(ItError::Invalid(_))), "{outcome:?}");
         assert!(seen.calls().is_empty());
+    }
+
+    #[test]
+    fn http_approval_bare_gateway_404_is_unavailable_and_typed_is_not_found() {
+        let unavailable = || {
+            ItError::Unavailable(
+                "approval route is not available through the gateway; reload when the gateway route is active"
+                    .to_owned(),
+            )
+        };
+        let bare = run(http(Rec::new(404, "Not Found\n")).list_queue());
+        assert_eq!(bare, Err(unavailable()));
+        let typed = run(
+            http(Rec::new(
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"missing"}}"#,
+            ))
+            .list_queue(),
+        );
+        assert_eq!(typed, Err(ItError::NotFound));
+        let bare_evidence =
+            run(http(Rec::new(404, "Not Found\n")).get_evidence("expense", "exp-1"));
+        assert_eq!(bare_evidence, Err(unavailable()));
     }
 
     #[test]
