@@ -6,7 +6,7 @@ use crate::application::workspace_collection::{
     CollectionMigrationInput, migrate_collection_jsons, require_collection_forward,
     require_collection_rollback, rollback_collection_jsons,
 };
-use crate::domain::menu_impact::MenuHumanDecision;
+use crate::domain::menu_impact::{MenuHumanDecision, MenuImpactAssessment};
 use crate::domain::supplementary_menu::{
     MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuField, ValidatedMenuSubmission,
     identifier,
@@ -27,6 +27,13 @@ enum CollectionDirection {
 
 const MIGRATION_BATCH: i64 = 200;
 
+const SUBMISSION_PAGE: i64 = 100;
+const SUBMISSION_MAX: usize = 1001;
+const SUBMISSIONS_SQL: &str = "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND ($4::bigint IS NULL OR id>$4) AND ($6 OR actor_id=$7 OR ($8::text IS NOT NULL AND $9::text IS NOT NULL AND branch_id=$8 AND department_id=$9)) ORDER BY id LIMIT $5";
+
+const PUBLISHED_LOCKED_SQL: &str = "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2 FOR UPDATE";
+const PENDING_LOCKED_SQL: &str = "SELECT draft_version,actor_id,decision,definition_json,gate_json FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2 FOR UPDATE";
+
 pub struct PgSupplementaryMenu<'c> {
     connection: &'c mut PgConnection,
 }
@@ -45,17 +52,32 @@ impl<'c> PgSupplementaryMenu<'c> {
         Ok(())
     }
 
+    fn lock_key(company_id: &str, menu_id: &str) -> String {
+        format!("supplementary-menu:{company_id}:{menu_id}")
+    }
+
     async fn lock(
         connection: &mut PgConnection,
         company_id: &str,
         menu_id: &str,
     ) -> Result<(), SupplementaryMenuError> {
-        let key = format!("supplementary-menu:{company_id}:{menu_id}");
+        let key = Self::lock_key(company_id, menu_id);
         sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))")
             .bind(key)
             .execute(&mut *connection)
             .await?;
         Ok(())
+    }
+
+    fn submission_pages(limit: usize) -> Vec<i64> {
+        let mut pages = Vec::new();
+        let mut remaining = limit;
+        while remaining > 0 {
+            let page = remaining.min(SUBMISSION_PAGE as usize) as i64;
+            pages.push(page);
+            remaining -= page as usize;
+        }
+        pages
     }
 
     async fn fetch_submissions(
@@ -78,7 +100,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         if !bounded(menu_id, 180)
             || !bounded(company_id, 180)
             || version < 1
-            || !(1..=100).contains(&limit)
+            || !(1..=SUBMISSION_MAX).contains(&limit)
         {
             return Err(BusinessError::invalid(
                 "SUPPLEMENTARY_MENU_INPUT_INVALID",
@@ -86,22 +108,30 @@ impl<'c> PgSupplementaryMenu<'c> {
             )
             .into());
         }
-        let rows = sqlx::query(
-            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND ($5 OR actor_id=$6 OR ($7::text IS NOT NULL AND $8::text IS NOT NULL AND branch_id=$7 AND department_id=$8)) ORDER BY id LIMIT $4",
-        )
-        .bind(company_id)
-        .bind(menu_id)
-        .bind(version)
-        .bind(limit as i64)
-        .bind(read_all_records)
-        .bind(actor_id.unwrap_or(""))
-        .bind(branch_id)
-        .bind(department_id)
-        .fetch_all(&mut *connection)
-        .await?;
-        let mut submissions = Vec::with_capacity(rows.len());
-        for row in rows {
-            submissions.push(Self::stored_submission(row)?);
+        let mut submissions = Vec::with_capacity(limit);
+        let mut after_id: Option<i64> = None;
+        for page in Self::submission_pages(limit) {
+            let rows = sqlx::query(SUBMISSIONS_SQL)
+                .bind(company_id)
+                .bind(menu_id)
+                .bind(version)
+                .bind(after_id)
+                .bind(page)
+                .bind(read_all_records)
+                .bind(actor_id.unwrap_or(""))
+                .bind(branch_id)
+                .bind(department_id)
+                .fetch_all(&mut *connection)
+                .await?;
+            let fetched = rows.len();
+            for row in rows {
+                let submission = Self::stored_submission(row)?;
+                after_id = Some(submission.id);
+                submissions.push(submission);
+            }
+            if (fetched as i64) < page {
+                break;
+            }
         }
         Ok(submissions)
     }
@@ -231,23 +261,15 @@ impl<'c> PgSupplementaryMenu<'c> {
         connection: &mut PgConnection,
         submission: &ValidatedMenuSubmission,
     ) -> Result<(Value, Value), SupplementaryMenuError> {
-        let row = sqlx::query(
-            "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
-        )
-        .bind(&submission.company_id)
-        .bind(&submission.menu_id)
-        .fetch_optional(&mut *connection)
-        .await?;
-        let definition: MenuDefinition = match row {
-            Some(row) => Self::stored(row.try_get("definition_json")?)?,
-            None => {
-                return Err(BusinessError::new(
-                    FailureKind::NotFound,
-                    "MENU_SUBMISSION_NOT_FOUND",
-                    "No published supplementary menu exists for this menu.",
-                )
-                .into());
-            }
+        let Some(definition) =
+            Self::fetch_published(connection, &submission.company_id, &submission.menu_id).await?
+        else {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "MENU_SUBMISSION_NOT_FOUND",
+                "No published supplementary menu exists for this menu.",
+            )
+            .into());
         };
         if definition.id != submission.menu_id
             || definition.company_id != submission.company_id
@@ -586,6 +608,17 @@ impl<'c> PgSupplementaryMenu<'c> {
         Ok(Value::Object(extension.into_iter().collect()))
     }
 
+    fn preserved_binding(value: &Value) -> Option<(&str, &Value)> {
+        let object = value.as_object()?;
+        if object.len() != 2 {
+            return None;
+        }
+        Some((
+            object.get("extension_field")?.as_str()?,
+            object.get("value")?,
+        ))
+    }
+
     fn require_preserved_disjoint(
         preserved: &Value,
         values: &Value,
@@ -619,6 +652,22 @@ impl<'c> PgSupplementaryMenu<'c> {
                 return Err(BusinessError::invalid(
                     "WORKSPACE_COLLECTION_INVALID",
                     "Provide supplementary collection preserved values without nulls.",
+                )
+                .into());
+            }
+            if value
+                .as_object()
+                .is_some_and(|object| object.contains_key("extension_field"))
+                && !Self::preserved_binding(value).is_some_and(|(extension, inner)| {
+                    !extension.trim().is_empty()
+                        && extension.chars().count() <= 180
+                        && !extension.chars().any(char::is_control)
+                        && !inner.is_null()
+                })
+            {
+                return Err(BusinessError::invalid(
+                    "WORKSPACE_COLLECTION_INVALID",
+                    "Provide valid supplementary collection preserved values.",
                 )
                 .into());
             }
@@ -689,7 +738,11 @@ impl<'c> PgSupplementaryMenu<'c> {
             return false;
         }
         for (name, value) in incoming {
-            if stored.get(name) != Some(value) && preserved.get(name) != Some(value) {
+            if stored.get(name) != Some(value)
+                && !preserved.get(name).is_some_and(|entry| {
+                    Self::preserved_binding(entry).map_or(entry, |(_, inner)| inner) == value
+                })
+            {
                 return false;
             }
         }
@@ -742,9 +795,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         company_id: &str,
         menu_id: &str,
     ) -> Result<Option<MenuDefinition>, SupplementaryMenuError> {
-        let row = sqlx::query(
-            "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
-        )
+        let row = sqlx::query(PUBLISHED_LOCKED_SQL)
         .bind(company_id)
         .bind(menu_id)
         .fetch_optional(&mut *connection)
@@ -786,6 +837,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             )
             .into());
         }
+        Self::lock(&mut *self.connection, company_id, menu_id).await?;
         let definition =
             Self::fetch_published(&mut *self.connection, company_id, menu_id).await?;
         Ok(definition
@@ -797,9 +849,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         company_id: &str,
         menu_id: &str,
     ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, SupplementaryMenuError> {
-        let row = sqlx::query(
-            "SELECT definition_json,gate_json FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
-        )
+        let row = sqlx::query(PENDING_LOCKED_SQL)
         .bind(company_id)
         .bind(menu_id)
         .fetch_optional(&mut *connection)
@@ -808,6 +858,18 @@ impl<'c> PgSupplementaryMenu<'c> {
             Some(row) => {
                 let definition: MenuDefinition = Self::stored(row.try_get("definition_json")?)?;
                 let gate: MenuPublishGate = Self::stored(row.try_get("gate_json")?)?;
+                let draft_version: i64 = row.try_get("draft_version")?;
+                let actor_id: Option<String> = row.try_get("actor_id")?;
+                let decision: String = row.try_get("decision")?;
+                if definition.company_id != company_id
+                    || definition.id != menu_id
+                    || draft_version != definition.version
+                    || actor_id != gate.actor_id
+                    || decision != gate.decision.as_str()
+                    || !Self::pending_binding_valid(&definition, &gate)
+                {
+                    return Err(Self::stored_unavailable());
+                }
                 Ok(Some((definition, gate)))
             }
             None => Ok(None),
@@ -849,13 +911,27 @@ impl<'c> PgSupplementaryMenu<'c> {
             let mut expected = stored.clone();
             expected.materialize_audiences();
             let stored_hash = stored.content_hash();
-            let pending_valid = stored.company_id == definition.company_id
+            let stored_approval_valid = stored_gate.decision
+                != MenuHumanDecision::PublishDenied
+                && (stored_gate.decision != MenuHumanDecision::PublishApproved
+                    || (((stored_gate.outcome == MenuPublishOutcome::Allowed
+                        && stored_gate.reason == MenuPublishGateReason::ApprovedToPublish)
+                        || (stored_gate.outcome == MenuPublishOutcome::RequiresReview
+                            && stored_gate.reason == MenuPublishGateReason::UnknownImpact))
+                        && stored_gate.has_publish_permission
+                        && stored_gate.actor_id == gate.actor_id));
+            let pending_valid = stored_approval_valid
+                && stored.company_id == definition.company_id
                 && stored.id == definition.id
+                && stored_gate.version_in_use == persisted_version
                 && candidate == expected
                 && stored_assessment.company_id == assessment.company_id
                 && stored_assessment.menu_id == assessment.menu_id
                 && stored_assessment.draft_version == assessment.draft_version
                 && stored_assessment.published_version == assessment.published_version
+                && stored_assessment.impact == assessment.impact
+                && stored_assessment.routes == assessment.routes
+                && stored_assessment.requires_reapproval == assessment.requires_reapproval
                 && (stored_assessment.content_hash.is_empty()
                     || stored_assessment.content_hash == stored_hash)
                 && (assessment.content_hash.is_empty()
@@ -865,6 +941,87 @@ impl<'c> PgSupplementaryMenu<'c> {
             }
         }
         Ok(())
+    }
+
+    fn same_schema(left: &MenuDefinition, right: &MenuDefinition) -> bool {
+        let mut left = left.clone();
+        let mut right = right.clone();
+        right.state = left.state;
+        left.materialize_audiences();
+        right.materialize_audiences();
+        left == right
+    }
+
+    fn edit_invalidates_approval(
+        pending: Option<&(MenuDefinition, MenuPublishGate)>,
+        edited: &MenuDefinition,
+    ) -> bool {
+        pending.is_some_and(|(stored, gate)| {
+            gate.decision == MenuHumanDecision::PublishApproved
+                && !Self::same_schema(stored, edited)
+        })
+    }
+
+    fn same_assessment(left: &MenuImpactAssessment, right: &MenuImpactAssessment) -> bool {
+        left.menu_id == right.menu_id
+            && left.company_id == right.company_id
+            && left.published_version == right.published_version
+            && left.draft_version == right.draft_version
+            && left.impact == right.impact
+            && left.routes == right.routes
+            && left.requires_reapproval == right.requires_reapproval
+            && (left.content_hash.is_empty()
+                || right.content_hash.is_empty()
+                || left.content_hash == right.content_hash)
+    }
+
+    fn pending_binding_valid(definition: &MenuDefinition, gate: &MenuPublishGate) -> bool {
+        let assessment = &gate.assessment;
+        if definition.version < 1
+            || assessment.company_id != definition.company_id
+            || assessment.menu_id != definition.id
+            || assessment.draft_version != definition.version
+            || gate.version_in_use < 0
+            || gate.version_in_use != assessment.published_version
+            || !(assessment.content_hash.is_empty()
+                || assessment.content_hash == definition.content_hash())
+        {
+            return false;
+        }
+        if assessment.published_version == 0 {
+            let initial = MenuImpactAssessment::initial(definition);
+            if assessment.impact != initial.impact
+                || assessment.routes != initial.routes
+                || assessment.requires_reapproval != initial.requires_reapproval
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn preserved_pending_gate(
+        existing: Option<&(MenuDefinition, MenuPublishGate)>,
+        draft: &MenuDefinition,
+        gate: &MenuPublishGate,
+    ) -> MenuPublishGate {
+        let mut stored_gate = gate.clone();
+        let Some((existing_definition, existing_gate)) = existing else {
+            return stored_gate;
+        };
+        let Some(author) = existing_gate
+            .actor_id
+            .as_deref()
+            .filter(|actor| !actor.trim().is_empty())
+        else {
+            return stored_gate;
+        };
+        if Self::same_schema(existing_definition, draft)
+            && Self::same_assessment(&existing_gate.assessment, &gate.assessment)
+        {
+            stored_gate.actor_id = Some(author.to_owned());
+        }
+        stored_gate
     }
 
     fn approval_stale() -> BusinessError {
@@ -1052,32 +1209,70 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
     ) -> Result<(), Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
         Self::lock(&mut *self.connection, &draft.company_id, &draft.id).await?;
+        let existing = Self::fetch_pending(
+            &mut *self.connection,
+            &draft.company_id,
+            &draft.id,
+        )
+        .await?;
+        if Self::edit_invalidates_approval(existing.as_ref(), draft)
+            && existing
+                .as_ref()
+                .is_some_and(|(_, stored_gate)| stored_gate == gate)
+        {
+            sqlx::query(
+                "DELETE FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(&draft.company_id)
+            .bind(&draft.id)
+            .execute(&mut *self.connection)
+            .await?;
+            Self::append_assessment(&mut *self.connection, gate).await?;
+            return Ok(());
+        }
+        if !Self::pending_binding_valid(draft, gate) {
+            return Err(BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a valid supplementary menu publish record.",
+            )
+            .into());
+        }
+        let stored_gate = Self::preserved_pending_gate(existing.as_ref(), draft, gate);
         let definition_json = serde_json::to_string(draft).map_err(|_| {
             BusinessError::invalid(
                 "SUPPLEMENTARY_MENU_INPUT_INVALID",
                 "Provide a valid supplementary menu definition.",
             )
         })?;
-        let gate_json = serde_json::to_string(gate).map_err(|_| {
+        let gate_json = serde_json::to_string(&stored_gate).map_err(|_| {
             BusinessError::invalid(
                 "SUPPLEMENTARY_MENU_INPUT_INVALID",
                 "Provide a valid supplementary menu publish record.",
             )
         })?;
-        sqlx::query(
+        let expected_actor = existing
+            .as_ref()
+            .and_then(|(_, existing_gate)| existing_gate.actor_id.as_deref());
+        let written = sqlx::query(
             "INSERT INTO public.supplementary_menu_pending_review(company_id,menu_id,draft_version,definition_json,gate_json,actor_id,decision,created_at,updated_at) \
              VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,floor(extract(epoch from clock_timestamp())*1000)::bigint,floor(extract(epoch from clock_timestamp())*1000)::bigint) \
-             ON CONFLICT(company_id,menu_id) DO UPDATE SET draft_version=EXCLUDED.draft_version,definition_json=EXCLUDED.definition_json,gate_json=EXCLUDED.gate_json,actor_id=EXCLUDED.actor_id,decision=EXCLUDED.decision,updated_at=EXCLUDED.updated_at",
+             ON CONFLICT(company_id,menu_id) DO UPDATE SET draft_version=EXCLUDED.draft_version,definition_json=EXCLUDED.definition_json,gate_json=EXCLUDED.gate_json,actor_id=EXCLUDED.actor_id,decision=EXCLUDED.decision,updated_at=EXCLUDED.updated_at \
+             WHERE supplementary_menu_pending_review.actor_id IS NOT DISTINCT FROM $8::text",
         )
         .bind(&draft.company_id)
         .bind(&draft.id)
         .bind(draft.version)
         .bind(definition_json)
         .bind(gate_json)
-        .bind(gate.actor_id.as_deref())
-        .bind(gate.decision.as_str())
+        .bind(stored_gate.actor_id.as_deref())
+        .bind(stored_gate.decision.as_str())
+        .bind(expected_actor)
         .execute(&mut *self.connection)
-        .await?;
+        .await?
+        .rows_affected();
+        if written != 1 {
+            return Err(Self::approval_stale().into());
+        }
         Self::append_assessment(&mut *self.connection, gate).await?;
         Ok(())
     }
@@ -1170,13 +1365,15 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
                 )
             })?;
             let deleted = sqlx::query(
-                "DELETE FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2 AND draft_version=$3 AND definition_json=$4::jsonb AND gate_json=$5::jsonb",
+                "DELETE FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2 AND draft_version=$3 AND definition_json=$4::jsonb AND gate_json=$5::jsonb AND actor_id IS NOT DISTINCT FROM $6::text AND decision=$7",
             )
             .bind(&definition.company_id)
             .bind(&definition.id)
             .bind(pending_definition.version)
             .bind(pending_definition_json)
             .bind(pending_gate_json)
+            .bind(pending_gate.actor_id.as_deref())
+            .bind(pending_gate.decision.as_str())
             .execute(&mut *self.connection)
             .await?
             .rows_affected();
@@ -1193,9 +1390,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
     ) -> Result<Option<MenuDefinition>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
         Self::lock(&mut *self.connection, company_id, menu_id).await?;
-        let row = sqlx::query(
-            "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
-        )
+        let row = sqlx::query(PUBLISHED_LOCKED_SQL)
         .bind(company_id)
         .bind(menu_id)
         .fetch_optional(&mut *self.connection)
@@ -1312,6 +1507,21 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             &draft.definition.id,
         )
         .await?;
+        let pending = Self::fetch_pending(
+            &mut *self.connection,
+            &draft.definition.company_id,
+            &draft.definition.id,
+        )
+        .await?;
+        if Self::edit_invalidates_approval(pending.as_ref(), &draft.definition) {
+            sqlx::query(
+                "DELETE FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(&draft.definition.company_id)
+            .bind(&draft.definition.id)
+            .execute(&mut *self.connection)
+            .await?;
+        }
         let definition_json = serde_json::to_string(&draft.definition).map_err(|_| {
             BusinessError::invalid(
                 "SUPPLEMENTARY_MENU_INPUT_INVALID",
@@ -1608,6 +1818,27 @@ mod tests {
                 .is_ok()
         );
         assert!(PgSupplementaryMenu::require_preserved_disjoint(&json!({}), &values).is_ok());
+        assert!(PgSupplementaryMenu::require_preserved_disjoint(
+            &json!({"reviewed": {"extension_field": "shift.reviewed", "value": true}}),
+            &values
+        )
+        .is_ok());
+        for preserved in [
+            json!({"reviewed": {"extension_field": "shift.reviewed", "value": null}}),
+            json!({"reviewed": {"extension_field": "shift.reviewed", "value": true, "extra": 1}}),
+            json!({"reviewed": {"extension_field": "", "value": true}}),
+        ] {
+            let error =
+                PgSupplementaryMenu::require_preserved_disjoint(&preserved, &values).unwrap_err();
+            assert_eq!(code(&error), "WORKSPACE_COLLECTION_INVALID");
+        }
+        let long = format!("shift.{}", "x".repeat(180));
+        let error = PgSupplementaryMenu::require_preserved_disjoint(
+            &json!({"reviewed": {"extension_field": long, "value": true}}),
+            &values,
+        )
+        .unwrap_err();
+        assert_eq!(code(&error), "WORKSPACE_COLLECTION_INVALID");
         let error =
             PgSupplementaryMenu::require_preserved_disjoint(&json!({"note": "old"}), &values)
                 .unwrap_err();
@@ -1629,7 +1860,8 @@ mod tests {
     fn replay_matches_migrated_preserved_and_rejects_stale_drift() {
         let stored_values = json!({"hours": 8, "note": "hello"});
         let stored_extension = json!({"shift.hours": 8, "shift.note": "hello"});
-        let stored_preserved = json!({"reviewed": true});
+        let stored_preserved =
+            json!({"reviewed": {"extension_field": "shift.reviewed", "value": true}});
         assert!(PgSupplementaryMenu::submission_replay_matches(
             2,
             &stored_values,
@@ -1667,6 +1899,25 @@ mod tests {
             &stored_preserved,
             1,
             &json!({"hours": 9, "note": "hello", "reviewed": true}),
+            &stale_extension,
+        ));
+        let legacy_preserved = json!({"reviewed": true});
+        assert!(PgSupplementaryMenu::submission_replay_matches(
+            2,
+            &stored_values,
+            &stored_extension,
+            &legacy_preserved,
+            1,
+            &stale_values,
+            &stale_extension,
+        ));
+        assert!(!PgSupplementaryMenu::submission_replay_matches(
+            2,
+            &stored_values,
+            &stored_extension,
+            &json!({"reviewed": {"extension_field": "shift.reviewed", "value": null}}),
+            1,
+            &stale_values,
             &stale_extension,
         ));
         assert!(!PgSupplementaryMenu::submission_replay_matches(
@@ -1836,6 +2087,88 @@ mod tests {
     }
 
     #[test]
+    fn publish_approval_accepts_unknown_impact_pending_redeemed_by_same_actor() {
+        let stored = rev(2);
+        let mut stored_gate = approved_gate(&stored, 1, stored.content_hash());
+        stored_gate.outcome = MenuPublishOutcome::RequiresReview;
+        stored_gate.reason = MenuPublishGateReason::UnknownImpact;
+        let pending = (stored.clone(), stored_gate);
+        let mut candidate = stored.clone();
+        candidate.state = MenuDefinitionState::Published;
+        candidate.materialize_audiences();
+        let gate = approved_gate(&stored, 1, stored.content_hash());
+        assert!(PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &gate,
+            1,
+            Some(&pending),
+        )
+        .is_ok());
+        let mut wrong_actor = pending.1.clone();
+        wrong_actor.actor_id = Some("approver-2".to_owned());
+        assert_eq!(
+            code(
+                &PgSupplementaryMenu::require_publish_approval(
+                    &candidate,
+                    &gate,
+                    1,
+                    Some(&(stored.clone(), wrong_actor)),
+                )
+                .unwrap_err()
+            ),
+            "MENU_PUBLISH_APPROVAL_STALE"
+        );
+        let mut unpermitted = pending.1.clone();
+        unpermitted.has_publish_permission = false;
+        assert_eq!(
+            code(
+                &PgSupplementaryMenu::require_publish_approval(
+                    &candidate,
+                    &gate,
+                    1,
+                    Some(&(stored.clone(), unpermitted)),
+                )
+                .unwrap_err()
+            ),
+            "MENU_PUBLISH_APPROVAL_STALE"
+        );
+        for (outcome, reason) in [
+            (
+                MenuPublishOutcome::RequiresReview,
+                MenuPublishGateReason::AwaitingDecision,
+            ),
+            (
+                MenuPublishOutcome::Allowed,
+                MenuPublishGateReason::UnknownImpact,
+            ),
+            (
+                MenuPublishOutcome::RequiresReview,
+                MenuPublishGateReason::ApprovedToPublish,
+            ),
+            (
+                MenuPublishOutcome::Denied,
+                MenuPublishGateReason::UnknownImpact,
+            ),
+        ] {
+            let mut mismatched = pending.1.clone();
+            mismatched.outcome = outcome;
+            mismatched.reason = reason;
+            assert_eq!(
+                code(
+                    &PgSupplementaryMenu::require_publish_approval(
+                        &candidate,
+                        &gate,
+                        1,
+                        Some(&(stored.clone(), mismatched)),
+                    )
+                    .unwrap_err()
+                ),
+                "MENU_PUBLISH_APPROVAL_STALE"
+            );
+        }
+    }
+
+    #[test]
     fn publish_approval_requires_current_scope_version_and_actor() {
         let candidate = base();
         assert!(PgSupplementaryMenu::require_publish_approval(
@@ -1930,6 +2263,263 @@ mod tests {
     }
 
     #[test]
+    fn publish_approval_rejects_stale_pending_decision_baseline() {
+        let stored = rev(3);
+        let mut stored_gate = approved_gate(&stored, 2, stored.content_hash());
+        stored_gate.version_in_use = 1;
+        let pending = (stored.clone(), stored_gate);
+        let mut candidate = stored.clone();
+        candidate.state = MenuDefinitionState::Published;
+        candidate.materialize_audiences();
+        let gate = approved_gate(&stored, 2, stored.content_hash());
+        let error = PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &gate,
+            2,
+            Some(&pending),
+        )
+        .unwrap_err();
+        assert_eq!(code(&error), "MENU_PUBLISH_APPROVAL_STALE");
+        let current_pending = (stored.clone(), approved_gate(&stored, 2, stored.content_hash()));
+        assert!(PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &gate,
+            2,
+            Some(&current_pending),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn pending_binding_binds_initial_route_and_version_zero() {
+        let draft = rev(1);
+        let gate = MenuPublishGate {
+            assessment: MenuImpactAssessment::initial(&draft),
+            decision: MenuHumanDecision::Pending,
+            actor_id: Some("author-1".to_owned()),
+            has_publish_permission: true,
+            version_in_use: 0,
+            outcome: MenuPublishOutcome::RequiresReview,
+            reason: MenuPublishGateReason::AwaitingDecision,
+        };
+        assert!(PgSupplementaryMenu::pending_binding_valid(&draft, &gate));
+        let mut routes_cleared = gate.clone();
+        routes_cleared.assessment.routes.clear();
+        assert!(!PgSupplementaryMenu::pending_binding_valid(
+            &draft,
+            &routes_cleared
+        ));
+        let mut stale_version = gate.clone();
+        stale_version.version_in_use = 1;
+        assert!(!PgSupplementaryMenu::pending_binding_valid(
+            &draft,
+            &stale_version
+        ));
+        let mut wrong_company = gate.clone();
+        wrong_company.assessment.company_id = "other-company".to_owned();
+        assert!(!PgSupplementaryMenu::pending_binding_valid(
+            &draft,
+            &wrong_company
+        ));
+        let mut wrong_draft_version = gate.clone();
+        wrong_draft_version.assessment.draft_version = 99;
+        assert!(!PgSupplementaryMenu::pending_binding_valid(
+            &draft,
+            &wrong_draft_version
+        ));
+        let mut wrong_hash = gate.clone();
+        wrong_hash.assessment.content_hash = "0".repeat(64);
+        assert!(!PgSupplementaryMenu::pending_binding_valid(
+            &draft,
+            &wrong_hash
+        ));
+        let mut empty_hash = gate.clone();
+        empty_hash.assessment.content_hash = String::new();
+        assert!(PgSupplementaryMenu::pending_binding_valid(&draft, &empty_hash));
+    }
+
+    #[test]
+    fn preserved_pending_gate_keeps_server_author_for_same_body() {
+        let draft = rev(1);
+        let existing = (draft.clone(), approved_gate(&draft, 0, draft.content_hash()));
+        let mut resubmitted = existing.1.clone();
+        resubmitted.actor_id = Some("editor-2".to_owned());
+        resubmitted.decision = MenuHumanDecision::PublishDenied;
+        let preserved =
+            PgSupplementaryMenu::preserved_pending_gate(Some(&existing), &draft, &resubmitted);
+        assert_eq!(preserved.actor_id.as_deref(), Some("approver-1"));
+        assert_eq!(preserved.decision, MenuHumanDecision::PublishDenied);
+        let mut edited = draft.clone();
+        edited
+            .fields
+            .push(field("extra", MenuFieldKind::Text, "shift.extra"));
+        let mut edited_gate = approved_gate(&edited, 0, edited.content_hash());
+        edited_gate.actor_id = Some("editor-2".to_owned());
+        assert_eq!(
+            PgSupplementaryMenu::preserved_pending_gate(Some(&existing), &edited, &edited_gate)
+                .actor_id
+                .as_deref(),
+            Some("editor-2")
+        );
+        let mut no_author = existing.clone();
+        no_author.1.actor_id = None;
+        assert_eq!(
+            PgSupplementaryMenu::preserved_pending_gate(
+                Some(&no_author),
+                &draft,
+                &resubmitted
+            )
+            .actor_id
+            .as_deref(),
+            Some("editor-2")
+        );
+        let mut empty_hash = resubmitted.clone();
+        empty_hash.assessment.content_hash = String::new();
+        assert_eq!(
+            PgSupplementaryMenu::preserved_pending_gate(Some(&existing), &draft, &empty_hash)
+                .actor_id
+                .as_deref(),
+            Some("approver-1")
+        );
+    }
+
+    #[test]
+    fn publish_approval_rejects_pending_route_downgrade() {
+        let stored = rev(1);
+        let pending_gate = MenuPublishGate {
+            assessment: MenuImpactAssessment::initial(&stored),
+            decision: MenuHumanDecision::Pending,
+            actor_id: Some("author-1".to_owned()),
+            has_publish_permission: true,
+            version_in_use: 0,
+            outcome: MenuPublishOutcome::RequiresReview,
+            reason: MenuPublishGateReason::AwaitingDecision,
+        };
+        let pending = (stored.clone(), pending_gate.clone());
+        let mut candidate = stored.clone();
+        candidate.state = MenuDefinitionState::Published;
+        candidate.materialize_audiences();
+        let mut gate = MenuPublishGate {
+            assessment: pending_gate.assessment.clone(),
+            decision: MenuHumanDecision::PublishApproved,
+            actor_id: Some("approver-1".to_owned()),
+            has_publish_permission: true,
+            version_in_use: 0,
+            outcome: MenuPublishOutcome::Allowed,
+            reason: MenuPublishGateReason::ApprovedToPublish,
+        };
+        assert!(PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &gate,
+            0,
+            Some(&pending),
+        )
+        .is_ok());
+        gate.assessment.routes.clear();
+        let error =
+            PgSupplementaryMenu::require_publish_approval(&candidate, &gate, 0, Some(&pending))
+                .unwrap_err();
+        assert_eq!(code(&error), "MENU_PUBLISH_APPROVAL_STALE");
+    }
+
+    #[test]
+    fn publish_approval_rejects_substituted_approver_and_denied_pending() {
+        let stored = rev(2);
+        let stored_gate = approved_gate(&stored, 1, stored.content_hash());
+        let pending = (stored.clone(), stored_gate.clone());
+        let mut candidate = stored.clone();
+        candidate.state = MenuDefinitionState::Published;
+        candidate.materialize_audiences();
+        assert!(PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &stored_gate,
+            1,
+            Some(&pending),
+        )
+        .is_ok());
+        let mut substituted = stored_gate.clone();
+        substituted.actor_id = Some("approver-2".to_owned());
+        let error = PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &substituted,
+            1,
+            Some(&pending),
+        )
+        .unwrap_err();
+        assert_eq!(code(&error), "MENU_PUBLISH_APPROVAL_STALE");
+        let mut unpermitted = stored_gate.clone();
+        unpermitted.has_publish_permission = false;
+        let error = PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &stored_gate,
+            1,
+            Some(&(stored.clone(), unpermitted)),
+        )
+        .unwrap_err();
+        assert_eq!(code(&error), "MENU_PUBLISH_APPROVAL_STALE");
+        let mut denied_gate = stored_gate.clone();
+        denied_gate.decision = MenuHumanDecision::PublishDenied;
+        denied_gate.outcome = MenuPublishOutcome::Denied;
+        denied_gate.reason = MenuPublishGateReason::PublishDenied;
+        let denied_pending = (stored.clone(), denied_gate);
+        let error = PgSupplementaryMenu::require_publish_approval(
+            &candidate,
+            &stored_gate,
+            1,
+            Some(&denied_pending),
+        )
+        .unwrap_err();
+        assert_eq!(code(&error), "MENU_PUBLISH_APPROVAL_STALE");
+    }
+
+    #[test]
+    fn edit_invalidates_approval_only_for_approved_pending_schema_change() {
+        let stored = rev(2);
+        let approved = (stored.clone(), approved_gate(&stored, 1, stored.content_hash()));
+        let mut state_only = stored.clone();
+        state_only.state = MenuDefinitionState::Published;
+        assert!(!PgSupplementaryMenu::edit_invalidates_approval(
+            Some(&approved),
+            &state_only
+        ));
+        let mut materialized = stored.clone();
+        materialized.fields[0].audience = vec!["managers".to_owned()];
+        let unmaterialized = materialized.clone();
+        materialized.materialize_audiences();
+        let materialized_pending = (
+            unmaterialized.clone(),
+            approved_gate(&unmaterialized, 1, unmaterialized.content_hash()),
+        );
+        assert!(!PgSupplementaryMenu::edit_invalidates_approval(
+            Some(&materialized_pending),
+            &materialized
+        ));
+        let mut edited = stored.clone();
+        edited
+            .fields
+            .push(field("extra", MenuFieldKind::Text, "shift.extra"));
+        assert!(PgSupplementaryMenu::edit_invalidates_approval(
+            Some(&approved),
+            &edited
+        ));
+        assert!(PgSupplementaryMenu::edit_invalidates_approval(
+            Some(&approved),
+            &rev(3)
+        ));
+        let mut pending_gate = approved_gate(&stored, 1, stored.content_hash());
+        pending_gate.decision = MenuHumanDecision::Pending;
+        let pending = (stored.clone(), pending_gate);
+        assert!(!PgSupplementaryMenu::edit_invalidates_approval(
+            Some(&pending),
+            &edited
+        ));
+        assert!(!PgSupplementaryMenu::edit_invalidates_approval(
+            None,
+            &edited
+        ));
+    }
+
+    #[test]
     fn publish_write_guards_fail_closed_on_changed_revision() {
         assert!(PgSupplementaryMenu::require_published_written(Some(2)).is_ok());
         assert_eq!(
@@ -1973,5 +2563,56 @@ mod tests {
             PgSupplementaryMenu::projection_definition(version_zero, "company", "menu-shift-record")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn menu_lock_key_is_company_scoped() {
+        assert_eq!(
+            PgSupplementaryMenu::lock_key("company", "menu-shift-record"),
+            "supplementary-menu:company:menu-shift-record"
+        );
+        assert_ne!(
+            PgSupplementaryMenu::lock_key("company", "menu-shift-record"),
+            PgSupplementaryMenu::lock_key("other-company", "menu-shift-record")
+        );
+        assert_ne!(
+            PgSupplementaryMenu::lock_key("company", "menu-shift-record"),
+            PgSupplementaryMenu::lock_key("company", "menu-other")
+        );
+    }
+
+    #[test]
+    fn published_and_pending_reads_lock_rows_for_update() {
+        assert!(PUBLISHED_LOCKED_SQL.ends_with("FOR UPDATE"));
+        assert!(PUBLISHED_LOCKED_SQL.contains("company_id=$1 AND menu_id=$2"));
+        assert!(PENDING_LOCKED_SQL.ends_with("FOR UPDATE"));
+        assert!(PENDING_LOCKED_SQL.contains("company_id=$1 AND menu_id=$2"));
+    }
+
+    #[test]
+    fn submission_pages_bound_each_query_and_sum_to_request() {
+        assert_eq!(SUBMISSION_PAGE, 100);
+        assert_eq!(SUBMISSION_MAX, 1001);
+        assert!(PgSupplementaryMenu::submission_pages(0).is_empty());
+        assert_eq!(
+            PgSupplementaryMenu::submission_pages(250),
+            vec![100, 100, 50]
+        );
+        for limit in [1usize, 50, 100, 101, 250, 1000, 1001] {
+            let pages = PgSupplementaryMenu::submission_pages(limit);
+            assert!(pages.iter().all(|page| (1..=SUBMISSION_PAGE).contains(page)));
+            assert_eq!(pages.iter().sum::<i64>(), limit as i64);
+        }
+        assert_eq!(PgSupplementaryMenu::submission_pages(1001).len(), 11);
+        assert_eq!(*PgSupplementaryMenu::submission_pages(1001).last().unwrap(), 1);
+    }
+
+    #[test]
+    fn submission_page_sql_is_keyset_bounded_and_grant_scoped() {
+        assert!(SUBMISSIONS_SQL.contains("company_id=$1 AND menu_id=$2 AND menu_version=$3"));
+        assert!(SUBMISSIONS_SQL.contains("($4::bigint IS NULL OR id>$4)"));
+        assert!(SUBMISSIONS_SQL.contains("actor_id=$7"));
+        assert!(SUBMISSIONS_SQL.contains("branch_id=$8 AND department_id=$9"));
+        assert!(SUBMISSIONS_SQL.contains("ORDER BY id LIMIT $5"));
     }
 }
