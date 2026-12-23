@@ -1,6 +1,6 @@
 use super::graph_checkpoint::{
-    CheckpointScope, CheckpointState, CheckpointStatus, StepReceipt, MAX_LOOPS, MAX_OUTPUT_CHARS,
-    MAX_STEPS,
+    CheckpointScope, CheckpointState, CheckpointStatus, MAX_LOOPS, MAX_OUTPUT_CHARS, MAX_STEPS,
+    StepReceipt,
 };
 use super::graph_document::{EdgeKind, GraphDocument, NodeKind, SCHEMA_VERSION as GRAPH_SCHEMA};
 use super::graph_loop::{LoopState, MAX_ITERATIONS as MAX_LOOP_ITERATIONS};
@@ -102,7 +102,7 @@ fn valid_output(value: &str) -> bool {
     value.chars().count() <= MAX_OUTPUT_CHARS && !value.contains('\0')
 }
 
-fn next_adjacency<'a>(document: &'a GraphDocument) -> HashMap<&'a str, Vec<&'a str>> {
+fn next_adjacency(document: &GraphDocument) -> HashMap<&str, Vec<&str>> {
     let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in &document.edges {
         if edge.kind == EdgeKind::Next {
@@ -115,7 +115,7 @@ fn next_adjacency<'a>(document: &'a GraphDocument) -> HashMap<&'a str, Vec<&'a s
     adjacency
 }
 
-fn reverse_adjacency<'a>(document: &'a GraphDocument) -> HashMap<&'a str, Vec<&'a str>> {
+fn reverse_adjacency(document: &GraphDocument) -> HashMap<&str, Vec<&str>> {
     let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in &document.edges {
         if edge.kind == EdgeKind::Next {
@@ -128,7 +128,7 @@ fn reverse_adjacency<'a>(document: &'a GraphDocument) -> HashMap<&'a str, Vec<&'
     adjacency
 }
 
-fn full_adjacency<'a>(document: &'a GraphDocument) -> HashMap<&'a str, Vec<&'a str>> {
+fn full_adjacency(document: &GraphDocument) -> HashMap<&str, Vec<&str>> {
     let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in &document.edges {
         adjacency
@@ -190,7 +190,7 @@ fn reaches_avoiding(
     false
 }
 
-fn end_ids<'a>(document: &'a GraphDocument) -> HashSet<&'a str> {
+fn end_ids(document: &GraphDocument) -> HashSet<&str> {
     document
         .nodes
         .iter()
@@ -272,10 +272,7 @@ fn subflow_pin_matches(
     new_document: &GraphDocument,
     id: &str,
 ) -> bool {
-    match (
-        old_document.subflow_pin(id),
-        new_document.subflow_pin(id),
-    ) {
+    match (old_document.subflow_pin(id), new_document.subflow_pin(id)) {
         (Some(old_pin), Some(new_pin)) => old_pin == new_pin,
         _ => false,
     }
@@ -446,6 +443,11 @@ impl MigrationPlan {
                 .added_approvals
                 .windows(2)
                 .all(|pair| pair[0] < pair[1]);
+        let added_unstarted = self.added_approvals.iter().all(|node| {
+            self.current_node.as_deref() != Some(node.as_str())
+                && self.steps.iter().all(|step| step.node_id() != node.as_str())
+                && self.loops.iter().all(|entry| entry.loop_id() != node.as_str())
+        });
         if !valid_id(&self.key)
             || !valid_id(&self.graph_id)
             || !scope_ok
@@ -456,6 +458,7 @@ impl MigrationPlan {
             || !step_keys_ok
             || !loops_ok
             || !added_ok
+            || !added_unstarted
         {
             return Err(plan_invalid());
         }
@@ -630,24 +633,21 @@ pub fn plan_migration(
             continue;
         }
         let region = split_region(new_document, node.id.as_str()).ok_or_else(incompatible)?;
-        if region.contains(current.as_str())
-            || completed.iter().any(|done| region.contains(done))
-        {
+        if region.contains(current.as_str()) || completed.iter().any(|done| region.contains(done)) {
             return Err(incompatible());
         }
     }
-    let new_next: HashSet<(&str, &str)> = new_document
+    let new_edges: HashSet<(&str, &str, EdgeKind)> = new_document
         .edges
         .iter()
-        .filter(|edge| edge.kind == EdgeKind::Next)
-        .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+        .map(|edge| (edge.from.as_str(), edge.to.as_str(), edge.kind))
         .collect();
     for edge in &old_document.edges {
-        if edge.kind != EdgeKind::Next || !completed.contains(edge.from.as_str()) {
+        if !completed.contains(edge.from.as_str()) {
             continue;
         }
         let taken = completed.contains(edge.to.as_str()) || edge.to == current;
-        if taken && !new_next.contains(&(edge.from.as_str(), edge.to.as_str())) {
+        if taken && !new_edges.contains(&(edge.from.as_str(), edge.to.as_str(), edge.kind)) {
             return Err(incompatible());
         }
     }
@@ -711,9 +711,9 @@ pub fn plan_migration(
         if node.kind != NodeKind::Approval || completed.contains(id) || id == current.as_str() {
             continue;
         }
-        let kept = new_document
-            .node(id)
-            .is_some_and(|new_node| new_node.kind == NodeKind::Approval);
+        let kept = new_document.node(id).is_some_and(|new_node| {
+            new_node.kind == NodeKind::Approval && new_node.config == node.config
+        });
         if !kept {
             return Err(incompatible());
         }
@@ -754,6 +754,80 @@ pub fn plan_migration(
             && reaches_avoiding(new_document, &current, id, true, &post_all)
         {
             return Err(incompatible());
+        }
+        for split in &old_document.nodes {
+            if split.kind != NodeKind::Split {
+                continue;
+            }
+            let Some(old_join) = split_join(old_document, split.id.as_str()) else {
+                continue;
+            };
+            for entry in next_targets(old_document, split.id.as_str()) {
+                if !branch_region(old_document, entry, old_join).contains(id) {
+                    continue;
+                }
+                let old_targets: HashSet<&str> = HashSet::from([old_join]);
+                if reaches_avoiding(old_document, entry, id, false, &old_targets) {
+                    continue;
+                }
+                if completed.contains(entry) && !new_full_raw.contains(entry) {
+                    continue;
+                }
+                let new_join = match new_document.node(split.id.as_str()) {
+                    Some(node) if node.kind == NodeKind::Split => {
+                        split_join(new_document, split.id.as_str())
+                    }
+                    _ => None,
+                };
+                let Some(new_join) = new_join else {
+                    let mut anchors: Vec<&str> = Vec::new();
+                    if new_document.node(entry).is_some() {
+                        anchors.push(entry);
+                    }
+                    for succ in next_targets(old_document, entry) {
+                        if succ != id && new_document.node(succ).is_some() {
+                            anchors.push(succ);
+                        }
+                    }
+                    if anchors.is_empty() {
+                        for pred in pred_ids(old_document, id) {
+                            if pred != id && new_document.node(pred).is_some() {
+                                anchors.push(pred);
+                            }
+                        }
+                    }
+                    for anchor in anchors {
+                        if reaches_avoiding(new_document, anchor, id, false, &new_ends) {
+                            return Err(incompatible());
+                        }
+                    }
+                    continue;
+                };
+                let new_targets: HashSet<&str> = HashSet::from([new_join]);
+                let mut anchored = false;
+                for new_entry in next_targets(new_document, split.id.as_str()) {
+                    if !branch_region(new_document, new_entry, new_join).contains(id) {
+                        continue;
+                    }
+                    anchored = true;
+                    if completed.contains(new_entry) && !new_full_raw.contains(new_entry) {
+                        continue;
+                    }
+                    if reaches_avoiding(new_document, new_entry, id, false, &new_targets) {
+                        return Err(incompatible());
+                    }
+                }
+                if !anchored {
+                    for new_entry in next_targets(new_document, split.id.as_str()) {
+                        if completed.contains(new_entry) && !new_full_raw.contains(new_entry) {
+                            continue;
+                        }
+                        if reaches_avoiding(new_document, new_entry, id, false, &new_ends) {
+                            return Err(incompatible());
+                        }
+                    }
+                }
+            }
         }
         for pred in pred_ids(old_document, id) {
             if pred == id || !old_reach_full_raw.contains(pred) {
@@ -815,20 +889,22 @@ pub fn plan_migration(
                     return Err(incompatible());
                 }
                 match (old_node.kind, new_kind) {
-                    (NodeKind::Task, NodeKind::Approval) if future.contains(id) => {
+                    (NodeKind::Task, NodeKind::Approval)
+                        if new_all.contains(id) && !past.contains(id) =>
+                    {
                         added_approvals.push(id.to_owned());
                     }
                     _ => return Err(incompatible()),
                 }
             }
             None => {
-                if future.contains(id) {
+                if new_all.contains(id) && !past.contains(id) {
                     if new_kind == NodeKind::Approval {
                         added_approvals.push(id.to_owned());
                     }
-                } else if past.contains(id) {
-                    return Err(incompatible());
-                } else if new_kind == NodeKind::Approval {
+                } else if past.contains(id)
+                    || (new_kind == NodeKind::Approval && new_full_raw.contains(id))
+                {
                     return Err(incompatible());
                 }
             }
@@ -1127,6 +1203,96 @@ mod tests {
     }
 
     #[test]
+    fn permits_approval_ahead_of_unstarted_step_and_preserves_committed_work() {
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "e"),
+            ],
+        );
+        let state = approval_route_state(&old);
+        assert_eq!(state.current_node(), Some("b"));
+        let inserted = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("c", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "appr"),
+                edge("e4", "appr", "c"),
+                edge("e5", "c", "e"),
+            ],
+        );
+        let plan = plan_migration(&state, &old, &inserted, 8, "mig-ahead").unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.current_node(), Some("b"));
+        assert_eq!(plan.steps(), state.steps());
+        assert_eq!(plan.steps()[0].output(), "out-a");
+        let migrated = apply_migration(&state, &plan).unwrap();
+        assert_eq!(migrated.current_node(), Some("b"));
+        assert_eq!(migrated.steps(), state.steps());
+        migrated.verify_document(&inserted).unwrap();
+        let mut completed_changed = inserted.clone();
+        completed_changed
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "a")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 2 }));
+        assert_eq!(
+            code(plan_migration(&state, &old, &completed_changed, 8, "mig-ahead")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let mut queued_changed = inserted.clone();
+        queued_changed
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "b")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 2 }));
+        assert_eq!(
+            code(plan_migration(&state, &old, &queued_changed, 8, "mig-ahead")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let ahead_of_queued = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "appr"),
+                edge("e3", "appr", "b"),
+                edge("e4", "b", "c"),
+                edge("e5", "c", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &ahead_of_queued, 8, "mig-ahead")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
     fn denies_removed_completed_and_current_work_as_unknown() {
         let state = linear_state();
         let without_a = doc(
@@ -1270,6 +1436,169 @@ mod tests {
     }
 
     #[test]
+    fn persisted_released_waiting_rejects_executed_and_pending_action_changes() {
+        let released = linear_state();
+        assert_eq!(released.status(), CheckpointStatus::Waiting);
+        assert_eq!(released.lease_generation(), 1);
+        let state = CheckpointState::parse(&released.encode().unwrap()).unwrap();
+        assert_eq!(state, released);
+        let action = |version: u32| {
+            Some(serde_json::json!({ "action": "submit", "schemaVersion": version }))
+        };
+        let mut old = linear();
+        let mut accepted = linear_approval();
+        for document in [&mut old, &mut accepted] {
+            for node_id in ["a", "b"] {
+                document
+                    .nodes
+                    .iter_mut()
+                    .find(|node| node.id == node_id)
+                    .unwrap()
+                    .config = action(1);
+            }
+        }
+        let plan = plan_migration(&state, &old, &accepted, 8, "mig-released").unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.base_revision(), released.revision());
+        let migrated = apply_migration(&state, &plan).unwrap();
+        assert_eq!(migrated.status(), CheckpointStatus::Waiting);
+        assert_eq!(migrated.revision(), released.revision() + 1);
+        assert_eq!(migrated.lease_generation(), released.lease_generation());
+        assert_eq!(migrated.current_node(), Some("b"));
+        assert_eq!(migrated.steps(), state.steps());
+        for node_id in ["a", "b"] {
+            let mut changed = accepted.clone();
+            changed
+                .nodes
+                .iter_mut()
+                .find(|node| node.id == node_id)
+                .unwrap()
+                .config = action(2);
+            assert_eq!(
+                code(plan_migration(&state, &old, &changed, 8, "mig-released")),
+                "GRAPH_MIGRATION_INCOMPATIBLE",
+                "{node_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn released_waiting_loop_successor_preserves_executed_step() {
+        let scope = scope();
+        let action = |version: u32| {
+            Some(serde_json::json!({ "action": "submit", "schemaVersion": version }))
+        };
+        let mut old = loop_doc(3, false);
+        let mut accepted = loop_doc(3, true);
+        for document in [&mut old, &mut accepted] {
+            document
+                .nodes
+                .iter_mut()
+                .find(|node| node.id == "t")
+                .unwrap()
+                .config = action(1);
+        }
+        let leased = CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "t")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap();
+        let mut state = leased.add_loop(1, &scope, 1, "l", 3).unwrap();
+        state = state
+            .advance_loop(state.revision(), &scope, 1, "l", "lk1")
+            .unwrap();
+        let completed = state
+            .complete_step(StepArgs {
+                expected_revision: state.revision(),
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "t",
+                key: "kt",
+                output: "out-t",
+                next_node: Some("l"),
+            })
+            .unwrap();
+        let released = completed
+            .release_lease(completed.revision(), &scope, completed.lease_generation())
+            .unwrap();
+        let reacquired = released.acquire_lease(released.revision(), &scope).unwrap();
+        let released = reacquired
+            .release_lease(reacquired.revision(), &scope, reacquired.lease_generation())
+            .unwrap();
+        assert_eq!(released.status(), CheckpointStatus::Waiting);
+        assert_eq!(released.current_node(), Some("l"));
+        assert_eq!(released.lease_generation(), 2);
+        let state = CheckpointState::parse(&released.encode().unwrap()).unwrap();
+        assert_eq!(state, released);
+        let plan = plan_migration(&state, &old, &accepted, 8, "mig-released-loop").unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.current_node(), Some("l"));
+        assert_eq!(plan.base_revision(), state.revision());
+        assert_eq!(plan.steps(), state.steps());
+        assert_eq!(plan.steps()[0].node_id(), "t");
+        assert_eq!(plan.steps()[0].key(), "kt");
+        assert_eq!(plan.steps()[0].output(), "out-t");
+        assert_eq!(plan.loops(), state.loops());
+        let migrated = apply_migration(&state, &plan).unwrap();
+        assert_eq!(migrated.status(), CheckpointStatus::Waiting);
+        assert_eq!(migrated.pin().graph_revision(), 8);
+        assert_eq!(migrated.revision(), state.revision() + 1);
+        assert_eq!(migrated.lease_generation(), state.lease_generation());
+        assert_eq!(migrated.current_node(), Some("l"));
+        assert_eq!(migrated.steps(), state.steps());
+        assert_eq!(migrated.loops(), state.loops());
+        migrated.verify_document(&accepted).unwrap();
+        let mut changed = accepted.clone();
+        changed
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "t")
+            .unwrap()
+            .config = action(2);
+        assert_eq!(
+            code(plan_migration(&state, &old, &changed, 8, "mig-released-loop")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_substituting_completed_loop_body_back_edge() {
+        let state = loop_state(1);
+        assert_eq!(state.current_node(), Some("l"));
+        let rewired = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("t", NodeKind::Task),
+                loop_node("l", 3),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "t"),
+                edge("e3", "t", "x"),
+                back("e4", "x", "l"),
+                edge("e5", "c", "l"),
+                edge("e6", "l", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &loop_doc(3, false),
+                &rewired,
+                8,
+                "mig-loop-back"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let plan = plan_migration(&state, &loop_doc(3, false), &loop_doc(3, false), 8, "mig-loop-back")
+            .unwrap();
+        assert_eq!(plan.current_node(), Some("l"));
+        assert_eq!(plan.steps()[0].node_id(), "t");
+    }
+
+    #[test]
     fn denies_future_and_past_approval_relaxed_to_task() {
         let state = linear_state();
         assert_eq!(
@@ -1324,6 +1653,30 @@ mod tests {
         );
         let added = plan_migration(&state, &linear(), &linear_approval(), 8, "mig-add").unwrap();
         assert_eq!(added.added_approvals(), ["appr"]);
+    }
+
+    #[test]
+    fn denies_changed_config_on_pending_approval() {
+        let state = linear_state();
+        let mut old = linear_approval();
+        old.nodes
+            .iter_mut()
+            .find(|node| node.id == "appr")
+            .unwrap()
+            .config = Some(serde_json::json!({ "approver": "lead", "quorum": 1 }));
+        let unchanged = plan_migration(&state, &old, &old.clone(), 8, "mig-appr-cfg").unwrap();
+        assert!(unchanged.added_approvals().is_empty());
+        let mut changed = old.clone();
+        changed
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "appr")
+            .unwrap()
+            .config = Some(serde_json::json!({ "approver": "lead", "quorum": 2 }));
+        assert_eq!(
+            code(plan_migration(&state, &old, &changed, 8, "mig-appr-cfg")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
     }
 
     #[test]
@@ -1914,6 +2267,79 @@ mod tests {
         assert_eq!(migrated.pin().graph_revision(), 8);
     }
 
+    #[test]
+    fn adds_approval_after_loop_when_current_is_in_loop_body() {
+        let scope = scope();
+        let leased =
+            CheckpointState::for_document(scope.clone(), "graph-1", 7, &loop_doc(3, false), "t")
+                .unwrap()
+                .acquire_lease(0, &scope)
+                .unwrap();
+        let state = leased
+            .release_lease(leased.revision(), &scope, leased.lease_generation())
+            .unwrap();
+        assert_eq!(state.current_node(), Some("t"));
+        let plan = plan_migration(
+            &state,
+            &loop_doc(3, false),
+            &loop_doc(3, true),
+            8,
+            "mig-loop-body",
+        )
+        .unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.current_node(), Some("t"));
+        assert_eq!(plan.steps(), state.steps());
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("t", NodeKind::Task),
+                loop_node("l", 3),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "t"),
+                back("e3", "t", "l"),
+                edge("e4", "c", "l"),
+                edge("e5", "l", "x"),
+                edge("e6", "x", "e"),
+            ],
+        );
+        let flipped = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("t", NodeKind::Task),
+                loop_node("l", 3),
+                node("x", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "t"),
+                back("e3", "t", "l"),
+                edge("e4", "c", "l"),
+                edge("e5", "l", "x"),
+                edge("e6", "x", "e"),
+            ],
+        );
+        let leased =
+            CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "t")
+                .unwrap()
+                .acquire_lease(0, &scope)
+                .unwrap();
+        let state = leased
+            .release_lease(leased.revision(), &scope, leased.lease_generation())
+            .unwrap();
+        let plan = plan_migration(&state, &old, &flipped, 8, "mig-loop-body-flip").unwrap();
+        assert_eq!(plan.added_approvals(), ["x"]);
+        assert_eq!(plan.current_node(), Some("t"));
+        assert_eq!(plan.steps(), state.steps());
+    }
+
     fn loop_body_state() -> CheckpointState {
         let scope = scope();
         let leased =
@@ -2283,6 +2709,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forged_added_approval_on_started_step_is_rejected() {
+        let (_, plan) = planned();
+        let encoded = plan.encode().unwrap();
+        assert_eq!(MigrationPlan::parse(&encoded).unwrap(), plan);
+        for started in ["a", "b"] {
+            let forged = encoded.replacen(
+                "\"addedApprovals\":[\"appr\"]",
+                &format!("\"addedApprovals\":[\"{started}\"]"),
+                1,
+            );
+            assert_ne!(forged, encoded, "{started}");
+            assert_eq!(
+                code(MigrationPlan::parse(&forged)),
+                "GRAPH_MIGRATION_PLAN_INVALID",
+                "{started}"
+            );
+        }
+        let scope = scope();
+        let leased =
+            CheckpointState::for_document(scope.clone(), "graph-1", 7, &loop_doc(3, false), "t")
+                .unwrap()
+                .acquire_lease(0, &scope)
+                .unwrap();
+        let state = leased
+            .add_loop(1, &scope, 1, "l", 3)
+            .unwrap()
+            .advance_loop(2, &scope, 1, "l", "lk1")
+            .unwrap()
+            .release_lease(3, &scope, 1)
+            .unwrap();
+        assert_eq!(state.current_node(), Some("t"));
+        assert!(state.steps().is_empty());
+        let plan =
+            plan_migration(&state, &loop_doc(3, false), &loop_doc(3, true), 8, "mig-loop-f")
+                .unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        let forged = plan
+            .encode()
+            .unwrap()
+            .replacen("\"addedApprovals\":[\"appr\"]", "\"addedApprovals\":[\"l\"]", 1);
+        assert_eq!(
+            code(MigrationPlan::parse(&forged)),
+            "GRAPH_MIGRATION_PLAN_INVALID"
+        );
+    }
+
     fn split_node(id: &str, join: &str) -> GraphNode {
         let mut gate = node(id, NodeKind::Split);
         gate.config = Some(serde_json::json!({ "join": join }));
@@ -2380,8 +2853,7 @@ mod tests {
     #[test]
     fn denies_executed_split_branch_and_join_changes_but_preserves_safe_paths() {
         let state = parallel_state();
-        let same = plan_migration(&state, &parallel_old(), &parallel_old(), 8, "mig-par")
-            .unwrap();
+        let same = plan_migration(&state, &parallel_old(), &parallel_old(), 8, "mig-par").unwrap();
         assert!(same.added_approvals().is_empty());
         assert_eq!(same.steps(), state.steps());
         assert_eq!(same.current_node(), Some("b"));
@@ -2450,14 +2922,8 @@ mod tests {
                 edge("e7", "appr", "e"),
             ],
         );
-        let plan = plan_migration(
-            &state,
-            &parallel_old(),
-            &approval_in_branch,
-            8,
-            "mig-par",
-        )
-        .unwrap();
+        let plan =
+            plan_migration(&state, &parallel_old(), &approval_in_branch, 8, "mig-par").unwrap();
         assert_eq!(plan.added_approvals(), ["appr2"]);
         assert_eq!(plan.steps(), state.steps());
     }
@@ -2465,22 +2931,23 @@ mod tests {
     #[test]
     fn denies_current_split_topology_change_and_future_split_insertion_only() {
         let scope = scope();
-        let at_split = CheckpointState::for_document(scope.clone(), "graph-1", 7, &parallel_old(), "s")
-            .unwrap()
-            .acquire_lease(0, &scope)
-            .unwrap()
-            .complete_step(StepArgs {
-                expected_revision: 1,
-                scope: &scope,
-                lease_generation: 1,
-                node_id: "s",
-                key: "ks",
-                output: "out-s",
-                next_node: Some("sp"),
-            })
-            .unwrap()
-            .release_lease(2, &scope, 1)
-            .unwrap();
+        let at_split =
+            CheckpointState::for_document(scope.clone(), "graph-1", 7, &parallel_old(), "s")
+                .unwrap()
+                .acquire_lease(0, &scope)
+                .unwrap()
+                .complete_step(StepArgs {
+                    expected_revision: 1,
+                    scope: &scope,
+                    lease_generation: 1,
+                    node_id: "s",
+                    key: "ks",
+                    output: "out-s",
+                    next_node: Some("sp"),
+                })
+                .unwrap()
+                .release_lease(2, &scope, 1)
+                .unwrap();
         assert_eq!(
             code(plan_migration(
                 &at_split,
@@ -2515,8 +2982,14 @@ mod tests {
                 edge("e9", "appr", "e"),
             ],
         );
-        let plan = plan_migration(&linear_state(), &linear(), &future_split, 8, "mig-future-par")
-            .unwrap();
+        let plan = plan_migration(
+            &linear_state(),
+            &linear(),
+            &future_split,
+            8,
+            "mig-future-par",
+        )
+        .unwrap();
         assert_eq!(plan.added_approvals(), ["appr"]);
         assert_eq!(plan.current_node(), Some("b"));
     }
@@ -2807,7 +3280,13 @@ mod tests {
             ],
         );
         assert_eq!(
-            code(plan_migration(&state, &linear(), &past_new, 8, "mig-subflow")),
+            code(plan_migration(
+                &state,
+                &linear(),
+                &past_new,
+                8,
+                "mig-subflow"
+            )),
             "GRAPH_MIGRATION_INCOMPATIBLE"
         );
     }
@@ -3067,6 +3546,634 @@ mod tests {
         );
         assert_eq!(
             code(plan_migration(&state, &old, &rewired, 8, "mig-replay")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_retroactive_approval_before_current_through_loop_cycle() {
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                loop_node("l", 3),
+                node("y", NodeKind::Task),
+                cond("k"),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "l"),
+                edge("e3", "c", "y"),
+                edge("e4", "l", "y"),
+                edge("e5", "y", "k"),
+                edge("e6", "k", "x"),
+                edge("e7", "k", "e"),
+                back("e8", "x", "l"),
+            ],
+        );
+        let scope = scope();
+        let leased = CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "k")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap();
+        let state = leased
+            .release_lease(leased.revision(), &scope, leased.lease_generation())
+            .unwrap();
+        assert_eq!(state.current_node(), Some("k"));
+        let inserted = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                loop_node("l", 3),
+                node("appr", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                cond("k"),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "l"),
+                edge("e3", "c", "y"),
+                edge("e4", "l", "appr"),
+                edge("e5", "appr", "y"),
+                edge("e6", "y", "k"),
+                edge("e7", "k", "x"),
+                edge("e8", "k", "e"),
+                back("e9", "x", "l"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &inserted, 8, "mig-retro")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let mut flipped = old.clone();
+        flipped
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "y")
+            .unwrap()
+            .kind = NodeKind::Approval;
+        assert_eq!(
+            code(plan_migration(&state, &old, &flipped, 8, "mig-retro")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn inserted_branch_approval_cannot_skip_existing_branch_approval() {
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c1"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c1", "appr"),
+                edge("e7", "c1", "x"),
+                edge("e8", "x", "appr"),
+                edge("e9", "appr", "j"),
+                edge("e10", "y", "j"),
+                edge("e11", "j", "e"),
+            ],
+        );
+        let state = approval_route_state(&old);
+        assert_eq!(state.current_node(), Some("b"));
+        let same = plan_migration(&state, &old, &old.clone(), 8, "mig-branch-appr").unwrap();
+        assert!(same.added_approvals().is_empty());
+        let on_path = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c1"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c1", "appr2"),
+                edge("e7", "c1", "x"),
+                edge("e8", "x", "appr"),
+                edge("e9", "appr", "j"),
+                edge("e10", "y", "j"),
+                edge("e11", "j", "e"),
+                edge("e12", "appr2", "appr"),
+            ],
+        );
+        let plan = plan_migration(&state, &old, &on_path, 8, "mig-branch-appr").unwrap();
+        assert_eq!(plan.added_approvals(), ["appr2"]);
+        let bypass = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c1"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c1", "appr"),
+                edge("e7", "c1", "x"),
+                edge("e8", "x", "appr"),
+                edge("e9", "appr", "j"),
+                edge("e10", "y", "j"),
+                edge("e11", "j", "e"),
+                edge("e12", "c1", "appr2"),
+                edge("e13", "appr2", "j"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &bypass, 8, "mig-branch-appr")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let renamed_bypass = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j2"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j2", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c1"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c1", "appr"),
+                edge("e7", "c1", "x"),
+                edge("e8", "x", "appr"),
+                edge("e9", "appr", "j2"),
+                edge("e10", "y", "j2"),
+                edge("e11", "j2", "e"),
+                edge("e12", "c1", "appr2"),
+                edge("e13", "appr2", "j2"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &renamed_bypass, 8, "mig-branch-appr")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let renamed_on_path = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j2"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j2", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c1"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c1", "appr"),
+                edge("e7", "c1", "x"),
+                edge("e8", "x", "appr"),
+                edge("e9", "appr", "j2"),
+                edge("e10", "y", "j2"),
+                edge("e11", "j2", "e"),
+                edge("e12", "c1", "appr2"),
+                edge("e13", "appr2", "appr"),
+            ],
+        );
+        let renamed_plan =
+            plan_migration(&state, &old, &renamed_on_path, 8, "mig-branch-appr").unwrap();
+        assert_eq!(renamed_plan.added_approvals(), ["appr2"]);
+        let replaced_bypass = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                cond("c2"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c2"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c2", "x"),
+                edge("e7", "c2", "appr2"),
+                edge("e8", "appr2", "j"),
+                edge("e9", "x", "appr"),
+                edge("e10", "appr", "j"),
+                edge("e11", "y", "j"),
+                edge("e12", "j", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &replaced_bypass, 8, "mig-branch-appr")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let replaced_on_path = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                cond("c2"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c2"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c2", "x"),
+                edge("e7", "c2", "appr2"),
+                edge("e8", "appr2", "appr"),
+                edge("e9", "x", "appr"),
+                edge("e10", "appr", "j"),
+                edge("e11", "y", "j"),
+                edge("e12", "j", "e"),
+            ],
+        );
+        let replaced_plan =
+            plan_migration(&state, &old, &replaced_on_path, 8, "mig-branch-appr").unwrap();
+        assert_eq!(replaced_plan.added_approvals(), ["appr2"]);
+        let renamed_post_join_bypass = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                cond("c2"),
+                node("x2", NodeKind::Task),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                cond("cz"),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c2"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c2", "x2"),
+                edge("e7", "c2", "j"),
+                edge("e8", "x2", "j"),
+                edge("e9", "y", "j"),
+                edge("e10", "j", "cz"),
+                edge("e11", "cz", "appr"),
+                edge("e12", "cz", "e"),
+                edge("e13", "appr", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &old,
+                &renamed_post_join_bypass,
+                8,
+                "mig-branch-appr"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let scope = scope();
+        let at_x = CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "b",
+                key: "kb",
+                output: "out-b",
+                next_node: Some("sp"),
+            })
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 3,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "sp",
+                key: "ksp",
+                output: "out-sp",
+                next_node: Some("c1"),
+            })
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 4,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "c1",
+                key: "kc1",
+                output: "out-c1",
+                next_node: Some("x"),
+            })
+            .unwrap()
+            .release_lease(5, &scope, 1)
+            .unwrap();
+        assert_eq!(at_x.current_node(), Some("x"));
+        let dormant = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "c1"),
+                edge("e5", "sp", "y"),
+                edge("e6", "c1", "appr"),
+                edge("e7", "c1", "x"),
+                edge("e8", "x", "appr"),
+                edge("e9", "appr", "j"),
+                edge("e10", "y", "j"),
+                edge("e11", "j", "e"),
+                edge("e12", "c1", "appr2"),
+                edge("e13", "appr2", "j"),
+            ],
+        );
+        let dormant_plan = plan_migration(&at_x, &old, &dormant, 8, "mig-branch-appr").unwrap();
+        assert_eq!(dormant_plan.current_node(), Some("x"));
+        assert_eq!(dormant_plan.steps(), at_x.steps());
+        assert!(dormant_plan.added_approvals().is_empty());
+    }
+
+    #[test]
+    fn inserted_branch_approval_dissolved_split_stays_mandatory() {
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                cond("k"),
+                split_node("sp", "j"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("z", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "k"),
+                edge("e3", "k", "sp"),
+                edge("e4", "k", "z"),
+                edge("e5", "sp", "c1"),
+                edge("e6", "sp", "y"),
+                edge("e7", "c1", "x"),
+                edge("e8", "c1", "appr"),
+                edge("e9", "x", "appr"),
+                edge("e10", "appr", "j"),
+                edge("e11", "y", "j"),
+                edge("e12", "j", "e"),
+                edge("e13", "z", "e"),
+            ],
+        );
+        let scope = scope();
+        let state = CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("k"),
+            })
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap();
+        assert_eq!(state.current_node(), Some("k"));
+        let dissolved = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                cond("k"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("z", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "k"),
+                edge("e3", "k", "x"),
+                edge("e4", "k", "z"),
+                edge("e5", "x", "appr"),
+                edge("e6", "appr", "e"),
+                edge("e7", "z", "e"),
+            ],
+        );
+        let plan = plan_migration(&state, &old, &dissolved, 8, "mig-branch-appr").unwrap();
+        assert_eq!(plan.current_node(), Some("k"));
+        assert_eq!(plan.steps(), state.steps());
+        assert!(plan.added_approvals().is_empty());
+        let dissolved_bypass = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                cond("k"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("appr2", NodeKind::Approval),
+                node("z", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "k"),
+                edge("e3", "k", "c1"),
+                edge("e4", "k", "z"),
+                edge("e5", "c1", "x"),
+                edge("e6", "c1", "appr2"),
+                edge("e7", "appr2", "e"),
+                edge("e8", "x", "appr"),
+                edge("e9", "appr", "e"),
+                edge("e10", "z", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &dissolved_bypass, 8, "mig-branch-appr")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let dissolved_post_join_bypass = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                cond("k"),
+                node("x", NodeKind::Task),
+                cond("cz"),
+                node("appr", NodeKind::Approval),
+                node("z", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "k"),
+                edge("e3", "k", "x"),
+                edge("e4", "k", "z"),
+                edge("e5", "x", "cz"),
+                edge("e6", "cz", "appr"),
+                edge("e7", "cz", "e"),
+                edge("e8", "appr", "e"),
+                edge("e9", "z", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &old,
+                &dissolved_post_join_bypass,
+                8,
+                "mig-branch-appr"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let unanchored = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                cond("k"),
+                split_node("sp", "j"),
+                node("n1", NodeKind::Task),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("appr", NodeKind::Approval),
+                node("z", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "k"),
+                edge("e3", "k", "sp"),
+                edge("e4", "k", "z"),
+                edge("e5", "sp", "n1"),
+                edge("e6", "sp", "y"),
+                edge("e7", "n1", "j"),
+                edge("e8", "y", "j"),
+                edge("e9", "j", "appr"),
+                edge("e10", "appr", "e"),
+                edge("e11", "z", "e"),
+            ],
+        );
+        let unanchored_plan =
+            plan_migration(&state, &old, &unanchored, 8, "mig-branch-appr").unwrap();
+        assert!(unanchored_plan.added_approvals().is_empty());
+        let unanchored_bypass = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                cond("k"),
+                split_node("sp", "j"),
+                cond("c1"),
+                node("x", NodeKind::Task),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("appr", NodeKind::Approval),
+                node("z", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "k"),
+                edge("e3", "k", "sp"),
+                edge("e4", "k", "z"),
+                edge("e5", "sp", "c1"),
+                edge("e6", "sp", "y"),
+                edge("e7", "c1", "x"),
+                edge("e8", "c1", "j"),
+                edge("e9", "x", "j"),
+                edge("e10", "y", "j"),
+                edge("e11", "j", "e"),
+                edge("e12", "z", "appr"),
+                edge("e13", "appr", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &unanchored_bypass, 8, "mig-branch-appr")),
             "GRAPH_MIGRATION_INCOMPATIBLE"
         );
     }
