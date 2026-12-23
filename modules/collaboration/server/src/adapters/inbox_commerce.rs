@@ -126,6 +126,7 @@ pub struct CommerceInboxTargets {
     branch_id: Option<String>,
     department_id: Option<String>,
     assignment_id: Option<String>,
+    role: Option<String>,
     enforcement: Option<PackageEnforcementMode>,
 }
 
@@ -135,6 +136,7 @@ impl CommerceInboxTargets {
             branch_id: branch_id.map(str::to_owned),
             department_id: department_id.map(str::to_owned),
             assignment_id: None,
+            role: None,
             enforcement: None,
         }
     }
@@ -145,6 +147,11 @@ impl CommerceInboxTargets {
         self.assignment_id = assignment_id
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
+        self
+    }
+
+    pub fn role(mut self, role: Option<&str>) -> Self {
+        self.role = role.filter(|value| !value.is_empty()).map(str::to_owned);
         self
     }
 
@@ -164,31 +171,46 @@ impl Default for CommerceInboxTargets {
     }
 }
 
-/// Retained `commercePackageEnforcementMode`, mirrored from composition:
-/// disabled opens the read, enforced requires the local environment, and an
-/// unknown value fails closed instead of bypassing the paywall.
-fn enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
-    let misconfigured = || {
-        BusinessError::new(
-            FailureKind::Unavailable,
-            "PACKAGE_ENFORCEMENT_CONFIGURATION",
-            "Package enforcement is unavailable.",
-        )
-    };
-    match std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
-        .unwrap_or_else(|_| "disabled".to_owned())
-        .as_str()
-    {
-        "disabled" => Ok(PackageEnforcementMode::Disabled),
-        "shadow" => Ok(PackageEnforcementMode::Shadow),
-        "enforced" => {
-            if std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local") {
-                return Err(misconfigured());
-            }
-            Ok(PackageEnforcementMode::Enforced)
-        }
-        _ => Err(misconfigured()),
+fn configuration_error() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PACKAGE_ENFORCEMENT_CONFIGURATION",
+        "Package enforcement is unavailable.",
+    )
+}
+
+fn mode_value(value: Result<String, std::env::VarError>) -> Result<String, BusinessError> {
+    match value {
+        Ok(mode) => Ok(mode),
+        Err(std::env::VarError::NotPresent) => Ok("disabled".to_owned()),
+        Err(std::env::VarError::NotUnicode(_)) => Err(configuration_error()),
     }
+}
+
+fn enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = mode_value(std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT"))?;
+    let environment = std::env::var("ERPX_ENVIRONMENT").ok();
+    enforcement_mode_for(&mode, environment.as_deref())
+}
+
+fn enforcement_mode_for(
+    mode: &str,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match mode {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => return Err(configuration_error()),
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
 }
 
 /// Retained `source()` row for `type: "order"`: identity, scope and kind.
@@ -248,16 +270,7 @@ fn scoped(
 /// assignment must allow the permission over the order's own scope. This is
 /// the database-current half of the oracle; the static JWT `requirePermission`
 /// check is subsumed by `iam_role_allows` on that assignment.
-async fn current_authority(
-    c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    now: i64,
-    record: &OrderRecord,
-) -> Result<(), BusinessError> {
-    let authorized: Option<String> = sqlx::query_scalar(
-        "SELECT g.id FROM assignments g \
+const AUTHORITY_SQL: &str = "SELECT g.id FROM assignments g \
           WHERE g.company_id=$1 AND g.user_id=$2 AND ($3::text IS NULL OR g.id=$3) \
           AND g.revoked_at IS NULL \
           AND g.valid_from<=$4 AND g.valid_until>$4 \
@@ -267,14 +280,33 @@ async fn current_authority(
           AND (g.scope_kind='holding' \
             OR (g.scope_kind='branch' AND g.scope_node_id=$5) \
             OR (g.scope_kind='department' AND g.scope_node_id=$6)) \
-          ORDER BY g.version DESC LIMIT 1",
-    )
+          AND ($7::text IS NULL OR g.role=$7) \
+          ORDER BY g.version DESC LIMIT 1";
+
+fn role_missing(assignment_id: Option<&str>, signed_role: Option<&str>) -> bool {
+    assignment_id.is_some() && signed_role.is_none()
+}
+
+async fn current_authority(
+    c: &mut PgConnection,
+    company_id: &str,
+    user_id: &str,
+    assignment_id: Option<&str>,
+    signed_role: Option<&str>,
+    now: i64,
+    record: &OrderRecord,
+) -> Result<(), BusinessError> {
+    if role_missing(assignment_id, signed_role) {
+        return Err(commerce_access_changed());
+    }
+    let authorized: Option<String> = sqlx::query_scalar(AUTHORITY_SQL)
     .bind(company_id)
     .bind(user_id)
     .bind(assignment_id)
     .bind(now)
     .bind(record.branch_id.as_deref())
     .bind(record.department_id.as_deref())
+    .bind(signed_role)
     .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())?;
@@ -311,6 +343,17 @@ async fn purchase_history(
     Ok(())
 }
 
+fn deferral(source_type: &str, source_id: &str) -> Option<BusinessError> {
+    if is_commerce_inbox_target(source_type) {
+        return None;
+    }
+    if retained_inbox_destination(source_type, source_id).is_some() {
+        Some(owner_unavailable())
+    } else {
+        Some(unsupported())
+    }
+}
+
 impl InboxTargetPort for CommerceInboxTargets {
     fn target<'a>(
         &'a mut self,
@@ -322,6 +365,9 @@ impl InboxTargetPort for CommerceInboxTargets {
         _source_version: i64,
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
+            if let Some(error) = deferral(source_type, source_id) {
+                return Err(error);
+            }
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
             let mode = match self.enforcement {
                 Some(mode) => mode,
@@ -353,6 +399,7 @@ impl InboxTargetPort for CommerceInboxTargets {
                         company.as_str(),
                         user_id,
                         self.assignment_id.as_deref(),
+                        self.role.as_deref(),
                         now,
                         &record,
                     )
@@ -369,9 +416,6 @@ impl InboxTargetPort for CommerceInboxTargets {
                         })),
                     }))
                 }
-                _ if retained_inbox_destination(source_type, source_id).is_some() => {
-                    Err(owner_unavailable())
-                }
                 _ => Err(unsupported()),
             }
         })
@@ -381,6 +425,7 @@ impl InboxTargetPort for CommerceInboxTargets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
 
     #[test]
     fn routing_covers_only_the_commerce_slice() {
@@ -472,5 +517,125 @@ mod tests {
             changed.message,
             "Choose a current authorized Commerce work role."
         );
+    }
+
+    #[test]
+    fn role_builder_binds_the_signed_role_and_clears_on_empty() {
+        assert_eq!(CommerceInboxTargets::default().role, None);
+        let bound = CommerceInboxTargets::new(None, None).role(Some("commerce_reader"));
+        assert_eq!(bound.role.as_deref(), Some("commerce_reader"));
+        let cleared = CommerceInboxTargets::new(None, None)
+            .role(Some("commerce_reader"))
+            .role(Some(""));
+        assert_eq!(cleared.role, None);
+        assert_eq!(CommerceInboxTargets::new(None, None).role(None).role, None);
+    }
+
+    #[test]
+    fn authority_sql_pins_company_assignment_and_signed_role() {
+        assert!(AUTHORITY_SQL.contains("WHERE g.company_id=$1 AND g.user_id=$2"));
+        assert!(AUTHORITY_SQL.contains("($3::text IS NULL OR g.id=$3)"));
+        assert!(AUTHORITY_SQL.contains("g.revoked_at IS NULL"));
+        assert!(AUTHORITY_SQL.contains("($7::text IS NULL OR g.role=$7)"));
+        assert!(AUTHORITY_SQL
+            .contains("iam_role_allows(g.role,g.company_id,'commerce.read')"));
+        for placeholder in ["$1", "$2", "$3", "$4", "$5", "$6", "$7"] {
+            assert!(
+                AUTHORITY_SQL.contains(placeholder),
+                "authority SQL must bind {placeholder}"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_assignment_without_signed_role_fails_closed() {
+        assert!(role_missing(Some("grant-1"), None));
+        assert!(!role_missing(Some("grant-1"), Some("commerce_reader")));
+        assert!(!role_missing(None, None));
+        assert!(!role_missing(None, Some("commerce_reader")));
+    }
+
+    #[test]
+    fn deferral_decides_non_commerce_sources_before_any_gate() {
+        assert!(deferral("commerce_order", "ord-1").is_none());
+        let owned = deferral("support_ticket", "t-1").expect("retained owner source must defer");
+        assert_eq!(owned.code, "INBOX_TARGET_PORT_UNAVAILABLE");
+        let unknown = deferral("future_source", "x").expect("unknown source must defer");
+        assert_eq!(unknown.code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
+    }
+
+    #[test]
+    fn enforcement_mode_table_matches_the_retained_oracle() {
+        for environment in [None, Some("local"), Some("production")] {
+            assert_eq!(
+                enforcement_mode_for("disabled", environment).unwrap(),
+                PackageEnforcementMode::Disabled
+            );
+        }
+        assert_eq!(
+            enforcement_mode_for("shadow", Some("local")).unwrap(),
+            PackageEnforcementMode::Shadow
+        );
+        assert_eq!(
+            enforcement_mode_for("enforced", Some("local")).unwrap(),
+            PackageEnforcementMode::Enforced
+        );
+        for mode in ["shadow", "enforced"] {
+            for environment in [None, Some("production"), Some("staging")] {
+                let error = enforcement_mode_for(mode, environment).unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unavailable, "{mode}");
+                assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT", "{mode}");
+                assert_eq!(
+                    error.message, "Package enforcement is unavailable in this environment.",
+                    "{mode}"
+                );
+            }
+        }
+        for mode in ["", "bogus", "ENFORCED", "Shadow", " shadow"] {
+            for environment in [None, Some("local"), Some("production")] {
+                let error = enforcement_mode_for(mode, environment).unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unavailable, "{mode}");
+                assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION", "{mode}");
+                assert_eq!(
+                    error.message, "Package enforcement is unavailable.",
+                    "{mode}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_unicode_enforcement_value_fails_closed() {
+        assert_eq!(
+            mode_value(Err(std::env::VarError::NotPresent)).unwrap(),
+            "disabled"
+        );
+        assert_eq!(
+            mode_value(Ok("enforced".to_owned())).unwrap(),
+            "enforced"
+        );
+        let error = mode_value(Err(std::env::VarError::NotUnicode(
+            std::ffi::OsString::from("invalid"),
+        )))
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION");
+        assert_eq!(error.message, "Package enforcement is unavailable.");
+    }
+
+    #[test]
+    fn purchase_gate_permits_shadow_denial_and_protects_enforced_denial() {
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        assert!(PackageEnforcementMode::Enforced.permits(granted));
     }
 }

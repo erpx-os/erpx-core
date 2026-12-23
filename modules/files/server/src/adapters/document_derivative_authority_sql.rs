@@ -13,7 +13,7 @@ pub const CLAIM_SQL: &str =
 pub const PAYMENT_SQL: &str = r#"SELECT * FROM expense_payment_drafts WHERE id=? AND expense_id=? AND company_id=? AND status='draft'"#;
 pub const DRAFT_PAYMENT_SQL: &str = r#"SELECT 1 FROM expense_payment_drafts WHERE id=? AND expense_id=? AND company_id=? AND status='draft'"#;
 pub const ACTOR_SQL: &str = r#"SELECT 1 FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) assignments WHERE company_id=? AND id=? AND user_id=? AND role=? AND (?::bigint IS NULL OR version=?) AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?"#;
-pub const APPROVERS_SQL: &str = r#"SELECT s.approver_user_id FROM (SELECT "id","instance_id","ordinal","approver_user_id","authority","state","approver_pool_json","required_role","stage","route_snapshot_json" FROM approval_steps) s JOIN (SELECT "id","company_id","branch_id","department_id","record_type","record_id","phase","cycle","requester_user_id","assignee_user_id","state","current_step","blocked_reason","version","created_at","updated_at","insertion_order" FROM approval_instances) i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=? AND i.company_id=? AND s.state='approved' AND i.cycle=(SELECT MAX(cycle) FROM (SELECT "id","company_id","branch_id","department_id","record_type","record_id","phase","cycle","requester_user_id","assignee_user_id","state","current_step","blocked_reason","version","created_at","updated_at","insertion_order" FROM approval_instances) approval_instances WHERE record_type='expense' AND record_id=?)"#;
+pub const APPROVERS_SQL: &str = r#"SELECT s.approver_user_id FROM (SELECT "id","instance_id","ordinal","approver_user_id","authority","state","approver_pool_json","required_role","stage","route_snapshot_json" FROM approval_steps) s JOIN (SELECT "id","company_id","branch_id","department_id","record_type","record_id","phase","cycle","requester_user_id","assignee_user_id","state","current_step","blocked_reason","version","created_at","updated_at","insertion_order" FROM approval_instances) i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=? AND i.company_id=? AND s.state='approved' AND i.cycle=(SELECT MAX(cycle) FROM (SELECT "id","company_id","branch_id","department_id","record_type","record_id","phase","cycle","requester_user_id","assignee_user_id","state","current_step","blocked_reason","version","created_at","updated_at","insertion_order" FROM approval_instances) approval_instances WHERE record_type='expense' AND record_id=? AND company_id=i.company_id)"#;
 pub const EVIDENCE_V1_READ_SQL: &str = r#"SELECT erpx_json_array_agg(jsonb_build_object('id',a.id,'name',a.original_name,'type',a.media_type,'purpose',a.owner_type,'key',a.object_key,'checksum',a.checksum_sha256,'bytes',a.bytes,
  'pageCount',(SELECT page_count FROM (SELECT "attachment_id","company_id","original_checksum","page_count","created_at" FROM attachment_documents) attachment_documents WHERE attachment_id=a.id AND original_checksum=a.checksum_sha256),
  'pages',erpx_json((SELECT erpx_json_array_agg(jsonb_build_object('page',page_number,'key',object_key,'checksum',checksum_sha256,'bytes',bytes)) FROM (SELECT * FROM (SELECT "id","attachment_id","company_id","page_number","object_key","checksum_sha256","original_checksum","bytes","created_by","created_at" FROM attachment_derivatives) attachment_derivatives WHERE attachment_id=a.id AND original_checksum=a.checksum_sha256 ORDER BY page_number)))
@@ -34,7 +34,6 @@ pub const EVIDENCE_V2_DRAFT_READ_SQL: &str = r#"SELECT erpx_json_array_agg(jsonb
          WHERE l.attachment_id=a.id AND l.state IN ('draft','bound')
            AND s.company_id=? AND s.target_type=a.owner_type AND s.target_id=a.owner_id
        ) ORDER BY id) a"#;
-#[cfg(test)]
 pub const PAYMENT_EXPENSE_ID_SQL: &str =
     r#"SELECT expense_id FROM expense_payment_drafts WHERE id=? AND company_id=?"#;
 pub const CLAIM_GUARD_CONDITION: &str = r#"EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND workflow_stage=? AND version=? AND cancelled_at IS NULL)"#;
@@ -76,4 +75,20 @@ pub const EXPENSE_AUTHORITY_SNAPSHOT_SQL: &str = r#"SELECT jsonb_build_object(
 /// exactly as People Payroll `expense_authority_condition` renders it.
 pub fn expense_authority_condition() -> String {
     format!("({EXPENSE_AUTHORITY_SNAPSHOT_SQL})=?::jsonb")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approvers_cycle_fenced_to_outer_company() {
+        assert!(APPROVERS_SQL.contains("i.company_id=?"));
+        assert!(APPROVERS_SQL.contains("AND company_id=i.company_id"));
+        assert_eq!(APPROVERS_SQL.matches('?').count(), 3);
+        assert_eq!(CLAIM_SQL.matches('?').count(), 2);
+        assert_eq!(PAYMENT_SQL.matches('?').count(), 3);
+        assert_eq!(DRAFT_PAYMENT_SQL.matches('?').count(), 3);
+        assert_eq!(ACTOR_SQL.matches('?').count(), 8);
+    }
 }

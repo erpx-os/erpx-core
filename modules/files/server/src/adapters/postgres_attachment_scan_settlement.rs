@@ -21,6 +21,8 @@ use erpx_platform_shared_server::public::{BusinessError, Clock, IdentifierSource
 use serde::Serialize;
 use sqlx::PgConnection;
 type Error = PgTransactionError<BusinessError>;
+const ERROR_ATTEMPT_SQL: &str = "UPDATE attachment_scan_attempts SET state='error',error_code=$1,completed_at=$2,claim_until=NULL WHERE id=$3 AND attachment_id=$4 AND state='running'AND lease_token=$5 AND claimed_at=$6 AND claim_until=$7 AND claim_until>$2 AND attempt=$9 AND EXISTS(SELECT 1 FROM attachments a WHERE a.id=$4 AND a.company_id=$8)";
+const SETTLE_ATTEMPT_SQL: &str = "UPDATE attachment_scan_attempts SET state=$1,scanner_engine=$2,scanner_signature=$3,scanner_definition_at=$4,result_code=CASE WHEN $1='clean'THEN'OK'ELSE'FOUND'END,completed_at=$5,claim_until=NULL WHERE id=$6 AND attachment_id=$7 AND state='running'AND lease_token=$8 AND claimed_at=$9 AND claim_until=$10 AND claim_until>$5 AND attempt=$12 AND EXISTS(SELECT 1 FROM attachments a WHERE a.id=$7 AND a.company_id=$11)";
 async fn source(
     c: &mut PgConnection,
     p: &PreparedAttachmentScan,
@@ -258,9 +260,9 @@ async fn apply(
     w: &SettlementWrite,
 ) -> Result<(), Error> {
     let n = if w.state == "error" {
-        sqlx::query("UPDATE attachment_scan_attempts SET state='error',error_code=$1,completed_at=$2,claim_until=NULL WHERE id=$3 AND attachment_id=$4 AND state='running'AND lease_token=$5 AND claimed_at=$6 AND claim_until=$7 AND claim_until>$2").bind(&w.code).bind(w.completed).bind(&claim.job_id).bind(&claim.source_id).bind(&claim.token).bind(claim.claimed_at).bind(claim.claim_until).execute(&mut *c).await?.rows_affected()
+        sqlx::query(ERROR_ATTEMPT_SQL).bind(&w.code).bind(w.completed).bind(&claim.job_id).bind(&claim.source_id).bind(&claim.token).bind(claim.claimed_at).bind(claim.claim_until).bind(claim.scope.company_id.as_str()).bind(claim.attempt).execute(&mut *c).await?.rows_affected()
     } else {
-        sqlx::query("UPDATE attachment_scan_attempts SET state=$1,scanner_engine=$2,scanner_signature=$3,scanner_definition_at=$4,result_code=CASE WHEN $1='clean'THEN'OK'ELSE'FOUND'END,completed_at=$5,claim_until=NULL WHERE id=$6 AND attachment_id=$7 AND state='running'AND lease_token=$8 AND claimed_at=$9 AND claim_until=$10 AND claim_until>$5").bind(w.state).bind(&w.engine).bind(&w.signature).bind(w.definition).bind(w.completed).bind(&claim.job_id).bind(&claim.source_id).bind(&claim.token).bind(claim.claimed_at).bind(claim.claim_until).execute(&mut *c).await?.rows_affected()
+        sqlx::query(SETTLE_ATTEMPT_SQL).bind(w.state).bind(&w.engine).bind(&w.signature).bind(w.definition).bind(w.completed).bind(&claim.job_id).bind(&claim.source_id).bind(&claim.token).bind(claim.claimed_at).bind(claim.claim_until).bind(claim.scope.company_id.as_str()).bind(claim.attempt).execute(&mut *c).await?.rows_affected()
     };
     if n != 1 {
         return Err(changed().into());
@@ -278,14 +280,41 @@ async fn apply(
         if n != 1 {
             return Err(changed().into());
         }
-        sqlx::query("UPDATE attachment_links SET expires_at=$1 WHERE upload_intent_id=(SELECT upload_id FROM attachments WHERE id=$2 AND company_id=$3)AND state='draft'").bind(w.completed.checked_add(DRAFT_EXTENSION_MILLIS).ok_or_else(changed)?).bind(&claim.source_id).bind(claim.scope.company_id.as_str()).execute(&mut *c).await?;
+        sqlx::query("UPDATE attachment_links SET expires_at=$1 WHERE upload_intent_id=(SELECT upload_id FROM attachments WHERE id=$2 AND company_id=$3)AND state='draft' AND set_id IN(SELECT id FROM attachment_sets WHERE company_id=$3)").bind(w.completed.checked_add(DRAFT_EXTENSION_MILLIS).ok_or_else(changed)?).bind(&claim.source_id).bind(claim.scope.company_id.as_str()).execute(&mut *c).await?;
     }
     if let Some(l) = &w.ledger {
-        sqlx::query("INSERT INTO attachment_storage_ledger(id,company_id,attachment_id,variant,object_key,bytes,state,created_at)VALUES($1,$2,$3,'preview',$4,$5,'stored',$6)").bind(&l.id).bind(claim.scope.company_id.as_str()).bind(&claim.source_id).bind(&l.key).bind(l.bytes).bind(w.completed).execute(&mut *c).await?;
+        let n=sqlx::query("INSERT INTO attachment_storage_ledger(id,company_id,attachment_id,variant,object_key,bytes,state,created_at)SELECT $1,$2,$3,'preview',$4,$5,'stored',$6 WHERE EXISTS(SELECT 1 FROM attachments WHERE id=$3 AND company_id=$2)").bind(&l.id).bind(claim.scope.company_id.as_str()).bind(&claim.source_id).bind(&l.key).bind(l.bytes).bind(w.completed).execute(&mut *c).await?.rows_affected();
+        if n != 1 {
+            return Err(changed().into());
+        }
     }
-    sqlx::query("INSERT INTO attachment_events(id,company_id,attachment_id,actor_id,action,details_json,created_at)VALUES($1,$2,$3,'system:jobs',$4,$5,$6)").bind(&w.event.id).bind(claim.scope.company_id.as_str()).bind(&claim.source_id).bind(w.event.action).bind(&w.event.details).bind(w.completed).execute(&mut *c).await?;
+    let n=sqlx::query("INSERT INTO attachment_events(id,company_id,attachment_id,actor_id,action,details_json,created_at)SELECT $1,$2,$3,'system:jobs',$4,$5,$6 WHERE EXISTS(SELECT 1 FROM attachments WHERE id=$3 AND company_id=$2)").bind(&w.event.id).bind(claim.scope.company_id.as_str()).bind(&claim.source_id).bind(w.event.action).bind(&w.event.details).bind(w.completed).execute(&mut *c).await?.rows_affected();
+    if n != 1 {
+        return Err(changed().into());
+    }
     if let Some(r) = &w.retry {
-        sqlx::query("INSERT INTO attachment_scan_attempts(id,attachment_id,attempt,state,created_at)VALUES($1,$2,$3,'pending',$4)").bind(&r.id).bind(&claim.source_id).bind(r.attempt).bind(r.due).execute(&mut *c).await?;
+        let n=sqlx::query("INSERT INTO attachment_scan_attempts(id,attachment_id,attempt,state,created_at)SELECT $1,$2,$3,'pending',$4 WHERE EXISTS(SELECT 1 FROM attachments WHERE id=$2 AND company_id=$5)").bind(&r.id).bind(&claim.source_id).bind(r.attempt).bind(r.due).bind(claim.scope.company_id.as_str()).execute(&mut *c).await?.rows_affected();
+        if n != 1 {
+            return Err(changed().into());
+        }
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attempt_sql_fences_late_results_by_attempt_and_lease() {
+        for sql in [ERROR_ATTEMPT_SQL, SETTLE_ATTEMPT_SQL] {
+            assert!(sql.contains("state='running'"), "{sql}");
+            assert!(sql.contains("lease_token="), "{sql}");
+            assert!(sql.contains("claimed_at="), "{sql}");
+            assert!(sql.contains("claim_until="), "{sql}");
+            assert!(sql.contains("attempt="), "{sql}");
+            assert!(sql.contains("EXISTS(SELECT 1 FROM attachments"), "{sql}");
+        }
+        assert!(ERROR_ATTEMPT_SQL.contains("attempt=$9"));
+        assert!(SETTLE_ATTEMPT_SQL.contains("attempt=$12"));
+    }
 }

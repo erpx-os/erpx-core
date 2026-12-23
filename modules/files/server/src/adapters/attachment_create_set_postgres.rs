@@ -74,6 +74,21 @@ const SET_COLUMNS: &str = "id,company_id,target_type,target_id,component_kind,co
     purpose_key,expected_target_version,policy_version,classification,required_count,max_files,\
     state,created_at,updated_at";
 
+const INSERT_CREATED_EVENT_SQL: &str = "INSERT INTO attachment_events(id,company_id,set_id,actor_id,action,details_json,created_at) \
+    SELECT $1,$2,s.id,$3,'set.created',$4,$5 FROM attachment_sets s WHERE s.id=$6 AND s.company_id=$2";
+
+fn one_row(rows: u64) -> Result<(), Error> {
+    if rows != 1 {
+        return Err(BusinessError::new(
+            erpx_platform_shared_server::public::FailureKind::Conflict,
+            "ATTACHMENT_SET_CHANGED",
+            "The original file set changed. Refresh before retrying.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn set_row(row: &sqlx::postgres::PgRow) -> Result<AttachmentSetRow, Error> {
     Ok(AttachmentSetRow {
         id: row.try_get("id")?,
@@ -316,15 +331,7 @@ impl<A: AttachmentCreateSetAuthority> AttachmentSetCreatePorts<PgConnection>
             .bind(facts.now)
             .execute(&mut *c)
             .await?;
-            if written.rows_affected() != 1 {
-                return Err(BusinessError::new(
-                    erpx_platform_shared_server::public::FailureKind::Conflict,
-                    "ATTACHMENT_SET_CHANGED",
-                    "The original file set changed. Refresh before retrying.",
-                )
-                .into());
-            }
-            Ok(())
+            one_row(written.rows_affected())
         })
     }
 
@@ -342,27 +349,16 @@ impl<A: AttachmentCreateSetAuthority> AttachmentSetCreatePorts<PgConnection>
             // SR_003; the event id is `attachment-event-` + a fresh UUID,
             // as retained `identifiers.next()` produced.
             let event_id = format!("attachment-event-{}", uuid::Uuid::new_v4());
-            let written = sqlx::query(
-                "INSERT INTO attachment_events(id,company_id,set_id,actor_id,action,details_json,created_at) \
-                 VALUES($1,$2,$3,$4,'set.created',$5,$6)",
-            )
-            .bind(&event_id)
-            .bind(company_id)
-            .bind(set_id)
-            .bind(user_id)
-            .bind(details_json)
-            .bind(now)
-            .execute(&mut *c)
-            .await?;
-            if written.rows_affected() != 1 {
-                return Err(BusinessError::new(
-                    erpx_platform_shared_server::public::FailureKind::Conflict,
-                    "ATTACHMENT_SET_CHANGED",
-                    "The original file set changed. Refresh before retrying.",
-                )
-                .into());
-            }
-            Ok(())
+            let written = sqlx::query(INSERT_CREATED_EVENT_SQL)
+                .bind(&event_id)
+                .bind(company_id)
+                .bind(user_id)
+                .bind(details_json)
+                .bind(now)
+                .bind(set_id)
+                .execute(&mut *c)
+                .await?;
+            one_row(written.rows_affected())
         })
     }
 
@@ -472,5 +468,35 @@ impl<A: AttachmentCreateSetAuthority> AttachmentSetCreatePorts<PgConnection>
             .await?;
             Ok(exists)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn created_event_insert_requires_set_in_same_company() {
+        assert!(
+            INSERT_CREATED_EVENT_SQL
+                .contains("SELECT $1,$2,s.id,$3,'set.created',$4,$5")
+        );
+        assert!(
+            INSERT_CREATED_EVENT_SQL
+                .contains("FROM attachment_sets s WHERE s.id=$6 AND s.company_id=$2")
+        );
+    }
+
+    #[test]
+    fn row_count_guard_rejects_zero_and_multi() {
+        assert!(one_row(1).is_ok());
+        for rows in [0, 2] {
+            match one_row(rows) {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "ATTACHMENT_SET_CHANGED")
+                }
+                _ => panic!("expected ATTACHMENT_SET_CHANGED business error"),
+            }
+        }
     }
 }

@@ -565,6 +565,40 @@ where
     }
 }
 
+fn bind_dialect_mismatch() -> Error {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ATTACHMENT_SET_CHANGED",
+        "The original file binding changed. Refresh before retrying.",
+    )
+    .into()
+}
+
+fn require_bind_dialect(recorded: Option<bool>, requested: bool) -> Result<(), Error> {
+    match recorded {
+        Some(recorded) if recorded != requested => Err(bind_dialect_mismatch()),
+        _ => Ok(()),
+    }
+}
+
+async fn recorded_bind_dialect(
+    c: &mut PgConnection,
+    company: &CompanyId,
+    set_id: &str,
+) -> Result<Option<bool>, Error> {
+    let recorded: Option<Option<bool>> = sqlx::query_scalar(
+        "SELECT (SELECT COALESCE((event.details_json::jsonb->>'compatibilityAdapter')::boolean,false) \
+         FROM attachment_events event WHERE event.set_id=s.id AND event.company_id=s.company_id \
+         AND event.action='set.created' ORDER BY event.created_at,event.id LIMIT 1) \
+         FROM attachment_sets s WHERE s.id=$1 AND s.company_id=$2",
+    )
+    .bind(set_id)
+    .bind(company.as_str())
+    .fetch_optional(&mut *c)
+    .await?;
+    Ok(recorded.flatten())
+}
+
 /// Bind one generic standalone record or publication source on the
 /// caller's serializable unit through the landed executor. The caller
 /// owns the transaction, pool and commit and must roll back on error;
@@ -598,6 +632,8 @@ where
     F: FinanceAttachmentVersionPort + Sync,
 {
     require_serializable(connection).await?;
+    let recorded = recorded_bind_dialect(connection, company, set_id).await?;
+    require_bind_dialect(recorded, compatibility_adapter)?;
     bind_generic_record_in_unit(
         connection,
         authority,
@@ -632,6 +668,27 @@ mod tests {
             error.message,
             "The record changed before evidence was bound."
         );
+    }
+
+    #[test]
+    fn bind_dialect_admits_only_the_recorded_dialect() {
+        assert!(require_bind_dialect(Some(false), false).is_ok());
+        assert!(require_bind_dialect(Some(true), true).is_ok());
+        assert!(require_bind_dialect(None, false).is_ok());
+        assert!(require_bind_dialect(None, true).is_ok());
+        for (recorded, requested) in [(false, true), (true, false)] {
+            assert!(
+                matches!(
+                    require_bind_dialect(Some(recorded), requested),
+                    Err(PgTransactionError::Business(error))
+                        if error.code == "ATTACHMENT_SET_CHANGED"
+                            && error.kind == FailureKind::Conflict
+                            && error.message
+                                == "The original file binding changed. Refresh before retrying."
+                ),
+                "{recorded} recorded, {requested} requested"
+            );
+        }
     }
 
     #[test]

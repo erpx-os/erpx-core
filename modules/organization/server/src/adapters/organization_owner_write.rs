@@ -511,6 +511,8 @@ pub const MEMBER_PROFILE_LEVEL_HISTORY: &str = "member_profile_level_history";
 pub const MEMBER_PROFILE: &str = "member_profile";
 pub const MEMBER_PROFILE_MEDIA_AVATAR: &str = "member_profile_media_avatar";
 pub const MEMBER_PROFILE_MEDIA_COVER: &str = "member_profile_media_cover";
+const SQL_MEMBER_PROFILE_MEDIA_AVATAR: &str = "SELECT avatar_key AS key,avatar_media_type AS media_type FROM member_profiles WHERE user_id=?";
+const SQL_MEMBER_PROFILE_MEDIA_COVER: &str = "SELECT cover_key AS key,cover_media_type AS media_type FROM member_profiles WHERE user_id=?";
 /// Native-owned profile-media image-at-version read. SELECT-only.
 pub const PROFILE_MEDIA_IMAGE_AVATAR: &str = "profile_media_image_avatar";
 pub const PROFILE_MEDIA_IMAGE_COVER: &str = "profile_media_image_cover";
@@ -1695,12 +1697,8 @@ fn sql(kind: &str) -> Option<&'static str> {
         MEMBER_PROFILE => {
             "SELECT user_id,bio,links_json,avatar_key,cover_key,avatar_media_type,cover_media_type,version FROM member_profiles WHERE user_id=?"
         }
-        MEMBER_PROFILE_MEDIA_AVATAR => {
-            "SELECT avatar_key AS key,avatar_media_type AS media_type FROM member_profiles WHERE user_id=?"
-        }
-        MEMBER_PROFILE_MEDIA_COVER => {
-            "SELECT cover_key AS key,cover_media_type AS media_type FROM member_profiles WHERE user_id=?"
-        }
+        MEMBER_PROFILE_MEDIA_AVATAR => SQL_MEMBER_PROFILE_MEDIA_AVATAR,
+        MEMBER_PROFILE_MEDIA_COVER => SQL_MEMBER_PROFILE_MEDIA_COVER,
         PROFILE_MEDIA_IMAGE_AVATAR => {
             "SELECT avatar_key AS key FROM member_profiles WHERE user_id=? AND version=?"
         }

@@ -35,7 +35,7 @@ WHERE id=$1 AND company_id=$2 AND revoked_at IS NULL AND source_state='available
 "#;
 
 const RECEIPT_SQL: &str = r#"
-SELECT operation,request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2
+SELECT operation,request_hash,result_json,record_id FROM command_receipts WHERE command_id=$1 AND actor_id=$2
 "#;
 
 const EXISTING_SQL: &str = r#"
@@ -69,12 +69,6 @@ INSERT INTO attachment_storage_ledger(
 ) VALUES($1,$2,$3,'derivative',$4,$5,'stored',$6) ON CONFLICT(id) DO NOTHING
 "#;
 
-/// Retained `people_payroll_rd_expense_payment_draft_expense_id`
-/// (`document_derivative_authority_sql::PAYMENT_EXPENSE_ID_SQL`, pinned equal
-/// by test after renumbering).
-const PAYMENT_EXPENSE_SQL: &str =
-    "SELECT expense_id FROM expense_payment_drafts WHERE id=$1 AND company_id=$2";
-
 fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -97,6 +91,14 @@ fn source_changed() -> BusinessError {
         "DOCUMENT_SOURCE_CHANGED",
         "The expense source changed. Reload before preparing pages.",
     )
+}
+
+fn same_authority(a: &DerivativeAuthority, b: &DerivativeAuthority) -> bool {
+    a == b
+}
+
+fn payment_matches(current: Option<&str>, expense_id: &str) -> bool {
+    current == Some(expense_id)
 }
 
 /// One guard bind, in retained bind order.
@@ -167,6 +169,47 @@ async fn require_serializable(c: &mut PgConnection) -> Result<(), Error> {
     Ok(())
 }
 
+fn source_guards(
+    company_id: &str,
+    authority: &DerivativeAuthority,
+) -> Option<Vec<(String, Vec<GuardBind>)>> {
+    if authority.authority_args.len() != 7 {
+        return None;
+    }
+    let mut authority_binds: Vec<GuardBind> = authority
+        .authority_args
+        .iter()
+        .map(|arg| GuardBind::Text(arg.clone()))
+        .collect();
+    authority_binds.push(GuardBind::Text(authority.authority_snapshot.clone()));
+    let mut guards = vec![
+        (
+            crate::adapters::document_derivative_authority_sql::expense_authority_condition(),
+            authority_binds,
+        ),
+        (
+            CLAIM_GUARD_CONDITION.to_owned(),
+            vec![
+                GuardBind::Text(authority.expense_id.clone()),
+                GuardBind::Text(company_id.to_owned()),
+                GuardBind::Text(authority.workflow_stage.clone()),
+                GuardBind::Int(authority.version),
+            ],
+        ),
+    ];
+    if let Some(payment_version) = authority.payment_version {
+        guards.push((
+            PAYMENT_GUARD_CONDITION.to_owned(),
+            vec![
+                GuardBind::Text(authority.payment_id.clone()?),
+                GuardBind::Text(company_id.to_owned()),
+                GuardBind::Int(payment_version),
+            ],
+        ));
+    }
+    Some(guards)
+}
+
 /// Composition supplies the current owning expense authority. It receives the
 /// current actor plus the resolved expense/payment facts and returns the full
 /// guard-ready authority image; it never mints a request-derived grant.
@@ -180,6 +223,92 @@ pub trait ExpenseDerivativeAuthority: Send + Sync {
         expense_id: &'a str,
         payment_id: Option<&'a str>,
     ) -> PgWorkFuture<'a, DerivativeAuthority, BusinessError>;
+
+    fn payment_expense<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _company_id: &'a str,
+        _payment_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
+        Box::pin(async move { Err(PgTransactionError::Business(unavailable())) })
+    }
+
+    fn replay_receipt<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a CommandActor,
+        key: &'a str,
+    ) -> PgWorkFuture<'a, Option<(String, String, Option<String>, Option<String>)>, BusinessError>
+    {
+        Box::pin(async move {
+            let row: Option<(String, String, Option<String>, Option<String>)> =
+                sqlx::query_as(RECEIPT_SQL)
+                    .bind(key)
+                    .bind(actor.user_id.as_str())
+                    .fetch_optional(&mut *c)
+                    .await
+                    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+            if row.is_some() {
+                return Ok(row);
+            }
+            let foreign: Option<String> = sqlx::query_scalar(
+                "SELECT command_id FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(key)
+            .fetch_optional(&mut *c)
+            .await
+            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+            if foreign.is_some() {
+                return Err(PgTransactionError::Business(conflict()));
+            }
+            Ok(None)
+        })
+    }
+
+    fn record_receipt<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        user_id: &'a str,
+        expense_id: &'a str,
+        key: &'a str,
+        fingerprint: &'a str,
+        result_json: &'a str,
+        authority_json: &'a str,
+        now: i64,
+    ) -> PgWorkFuture<'a, String, BusinessError> {
+        Box::pin(async move {
+            sqlx::query_scalar(RECEIPT_INSERT_SQL)
+                .bind(key)
+                .bind(DERIVATIVE_OPERATION)
+                .bind(user_id)
+                .bind(fingerprint)
+                .bind(expense_id)
+                .bind(result_json)
+                .bind(now)
+                .bind(authority_json)
+                .fetch_one(&mut *c)
+                .await
+                .map_err(|_| PgTransactionError::Business(unavailable()))
+        })
+    }
+
+    fn verify_source<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        company_id: &'a str,
+        authority: &'a DerivativeAuthority,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let guards = source_guards(company_id, authority)
+                .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+            for (condition, binds) in &guards {
+                if !eval_guard(c, condition, binds).await? {
+                    return Err(source_changed().into());
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -240,17 +369,7 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
         company_id: &'a str,
         payment_id: &'a str,
     ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
-        Box::pin(async move {
-            // Retained `people_payroll_rd_expense_payment_draft_expense_id`:
-            // SELECT expense_id FROM expense_payment_drafts WHERE id=? AND company_id=?
-            let row: Option<String> = sqlx::query_scalar(PAYMENT_EXPENSE_SQL)
-                .bind(payment_id)
-                .bind(company_id)
-                .fetch_optional(&mut *c)
-                .await
-                .map_err(|_| PgTransactionError::Business(unavailable()))?;
-            Ok(row)
-        })
+        self.authority.payment_expense(c, company_id, payment_id)
     }
 
     fn authority<'a>(
@@ -271,27 +390,22 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
         fingerprint: &'a str,
     ) -> PgWorkFuture<'a, Option<DocumentDerivativeResult>, BusinessError> {
         Box::pin(async move {
-            let row: Option<(String, String, Option<String>)> = sqlx::query_as(RECEIPT_SQL)
-                .bind(key)
-                .bind(actor.user_id.as_str())
-                .fetch_optional(&mut *c)
-                .await
-                .map_err(|_| PgTransactionError::Business(unavailable()))?;
-            let Some((operation, request_hash, result_json)) = row else {
-                let foreign: Option<String> = sqlx::query_scalar(
-                    "SELECT command_id FROM command_receipts WHERE command_id=$1",
-                )
-                .bind(key)
-                .fetch_optional(&mut *c)
-                .await
-                .map_err(|_| PgTransactionError::Business(unavailable()))?;
-                if foreign.is_some() {
-                    return Err(PgTransactionError::Business(conflict()));
-                }
+            let row = self.authority.replay_receipt(&mut *c, actor, key).await?;
+            let Some((operation, request_hash, result_json, record_id)) = row else {
                 return Ok(None);
             };
             if operation != DERIVATIVE_OPERATION || request_hash != fingerprint {
                 return Err(PgTransactionError::Business(conflict()));
+            }
+            let record_id = record_id
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+            let fresh = self
+                .authority
+                .prepare(c, actor, &record_id, None)
+                .await?;
+            if fresh.expense_id != record_id {
+                return Err(PgTransactionError::Business(source_changed()));
             }
             let result_json =
                 result_json.ok_or_else(|| PgTransactionError::Business(unavailable()))?;
@@ -354,57 +468,29 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
         Box::pin(async move {
             require_serializable(c).await?;
             let company = actor.company_id.as_str();
-            let bytes = command.bytes.len() as i64;
-            // Retained guard order (native-files-commit effects):
-            // authority snapshot, source guards (claim, payment, evidence),
-            // page-count, storage — all before any written effect.
-            if authority.authority_args.len() != 7 {
-                return Err(PgTransactionError::Business(unavailable()));
-            }
-            let mut authority_binds: Vec<GuardBind> = authority
-                .authority_args
-                .iter()
-                .map(|arg| GuardBind::Text(arg.clone()))
-                .collect();
-            authority_binds.push(GuardBind::Text(authority.authority_snapshot.clone()));
-            let condition =
-                crate::adapters::document_derivative_authority_sql::expense_authority_condition();
-            if !eval_guard(c, &condition, &authority_binds).await? {
-                return Err(source_changed().into());
-            }
-            let claim_ok = eval_guard(
-                c,
-                CLAIM_GUARD_CONDITION,
-                &[
-                    GuardBind::Text(authority.expense_id.clone()),
-                    GuardBind::Text(company.to_owned()),
-                    GuardBind::Text(authority.workflow_stage.clone()),
-                    GuardBind::Int(authority.version),
-                ],
-            )
-            .await?;
-            if !claim_ok {
-                return Err(source_changed().into());
-            }
-            if let Some(payment_version) = authority.payment_version {
-                let payment_id = authority
-                    .payment_id
-                    .clone()
-                    .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
-                let payment_ok = eval_guard(
-                    c,
-                    PAYMENT_GUARD_CONDITION,
-                    &[
-                        GuardBind::Text(payment_id),
-                        GuardBind::Text(company.to_owned()),
-                        GuardBind::Int(payment_version),
-                    ],
-                )
-                .await?;
-                if !payment_ok {
+            if let Some(payment_id) = authority.payment_id.as_deref() {
+                let current = self
+                    .authority
+                    .payment_expense(&mut *c, company, payment_id)
+                    .await?;
+                if !payment_matches(current.as_deref(), &authority.expense_id) {
                     return Err(source_changed().into());
                 }
             }
+            let fresh = self
+                .authority
+                .prepare(
+                    &mut *c,
+                    actor,
+                    &authority.expense_id,
+                    authority.payment_id.as_deref(),
+                )
+                .await?;
+            if !fresh.allowed || !same_authority(&fresh, authority) {
+                return Err(source_changed().into());
+            }
+            let bytes = command.bytes.len() as i64;
+            self.authority.verify_source(&mut *c, company, authority).await?;
             let (evidence_condition, mut evidence_binds) = match authority.evidence_variant {
                 EvidenceVariant::V1 => (
                     EVIDENCE_V1_GUARD_CONDITION,
@@ -482,18 +568,19 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
                 .map_err(|_| PgTransactionError::Business(unavailable()))?;
             let result_json = serde_json::to_string(result)
                 .map_err(|_| PgTransactionError::Business(unavailable()))?;
-            let stored: String = sqlx::query_scalar(RECEIPT_INSERT_SQL)
-                .bind(command.key)
-                .bind(DERIVATIVE_OPERATION)
-                .bind(actor.user_id.as_str())
-                .bind(fingerprint)
-                .bind(authority.expense_id.as_str())
-                .bind(&result_json)
-                .bind(now)
-                .bind(authority_json.as_str())
-                .fetch_one(&mut *c)
-                .await
-                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+            let stored = self
+                .authority
+                .record_receipt(
+                    &mut *c,
+                    actor.user_id.as_str(),
+                    authority.expense_id.as_str(),
+                    command.key,
+                    fingerprint,
+                    &result_json,
+                    authority_json.as_str(),
+                    now,
+                )
+                .await?;
             if stored != fingerprint {
                 return Err(conflict().into());
             }
@@ -539,11 +626,259 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::document_derivative_authority_sql::PAYMENT_EXPENSE_ID_SQL;
+    use std::sync::{Arc, Mutex};
+
+    struct ScopedAuthority {
+        company_id: String,
+        payment_id: String,
+        expense_id: String,
+        calls: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl ExpenseDerivativeAuthority for ScopedAuthority {
+        fn prepare<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a CommandActor,
+            expense_id: &'a str,
+            payment_id: Option<&'a str>,
+        ) -> PgWorkFuture<'a, DerivativeAuthority, BusinessError> {
+            Box::pin(async move {
+                Ok(DerivativeAuthority {
+                    expense_id: expense_id.to_owned(),
+                    version: 1,
+                    allowed: true,
+                    payment_id: payment_id.map(str::to_owned),
+                    workflow_stage: "draft".into(),
+                    payment_version: None,
+                    evidence_raw: None,
+                    evidence_variant: EvidenceVariant::V1,
+                    authority_snapshot: "{}".into(),
+                    authority_args: vec!["co-1".into(); 7],
+                })
+            })
+        }
+
+        fn payment_expense<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            company_id: &'a str,
+            payment_id: &'a str,
+        ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
+            let calls = Arc::clone(&self.calls);
+            let company_id = company_id.to_owned();
+            let payment_id = payment_id.to_owned();
+            let scoped_company = self.company_id.clone();
+            let scoped_payment = self.payment_id.clone();
+            let expense_id = self.expense_id.clone();
+            Box::pin(async move {
+                calls
+                    .lock()
+                    .unwrap()
+                    .push((company_id.clone(), payment_id.clone()));
+                Ok(if company_id == scoped_company && payment_id == scoped_payment {
+                    Some(expense_id)
+                } else {
+                    None
+                })
+            })
+        }
+    }
+
+    struct MinimalAuthority;
+
+    impl ExpenseDerivativeAuthority for MinimalAuthority {
+        fn prepare<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a CommandActor,
+            expense_id: &'a str,
+            payment_id: Option<&'a str>,
+        ) -> PgWorkFuture<'a, DerivativeAuthority, BusinessError> {
+            Box::pin(async move {
+                Ok(DerivativeAuthority {
+                    expense_id: expense_id.to_owned(),
+                    version: 1,
+                    allowed: true,
+                    payment_id: payment_id.map(str::to_owned),
+                    workflow_stage: "draft".into(),
+                    payment_version: None,
+                    evidence_raw: None,
+                    evidence_variant: EvidenceVariant::V1,
+                    authority_snapshot: "{}".into(),
+                    authority_args: vec!["co-1".into(); 7],
+                })
+            })
+        }
+    }
 
     #[test]
-    fn payment_expense_sql_matches_retained_plan() {
-        assert_eq!(renumber(PAYMENT_EXPENSE_ID_SQL), PAYMENT_EXPENSE_SQL);
+    fn payment_lookup_injection_keeps_new_shape() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let ports = PgDocumentDerivativePorts::new(
+            ScopedAuthority {
+                company_id: "co-1".into(),
+                payment_id: "payment-1".into(),
+                expense_id: "claim-1".into(),
+                calls: Arc::clone(&calls),
+            },
+            false,
+            true,
+        );
+        assert!(!ports.read_only());
+        assert!(ports.uploads_frozen());
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn payment_lookup_default_authority_keeps_new_shape() {
+        let ports = PgDocumentDerivativePorts::new(MinimalAuthority, true, false);
+        assert!(ports.read_only());
+        assert!(!ports.uploads_frozen());
+    }
+
+    struct ReceiptAuthority {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ExpenseDerivativeAuthority for ReceiptAuthority {
+        fn prepare<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a CommandActor,
+            expense_id: &'a str,
+            payment_id: Option<&'a str>,
+        ) -> PgWorkFuture<'a, DerivativeAuthority, BusinessError> {
+            Box::pin(async move {
+                Ok(DerivativeAuthority {
+                    expense_id: expense_id.to_owned(),
+                    version: 1,
+                    allowed: true,
+                    payment_id: payment_id.map(str::to_owned),
+                    workflow_stage: "draft".into(),
+                    payment_version: None,
+                    evidence_raw: None,
+                    evidence_variant: EvidenceVariant::V1,
+                    authority_snapshot: "{}".into(),
+                    authority_args: vec!["co-1".into(); 7],
+                })
+            })
+        }
+
+        fn replay_receipt<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a CommandActor,
+            key: &'a str,
+        ) -> PgWorkFuture<'a, Option<(String, String, Option<String>, Option<String>)>, BusinessError>
+        {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("replay:{key}"));
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn record_receipt<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _user_id: &'a str,
+            expense_id: &'a str,
+            key: &'a str,
+            fingerprint: &'a str,
+            _result_json: &'a str,
+            _authority_json: &'a str,
+            _now: i64,
+        ) -> PgWorkFuture<'a, String, BusinessError> {
+            self.calls.lock().unwrap().push(format!(
+                "record:{key}:{expense_id}:{fingerprint}"
+            ));
+            let fingerprint = fingerprint.to_owned();
+            Box::pin(async move { Ok(fingerprint) })
+        }
+    }
+
+    #[test]
+    fn receipt_injection_keeps_new_shape() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let ports = PgDocumentDerivativePorts::new(
+            ReceiptAuthority {
+                calls: Arc::clone(&calls),
+            },
+            true,
+            false,
+        );
+        assert!(ports.read_only());
+        assert!(!ports.uploads_frozen());
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn receipt_sql_keeps_shared_ledger_shape() {
+        assert!(RECEIPT_SQL.contains("FROM command_receipts"));
+        assert!(RECEIPT_SQL.contains("command_id=$1"));
+        assert!(RECEIPT_SQL.contains("actor_id=$2"));
+        assert!(RECEIPT_INSERT_SQL.contains("INSERT INTO command_receipts"));
+        assert!(RECEIPT_INSERT_SQL.contains("ON CONFLICT(command_id)"));
+        for index in 1..=8 {
+            assert!(RECEIPT_INSERT_SQL.contains(&format!("${index}")));
+        }
+    }
+
+    fn auth() -> DerivativeAuthority {
+        DerivativeAuthority {
+            expense_id: "claim-1".into(),
+            version: 1,
+            allowed: true,
+            payment_id: Some("payment-1".into()),
+            workflow_stage: "payment".into(),
+            payment_version: Some(2),
+            evidence_raw: Some("[]".into()),
+            evidence_variant: EvidenceVariant::V2Bound,
+            authority_snapshot: "{}".into(),
+            authority_args: vec!["co-1".into(); 7],
+        }
+    }
+
+    #[test]
+    fn same_authority_refuses_changed_source() {
+        let given = auth();
+        assert!(same_authority(&auth(), &given));
+        let mut fresh = auth();
+        fresh.version = 2;
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.workflow_stage = "draft".into();
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.payment_version = Some(3);
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.evidence_raw = None;
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.evidence_variant = EvidenceVariant::V1;
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.authority_snapshot = "{\"changed\":true}".into();
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.authority_args = vec!["co-2".into(); 7];
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.payment_id = None;
+        assert!(!same_authority(&fresh, &given));
+        let mut fresh = auth();
+        fresh.allowed = false;
+        assert!(!same_authority(&fresh, &given));
+    }
+
+    #[test]
+    fn payment_matches_refuses_foreign_and_repointed() {
+        assert!(payment_matches(Some("claim-1"), "claim-1"));
+        assert!(!payment_matches(None, "claim-1"));
+        assert!(!payment_matches(Some("claim-2"), "claim-1"));
+        assert!(!payment_matches(Some(""), "claim-1"));
     }
 
     #[test]
@@ -565,5 +900,25 @@ mod tests {
         assert_eq!(storage.bind_count, 4);
         assert_eq!(storage.condition.matches('?').count(), 4);
         assert_eq!(renumber("a=? AND b=?"), "a=$1 AND b=$2");
+    }
+
+    #[test]
+    fn source_guards_keep_retained_bind_shape() {
+        let guards = source_guards("co-1", &auth()).unwrap();
+        assert_eq!(guards.len(), 3);
+        assert_eq!(guards[0].1.len(), 8);
+        assert_eq!(guards[0].0.matches('?').count(), 8);
+        assert_eq!(guards[1].1.len(), 4);
+        assert_eq!(guards[2].1.len(), 3);
+        let mut no_payment = auth();
+        no_payment.payment_version = None;
+        no_payment.payment_id = None;
+        assert_eq!(source_guards("co-1", &no_payment).unwrap().len(), 2);
+        let mut short_args = auth();
+        short_args.authority_args = vec!["co-1".into(); 6];
+        assert!(source_guards("co-1", &short_args).is_none());
+        let mut orphan_payment = auth();
+        orphan_payment.payment_id = None;
+        assert!(source_guards("co-1", &orphan_payment).is_none());
     }
 }

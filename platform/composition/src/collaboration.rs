@@ -236,7 +236,7 @@ use erpx_files_server::public::attachment_command::{
     AttachmentWithdrawAuthority, WithdrawAttachmentRequest, WithdrawTarget, withdraw_attachment,
 };
 use erpx_files_server::public::messaging_files::{
-    MessagingFilesActor, MessagingFilesAudience, MessagingFilesFuture,
+    MessagingFilesActor, MessagingFilesAudience, MessagingFilesFuture, MessagingRoomAuthority,
 };
 use erpx_identity_access_server::public::selected_command_authority::require_selected_actor_current;
 use erpx_identity_access_server::public::{
@@ -282,6 +282,22 @@ fn unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "COLLABORATION_UNAVAILABLE",
         "The Collaboration service is unavailable.",
+    )
+}
+
+fn files_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MESSAGING_FILE_NOT_FOUND",
+        "The conversation file is unavailable.",
+    )
+}
+
+fn files_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FILES_MESSAGING_UNAVAILABLE",
+        "The private conversation file is temporarily unavailable.",
     )
 }
 
@@ -1136,6 +1152,7 @@ fn messaging_scope(
         name,
         now,
     )
+    .map(|scope| scope.assignment_version(current.selection().assignment().version))
 }
 
 fn room_view(room: &erpx_collaboration_server::public::messaging_native::RoomSnapshot) -> RoomView {
@@ -2311,6 +2328,7 @@ impl CompositionMessagingFilesAudience {
             clock,
         }
     }
+
     fn resolve_actor<'a>(
         &'a self,
         host: &'a str,
@@ -2386,6 +2404,167 @@ impl CompositionMessagingFilesAudience {
                 .map_err(business)
         })
     }
+
+    async fn load_room_on(
+        connection: &mut PgConnection,
+        actor: &MessagingFilesActor,
+        room_id: &str,
+        lock: bool,
+    ) -> Result<MessagingRoomAuthority, BusinessError> {
+        let room: Option<(String, i64)> = if lock {
+            sqlx::query_as(
+                "SELECT company_id,version FROM messaging_rooms \
+                 WHERE id=$1 AND company_id=$2 FOR UPDATE",
+            )
+            .bind(room_id)
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| files_unavailable())?
+        } else {
+            sqlx::query_as(
+                "SELECT company_id,version FROM messaging_rooms WHERE id=$1 AND company_id=$2",
+            )
+            .bind(room_id)
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| files_unavailable())?
+        };
+        let (company, version) = room.ok_or_else(files_not_found)?;
+        if company != actor.company_id.as_str() {
+            return Err(files_not_found());
+        }
+        Ok(MessagingRoomAuthority {
+            company_id: CompanyId::new(company).map_err(|_| files_not_found())?,
+            room_id: room_id.to_owned(),
+            version,
+        })
+    }
+
+    async fn require_message_on(
+        connection: &mut PgConnection,
+        actor: &MessagingFilesActor,
+        room_id: &str,
+        message_id: &str,
+    ) -> Result<(), BusinessError> {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM messaging_messages m \
+             JOIN messaging_rooms r ON r.id=m.room_id AND r.company_id=$3 \
+             WHERE m.id=$1 AND m.room_id=$2)",
+        )
+        .bind(message_id)
+        .bind(room_id)
+        .bind(actor.company_id.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| files_unavailable())?;
+        if !present {
+            return Err(files_not_found());
+        }
+        Ok(())
+    }
+
+    async fn require_member_on(
+        connection: &mut PgConnection,
+        actor: &MessagingFilesActor,
+        room_id: &str,
+    ) -> Result<(), BusinessError> {
+        use erpx_organization_server::public::organization_nodes::organization_messaging_member_ids;
+        use erpx_platform_shared_server::public::{RecordId, UserId};
+
+        fn forbidden() -> BusinessError {
+            BusinessError::new(
+                FailureKind::Forbidden,
+                "MESSAGING_ROOM_FORBIDDEN",
+                "Choose a conversation you belong to.",
+            )
+        }
+
+        let room = RecordId::new(room_id).map_err(|_| forbidden())?;
+        let user = UserId::new(&actor.user_id).map_err(|_| forbidden())?;
+        let row: Option<(String, bool, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT kind,private,team_id,organization_node_id FROM messaging_rooms \
+             WHERE id=$1 AND company_id=$2",
+        )
+        .bind(room.as_str())
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        let (kind, private, team_id, node_id) = row.ok_or_else(forbidden)?;
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM assignments a \
+             WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL \
+               AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint \
+               AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)",
+        )
+        .bind(actor.company_id.as_str())
+        .bind(user.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        if !active {
+            return Err(forbidden());
+        }
+        let membership =
+            write_membership(&kind, private, team_id.as_deref(), node_id.as_deref());
+        let member = match membership {
+            WriteMembership::Organization(node) => {
+                let ids =
+                    organization_messaging_member_ids(connection, &actor.company_id, Some(&node))
+                        .await
+                        .map_err(|_| unavailable())?;
+                ids.iter().any(|id| id.as_str() == user.as_str())
+            }
+            WriteMembership::Team(team) => {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM messaging_team_members \
+                     WHERE team_id=$1 AND user_id=$2)",
+                )
+                .bind(team.as_str())
+                .bind(user.as_str())
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|_| unavailable())?
+            }
+            WriteMembership::Room => sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM messaging_room_members WHERE room_id=$1 AND user_id=$2)",
+            )
+            .bind(room.as_str())
+            .bind(user.as_str())
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?,
+        };
+        if !member {
+            return Err(forbidden());
+        }
+        Ok(())
+    }
+}
+
+enum WriteMembership {
+    Organization(String),
+    Team(String),
+    Room,
+}
+
+fn write_membership(
+    kind: &str,
+    private: bool,
+    team_id: Option<&str>,
+    node_id: Option<&str>,
+) -> WriteMembership {
+    if let Some(node) = node_id {
+        return WriteMembership::Organization(node.to_owned());
+    }
+    if kind == "channel" && !private {
+        if let Some(team) = team_id {
+            return WriteMembership::Team(team.to_owned());
+        }
+    }
+    WriteMembership::Room
 }
 
 impl MessagingFilesAudience for CompositionMessagingFilesAudience {
@@ -2441,27 +2620,29 @@ impl MessagingFilesAudience for CompositionMessagingFilesAudience {
         actor: &'a MessagingFilesActor,
         room_id: &'a str,
     ) -> MessagingFilesFuture<'a, ()> {
-        Box::pin(async move {
-            let member: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM messaging_room_members m \
-                 JOIN messaging_rooms r ON r.id=m.room_id AND r.company_id=$3 \
-                 WHERE m.room_id=$1 AND m.user_id=$2)",
-            )
-            .bind(room_id)
-            .bind(&actor.user_id)
-            .bind(actor.company_id.as_str())
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(|_| unavailable())?;
-            if !member {
-                return Err(BusinessError::new(
-                    FailureKind::Forbidden,
-                    "MESSAGING_ROOM_FORBIDDEN",
-                    "Choose a conversation you belong to.",
-                ));
-            }
-            Ok(())
-        })
+        Box::pin(async move { Self::require_member_on(connection, actor, room_id).await })
+    }
+
+    fn room_authority<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        lock: bool,
+    ) -> MessagingFilesFuture<'a, MessagingRoomAuthority> {
+        Box::pin(async move { Self::load_room_on(connection, actor, room_id, lock).await })
+    }
+
+    fn require_message<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        message_id: &'a str,
+    ) -> MessagingFilesFuture<'a, ()> {
+        Box::pin(
+            async move { Self::require_message_on(connection, actor, room_id, message_id).await },
+        )
     }
 }
 
@@ -2677,7 +2858,11 @@ impl HoldingWorkSourcePreparation for CanonicalInboxSources {
         if let Some(field) = &self.0 {
             field.prepare(connection)
         } else {
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                erpx_commercial_server::public::purchases::lock_purchase_read_sources(connection)
+                    .await?;
+                Ok(())
+            })
         }
     }
 }
@@ -2807,14 +2992,16 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
                                         workspace.branch_id.as_ref().map(|id| id.as_str()),
                                         workspace.department_id.as_ref().map(|id| id.as_str()),
                                     )
-                                    .assignment(Some(selected.assignment().id.as_str())),
+                                    .assignment(Some(selected.assignment().id.as_str()))
+                                    .role(Some(selected.assignment().role.as_str())),
                                 ),
                                 Box::new(
                                     CommerceInboxTargets::new(
                                         workspace.branch_id.as_ref().map(|id| id.as_str()),
                                         workspace.department_id.as_ref().map(|id| id.as_str()),
                                     )
-                                    .assignment(Some(selected.assignment().id.as_str())),
+                                    .assignment(Some(selected.assignment().id.as_str()))
+                                    .role(Some(selected.assignment().role.as_str())),
                                 ),
                                 Box::new(
                                     FinanceInboxTargets::new(
@@ -2885,7 +3072,10 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
                                         workspace.department_id.as_ref().map(|id| id.as_str()),
                                     )
                                     .assignment(Some(selected.assignment().id.as_str()))
-                                    .selected_post_policy(now, social_posts.clone()),
+                                    .selected_post_policy(now, social_posts.clone())
+                                    .exception_source_policy(Arc::new(
+                                        InboxExceptionSources::new(current, now)?,
+                                    )),
                                 ),
                                 // Records settles last: the people delegate earlier in the
                                 // chain keeps settling leave/expense as today, while the
@@ -3315,6 +3505,83 @@ impl erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate f
     }
 }
 
+struct InboxExceptionSources {
+    actor: erpx_operations_server::public::queue_read::OperationsReadActor,
+    assignment_id: String,
+    role: String,
+    holding: HoldingId,
+    now: i64,
+}
+
+impl InboxExceptionSources {
+    fn new(current: &AuthorizedWorkContext, now: i64) -> Result<Self, Error> {
+        Ok(Self {
+            actor: crate::operations::read_actor(current)?,
+            assignment_id: current.selection().assignment().id.as_str().to_owned(),
+            role: current.selection().assignment().role.clone(),
+            holding: current.holding_id().clone(),
+            now,
+        })
+    }
+}
+
+impl erpx_collaboration_server::public::inbox::ExceptionSourcePolicy for InboxExceptionSources {
+    fn visible<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        source_kind: &'a str,
+        source_id: &'a str,
+    ) -> erpx_collaboration_server::public::inbox::ExceptionSourceFuture<'a> {
+        Box::pin(async move {
+            use erpx_operations_server::public::queue_read::OperationsSourceVisibility as _;
+            let mut sources =
+                erpx_operations_server::public::queue_read::PgOperationsSourceVisibility::new(
+                    &self.actor,
+                    self.assignment_id.clone(),
+                    self.role.clone(),
+                    self.now,
+                )
+                .with_readable_post(crate::operations::OperationsReadablePostAdapter)
+                .with_purchase_history(crate::operations::OperationsPurchaseHistoryAdapter {
+                    holding: self.holding.clone(),
+                })
+                .with_assignment_grant(crate::operations::OperationsAssignmentGrantAdapter);
+            let row = erpx_operations_server::public::queue_read::QueueException {
+                id: String::new(),
+                company_id: self.actor.company_id.clone(),
+                branch_id: self.actor.branch_id.clone(),
+                department_id: self.actor.department_id.clone(),
+                area: String::new(),
+                source_kind: source_kind.to_owned(),
+                source_id: source_id.to_owned(),
+                source_version: 0,
+                source_reference_json: String::new(),
+                policy_id: String::new(),
+                policy_snapshot_json: String::new(),
+                title: String::new(),
+                issue: String::new(),
+                priority: String::new(),
+                status: String::new(),
+                owner_id: String::new(),
+                escalation_owner_id: None,
+                resolution: None,
+                resolved_by: None,
+                reviewed_by: None,
+                version: 0,
+                created_by: String::new(),
+                created_at: 0,
+                updated_at: 0,
+                due_at: 0,
+            };
+            sources
+                .visible(Some(connection), &row)
+                .await
+                .map(|view| view.is_some())
+                .map_err(business)
+        })
+    }
+}
+
 /// Retained visibility mapping shared by the staff port: a proved target
 /// is visible, an owner denial (403/404), an absent target and an
 /// unsupported source are not — exactly the read unit's per-row drop —
@@ -3369,11 +3636,13 @@ impl InboxStaffVisibility {
                     Box::new(CalendarInboxTargets::new()),
                     Box::new(
                         CrmInboxTargets::new(branch_id, department_id)
-                            .assignment(Some(assignment_id)),
+                            .assignment(Some(assignment_id))
+                            .role(Some(actor.role.as_str())),
                     ),
                     Box::new(
                         CommerceInboxTargets::new(branch_id, department_id)
-                            .assignment(Some(assignment_id)),
+                            .assignment(Some(assignment_id))
+                            .role(Some(actor.role.as_str())),
                     ),
                     Box::new(
                         FinanceInboxTargets::new(branch_id, department_id)
@@ -3414,7 +3683,10 @@ impl InboxStaffVisibility {
                     Box::new(
                         OperationsInboxTargets::new(branch_id, department_id)
                             .assignment(Some(assignment_id))
-                            .selected_post_policy(now, social_posts.clone()),
+                            .selected_post_policy(now, social_posts.clone())
+                            .exception_source_policy(Arc::new(
+                                InboxExceptionSources::new(current, now)?,
+                            )),
                     ),
                     // Records settles last among its pair: people keeps
                     // settling leave/expense as today, records adds request.
@@ -5766,6 +6038,13 @@ mod inbox_write_port_tests {
             other => panic!("expected business error, got {other:?}"),
         }
     }
+
+    #[test]
+    fn crm_inbox_sites_bind_the_trusted_role() {
+        let source = include_str!("collaboration.rs");
+        assert!(source.contains(".role(Some(selected.assignment().role.as_str()))"));
+        assert!(source.contains(".role(Some(actor.role.as_str()))"));
+    }
 }
 
 #[cfg(test)]
@@ -5922,5 +6201,48 @@ mod collaboration_plan_executor_tests {
             .await
             .unwrap();
         assert!(value.is_none());
+    }
+}
+
+#[cfg(test)]
+mod messaging_files_audience_tests {
+    use super::*;
+
+    #[test]
+    fn write_membership_mirrors_send_audience() {
+        assert!(matches!(
+            write_membership("channel", true, Some("team"), None),
+            WriteMembership::Room
+        ));
+        assert!(matches!(
+            write_membership("channel", false, Some("team"), None),
+            WriteMembership::Team(ref team) if team == "team"
+        ));
+        assert!(matches!(
+            write_membership("channel", false, None, None),
+            WriteMembership::Room
+        ));
+        assert!(matches!(
+            write_membership("channel", true, Some("team"), Some("node")),
+            WriteMembership::Organization(ref node) if node == "node"
+        ));
+        assert!(matches!(
+            write_membership("group", true, None, None),
+            WriteMembership::Room
+        ));
+        assert!(matches!(
+            write_membership("direct", false, None, None),
+            WriteMembership::Room
+        ));
+    }
+
+    #[test]
+    fn files_errors_keep_files_codes() {
+        let error = files_not_found();
+        assert_eq!(error.code, "MESSAGING_FILE_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        let error = files_unavailable();
+        assert_eq!(error.code, "FILES_MESSAGING_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
     }
 }

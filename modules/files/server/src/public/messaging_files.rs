@@ -7,7 +7,8 @@ pub use crate::adapters::messaging_files::{
     ClamAvMessagingScanner, LocalMessagingQuarantineWriter, MAX_MESSAGING_FILE_BYTES,
     MessagingFileVariant, MessagingFilesActor, MessagingFilesAudience, MessagingFilesFuture,
     MessagingSource,
-    MessagingMalwareScanner, MessagingQuarantineWriter, MessagingScanOutcome, MessagingUploadIds,
+    MessagingMalwareScanner, MessagingQuarantineWriter, MessagingRoomAuthority,
+    MessagingScanOutcome, MessagingUploadIds,
     PgMessagingFiles, ValidatedMessagingUpload, messaging_storage_quota_exceeded,
     messaging_upload_ids, valid_messaging_attachment_source, validate_messaging_upload,
 };

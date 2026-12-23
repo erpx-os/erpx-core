@@ -10,7 +10,7 @@ use sqlx::{Connection, PgConnection, Row};
 use std::collections::{HashMap, HashSet};
 
 type Error = PgTransactionError<BusinessError>;
-type Unit = (String, i32, String, String);
+type Unit = (String, i32, String, String, String, String, Vec<i64>);
 const MAX_IDS: usize = 5000;
 const MAX_ID_BYTES: usize = 4096;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
@@ -57,7 +57,7 @@ pub async fn lock_quality_inspection_descriptors(c: &mut PgConnection) -> Result
             PersistenceError::new("FILES_INSPECTION_DESCRIPTORS_TRANSACTION_REQUIRED").into(),
         );
     }
-    sqlx::query("LOCK TABLE attachments IN SHARE MODE")
+    sqlx::query("LOCK TABLE public.attachments IN SHARE MODE")
         .execute(c)
         .await?;
     Ok(())
@@ -74,11 +74,11 @@ async fn unit(c: &mut PgConnection) -> Result<Unit, Error> {
             PersistenceError::new("FILES_INSPECTION_DESCRIPTORS_TRANSACTION_REQUIRED").into(),
         );
     }
-    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND granted AND relation='attachments'::regclass AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))").fetch_one(&mut *c).await?;
-    if !held {
+    let valid: bool = sqlx::query_scalar("SELECT count(*)=1 AND bool_and(c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND c.relpersistence='p' AND NOT row_security_active(c.oid) AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='relation' AND l.relation=c.oid AND l.granted AND l.mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))) FROM pg_class c WHERE c.oid='public.attachments'::regclass").fetch_one(&mut *c).await?;
+    if !valid {
         return Err(PersistenceError::new("FILES_INSPECTION_DESCRIPTORS_LOCK_REQUIRED").into());
     }
-    Ok(sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?)
+    Ok(sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text,current_setting('search_path'),ARRAY['public.attachments'::regclass::oid::bigint]").fetch_one(c).await?)
 }
 
 async fn capture(c: &mut PgConnection, ids: &[String]) -> Result<Vec<Image>, Error> {
@@ -92,7 +92,7 @@ async fn capture(c: &mut PgConnection, ids: &[String]) -> Result<Vec<Image>, Err
     }
     // Revoked rows never expose metadata in the legacy read; do not reject a
     // revoked row merely because its unused metadata is large.
-    let sql = "SELECT id,(revoked_at IS NOT NULL) revoked, CASE WHEN revoked_at IS NOT NULL THEN NULL WHEN octet_length(original_name)::bigint+octet_length(media_type)::bigint+octet_length(checksum_sha256)::bigint<=$2 THEN original_name END original_name, CASE WHEN revoked_at IS NOT NULL THEN NULL WHEN octet_length(original_name)::bigint+octet_length(media_type)::bigint+octet_length(checksum_sha256)::bigint<=$2 THEN media_type END media_type, CASE WHEN revoked_at IS NOT NULL THEN NULL WHEN octet_length(original_name)::bigint+octet_length(media_type)::bigint+octet_length(checksum_sha256)::bigint<=$2 THEN checksum_sha256 END checksum_sha256, CASE WHEN revoked_at IS NULL AND bytes BETWEEN -9007199254740991 AND 9007199254740991 THEN bytes END bytes FROM attachments WHERE id=ANY($1::text[])";
+    let sql = "SELECT id,(revoked_at IS NOT NULL) revoked, CASE WHEN revoked_at IS NOT NULL THEN NULL WHEN octet_length(original_name)::bigint+octet_length(media_type)::bigint+octet_length(checksum_sha256)::bigint<=$2 THEN original_name END original_name, CASE WHEN revoked_at IS NOT NULL THEN NULL WHEN octet_length(original_name)::bigint+octet_length(media_type)::bigint+octet_length(checksum_sha256)::bigint<=$2 THEN media_type END media_type, CASE WHEN revoked_at IS NOT NULL THEN NULL WHEN octet_length(original_name)::bigint+octet_length(media_type)::bigint+octet_length(checksum_sha256)::bigint<=$2 THEN checksum_sha256 END checksum_sha256, CASE WHEN revoked_at IS NULL AND bytes BETWEEN -9007199254740991 AND 9007199254740991 THEN bytes END bytes FROM public.attachments WHERE id=ANY($1::text[])";
     let mut stream = sqlx::query(sql)
         .bind(ids)
         .bind(MAX_METADATA_BYTES as i64)

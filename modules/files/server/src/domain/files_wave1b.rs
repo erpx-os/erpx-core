@@ -485,7 +485,7 @@ const SQL_RD_FILES_APP_RECONCILIATION_READY: &str = "SELECT ready FROM attachmen
 pub const RD_FILES_APP_CANONICAL_LINKS: &str = "RD_FILES_APP_CANONICAL_LINKS";
 const SQL_RD_FILES_APP_CANONICAL_LINKS: &str = "SELECT l.id,s.target_type FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.attachment_id=$1 AND s.company_id=$2 AND l.state IN ('draft','bound') ORDER BY CASE l.state WHEN 'bound' THEN 0 ELSE 1 END,l.created_at"; // binds=2
 pub const RD_FILES_APP_UNIVERSAL_RESERVATION: &str = "RD_FILES_APP_UNIVERSAL_RESERVATION";
-const SQL_RD_FILES_APP_UNIVERSAL_RESERVATION: &str = "SELECT u.declared_bytes,u.media_type,u.attachment_set_id,u.owner_type,u.purpose, s.component_kind,s.component_ref,s.purpose_key,s.expected_target_version, EXISTS(SELECT 1 FROM attachment_events WHERE set_id=s.id AND event.company_id=s.company_id AND event.action='set.created' AND COALESCE((event.details_json::jsonb->>'compatibilityAdapter')::boolean,false)=true) compatibility_adapter FROM upload_intents u JOIN attachment_sets s ON s.id=u.attachment_set_id WHERE u.id=$1 AND u.created_by=$2 AND u.company_id=$3"; // binds=3
+const SQL_RD_FILES_APP_UNIVERSAL_RESERVATION: &str = "SELECT u.declared_bytes,u.media_type,u.attachment_set_id,u.owner_type,u.purpose, s.component_kind,s.component_ref,s.purpose_key,s.expected_target_version, EXISTS(SELECT 1 FROM attachment_events event WHERE set_id=s.id AND event.company_id=s.company_id AND event.action='set.created' AND COALESCE((event.details_json::jsonb->>'compatibilityAdapter')::boolean,false)=true) compatibility_adapter FROM upload_intents u JOIN attachment_sets s ON s.id=u.attachment_set_id WHERE u.id=$1 AND u.created_by=$2 AND u.company_id=$3";
 
 const SQL_RD_FILES_MARKETING_CREATIVE: &str = "SELECT p.id,p.alt_text,p.revision,p.derivative_media_type FROM attachment_publications p WHERE p.id=$1 AND EXISTS(SELECT 1 FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id AND l.state='bound' JOIN attachment_sets s ON s.id=l.set_id AND s.company_id=p.company_id AND s.state='bound' JOIN attachments a ON a.id=l.attachment_id AND a.company_id=p.company_id AND a.source_state='available' WHERE p.id=$2 AND p.company_id=$3 AND p.state='approved' AND p.target_type='marketing_asset' AND p.target_id=$4 AND s.target_type=p.target_type AND s.target_id=p.target_id AND s.purpose_key='creative')"; // binds=4
 pub const RD_FILES_MARKETING_IMAGE: &str = "RD_FILES_MARKETING_IMAGE";
@@ -530,6 +530,8 @@ pub const RD_FILES_LEGAL_LINK_CURRENT: &str = "RD_FILES_LEGAL_LINK_CURRENT";
 const SQL_RD_FILES_LEGAL_LINK_CURRENT: &str = "SELECT 1 FROM attachment_links link JOIN attachment_sets owner ON owner.id=link.set_id WHERE link.id=$1 AND link.attachment_id=$2 AND owner.company_id=$3 AND owner.target_type='legal_item' AND owner.target_id=$4"; // binds=4
 pub const RD_FILES_LEGAL_SOURCE_SHARED: &str = "RD_FILES_LEGAL_SOURCE_SHARED";
 const SQL_RD_FILES_LEGAL_SOURCE_SHARED: &str = "SELECT 1 WHERE EXISTS(SELECT 1 FROM attachment_links link JOIN attachment_sets owner ON owner.id=link.set_id WHERE link.attachment_id=$1 AND link.state IN ('draft','bound') AND (owner.target_type<>'legal_item' OR owner.target_id<>$2 OR owner.company_id<>$3)) OR EXISTS(SELECT 1 FROM (SELECT \"object_key\",\"item_id\",\"source_type\",\"source_id\",\"checksum\",\"created_by\",\"created_at\" FROM legal_file_preservations) preservation WHERE preservation.source_type='attachment' AND preservation.source_id=$4 AND preservation.item_id<>$5) OR EXISTS(SELECT 1 FROM (SELECT \"id\",\"item_id\",\"version\",\"name\",\"media_type\",\"checksum\",\"bytes\",\"body\",\"object_key\",\"locked\",\"created_by\",\"created_at\",\"attachment_link_id\",\"attachment_source_id\" FROM legal_documents) document WHERE document.attachment_source_id=$6 AND document.item_id<>$7) OR EXISTS(SELECT 1 FROM attachment_publications publication JOIN attachment_links link ON link.id=publication.source_link_id WHERE link.attachment_id=$8 AND publication.state='approved')"; // binds=8
+pub const RD_FILES_LEGAL_SOURCE_SHARED_OWNED: &str = "RD_FILES_LEGAL_SOURCE_SHARED_OWNED";
+const SQL_RD_FILES_LEGAL_SOURCE_SHARED_OWNED: &str = "SELECT 1 WHERE EXISTS(SELECT 1 FROM attachment_links link JOIN attachment_sets owner ON owner.id=link.set_id WHERE link.attachment_id=$1 AND link.state IN ('draft','bound') AND (owner.target_type<>'legal_item' OR owner.target_id<>$2 OR owner.company_id<>$3)) OR EXISTS(SELECT 1 FROM attachment_publications publication JOIN attachment_links link ON link.id=publication.source_link_id WHERE link.attachment_id=$4 AND publication.state='approved')";
 pub const RD_FILES_LEGAL_RETAINED_LEDGER: &str = "RD_FILES_LEGAL_RETAINED_LEDGER";
 const SQL_RD_FILES_LEGAL_RETAINED_LEDGER: &str = "SELECT id,object_key,bytes,variant FROM attachment_storage_ledger WHERE attachment_id=$1 AND state IN ('stored','destroyed') ORDER BY id"; // binds=1
 pub const RD_FILES_LEGAL_OBJECT_SHARED: &str = "RD_FILES_LEGAL_OBJECT_SHARED";
@@ -1144,6 +1146,10 @@ pub const READS: &[(&str, &str)] = &[
         SQL_RD_FILES_LEGAL_SOURCE_SHARED,
     ),
     (
+        RD_FILES_LEGAL_SOURCE_SHARED_OWNED,
+        SQL_RD_FILES_LEGAL_SOURCE_SHARED_OWNED,
+    ),
+    (
         RD_FILES_LEGAL_RETAINED_LEDGER,
         SQL_RD_FILES_LEGAL_RETAINED_LEDGER,
     ),
@@ -1421,10 +1427,15 @@ fn company_bind_at(lower: &[u8], mut position: usize) -> Option<usize> {
     while position < lower.len() && lower[position] == b' ' {
         position += 1;
     }
-    if position >= lower.len() || lower[position] != b'=' {
+    if position >= lower.len() {
         return None;
     }
-    position += 1;
+    match lower[position] {
+        b'=' => position += 1,
+        b'<' if lower.get(position + 1) == Some(&b'>') => position += 2,
+        b'!' if lower.get(position + 1) == Some(&b'=') => position += 2,
+        _ => return None,
+    }
     while position < lower.len() && lower[position] == b' ' {
         position += 1;
     }
@@ -1717,7 +1728,7 @@ const KINDS: &[&str] = &[
     COMMAND_RECEIPT_KIND,
 ];
 pub fn supported(kind: &str) -> bool {
-    is_read(kind) || is_guard(kind) || KINDS.contains(&kind)
+    sql(kind).is_some()
 }
 pub fn sql(kind: &str) -> Option<&'static str> {
     if let Some((_, sql)) = READS.iter().find(|(read, _)| *read == kind) {
@@ -1946,6 +1957,47 @@ mod tests {
             ),
             vec![2]
         );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE owner.company_id<>$3 AND id=$1"),
+            vec![3]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE company_id != ? AND id=?"),
+            vec![1]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE company_id<>$2 OR company_id=$1"),
+            vec![1, 2]
+        );
+        for kind in [
+            RD_FILES_LEGAL_SOURCE_SHARED,
+            RD_FILES_LEGAL_SOURCE_SHARED_OWNED,
+        ] {
+            assert!(
+                company_bind_indexes(sql(kind).expect("owner statement")).contains(&3),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn supported_matches_sql_and_excludes_plan_only_kinds() {
+        assert!(supported(SR_001));
+        assert!(supported(RD_FILES_SET_BY_ID));
+        assert!(!supported(RD_FILES_ORPHAN_REFERENCE));
+        assert!(sql(RD_FILES_ORPHAN_REFERENCE).is_none());
+        for guard in GUARDS {
+            assert!(!supported(guard.kind), "{}", guard.kind);
+            assert!(sql(guard.kind).is_none(), "{}", guard.kind);
+        }
+        for kind in KINDS {
+            assert!(supported(kind), "{kind}");
+            assert!(sql(kind).is_some(), "{kind}");
+        }
+        for (kind, _) in READS {
+            assert!(supported(kind), "{kind}");
+            assert!(sql(kind).is_some(), "{kind}");
+        }
     }
 
     #[test]
@@ -1974,6 +2026,48 @@ mod tests {
                 && !statement.contains("UPDATE")
                 && !statement.contains("DELETE")
         );
+    }
+
+    #[test]
+    fn legal_source_shared_owned_is_files_only_and_shared_keeps_legal_reads() {
+        fn placeholders(statement: &str) -> Vec<usize> {
+            statement
+                .split('$')
+                .skip(1)
+                .filter_map(|fragment| {
+                    let digits: String =
+                        fragment.chars().take_while(char::is_ascii_digit).collect();
+                    digits.parse::<usize>().ok()
+                })
+                .collect()
+        }
+        assert!(is_read(RD_FILES_LEGAL_SOURCE_SHARED_OWNED));
+        let owned = sql(RD_FILES_LEGAL_SOURCE_SHARED_OWNED).expect("owner statement");
+        assert!(!owned.contains("legal_documents"));
+        assert!(!owned.contains("legal_file_preservations"));
+        assert!(owned.contains("attachment_links"));
+        assert!(owned.contains("attachment_sets"));
+        assert!(owned.contains("attachment_publications"));
+        assert!(owned.contains("link.state IN ('draft','bound')"));
+        assert!(owned.contains("owner.target_type<>'legal_item'"));
+        assert!(owned.contains("link.attachment_id=$1"));
+        assert!(owned.contains("owner.target_id<>$2"));
+        assert!(owned.contains("owner.company_id<>$3"));
+        assert!(owned.contains("link.attachment_id=$4"));
+        assert!(owned.contains("publication.state='approved'"));
+        assert_eq!(placeholders(owned), vec![1, 2, 3, 4]);
+        let shared = sql(RD_FILES_LEGAL_SOURCE_SHARED).expect("migration statement");
+        assert!(shared.contains("legal_documents"));
+        assert!(shared.contains("legal_file_preservations"));
+        assert!(shared.contains("link.attachment_id=$1"));
+        assert!(shared.contains("owner.target_id<>$2"));
+        assert!(shared.contains("owner.company_id<>$3"));
+        assert!(shared.contains("preservation.source_id=$4"));
+        assert!(shared.contains("preservation.item_id<>$5"));
+        assert!(shared.contains("document.attachment_source_id=$6"));
+        assert!(shared.contains("document.item_id<>$7"));
+        assert!(shared.contains("link.attachment_id=$8"));
+        assert_eq!(placeholders(shared), (1..=8).collect::<Vec<_>>());
     }
 
     #[test]
