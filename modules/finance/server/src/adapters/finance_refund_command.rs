@@ -2207,13 +2207,13 @@ fn parse_csv(content: &str) -> Result<Vec<Vec<String>>, Error> {
     Ok(rows)
 }
 
-struct SourceProof {
-    row: Value,
-    owner: Value,
-    account: Value,
-    chart: Value,
-    receipt: Value,
-    fingerprint: String,
+pub(super) struct SourceProof {
+    pub(super) row: Value,
+    pub(super) owner: Value,
+    pub(super) account: Value,
+    pub(super) chart: Value,
+    pub(super) receipt: Value,
+    pub(super) fingerprint: String,
 }
 
 fn business_instruction_json(row: &Value) -> String {
@@ -2292,7 +2292,7 @@ fn parsed_object(raw: &Value, column: &str) -> Option<Value> {
 /// Verified source bundle for the marked-evidence paths (retained
 /// `source()`): instruction + obligation evidence + cash account + chart
 /// + retained export receipt, with the source fingerprint.
-async fn source_proof(
+pub(super) async fn source_proof(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     instruction_id: &str,
@@ -2317,10 +2317,11 @@ async fn source_proof(
     )
     .await?
     .ok_or_else(|| not_found("REFUND_NOT_FOUND", "Refund obligation not found."))?;
+    let cash_account_id = opt_text(&row, "cash_account_id").ok_or_else(source_changed)?;
     let account = json_row(
         c,
         RD_REFUND_BANK_ACCOUNT_ROW,
-        &[&text(&row, "bank_account")?, &actor.company_id],
+        &[&cash_account_id, &actor.company_id],
     )
     .await?
     .ok_or_else(source_changed)?;
@@ -2339,6 +2340,13 @@ async fn source_proof(
     )
     .await?
     .ok_or_else(source_changed)?;
+    if opt_text(&receipt, "record_id").as_deref() != Some(export_command_id.as_str())
+        || opt_text(&row, "bank_account") != opt_text(&row, "cash_account_id")
+        || opt_text(&account, "chart_id") != opt_text(&owner, "chart_id")
+        || opt_text(&account, "currency") != opt_text(&owner, "currency")
+    {
+        return Err(source_changed());
+    }
     let authority = parsed_object(&receipt, "authority_json").ok_or_else(source_changed)?;
     let exported = parsed_object(&receipt, "result_json").ok_or_else(source_changed)?;
     let content = exported
@@ -2453,16 +2461,16 @@ fn row_image_json(row: &Value) -> String {
     format!("[{}]", parts.join(","))
 }
 
-struct RetainedProof {
-    row: Value,
-    statement: Value,
-    fingerprint: String,
+pub(super) struct RetainedProof {
+    pub(super) row: Value,
+    pub(super) statement: Value,
+    pub(super) fingerprint: String,
 }
 
 /// Retained scoped-import proof for one bank transaction (retained
 /// `retained()`): marker, authority, image fingerprints and the
 /// single-transaction statement count must all agree.
-async fn retained_proof(
+pub(super) async fn retained_proof(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     original: &SourceProof,
@@ -2495,6 +2503,10 @@ async fn retained_proof(
         statement_image_json(&statement),
         row_image_json(&movement)
     ));
+    let command_link = opt_text(&found, "command_id").is_some_and(|command_id| {
+        opt_text(&found, "record_id") == Some(format!("statement-{command_id}"))
+            && opt_text(&movement, "id") == Some(format!("bankrow-{command_id}-0"))
+    });
     let valid = marker.is_some_and(|marker| {
         marker.get("format").and_then(Value::as_str) == Some("refund-instruction-bank-evidence/v1")
             && marker.get("companyId").and_then(Value::as_str) == Some(actor.company_id.as_str())
@@ -2506,7 +2518,18 @@ async fn retained_proof(
             && marker.get("bankFingerprint").and_then(Value::as_str)
                 == Some(bank_fingerprint.as_str())
     }) && authority.get("companyId").and_then(Value::as_str)
-        == Some(actor.company_id.as_str());
+        == Some(actor.company_id.as_str())
+        && authority.get("branchId").is_some_and(Value::is_null)
+        && authority.get("departmentId").is_some_and(Value::is_null)
+        && command_link
+        && result.get("refundInstructionId").and_then(Value::as_str)
+            == Some(instruction_id.as_str())
+        && result.get("refundObligationId").and_then(Value::as_str) == Some(owner_id.as_str())
+        && result.get("bankTransactionId").and_then(Value::as_str)
+            == movement.get("id").and_then(Value::as_str)
+        && result.get("id").and_then(Value::as_str) == statement.get("id").and_then(Value::as_str)
+        && result.get("imported").and_then(Value::as_i64) == Some(1)
+        && result.get("status").and_then(Value::as_str) == Some("imported");
     if !valid {
         return Ok(None);
     }
@@ -2557,12 +2580,12 @@ async fn reference_image(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum MarkedInstruction {
+pub(super) enum MarkedInstruction {
     Unmarked,
     Marked(Option<String>),
 }
 
-async fn marked_instruction(
+pub(super) async fn marked_instruction(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     bank_transaction_id: &str,

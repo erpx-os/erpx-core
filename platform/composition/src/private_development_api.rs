@@ -20811,7 +20811,12 @@ finance_refund_workspace_targets.push(
                         clock: Arc::new(SystemAccountClock),
                         purchase_mode: finance_package_mode,
                         // (document-history + bank-evidence scope) first.
-                        workspace_facts: Arc::new(crate::finance_refund_workspace::FailClosedRefundWorkspaceFacts),
+                        workspace_facts: Arc::new(crate::finance_refund_workspace::LiveRefundWorkspaceFacts {
+                            purchases: Arc::new(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(
+                                holding.registration.holding_id.clone(),
+                            )),
+                            clock: Arc::new(SystemAccountClock),
+                        }),
                     }),
                 },
             );

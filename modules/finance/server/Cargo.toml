@@ -170,3 +170,7 @@ path = "tests/asset_accounting_postgres.test.rs"
 [[test]]
 name = "finance_chart_accounts_postgres"
 path = "tests/finance_chart_accounts_postgres.test.rs"
+
+[[test]]
+name = "finance_refund_workspace_postgres"
+path = "tests/finance_refund_workspace_postgres.test.rs"

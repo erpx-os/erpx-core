@@ -95,7 +95,7 @@ impl HoldingWorkSourcePreparation for RefundCommandSources {
 /// lead probe decides whether byte parity is required before
 /// pinning). Linked person user ids come from the command IAM
 /// metadata where the owner actor carries them.
-fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
+pub(crate) fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
     let assignment = selection.assignment();
@@ -118,7 +118,7 @@ fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
     }
 }
 
-fn holding_scope(current: &AuthorizedWorkContext) -> bool {
+pub(crate) fn holding_scope(current: &AuthorizedWorkContext) -> bool {
     let workspace = current.selection().workspace();
     workspace.branch_id.is_none()
         && workspace.department_id.is_none()
