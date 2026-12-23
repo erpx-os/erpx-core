@@ -26834,6 +26834,14 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         if !create_targets.is_empty() {
             router = router.merge(
+                erpx_files_server::public::attachment_http::attachment_reserve_file_router(
+                    create_targets.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !create_targets.is_empty() {
+            router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_create_set_router(
                     create_targets,
                 )
@@ -30238,6 +30246,33 @@ fn workspace_submission_admits(
             !slug.is_empty()
                 && !workspace.is_empty()
                 && !form.is_empty()
+                && targets.contains(&(host.to_owned(), (*slug).to_owned()))
+        }
+        _ => false,
+    }
+}
+fn generic_attachment_write_admits(
+    method: &str,
+    path: &str,
+    host: &str,
+    targets: &BTreeSet<(String, String)>,
+) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    match (method, segments.as_slice()) {
+        (
+            "POST",
+            ["", "api", "v1", "holdings", slug, "attachment-sets", id, "files"],
+        ) => {
+            !slug.is_empty()
+                && !id.is_empty()
+                && targets.contains(&(host.to_owned(), (*slug).to_owned()))
+        }
+        (
+            "PUT",
+            ["", "api", "v1", "holdings", slug, "uploads", id, "content"],
+        ) => {
+            !slug.is_empty()
+                && !id.is_empty()
                 && targets.contains(&(host.to_owned(), (*slug).to_owned()))
         }
         _ => false,
@@ -35183,6 +35218,12 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         }
         _ => false,
     };
+    let generic_attachment_write = generic_attachment_write_admits(
+        request.method().as_str(),
+        request.uri().path(),
+        host,
+        &state.generic_attachment_targets,
+    );
     let allowed = (matches!(
         request.uri().path(),
         "/api/auth/get-session" | "/api/health" | "/api/ready"
@@ -35370,6 +35411,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || agents_root
         || attachment_withdrawal
         || generic_attachment_reads
+        || generic_attachment_write
         || quality
         || quality_work_context
         || authority_flow_preview
@@ -40382,6 +40424,499 @@ mod procurement_gate_tests {
         assert!(!procurement_admits("POST", "/api/v1/holdings/acme/procurement/purchase-orders/order-1/supplier-promises", true));
         assert!(!procurement_admits("POST", "/api/v1/holdings/acme/supplier-bills/bill-1", false));
         assert!(!procurement_admits("POST", "/api/v1/holdings/acme/unknown", true));
+    }
+}
+
+#[cfg(test)]
+mod generic_attachment_write_gate_tests {
+    use super::generic_attachment_write_admits;
+    use std::collections::BTreeSet;
+
+    fn targets() -> BTreeSet<(String, String)> {
+        BTreeSet::from([("acme.example.test".to_owned(), "acme".to_owned())])
+    }
+
+    #[test]
+    fn exact_generic_reserve_and_upload_admit() {
+        let targets = targets();
+        assert!(generic_attachment_write_admits(
+            "POST",
+            "/api/v1/holdings/acme/attachment-sets/set-1/files",
+            "acme.example.test",
+            &targets,
+        ));
+        assert!(generic_attachment_write_admits(
+            "PUT",
+            "/api/v1/holdings/acme/uploads/up-1/content",
+            "acme.example.test",
+            &targets,
+        ));
+    }
+
+    #[test]
+    fn mismatched_host_slug_or_empty_targets_deny() {
+        let targets = targets();
+        let reserve = "/api/v1/holdings/acme/attachment-sets/set-1/files";
+        let upload = "/api/v1/holdings/acme/uploads/up-1/content";
+        assert!(!generic_attachment_write_admits(
+            "POST",
+            reserve,
+            "northstar.example.test",
+            &targets,
+        ));
+        assert!(!generic_attachment_write_admits(
+            "PUT",
+            upload,
+            "northstar.example.test",
+            &targets,
+        ));
+        assert!(!generic_attachment_write_admits(
+            "POST",
+            "/api/v1/holdings/northstar/attachment-sets/set-1/files",
+            "acme.example.test",
+            &targets,
+        ));
+        assert!(!generic_attachment_write_admits(
+            "PUT",
+            "/api/v1/holdings/northstar/uploads/up-1/content",
+            "acme.example.test",
+            &targets,
+        ));
+        assert!(!generic_attachment_write_admits(
+            "POST",
+            reserve,
+            "acme.example.test",
+            &BTreeSet::new(),
+        ));
+        assert!(!generic_attachment_write_admits(
+            "PUT",
+            upload,
+            "acme.example.test",
+            &BTreeSet::new(),
+        ));
+    }
+
+    #[test]
+    fn wrong_method_empty_id_and_extra_segments_deny() {
+        let targets = targets();
+        let host = "acme.example.test";
+        for (method, path) in [
+            ("GET", "/api/v1/holdings/acme/attachment-sets/set-1/files"),
+            ("PUT", "/api/v1/holdings/acme/attachment-sets/set-1/files"),
+            ("POST", "/api/v1/holdings/acme/uploads/up-1/content"),
+            ("DELETE", "/api/v1/holdings/acme/uploads/up-1/content"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets//files"),
+            ("PUT", "/api/v1/holdings/acme/uploads//content"),
+            ("POST", "/api/v1/holdings//attachment-sets/set-1/files"),
+            ("PUT", "/api/v1/holdings//uploads/up-1/content"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/files/"),
+            ("PUT", "/api/v1/holdings/acme/uploads/up-1/content/extra"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/files/extra"),
+        ] {
+            assert!(
+                !generic_attachment_write_admits(method, path, host, &targets),
+                "{method} {path} {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn sibling_attachment_shapes_stay_outside_write_gate() {
+        let targets = targets();
+        let host = "acme.example.test";
+        for (method, path) in [
+            ("POST", "/api/v1/holdings/acme/attachment-sets"),
+            ("GET", "/api/v1/holdings/acme/attachment-sets"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/bind"),
+            (
+                "PUT",
+                "/api/v1/holdings/acme/attachment-sets/set-1/uploads/up-1/content",
+            ),
+            ("POST", "/api/v1/holdings/acme/uploads"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/links"),
+        ] {
+            assert!(
+                !generic_attachment_write_admits(method, path, host, &targets),
+                "{method} {path} {host}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod generic_attachment_composed_boundary_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    fn composed_policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![
+                HoldingOrigin {
+                    origin: "https://acme.example.test".into(),
+                    host: "acme.example.test".into(),
+                    audience: "holding:development:h001:acme.example.test".into(),
+                },
+                HoldingOrigin {
+                    origin: "https://northstar.example.test".into(),
+                    host: "northstar.example.test".into(),
+                    audience: "holding:development:h002:northstar.example.test".into(),
+                },
+            ],
+            products: vec![],
+        }
+    }
+
+    fn composed_boundary(
+        generic_targets: BTreeSet<(String, String)>,
+    ) -> Arc<Boundary> {
+        Arc::new(Boundary {
+            service_package_provider_host: None,
+            account_mfa: false,
+            policy: Arc::new(composed_policy()),
+            sso_product_hosts: BTreeSet::new(),
+            test_profile: true,
+            oasis_demo_staging: false,
+            holding_browser_selection: false,
+            loopback: "127.0.0.1:3100".into(),
+            permits: Arc::new(Semaphore::new(8)),
+            timeout: Duration::from_secs(5),
+            finance_targets: BTreeSet::new(),
+            finance_service_invoice_targets: BTreeSet::new(),
+            finance_service_invoice_post_targets: BTreeSet::new(),
+            finance_service_receipt_targets: BTreeSet::new(),
+            finance_post_targets: BTreeSet::new(),
+            finance_create_targets: BTreeSet::new(),
+            finance_edit_targets: BTreeSet::new(),
+            finance_reversal_targets: BTreeSet::new(),
+            pos_targets: BTreeSet::new(),
+            operations_targets: BTreeSet::new(),
+            platform_targets: BTreeSet::new(),
+            holding_targets: BTreeSet::new(),
+            crm_targets: BTreeSet::new(),
+            crm_command_targets: BTreeSet::new(),
+            crm_identity_targets: BTreeSet::new(),
+            crm_intake_targets: BTreeSet::new(),
+            crm_activity_command_targets: BTreeSet::new(),
+            crm_activity_workspace_targets: BTreeSet::new(),
+            quality_work_context_targets: BTreeSet::new(),
+            marketing_command_targets: BTreeSet::new(),
+            brand_targets: BTreeSet::new(),
+            branding_targets: BTreeSet::new(),
+            bank_targets: BTreeSet::new(),
+            generic_payment_targets: BTreeSet::new(),
+            due_draft_targets: BTreeSet::new(),
+            bank_workspace_targets: BTreeSet::new(),
+            service_read_targets: BTreeSet::new(),
+            work_role_targets: BTreeSet::new(),
+            service_workspace_targets: BTreeSet::new(),
+            service_parts_posting_targets: BTreeSet::new(),
+            service_parts_prerequisite_targets: BTreeSet::new(),
+            service_stock_setup_targets: BTreeSet::new(),
+            service_parts_posting_read_targets: BTreeSet::new(),
+            service_parts_prerequisite_read_targets: BTreeSet::new(),
+            service_stock_read_targets: BTreeSet::new(),
+            service_initial_count_targets: BTreeSet::new(),
+            field_files_targets: BTreeSet::new(),
+            generic_attachment_targets: generic_targets,
+            withdrawal_targets: BTreeSet::new(),
+            field_attachment_targets: BTreeSet::new(),
+            field_attachment_bind_targets: BTreeSet::new(),
+            service_work_targets: BTreeSet::new(),
+            service_source_record_targets: BTreeSet::new(),
+            service_detail_targets: BTreeSet::new(),
+            service_reservation_targets: BTreeSet::new(),
+            service_issue_targets: BTreeSet::new(),
+            service_request_targets: BTreeSet::new(),
+            service_order_create_targets: BTreeSet::new(),
+            service_visit_targets: BTreeSet::new(),
+            service_billing_targets: BTreeSet::new(),
+            service_agreement_review_targets: BTreeSet::new(),
+            service_agreement_create_targets: BTreeSet::new(),
+            support_ticket_targets: BTreeSet::new(),
+            support_incident_targets: BTreeSet::new(),
+            support_session_targets: BTreeSet::new(),
+            support_sla_targets: BTreeSet::new(),
+            support_evidence_targets: BTreeSet::new(),
+            support_ticket_portal_targets: BTreeSet::new(),
+            workspace_submission_targets: BTreeSet::new(),
+            inventory_availability_targets: BTreeSet::new(),
+            inventory_stock_targets: BTreeSet::new(),
+            stock_count_targets: BTreeSet::new(),
+            organization_targets: BTreeSet::new(),
+            authority_flow_preview_targets: BTreeSet::new(),
+            authority_catch_all_targets: BTreeSet::new(),
+            account_bootstrap: true,
+            directory_sign_in: false,
+            directory_source: false,
+            directory_connection: false,
+        })
+    }
+
+    struct ReserveProbe {
+        calls: Arc<AtomicUsize>,
+    }
+
+    fn probe_denied() -> BusinessError {
+        BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+    }
+
+    impl erpx_files_server::public::attachment_http::AttachmentReadHttpBackend
+        for ReserveProbe
+    {
+        fn list<'a>(
+            &'a self,
+            _: erpx_files_server::public::attachment_http::AttachmentReadHttpListRequest<'a>,
+        ) -> erpx_files_server::public::attachment_http::AttachmentReadHttpFuture<
+            'a,
+            erpx_files_server::public::attachment_http::AttachmentReadHttpReply,
+        > {
+            Box::pin(async { Err(probe_denied()) })
+        }
+        fn status<'a>(
+            &'a self,
+            _: erpx_files_server::public::attachment_http::AttachmentReadHttpStatusRequest<'a>,
+        ) -> erpx_files_server::public::attachment_http::AttachmentReadHttpFuture<
+            'a,
+            erpx_files_server::public::attachment_http::AttachmentReadHttpReply,
+        > {
+            Box::pin(async { Err(probe_denied()) })
+        }
+        fn withdraw<'a>(
+            &'a self,
+            _: erpx_files_server::public::attachment_http::AttachmentCommandHttpWithdrawRequest<'a>,
+        ) -> erpx_files_server::public::attachment_http::AttachmentReadHttpFuture<
+            'a,
+            erpx_files_server::public::attachment_http::AttachmentReadHttpReply,
+        > {
+            Box::pin(async { Err(probe_denied()) })
+        }
+        fn reserve_file<'a>(
+            &'a self,
+            _: erpx_files_server::public::attachment_http::AttachmentReserveFileHttpRequest<'a>,
+        ) -> erpx_files_server::public::attachment_http::AttachmentReadHttpFuture<
+            'a,
+            erpx_files_server::public::attachment_http::AttachmentReadHttpReply,
+        > {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(erpx_files_server::public::attachment_http::AttachmentReadHttpReply {
+                    data: serde_json::json!({
+                        "uploadIntentId": "up-1",
+                        "attachmentLinkId": "link-1",
+                    }),
+                    context: serde_json::json!({"holdingSlug": "acme"}),
+                })
+            })
+        }
+        fn complete_generic_upload<'a>(
+            &'a self,
+            _: erpx_files_server::public::attachment_http::AttachmentUploadHttpRequest<'a>,
+        ) -> erpx_files_server::public::attachment_http::AttachmentReadHttpFuture<
+            'a,
+            erpx_files_server::public::attachment_http::AttachmentReadHttpReply,
+        > {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(erpx_files_server::public::attachment_http::AttachmentReadHttpReply {
+                    data: serde_json::json!({
+                        "uploadIntentId": "up-1",
+                        "attachmentLinkId": "link-1",
+                        "sourceId": "attachment-up-1",
+                        "state": "quarantined",
+                        "status": "scan_pending",
+                    }),
+                    context: serde_json::json!({"holdingSlug": "acme"}),
+                })
+            })
+        }
+    }
+
+    fn acme_pair() -> BTreeSet<(String, String)> {
+        BTreeSet::from([("acme.example.test".to_owned(), "acme".to_owned())])
+    }
+
+    fn composed_router(
+        state: Arc<Boundary>,
+        targets: Vec<erpx_files_server::public::attachment_http::AttachmentReadHttpTarget>,
+    ) -> Router {
+        erpx_files_server::public::attachment_http::attachment_reserve_file_router(targets)
+            .unwrap()
+            .layer(middleware::from_fn_with_state(state, boundary))
+    }
+
+    fn owner_target(
+        probe: Arc<ReserveProbe>,
+    ) -> erpx_files_server::public::attachment_http::AttachmentReadHttpTarget {
+        erpx_files_server::public::attachment_http::AttachmentReadHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: probe,
+        }
+    }
+
+    fn reserve_request(host: &str, origin: &str, slug: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/holdings/{slug}/attachment-sets/set-1/files"))
+            .header(axum::http::header::HOST, host)
+            .header(axum::http::header::ORIGIN, origin)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header("Idempotency-Key", "command-key-1")
+            .header(axum::http::header::COOKIE, "erpx=session")
+            .body(axum::body::Body::from(
+                r#"{"filename":"photo.png","mediaType":"image/png","bytes":4096}"#,
+            ))
+            .unwrap()
+    }
+
+    async fn send(
+        router: Router,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> (StatusCode, String) {
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn correct_pair_reserve_post_admits_through_boundary_to_owner_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = composed_router(composed_boundary(acme_pair()), vec![owner_target(probe)]);
+        let (status, body) = send(
+            router,
+            reserve_request("acme.example.test", "https://acme.example.test", "acme"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert!(body.contains("uploadIntentId"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn foreign_pair_reserve_post_denied_by_owner_without_probe_call() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = composed_router(
+            composed_boundary(acme_pair()),
+            vec![owner_target(probe.clone())],
+        );
+        let (status, body) = send(
+            router.clone(),
+            reserve_request(
+                "northstar.example.test",
+                "https://northstar.example.test",
+                "acme",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (status, body) = send(
+            router,
+            reserve_request("acme.example.test", "https://acme.example.test", "northstar"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let empty_router = composed_router(composed_boundary(BTreeSet::new()), vec![]);
+        let (status, body) = send(
+            empty_router,
+            reserve_request("acme.example.test", "https://acme.example.test", "acme"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn correct_pair_upload_put_admits_at_boundary_without_owner_route() {
+        let state = composed_boundary(acme_pair());
+        let upload_request = || {
+            axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/v1/holdings/acme/uploads/up-1/content")
+                .header(axum::http::header::HOST, "acme.example.test")
+                .header(axum::http::header::CONTENT_TYPE, "application/pdf")
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        assert!(validate_request(&state, &upload_request()).is_ok());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = composed_router(state, vec![owner_target(probe)]);
+        let (status, body) = send(router, upload_request()).await;
+        assert_ne!(status, StatusCode::CREATED, "{body}");
+        assert!(
+            status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED,
+            "{status} {body}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn upload_request(host: &str, slug: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/holdings/{slug}/uploads/up-1/content"))
+            .header(axum::http::header::HOST, host)
+            .header(axum::http::header::CONTENT_TYPE, "application/pdf")
+            .header(axum::http::header::CONTENT_LENGTH, "3")
+            .body(axum::body::Body::from("pdf"))
+            .unwrap()
+    }
+
+    fn upload_router(
+        state: Arc<Boundary>,
+        targets: Vec<erpx_files_server::public::attachment_http::AttachmentReadHttpTarget>,
+    ) -> Router {
+        erpx_files_server::public::attachment_http::attachment_upload_router(targets)
+            .unwrap()
+            .layer(middleware::from_fn_with_state(state, boundary))
+    }
+
+    #[tokio::test]
+    async fn correct_pair_upload_put_admits_through_boundary_to_owner_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = upload_router(composed_boundary(acme_pair()), vec![owner_target(probe)]);
+        let (status, body) = send(router, upload_request("acme.example.test", "acme")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert!(body.contains("sourceId"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn foreign_pair_upload_put_denied_by_boundary_without_probe_call() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = upload_router(
+            composed_boundary(acme_pair()),
+            vec![owner_target(probe.clone())],
+        );
+        let (status, body) = send(
+            router.clone(),
+            upload_request("northstar.example.test", "acme"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (status, body) = send(router, upload_request("acme.example.test", "northstar")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }
 
