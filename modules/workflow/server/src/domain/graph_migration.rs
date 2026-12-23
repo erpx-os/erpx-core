@@ -527,12 +527,12 @@ pub fn plan_migration(
     }
     old_document.validate()?;
     new_document.validate()?;
-    let resumed = state.resume()?;
     match state.status() {
         CheckpointStatus::Running => return Err(pending()),
         CheckpointStatus::Finished => return Err(terminated()),
         CheckpointStatus::Waiting => {}
     }
+    let resumed = state.resume()?;
     resumed.verify_document(old_document)?;
     let pin = resumed.pin();
     let from_revision = pin.graph_revision();
@@ -859,12 +859,12 @@ pub fn apply_migration(
     plan: &MigrationPlan,
 ) -> Result<CheckpointState, BusinessError> {
     plan.validate()?;
-    let base = state.resume()?;
     match state.status() {
         CheckpointStatus::Running => return Err(pending()),
         CheckpointStatus::Finished => return Err(terminated()),
         CheckpointStatus::Waiting => {}
     }
+    let base = state.resume()?;
     if base.scope() != plan.scope() {
         return Err(scope_mismatch());
     }
