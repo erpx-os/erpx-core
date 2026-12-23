@@ -1,9 +1,15 @@
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use erpx_workflow_server::public::graph_run::{GraphRunScope, PgGraphRunStore};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use erpx_workflow_server::public::graph_run::{
+    CheckpointStatus, GraphRun, GraphRunScope, PgGraphRunStore,
+};
+
 use erpx_workflow_server::public::graph_timer::{
     GraphTimer, GraphTimerComplete, GraphTimerScope, PgGraphTimerStore,
 };
+use erpx_workflow_server::public::graph_timer::{ReleaseArgs, TimerCompleteArgs};
 use sqlx::PgConnection;
 
 type Error = PgTransactionError<BusinessError>;
@@ -160,7 +166,9 @@ fn precheck(timer: &GraphTimer, worker_id: &str, authoritative_now: i64) -> Prec
             Precheck::Stale
         };
     }
-    let held = timer.claim_until.is_some_and(|until| until > authoritative_now);
+    let held = timer
+        .claim_until
+        .is_some_and(|until| until > authoritative_now);
     if timer.status != "claimed" || timer.claim_token.as_deref() != Some(worker_id) || !held {
         Precheck::Stale
     } else if timer.due_at > authoritative_now {
@@ -190,13 +198,16 @@ enum Stored {
 fn stored_state(snapshot: &GraphTimer, stored: &GraphTimer, worker_id: &str, now: i64) -> Stored {
     let own = stored.claim_token.as_deref() == Some(worker_id)
         && stored.claim_fence == snapshot.claim_fence;
+    let lineage = stored.claim_fence == snapshot.claim_fence
+        && stored.version >= snapshot.version
+        && stored.node_id == snapshot.node_id
+        && stored.due_at == snapshot.due_at
+        && (stored.claim_token.is_none() || stored.claim_token.as_deref() == Some(worker_id));
     let version_current = stored.version == snapshot.version;
     let version_after = snapshot.version.checked_add(1) == Some(stored.version);
     match stored.status.as_str() {
         "cancelled"
-            if own
-                && (version_current || version_after)
-                && stored.cancelled_at.is_some_and(|at| at <= now) =>
+            if lineage && stored.cancelled_at.is_some_and(|at| at <= now) =>
         {
             Stored::Cancelled
         }
@@ -204,6 +215,7 @@ fn stored_state(snapshot: &GraphTimer, stored: &GraphTimer, worker_id: &str, now
             if own
                 && version_current
                 && stored.due_at == snapshot.due_at
+                && stored.node_id == snapshot.node_id
                 && stored.claim_until.is_some_and(|until| until > now) =>
         {
             Stored::Current
@@ -211,6 +223,8 @@ fn stored_state(snapshot: &GraphTimer, stored: &GraphTimer, worker_id: &str, now
         "fired"
             if own
                 && (version_current || version_after)
+                && stored.due_at == snapshot.due_at
+                && stored.node_id == snapshot.node_id
                 && stored.due_at <= now
                 && stored.fired_at.is_some_and(|at| at <= now) =>
         {
@@ -232,6 +246,32 @@ fn stored_gate(
     }
 }
 
+fn may_cancel(snapshot: &GraphTimer, stored: Option<&GraphTimer>, worker_id: &str) -> bool {
+    match stored {
+        None => true,
+        Some(stored) if stored.status == "cancelled" => {
+            stored.claim_fence == snapshot.claim_fence
+                && stored.version >= snapshot.version
+                && stored.node_id == snapshot.node_id
+                && stored.due_at == snapshot.due_at
+                && (stored.claim_token.is_none()
+                    || stored.claim_token.as_deref() == Some(worker_id))
+        }
+        Some(stored) => {
+            let version_ok = stored.version == snapshot.version
+                || snapshot.version.checked_add(1) == Some(stored.version);
+            version_ok
+                && stored.claim_fence == snapshot.claim_fence
+                && stored.node_id == snapshot.node_id
+                && stored.due_at == snapshot.due_at
+                && match stored.claim_token.as_deref() {
+                    None => true,
+                    Some(holder) => holder == worker_id,
+                }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RunState {
     Ready,
@@ -240,13 +280,46 @@ enum RunState {
 }
 
 fn run_state(status: &str, cursor: Option<&str>, node_id: &str) -> RunState {
-    if matches!(status, "completed" | "failed" | "cancelled") {
-        RunState::Terminal
-    } else if cursor != Some(node_id) {
-        RunState::CursorMismatch
-    } else {
-        RunState::Ready
+    match status {
+        "pending" | "running" | "paused" => {
+            if cursor == Some(node_id) {
+                RunState::Ready
+            } else {
+                RunState::CursorMismatch
+            }
+        }
+        _ => RunState::Terminal,
     }
+}
+
+fn run_current(run: &GraphRun, scope: &GraphRunScope) -> bool {
+    run.checkpoint.scope().tenant_id() == scope.company.as_str()
+        && run.checkpoint.scope().run_id() == scope.run_key
+        && run.checkpoint.pin().graph_id() == scope.workflow
+        && u64::try_from(run.version).ok() == Some(run.checkpoint.pin().graph_revision())
+}
+
+fn same_suspension(loaded: &GraphRun, acquired: &GraphRun) -> bool {
+    let bumps: i64 = if loaded.checkpoint.status() == CheckpointStatus::Running {
+        2
+    } else {
+        1
+    };
+    loaded.lease_fence.checked_add(1) == Some(acquired.lease_fence)
+        && loaded.cursor_seq.checked_add(bumps) == Some(acquired.cursor_seq)
+        && loaded.checkpoint.steps() == acquired.checkpoint.steps()
+}
+
+fn settles_replay(gate: Stored, run: Option<RunState>) -> bool {
+    gate == Stored::Duplicate && matches!(run, None | Some(RunState::Terminal))
+}
+
+fn cursor_settles_replay(replayed: bool, gate: Stored) -> bool {
+    replayed && gate == Stored::Duplicate
+}
+
+fn cursor_defers(replayed: bool, gate: Stored) -> bool {
+    !replayed && matches!(gate, Stored::Current | Stored::Duplicate)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -254,6 +327,7 @@ enum ErrKind {
     LeaseHeld,
     TimerCancelled,
     RunTerminated,
+    RunNotFound,
     Stale,
     NotFound,
     Propagate,
@@ -265,10 +339,11 @@ fn err_kind(error: &Error) -> ErrKind {
         Some("GRAPH_TIMER_CANCELLED") => ErrKind::TimerCancelled,
         Some("GRAPH_RUN_TERMINATED" | "GRAPH_TIMER_RUN_TERMINATED") => ErrKind::RunTerminated,
         Some("GRAPH_TIMER_CLAIM_STALE" | "GRAPH_TIMER_REVISION_CONFLICT") => ErrKind::Stale,
-        Some("GRAPH_RUN_STALE_VERSION" | "GRAPH_RUN_LEASE_STALE" | "GRAPH_RUN_REVISION_CONFLICT") => {
-            ErrKind::Stale
-        }
+        Some(
+            "GRAPH_RUN_STALE_VERSION" | "GRAPH_RUN_LEASE_STALE" | "GRAPH_RUN_REVISION_CONFLICT",
+        ) => ErrKind::Stale,
         Some("GRAPH_TIMER_NOT_FOUND") => ErrKind::NotFound,
+        Some("GRAPH_TIMER_RUN_NOT_FOUND" | "GRAPH_RUN_NOT_FOUND") => ErrKind::RunNotFound,
         _ => ErrKind::Propagate,
     }
 }
@@ -283,13 +358,15 @@ async fn release_claim(
     match timers
         .release(
             connection,
-            &timer.scope(),
-            &timer.timer_key,
-            worker_id,
-            timer.claim_fence,
-            timer.version,
-            now,
-            None,
+            ReleaseArgs {
+                scope: &timer.scope(),
+                timer_key: &timer.timer_key,
+                claim_token: worker_id,
+                claim_fence: timer.claim_fence,
+                expected_version: timer.version,
+                now,
+                new_due_at: None,
+            },
         )
         .await
     {
@@ -321,6 +398,23 @@ async fn cancel_claim(
     }
 }
 
+async fn cancel_owned(
+    timers: &PgGraphTimerStore,
+    connection: &mut PgConnection,
+    timer: &GraphTimer,
+    worker_id: &str,
+    now: i64,
+) -> Result<bool, Error> {
+    let stored = timers
+        .load(connection, &timer.scope(), &timer.timer_key)
+        .await?;
+    if !may_cancel(timer, stored.as_ref(), worker_id) {
+        return Ok(false);
+    }
+    cancel_claim(timers, connection, timer, now).await?;
+    Ok(true)
+}
+
 async fn rollback_lease(
     runs: &PgGraphRunStore,
     connection: &mut PgConnection,
@@ -343,18 +437,18 @@ async fn complete_replayed(
     match timers
         .complete(
             connection,
-            &timer.scope(),
-            &timer.timer_key,
-            worker_id,
-            timer.claim_fence,
-            timer.version,
-            now,
+            TimerCompleteArgs {
+                scope: &timer.scope(),
+                timer_key: &timer.timer_key,
+                claim_token: worker_id,
+                claim_fence: timer.claim_fence,
+                expected_version: timer.version,
+                now,
+            },
         )
         .await
     {
-        Ok((_, GraphTimerComplete::Replayed)) => {
-            Ok(report(timer, WakeKind::ResumedReplayed, None))
-        }
+        Ok((_, GraphTimerComplete::Replayed)) => Ok(report(timer, WakeKind::ResumedReplayed, None)),
         Ok((_, GraphTimerComplete::Fired)) => Ok(report(timer, WakeKind::Stale, None)),
         Err(error) => match err_kind(&error) {
             ErrKind::TimerCancelled => Ok(report(
@@ -365,7 +459,9 @@ async fn complete_replayed(
                 None,
             )),
             ErrKind::RunTerminated => {
-                cancel_claim(timers, connection, timer, now).await?;
+                if !cancel_owned(timers, connection, timer, worker_id, now).await? {
+                    return Ok(report(timer, WakeKind::Stale, None));
+                }
                 Ok(report(
                     timer,
                     WakeKind::Cancelled {
@@ -374,6 +470,7 @@ async fn complete_replayed(
                     None,
                 ))
             }
+            ErrKind::RunNotFound => Ok(report(timer, WakeKind::ResumedReplayed, None)),
             ErrKind::Stale | ErrKind::NotFound => Ok(report(timer, WakeKind::Stale, None)),
             _ => Err(error),
         },
@@ -423,10 +520,29 @@ pub async fn resume_claimed(
     }
     let scope = run_scope(timer);
     scope.validate()?;
+    let stored = timers
+        .load(connection, &timer.scope(), &timer.timer_key)
+        .await?;
+    let gate = stored_gate(timer, stored.as_ref(), &config.worker_id, now);
+    if gate == Stored::Cancelled {
+        return Ok(report(
+            timer,
+            WakeKind::Cancelled {
+                reason: CancelReason::TimerCancelled,
+            },
+            None,
+        ));
+    }
     let run = match runs.load(connection, &scope).await {
         Ok(Some(run)) => run,
         Ok(None) => {
-            cancel_claim(timers, connection, timer, now).await?;
+            if settles_replay(gate, None) {
+                return complete_replayed(timers, connection, timer, &config.worker_id, now)
+                    .await;
+            }
+            if !cancel_owned(timers, connection, timer, &config.worker_id, now).await? {
+                return Ok(report(timer, WakeKind::Stale, None));
+            }
             return Ok(report(
                 timer,
                 WakeKind::Cancelled {
@@ -453,9 +569,18 @@ pub async fn resume_claimed(
         )
         .into());
     }
+    if !run_current(&run, &scope) {
+        release_claim(timers, connection, timer, &config.worker_id, now).await?;
+        return Ok(report(timer, WakeKind::Stale, None));
+    }
     match run_state(&run.status, run.cursor_node.as_deref(), &timer.node_id) {
+        RunState::Terminal if settles_replay(gate, Some(RunState::Terminal)) => {
+            return complete_replayed(timers, connection, timer, &config.worker_id, now).await;
+        }
         RunState::Terminal => {
-            cancel_claim(timers, connection, timer, now).await?;
+            if !cancel_owned(timers, connection, timer, &config.worker_id, now).await? {
+                return Ok(report(timer, WakeKind::Stale, None));
+            }
             return Ok(report(
                 timer,
                 WakeKind::Cancelled {
@@ -464,7 +589,10 @@ pub async fn resume_claimed(
                 None,
             ));
         }
-        RunState::CursorMismatch if !replayed => {
+        RunState::CursorMismatch if cursor_settles_replay(replayed, gate) => {
+            return complete_replayed(timers, connection, timer, &config.worker_id, now).await;
+        }
+        RunState::CursorMismatch if cursor_defers(replayed, gate) => {
             release_claim(timers, connection, timer, &config.worker_id, now).await?;
             return Ok(report(
                 timer,
@@ -476,10 +604,6 @@ pub async fn resume_claimed(
         }
         RunState::CursorMismatch | RunState::Ready => {}
     }
-    let stored = timers
-        .load(connection, &timer.scope(), &timer.timer_key)
-        .await?;
-    let gate = stored_gate(timer, stored.as_ref(), &config.worker_id, now);
     match gate {
         Stored::Current | Stored::Duplicate => {}
         Stored::Cancelled => {
@@ -518,7 +642,9 @@ pub async fn resume_claimed(
                 ));
             }
             ErrKind::RunTerminated => {
-                cancel_claim(timers, connection, timer, now).await?;
+                if !cancel_owned(timers, connection, timer, &config.worker_id, now).await? {
+                    return Ok(report(timer, WakeKind::Stale, None));
+                }
                 return Ok(report(
                     timer,
                     WakeKind::Cancelled {
@@ -534,6 +660,22 @@ pub async fn resume_claimed(
             _ => return Err(error),
         },
     };
+    if !run_current(&acquired, &scope) {
+        rollback_lease(runs, connection, &scope, config, now).await?;
+        release_claim(timers, connection, timer, &config.worker_id, now).await?;
+        return Ok(report(timer, WakeKind::Stale, None));
+    }
+    if !same_suspension(&run, &acquired) {
+        rollback_lease(runs, connection, &scope, config, now).await?;
+        release_claim(timers, connection, timer, &config.worker_id, now).await?;
+        return Ok(report(
+            timer,
+            WakeKind::Deferred {
+                reason: DeferredReason::CursorMismatch,
+            },
+            None,
+        ));
+    }
     match run_state(
         &acquired.status,
         acquired.cursor_node.as_deref(),
@@ -541,7 +683,9 @@ pub async fn resume_claimed(
     ) {
         RunState::Terminal => {
             rollback_lease(runs, connection, &scope, config, now).await?;
-            cancel_claim(timers, connection, timer, now).await?;
+            if !cancel_owned(timers, connection, timer, &config.worker_id, now).await? {
+                return Ok(report(timer, WakeKind::Stale, None));
+            }
             return Ok(report(
                 timer,
                 WakeKind::Cancelled {
@@ -550,7 +694,11 @@ pub async fn resume_claimed(
                 None,
             ));
         }
-        RunState::CursorMismatch if !replayed => {
+        RunState::CursorMismatch if cursor_settles_replay(replayed, gate) => {
+            rollback_lease(runs, connection, &scope, config, now).await?;
+            return complete_replayed(timers, connection, timer, &config.worker_id, now).await;
+        }
+        RunState::CursorMismatch if cursor_defers(replayed, gate) => {
             rollback_lease(runs, connection, &scope, config, now).await?;
             release_claim(timers, connection, timer, &config.worker_id, now).await?;
             return Ok(report(
@@ -566,12 +714,14 @@ pub async fn resume_claimed(
     match timers
         .complete(
             connection,
-            &timer.scope(),
-            &timer.timer_key,
-            &config.worker_id,
-            timer.claim_fence,
-            timer.version,
-            now,
+            TimerCompleteArgs {
+                scope: &timer.scope(),
+                timer_key: &timer.timer_key,
+                claim_token: &config.worker_id,
+                claim_fence: timer.claim_fence,
+                expected_version: timer.version,
+                now,
+            },
         )
         .await
     {
@@ -596,7 +746,9 @@ pub async fn resume_claimed(
             }
             ErrKind::RunTerminated => {
                 rollback_lease(runs, connection, &scope, config, now).await?;
-                cancel_claim(timers, connection, timer, now).await?;
+                if !cancel_owned(timers, connection, timer, &config.worker_id, now).await? {
+                    return Ok(report(timer, WakeKind::Stale, None));
+                }
                 Ok(report(
                     timer,
                     WakeKind::Cancelled {
@@ -645,6 +797,28 @@ pub async fn wake_due(
     Ok(reports)
 }
 
+pub async fn wake_due_once(
+    pool: &DatabasePool,
+    clock: &(dyn Clock + Send + Sync),
+    config: &WakeConfig,
+) -> Result<Vec<WakeReport>, Error> {
+    config.validate()?;
+    let now = clock.now().get();
+    if now <= 0 {
+        return Err(invalid().into());
+    }
+    let config = config.clone();
+    PgUnitOfWork::new(pool.clone())
+        .run_once(TransactionOptions::default(), move |connection| {
+            Box::pin(async move {
+                let timers = PgGraphTimerStore::new();
+                let runs = PgGraphRunStore::new();
+                wake_due(&timers, &runs, connection, &config, now).await
+            })
+        })
+        .await
+}
+
 pub async fn cancel_run(
     timers: &PgGraphTimerStore,
     connection: &mut PgConnection,
@@ -662,6 +836,10 @@ pub async fn cancel_run(
 mod tests {
     use super::*;
     use erpx_platform_shared_server::public::CompanyId;
+    use erpx_workflow_server::public::graph::GraphDocument;
+    use erpx_workflow_server::public::graph_run::{
+        CheckpointScope, CheckpointState, GraphPin, StepArgs,
+    };
     use serde_json::json;
 
     fn config() -> WakeConfig {
@@ -783,17 +961,20 @@ mod tests {
 
     #[test]
     fn acquired_lease_state_must_revalidate_cursor_before_timer_completion() {
-        assert_eq!(
-            run_state("running", Some("wait"), "wait"),
-            RunState::Ready
-        );
+        assert_eq!(run_state("running", Some("wait"), "wait"), RunState::Ready);
         assert_eq!(
             run_state("running", Some("other"), "wait"),
             RunState::CursorMismatch
         );
         assert_eq!(run_state("running", None, "wait"), RunState::CursorMismatch);
-        assert_eq!(run_state("completed", Some("wait"), "wait"), RunState::Terminal);
-        assert_eq!(run_state("failed", Some("wait"), "wait"), RunState::Terminal);
+        assert_eq!(
+            run_state("completed", Some("wait"), "wait"),
+            RunState::Terminal
+        );
+        assert_eq!(
+            run_state("failed", Some("wait"), "wait"),
+            RunState::Terminal
+        );
         assert_eq!(
             run_state("cancelled", Some("wait"), "wait"),
             RunState::Terminal
@@ -819,6 +1000,28 @@ mod tests {
             RunState::CursorMismatch
         );
         assert_eq!(run_state("paused", None, "wait"), RunState::CursorMismatch);
+    }
+
+    #[test]
+    fn run_state_fails_closed_on_unknown_status() {
+        assert_eq!(
+            run_state("archived", Some("wait"), "wait"),
+            RunState::Terminal
+        );
+        assert_eq!(
+            run_state("archived", Some("other"), "wait"),
+            RunState::Terminal
+        );
+        assert_eq!(run_state("", Some("wait"), "wait"), RunState::Terminal);
+        assert_eq!(
+            run_state("COMPLETED", Some("wait"), "wait"),
+            RunState::Terminal
+        );
+        assert_eq!(run_state("pending", Some("wait"), "wait"), RunState::Ready);
+        assert_eq!(
+            run_state("paused", Some("other"), "wait"),
+            RunState::CursorMismatch
+        );
     }
 
     #[test]
@@ -866,15 +1069,26 @@ mod tests {
     }
 
     #[test]
+    fn run_not_found_maps_to_replay_settle_kind() {
+        assert_eq!(
+            err_kind(&err("GRAPH_TIMER_RUN_NOT_FOUND")),
+            ErrKind::RunNotFound
+        );
+        assert_eq!(
+            err_kind(&err("GRAPH_RUN_NOT_FOUND")),
+            ErrKind::RunNotFound
+        );
+        assert_eq!(err_kind(&err("GRAPH_TIMER_NOT_FOUND")), ErrKind::NotFound);
+        assert!(settles_replay(
+            Stored::Duplicate,
+            None
+        ));
+    }
+
+    #[test]
     fn stale_graph_version_maps_to_stale_not_propagated() {
-        assert_eq!(
-            err_kind(&err("GRAPH_RUN_STALE_VERSION")),
-            ErrKind::Stale
-        );
-        assert_eq!(
-            err_kind(&err("GRAPH_RUN_LEASE_STALE")),
-            ErrKind::Stale
-        );
+        assert_eq!(err_kind(&err("GRAPH_RUN_STALE_VERSION")), ErrKind::Stale);
+        assert_eq!(err_kind(&err("GRAPH_RUN_LEASE_STALE")), ErrKind::Stale);
         assert_eq!(
             err_kind(&err("GRAPH_RUN_REVISION_CONFLICT")),
             ErrKind::Stale
@@ -1056,5 +1270,349 @@ mod tests {
         assert_eq!(precheck(&timer, "worker-a", 10_000), Precheck::Stale);
         assert_eq!(config().lease_until(1_000_000).unwrap(), 1_600_000);
         assert_eq!(config().claim_until(1_000_000).unwrap(), 1_060_000);
+    }
+
+    #[test]
+    fn settled_duplicate_replays_despite_terminal_or_missing_run() {
+        assert!(settles_replay(Stored::Duplicate, Some(RunState::Terminal)));
+        assert!(settles_replay(Stored::Duplicate, None));
+        assert!(!settles_replay(
+            Stored::Duplicate,
+            Some(RunState::Ready)
+        ));
+        assert!(!settles_replay(
+            Stored::Duplicate,
+            Some(RunState::CursorMismatch)
+        ));
+        assert!(!settles_replay(Stored::Current, Some(RunState::Terminal)));
+        assert!(!settles_replay(Stored::Current, None));
+        assert!(!settles_replay(
+            Stored::Cancelled,
+            Some(RunState::Terminal)
+        ));
+        assert!(!settles_replay(Stored::Stale, None));
+        assert!(!settles_replay(Stored::Missing, Some(RunState::Terminal)));
+    }
+
+    #[test]
+    fn takeover_timer_is_stale_and_not_cancellable_by_prior_worker() {
+        let snapshot = claimed();
+        assert!(may_cancel(&snapshot, None, "worker-a"));
+        assert!(may_cancel(&snapshot, Some(&snapshot.clone()), "worker-a"));
+        let mut foreign = snapshot.clone();
+        foreign.claim_token = Some("worker-b".into());
+        foreign.claim_fence = 2;
+        foreign.version = 3;
+        assert_eq!(
+            stored_state(&snapshot, &foreign, "worker-a", 600),
+            Stored::Stale
+        );
+        assert!(!may_cancel(&snapshot, Some(&foreign), "worker-a"));
+        let mut reclaimed = snapshot.clone();
+        reclaimed.claim_fence = 2;
+        reclaimed.version = 4;
+        assert!(!may_cancel(&snapshot, Some(&reclaimed), "worker-a"));
+        let mut released = snapshot.clone();
+        released.status = "pending".into();
+        released.claim_token = None;
+        released.claim_until = None;
+        released.version = 3;
+        assert!(may_cancel(&snapshot, Some(&released), "worker-a"));
+        let mut cancelled = released.clone();
+        cancelled.status = "cancelled".into();
+        cancelled.version = 4;
+        cancelled.cancelled_at = Some(600);
+        assert!(may_cancel(&snapshot, Some(&cancelled), "worker-a"));
+    }
+
+    #[test]
+    fn stale_token_cannot_cancel_migrated_or_rescheduled_pending_timer() {
+        let snapshot = claimed();
+        let mut migrated = snapshot.clone();
+        migrated.status = "pending".into();
+        migrated.claim_token = None;
+        migrated.claim_until = None;
+        migrated.claim_fence = 2;
+        migrated.version = 5;
+        migrated.due_at = 900;
+        migrated.updated_at = 800;
+        assert!(!may_cancel(&snapshot, Some(&migrated), "worker-a"));
+        let mut rescheduled = snapshot.clone();
+        rescheduled.status = "pending".into();
+        rescheduled.claim_token = None;
+        rescheduled.claim_until = None;
+        rescheduled.version = 3;
+        rescheduled.due_at = 900;
+        rescheduled.updated_at = 700;
+        assert!(!may_cancel(&snapshot, Some(&rescheduled), "worker-a"));
+        let mut drifted = snapshot.clone();
+        drifted.status = "pending".into();
+        drifted.claim_token = None;
+        drifted.claim_until = None;
+        drifted.claim_fence = 2;
+        drifted.version = 4;
+        assert!(!may_cancel(&snapshot, Some(&drifted), "worker-a"));
+        let mut released = snapshot.clone();
+        released.status = "pending".into();
+        released.claim_token = None;
+        released.claim_until = None;
+        released.version = 3;
+        released.updated_at = 700;
+        assert!(may_cancel(&snapshot, Some(&released), "worker-a"));
+        let mut cancelled = migrated.clone();
+        cancelled.status = "cancelled".into();
+        cancelled.cancelled_at = Some(800);
+        assert!(!may_cancel(&snapshot, Some(&cancelled), "worker-a"));
+        assert_eq!(
+            stored_state(&snapshot, &cancelled, "worker-a", 800),
+            Stored::Stale
+        );
+        let mut node_migrated = released.clone();
+        node_migrated.node_id = "other".into();
+        assert!(!may_cancel(&snapshot, Some(&node_migrated), "worker-a"));
+    }
+
+    #[test]
+    fn cancelled_from_pending_keeps_lineage_for_prior_claimant() {
+        let snapshot = claimed();
+        let mut cancelled = snapshot.clone();
+        cancelled.status = "cancelled".into();
+        cancelled.claim_token = None;
+        cancelled.claim_until = None;
+        cancelled.version = 4;
+        cancelled.cancelled_at = Some(700);
+        assert_eq!(
+            stored_state(&snapshot, &cancelled, "worker-a", 700),
+            Stored::Cancelled
+        );
+        assert_eq!(
+            stored_state(&snapshot, &cancelled, "worker-a", 699),
+            Stored::Stale
+        );
+        assert!(may_cancel(&snapshot, Some(&cancelled), "worker-a"));
+        let mut rescheduled = cancelled.clone();
+        rescheduled.due_at = 900;
+        assert_eq!(
+            stored_state(&snapshot, &rescheduled, "worker-a", 700),
+            Stored::Stale
+        );
+        assert!(!may_cancel(&snapshot, Some(&rescheduled), "worker-a"));
+        let mut node_migrated = cancelled.clone();
+        node_migrated.node_id = "other".into();
+        assert_eq!(
+            stored_state(&snapshot, &node_migrated, "worker-a", 700),
+            Stored::Stale
+        );
+        assert!(!may_cancel(&snapshot, Some(&node_migrated), "worker-a"));
+    }
+
+    #[test]
+    fn rescheduled_timer_with_same_node_stays_uncancellable_by_prior_claimant() {
+        let snapshot = claimed();
+        let mut rescheduled = snapshot.clone();
+        rescheduled.due_at = 900;
+        rescheduled.version = 3;
+        rescheduled.updated_at = 700;
+        assert!(!may_cancel(&snapshot, Some(&rescheduled), "worker-a"));
+        assert_eq!(
+            stored_state(&snapshot, &rescheduled, "worker-a", 600),
+            Stored::Stale
+        );
+        let mut fired = rescheduled.clone();
+        fired.status = "fired".into();
+        fired.claim_until = None;
+        fired.fired_at = Some(700);
+        assert!(!may_cancel(&snapshot, Some(&fired), "worker-a"));
+    }
+
+    #[test]
+    fn duplicate_fired_replay_survives_committed_downstream_cursor_move() {
+        let mut fired = claimed();
+        fired.status = "fired".into();
+        fired.claim_until = None;
+        fired.fired_at = Some(600);
+        fired.version = 3;
+        fired.updated_at = 600;
+        let gate = stored_gate(&fired, Some(&fired.clone()), "worker-a", 600);
+        assert_eq!(gate, Stored::Duplicate);
+        assert_eq!(
+            run_state("running", Some("e"), "wait"),
+            RunState::CursorMismatch
+        );
+        assert!(allows_replay(gate));
+        assert!(!allows_replay(Stored::Current));
+        assert!(!allows_replay(Stored::Cancelled));
+        assert!(!allows_replay(Stored::Stale));
+        assert!(!allows_replay(Stored::Missing));
+    }
+
+    #[test]
+    fn cursor_mismatch_settles_only_replayed_duplicate_and_defers_claimed() {
+        let snapshot = claimed();
+        let mut duplicate = snapshot.clone();
+        duplicate.status = "fired".into();
+        duplicate.claim_until = None;
+        duplicate.version = 3;
+        duplicate.fired_at = Some(600);
+        duplicate.updated_at = 600;
+        let gate = stored_state(&snapshot, &duplicate, "worker-a", 600);
+        assert_eq!(gate, Stored::Duplicate);
+        assert!(!cursor_settles_replay(false, gate));
+        assert!(cursor_defers(false, gate));
+        assert!(cursor_settles_replay(true, gate));
+        assert!(!cursor_defers(true, gate));
+        assert!(cursor_defers(false, Stored::Current));
+        assert!(!cursor_defers(true, Stored::Current));
+        assert!(!cursor_settles_replay(false, Stored::Current));
+        assert!(!cursor_settles_replay(true, Stored::Current));
+        assert!(!cursor_defers(false, Stored::Stale));
+        assert!(!cursor_defers(true, Stored::Stale));
+        assert!(!cursor_defers(false, Stored::Missing));
+        assert!(!cursor_defers(true, Stored::Missing));
+        assert!(!cursor_settles_replay(false, Stored::Stale));
+        assert!(!cursor_settles_replay(true, Stored::Stale));
+        assert!(!cursor_settles_replay(false, Stored::Missing));
+        assert!(!cursor_settles_replay(true, Stored::Missing));
+        assert!(!cursor_settles_replay(false, Stored::Cancelled));
+        assert!(!cursor_settles_replay(true, Stored::Cancelled));
+    }
+
+    fn migrated_run(version: i64, pin_revision: u64, graph_id: &str) -> GraphRun {
+        let document = GraphDocument::parse(
+            "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"wait\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"wait\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"wait\",\"to\":\"e\",\"kind\":\"next\"}]}",
+        )
+        .unwrap();
+        let pin = GraphPin::from_document(graph_id, pin_revision, &document).unwrap();
+        let checkpoint = CheckpointState::new(
+            CheckpointScope::new("company-1", "run-1").unwrap(),
+            pin,
+            "wait",
+        )
+        .unwrap();
+        GraphRun {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-1".into(),
+            start_node: "s".into(),
+            version,
+            status: "paused".into(),
+            cursor_node: Some("wait".into()),
+            cursor_seq: 0,
+            lease_token: None,
+            lease_fence: 0,
+            lease_until: None,
+            created_at: 100,
+            updated_at: 400,
+            checkpoint,
+        }
+    }
+
+    #[test]
+    fn superseded_pin_is_not_current_for_late_wake() {
+        let scope = run_scope(&claimed());
+        assert!(run_current(&migrated_run(2, 2, "approve"), &scope));
+        assert!(!run_current(&migrated_run(3, 2, "approve"), &scope));
+        assert!(!run_current(&migrated_run(1, 2, "approve"), &scope));
+        assert!(!run_current(&migrated_run(2, 2, "other"), &scope));
+    }
+
+    #[test]
+    fn same_suspension_accepts_only_our_lease_bump_on_waiting_run() {
+        let mut loaded = migrated_run(2, 2, "approve");
+        loaded.cursor_seq = 3;
+        loaded.lease_fence = 2;
+        let mut acquired = loaded.clone();
+        acquired.cursor_seq = 4;
+        acquired.lease_fence = 3;
+        assert!(same_suspension(&loaded, &acquired));
+        acquired.lease_fence = 4;
+        assert!(!same_suspension(&loaded, &acquired));
+        acquired.lease_fence = 3;
+        acquired.cursor_seq = 6;
+        assert!(!same_suspension(&loaded, &acquired));
+    }
+
+    #[test]
+    fn same_suspension_accepts_release_and_acquire_bumps_on_running_run() {
+        let mut loaded = migrated_run(2, 2, "approve");
+        let scope = loaded.checkpoint.scope().clone();
+        let running = loaded
+            .checkpoint
+            .acquire_lease(0, &scope)
+            .unwrap();
+        loaded.checkpoint = running;
+        loaded.cursor_seq = 1;
+        loaded.lease_fence = 1;
+        let mut acquired = loaded.clone();
+        let released = acquired
+            .checkpoint
+            .release_lease(1, acquired.checkpoint.scope(), 1)
+            .unwrap();
+        let scope = released.scope().clone();
+        acquired.checkpoint = released.acquire_lease(2, &scope).unwrap();
+        acquired.cursor_seq = 3;
+        acquired.lease_fence = 2;
+        assert!(same_suspension(&loaded, &acquired));
+    }
+
+    #[test]
+    fn same_suspension_rejects_step_completed_since_load_at_same_node() {
+        let mut loaded = migrated_run(2, 2, "approve");
+        loaded.cursor_seq = 3;
+        loaded.lease_fence = 2;
+        let scope = loaded.checkpoint.scope().clone();
+        let running = loaded
+            .checkpoint
+            .acquire_lease(0, &scope)
+            .unwrap();
+        let stepped = running
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "wait",
+                key: "k-wait",
+                output: "out-wait",
+                next_node: Some("wait"),
+            })
+            .unwrap();
+        assert_eq!(stepped.current_node(), Some("wait"));
+        let mut acquired = loaded.clone();
+        acquired.checkpoint = stepped;
+        acquired.cursor_seq = 4;
+        acquired.lease_fence = 3;
+        assert!(!same_suspension(&loaded, &acquired));
+    }
+
+    #[tokio::test]
+    async fn wake_due_once_rejects_invalid_config_and_clock_before_transaction() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use erpx_platform_shared_server::public::TimestampMillis;
+
+        struct FixedClock(i64);
+
+        impl Clock for FixedClock {
+            fn now(&self) -> TimestampMillis {
+                TimestampMillis::new(self.0)
+            }
+        }
+
+        let url =
+            DatabaseConfig::from_url("postgres://user@localhost/graph_wake_test").unwrap();
+        let pool = connect_pool_lazy(&url, PoolLimits::default()).unwrap();
+        pool.close().await;
+        let mut bad = config();
+        bad.limit = 0;
+        match wake_due_once(&pool, &FixedClock(600), &bad).await {
+            Err(Error::Business(error)) => assert_eq!(error.code, "GRAPH_WAKE_INVALID"),
+            other => panic!("expected invalid config, got {other:?}"),
+        }
+        match wake_due_once(&pool, &FixedClock(0), &config()).await {
+            Err(Error::Business(error)) => assert_eq!(error.code, "GRAPH_WAKE_INVALID"),
+            other => panic!("expected invalid clock, got {other:?}"),
+        }
     }
 }

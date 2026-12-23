@@ -6,6 +6,8 @@ use erpx_platform_shared_server::public::CompanyId;
 use erpx_workflow_server::public::graph_timer::{
     GraphTimerCancel, GraphTimerComplete, GraphTimerSchedule, GraphTimerScope, PgGraphTimerStore,
 };
+
+use erpx_workflow_server::public::graph_timer::{ReleaseArgs, ScheduleArgs, TimerCompleteArgs};
 use serde_json::{Value, json};
 use sqlx::Connection;
 
@@ -132,7 +134,13 @@ async fn expire_claim(pool: &DatabasePool, company_id: &str, run_key: &str, time
     .unwrap();
 }
 
-async fn set_due(pool: &DatabasePool, company_id: &str, run_key: &str, timer_key: &str, due_at: i64) {
+async fn set_due(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+    timer_key: &str,
+    due_at: i64,
+) {
     sqlx::query(
         "UPDATE workflow_graph_timers SET due_at=$4,version=version+1,updated_at=(extract(epoch FROM clock_timestamp()) * 1000)::bigint \
          WHERE company_id=$1 AND product='finance' AND workflow='approve' AND run_key=$2 AND timer_key=$3",
@@ -161,13 +169,15 @@ async fn graph_timer_schedule_loads_pending_timer() {
             let store = PgGraphTimerStore::new();
             let result = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    due_at,
-                    &json!({"wake": true}),
-                    created_before,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at,
+                        payload: &json!({"wake": true}),
+                        now: created_before,
+                    },
                 )
                 .await
                 .unwrap();
@@ -218,13 +228,15 @@ async fn graph_timer_schedule_loads_pending_timer() {
             let store = PgGraphTimerStore::new();
             let result = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-2",
-                    "escalate",
-                    second_due,
-                    &json!({"level": 1}),
-                    second_now,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-2",
+                        node_id: "escalate",
+                        due_at: second_due,
+                        payload: &json!({"level": 1}),
+                        now: second_now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -239,20 +251,20 @@ async fn graph_timer_schedule_loads_pending_timer() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             assert_eq!(
-                store.load(&mut *tx, &scope, "timer-1").await.unwrap(),
+                store.load(&mut tx, &scope, "timer-1").await.unwrap(),
                 Some(timer.clone())
             );
             assert_eq!(
-                store.load(&mut *tx, &scope, "timer-ghost").await.unwrap(),
+                store.load(&mut tx, &scope, "timer-ghost").await.unwrap(),
                 None
             );
             assert_eq!(
-                store.list_for_run(&mut *tx, &scope).await.unwrap(),
+                store.list_for_run(&mut tx, &scope).await.unwrap(),
                 vec![second.clone(), timer.clone()]
             );
             let claim_now = db_now(&pool).await;
             let claimed = store
-                .claim_due(&mut *tx, "worker-a", claim_now, claim_now + LEASE_MS, 10)
+                .claim_due(&mut tx, "worker-a", claim_now, claim_now + LEASE_MS, 10)
                 .await
                 .unwrap();
             assert!(claimed.is_empty(), "{claimed:?}");
@@ -278,13 +290,15 @@ async fn graph_timer_missed_wake_claimed_after_restart() {
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    due_at,
-                    &json!({"wake": true}),
-                    created_before,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at,
+                        payload: &json!({"wake": true}),
+                        now: created_before,
+                    },
                 )
                 .await
                 .unwrap();
@@ -300,7 +314,7 @@ async fn graph_timer_missed_wake_claimed_after_restart() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-restarted", claim_before, claim_until, 10)
+                .claim_due(&mut tx, "worker-restarted", claim_before, claim_until, 10)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -316,7 +330,11 @@ async fn graph_timer_missed_wake_claimed_after_restart() {
         assert_eq!(timer.status, "claimed");
         assert_eq!(timer.claim_token.as_deref(), Some("worker-restarted"));
         assert_eq!(timer.claim_fence, 1);
-        in_range(timer.claim_until.unwrap(), claim_before + LEASE_MS, claim_after + LEASE_MS);
+        in_range(
+            timer.claim_until.unwrap(),
+            claim_before + LEASE_MS,
+            claim_after + LEASE_MS,
+        );
         assert_eq!(timer.claim_count, 1);
         assert_eq!(timer.version, 2);
         in_range(timer.created_at, created_before, created_after);
@@ -327,7 +345,7 @@ async fn graph_timer_missed_wake_claimed_after_restart() {
             let store = PgGraphTimerStore::new();
             let held_now = db_now(&pool).await;
             let timers = store
-                .claim_due(&mut *tx, "worker-b", held_now, held_now + LEASE_MS, 10)
+                .claim_due(&mut tx, "worker-b", held_now, held_now + LEASE_MS, 10)
                 .await
                 .unwrap();
             assert!(timers.is_empty(), "{timers:?}");
@@ -341,7 +359,7 @@ async fn graph_timer_missed_wake_claimed_after_restart() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-b", reclaim_before, reclaim_until, 10)
+                .claim_due(&mut tx, "worker-b", reclaim_before, reclaim_until, 10)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -368,7 +386,17 @@ async fn graph_timer_missed_wake_claimed_after_restart() {
             let stale_now = db_now(&pool).await;
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-restarted", 1, 2, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-restarted",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -382,7 +410,17 @@ async fn graph_timer_missed_wake_claimed_after_restart() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-b", 2, 4, fired_before)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-b",
+                        claim_fence: 2,
+                        expected_version: 4,
+                        now: fired_before,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -432,13 +470,15 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let store = PgGraphTimerStore::new();
             store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    start_now,
-                    &json!({"wake": true}),
-                    start_now,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at: start_now,
+                        payload: &json!({"wake": true}),
+                        now: start_now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -450,7 +490,13 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", claim_before, claim_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    claim_before,
+                    claim_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -474,7 +520,17 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", token, fence, version, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: token,
+                            claim_fence: fence,
+                            expected_version: version,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -490,14 +546,16 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let store = PgGraphTimerStore::new();
             let timer = store
                 .release(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "worker-a",
-                    1,
-                    2,
-                    release_before,
-                    Some(release_due),
+                    &mut tx,
+                    ReleaseArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-a",
+                        claim_fence: 1,
+                        expected_version: 2,
+                        now: release_before,
+                        new_due_at: Some(release_due),
+                    },
                 )
                 .await
                 .unwrap();
@@ -520,7 +578,7 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let early_now = db_now(&pool).await;
             assert!(
                 store
-                    .claim_due(&mut *tx, "worker-a", early_now, early_now + LEASE_MS, 10)
+                    .claim_due(&mut tx, "worker-a", early_now, early_now + LEASE_MS, 10)
                     .await
                     .unwrap()
                     .is_empty()
@@ -534,7 +592,13 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", reclaim_before, reclaim_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    reclaim_before,
+                    reclaim_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -558,7 +622,17 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 2, 5, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 2,
+                            expected_version: 5,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -571,7 +645,13 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", renew_before, renew_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    renew_before,
+                    renew_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -593,7 +673,17 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-a", 3, 7, fired_before)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-a",
+                        claim_fence: 3,
+                        expected_version: 7,
+                        now: fired_before,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -612,7 +702,17 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-a", 3, 7, replay_now)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-a",
+                        claim_fence: 3,
+                        expected_version: 7,
+                        now: replay_now,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -627,7 +727,7 @@ async fn graph_timer_claim_release_complete_and_stale_fencing() {
             let end_now = db_now(&pool).await;
             assert!(
                 store
-                    .claim_due(&mut *tx, "worker-b", end_now, end_now + LEASE_MS, 10)
+                    .claim_due(&mut tx, "worker-b", end_now, end_now + LEASE_MS, 10)
                     .await
                     .unwrap()
                     .is_empty()
@@ -654,13 +754,15 @@ async fn graph_timer_duplicate_schedule_replays_or_conflicts() {
             let store = PgGraphTimerStore::new();
             let result = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    due_at,
-                    &json!({"wake": true}),
-                    created_before,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at,
+                        payload: &json!({"wake": true}),
+                        now: created_before,
+                    },
                 )
                 .await
                 .unwrap();
@@ -676,13 +778,15 @@ async fn graph_timer_duplicate_schedule_replays_or_conflicts() {
             let store = PgGraphTimerStore::new();
             let result = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    due_at,
-                    &json!({"wake": true}),
-                    replay_now,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at,
+                        payload: &json!({"wake": true}),
+                        now: replay_now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -703,7 +807,17 @@ async fn graph_timer_duplicate_schedule_replays_or_conflicts() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .schedule(&mut *tx, &scope, "timer-1", node_id, due_at, &payload, conflict_now)
+                    .schedule(
+                        &mut tx,
+                        ScheduleArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            node_id,
+                            due_at,
+                            payload: &payload,
+                            now: conflict_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -719,13 +833,15 @@ async fn graph_timer_duplicate_schedule_replays_or_conflicts() {
             let error = business(
                 store
                     .schedule(
-                        &mut *tx,
-                        &scope,
-                        "timer-2",
-                        "wait",
-                        0,
-                        &json!({"wake": true}),
-                        invalid_now,
+                        &mut tx,
+                        ScheduleArgs {
+                            scope: &scope,
+                            timer_key: "timer-2",
+                            node_id: "wait",
+                            due_at: 0,
+                            payload: &json!({"wake": true}),
+                            now: invalid_now,
+                        },
                     )
                     .await
                     .unwrap_err(),
@@ -776,7 +892,17 @@ async fn graph_timer_isolation_between_scopes() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
-                .schedule(&mut *tx, scope, "timer-1", "wait", now, &payload, now)
+                .schedule(
+                    &mut tx,
+                    ScheduleArgs {
+                        scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at: now,
+                        payload: &payload,
+                        now,
+                    },
+                )
                 .await
                 .unwrap();
             assert_eq!(outcome, GraphTimerSchedule::Scheduled);
@@ -788,17 +914,17 @@ async fn graph_timer_isolation_between_scopes() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let loaded_a = store
-                .load(&mut *tx, &scope_a, "timer-1")
+                .load(&mut tx, &scope_a, "timer-1")
                 .await
                 .unwrap()
                 .unwrap();
             let loaded_b = store
-                .load(&mut *tx, &scope_b, "timer-1")
+                .load(&mut tx, &scope_b, "timer-1")
                 .await
                 .unwrap()
                 .unwrap();
             let loaded_c = store
-                .load(&mut *tx, &scope_c, "timer-1")
+                .load(&mut tx, &scope_c, "timer-1")
                 .await
                 .unwrap()
                 .unwrap();
@@ -809,11 +935,11 @@ async fn graph_timer_isolation_between_scopes() {
             assert_eq!(loaded_c.company, CompanyId::new("company-2").unwrap());
             assert_eq!(loaded_c.payload, json!({"scope": "b1"}));
             assert_eq!(
-                store.list_for_run(&mut *tx, &scope_a).await.unwrap(),
+                store.list_for_run(&mut tx, &scope_a).await.unwrap(),
                 vec![loaded_a]
             );
             assert_eq!(
-                store.list_for_run(&mut *tx, &scope_b).await.unwrap(),
+                store.list_for_run(&mut tx, &scope_b).await.unwrap(),
                 vec![loaded_b]
             );
             tx.rollback().await.unwrap();
@@ -829,13 +955,15 @@ async fn graph_timer_isolation_between_scopes() {
             let error = business(
                 store
                     .schedule(
-                        &mut *tx,
-                        &ghost,
-                        "timer-1",
-                        "wait",
-                        ghost_now,
-                        &json!({"scope": "a1"}),
-                        ghost_now,
+                        &mut tx,
+                        ScheduleArgs {
+                            scope: &ghost,
+                            timer_key: "timer-1",
+                            node_id: "wait",
+                            due_at: ghost_now,
+                            payload: &json!({"scope": "a1"}),
+                            now: ghost_now,
+                        },
                     )
                     .await
                     .unwrap_err(),
@@ -850,7 +978,7 @@ async fn graph_timer_isolation_between_scopes() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .cancel(&mut *tx, &scope_a, "timer-1", cancel_before)
+                .cancel(&mut tx, &scope_a, "timer-1", cancel_before)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -868,7 +996,7 @@ async fn graph_timer_isolation_between_scopes() {
             let store = PgGraphTimerStore::new();
             assert_eq!(
                 store
-                    .load(&mut *tx, &scope_b, "timer-1")
+                    .load(&mut tx, &scope_b, "timer-1")
                     .await
                     .unwrap()
                     .unwrap()
@@ -877,7 +1005,7 @@ async fn graph_timer_isolation_between_scopes() {
             );
             assert_eq!(
                 store
-                    .load(&mut *tx, &scope_c, "timer-1")
+                    .load(&mut tx, &scope_c, "timer-1")
                     .await
                     .unwrap()
                     .unwrap()
@@ -892,7 +1020,13 @@ async fn graph_timer_isolation_between_scopes() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", claim_before, claim_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    claim_before,
+                    claim_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -956,13 +1090,15 @@ async fn graph_timer_cancellation_transitions() {
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    timer_key,
-                    "wait",
-                    now,
-                    &json!({"wake": true}),
-                    now,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key,
+                        node_id: "wait",
+                        due_at: now,
+                        payload: &json!({"wake": true}),
+                        now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -976,7 +1112,7 @@ async fn graph_timer_cancellation_transitions() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .cancel(&mut *tx, &scope, "timer-1", cancel_before)
+                .cancel(&mut tx, &scope, "timer-1", cancel_before)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -994,7 +1130,7 @@ async fn graph_timer_cancellation_transitions() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .cancel(&mut *tx, &scope, "timer-1", replay_now)
+                .cancel(&mut tx, &scope, "timer-1", replay_now)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1008,7 +1144,13 @@ async fn graph_timer_cancellation_transitions() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", claim_before, claim_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    claim_before,
+                    claim_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1039,7 +1181,17 @@ async fn graph_timer_cancellation_transitions() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -1052,7 +1204,7 @@ async fn graph_timer_cancellation_transitions() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .cancel(&mut *tx, &scope, "timer-2", cancel2_before)
+                .cancel(&mut tx, &scope, "timer-2", cancel2_before)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1075,7 +1227,17 @@ async fn graph_timer_cancellation_transitions() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-3", "worker-a", 1, 2, fired_before)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-3",
+                        claim_token: "worker-a",
+                        claim_fence: 1,
+                        expected_version: 2,
+                        now: fired_before,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1093,7 +1255,7 @@ async fn graph_timer_cancellation_transitions() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .cancel(&mut *tx, &scope, "timer-3", late_now)
+                    .cancel(&mut tx, &scope, "timer-3", late_now)
                     .await
                     .unwrap_err(),
             );
@@ -1107,7 +1269,7 @@ async fn graph_timer_cancellation_transitions() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .cancel(&mut *tx, &scope, "timer-ghost", ghost_now)
+                    .cancel(&mut tx, &scope, "timer-ghost", ghost_now)
                     .await
                     .unwrap_err(),
             );
@@ -1122,13 +1284,15 @@ async fn graph_timer_cancellation_transitions() {
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-4",
-                    "wait",
-                    later_now,
-                    &json!({"wake": true}),
-                    later_now,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-4",
+                        node_id: "wait",
+                        due_at: later_now,
+                        payload: &json!({"wake": true}),
+                        now: later_now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1141,7 +1305,7 @@ async fn graph_timer_cancellation_transitions() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
-            let count = store.cancel_run(&mut *tx, &scope, run_before).await.unwrap();
+            let count = store.cancel_run(&mut tx, &scope, run_before).await.unwrap();
             tx.commit().await.unwrap();
             count
         };
@@ -1152,7 +1316,7 @@ async fn graph_timer_cancellation_transitions() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
-            let count = store.cancel_run(&mut *tx, &scope, again_now).await.unwrap();
+            let count = store.cancel_run(&mut tx, &scope, again_now).await.unwrap();
             tx.commit().await.unwrap();
             count
         };
@@ -1161,7 +1325,7 @@ async fn graph_timer_cancellation_transitions() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
-            let timers = store.list_for_run(&mut *tx, &scope).await.unwrap();
+            let timers = store.list_for_run(&mut tx, &scope).await.unwrap();
             assert_eq!(
                 timers
                     .iter()
@@ -1199,13 +1363,15 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    due_at,
-                    &json!({"wake": true}),
-                    created_before,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at,
+                        payload: &json!({"wake": true}),
+                        now: created_before,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1221,7 +1387,13 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", claim_before, claim_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    claim_before,
+                    claim_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1245,12 +1417,33 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let store = PgGraphTimerStore::new();
             let stale = if kind == "complete" {
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err()
             } else {
                 store
-                    .release(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, stale_now, None)
+                    .release(
+                        &mut tx,
+                        ReleaseArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                            new_due_at: None,
+                        },
+                    )
                     .await
                     .unwrap_err()
             };
@@ -1265,7 +1458,13 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-b", reclaim_before, reclaim_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-b",
+                    reclaim_before,
+                    reclaim_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1289,12 +1488,33 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let store = PgGraphTimerStore::new();
             let stale = if kind == "complete" {
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err()
             } else {
                 store
-                    .release(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, stale_now, None)
+                    .release(
+                        &mut tx,
+                        ReleaseArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                            new_due_at: None,
+                        },
+                    )
                     .await
                     .unwrap_err()
             };
@@ -1329,7 +1549,17 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-b", 2, 4, fired_before)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-b",
+                        claim_fence: 2,
+                        expected_version: 4,
+                        now: fired_before,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1356,7 +1586,17 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", token, fence, version, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: token,
+                            claim_fence: fence,
+                            expected_version: version,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -1370,7 +1610,17 @@ async fn graph_timer_lease_expiry_rejects_stale_ack_after_reclaim() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-b", 2, 4, replay_now)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-b",
+                        claim_fence: 2,
+                        expected_version: 4,
+                        now: replay_now,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1412,15 +1662,7 @@ async fn graph_timer_complete_after_lock_wait_past_lease_deadline_rejects() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
-                .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    created_before,
-                    &json!({"wake": true}),
-                    created_before,
-                )
+                .schedule(&mut tx, ScheduleArgs { scope: &scope, timer_key: "timer-1", node_id: "wait", due_at: created_before, payload: &json!({"wake": true}), now: created_before })
                 .await
                 .unwrap();
             assert_eq!(outcome, GraphTimerSchedule::Scheduled);
@@ -1440,7 +1682,7 @@ async fn graph_timer_complete_after_lock_wait_past_lease_deadline_rejects() {
             let _ = handshake_tx.send(now);
             let _ = go_rx.await;
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, now)
+                .complete(&mut tx, TimerCompleteArgs { scope: &scope, timer_key: "timer-1", claim_token: "worker-a", claim_fence: 1, expected_version: 2, now })
                 .await;
             match result {
                 Ok((timer, outcome)) => {
@@ -1467,7 +1709,7 @@ async fn graph_timer_complete_after_lock_wait_past_lease_deadline_rejects() {
             let store = PgGraphTimerStore::new();
             let timers = store
                 .claim_due(
-                    &mut *tx,
+                    &mut tx,
                     "worker-a",
                     claim_before,
                     claim_before + lease_ms,
@@ -1592,13 +1834,15 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    due_at,
-                    &json!({"wake": true}),
-                    start_now,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at,
+                        payload: &json!({"wake": true}),
+                        now: start_now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1612,13 +1856,15 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-2",
-                    "escalate",
-                    later_due,
-                    &json!({"control": true}),
-                    start_now,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-2",
+                        node_id: "escalate",
+                        due_at: later_due,
+                        payload: &json!({"control": true}),
+                        now: start_now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1634,7 +1880,7 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", claim_now, claim_now + LEASE_MS, 10)
+                .claim_due(&mut tx, "worker-a", claim_now, claim_now + LEASE_MS, 10)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1652,7 +1898,7 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let store = PgGraphTimerStore::new();
             let timers = store
                 .claim_due(
-                    &mut *tx,
+                    &mut tx,
                     "worker-restarted",
                     reclaim_now,
                     reclaim_now + LEASE_MS,
@@ -1665,7 +1911,10 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
         };
         assert_eq!(reclaimed.len(), 1);
         assert_eq!(reclaimed[0].timer_key, "timer-1");
-        assert_eq!(reclaimed[0].claim_token.as_deref(), Some("worker-restarted"));
+        assert_eq!(
+            reclaimed[0].claim_token.as_deref(),
+            Some("worker-restarted")
+        );
         assert_eq!(reclaimed[0].claim_fence, 2);
         assert_eq!(reclaimed[0].claim_count, 2);
         assert_eq!(reclaimed[0].version, 4);
@@ -1686,7 +1935,17 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -1711,13 +1970,15 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let error = business(
                 store
                     .complete(
-                        &mut *tx,
-                        &ghost,
-                        "timer-1",
-                        "worker-restarted",
-                        2,
-                        3,
-                        ghost_now,
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &ghost,
+                            timer_key: "timer-1",
+                            claim_token: "worker-restarted",
+                            claim_fence: 2,
+                            expected_version: 3,
+                            now: ghost_now,
+                        },
                     )
                     .await
                     .unwrap_err(),
@@ -1741,13 +2002,15 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let store = PgGraphTimerStore::new();
             let result = store
                 .complete(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "worker-restarted",
-                    2,
-                    4,
-                    fired_before,
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-restarted",
+                        claim_fence: 2,
+                        expected_version: 4,
+                        now: fired_before,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1775,13 +2038,15 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let store = PgGraphTimerStore::new();
             let result = store
                 .complete(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "worker-restarted",
-                    2,
-                    4,
-                    replay_now,
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-restarted",
+                        claim_fence: 2,
+                        expected_version: 4,
+                        now: replay_now,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1801,7 +2066,17 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, 2, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err(),
             );
@@ -1819,7 +2094,7 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-fresh", fresh_now, fresh_now + LEASE_MS, 10)
+                .claim_due(&mut tx, "worker-fresh", fresh_now, fresh_now + LEASE_MS, 10)
                 .await
                 .unwrap();
             assert!(timers.is_empty(), "{timers:?}");
@@ -1834,13 +2109,15 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let error = business(
                 store
                     .schedule(
-                        &mut *tx,
-                        &ghost,
-                        "timer-3",
-                        "wait",
-                        ghost_now,
-                        &json!({"wake": true}),
-                        ghost_now,
+                        &mut tx,
+                        ScheduleArgs {
+                            scope: &ghost,
+                            timer_key: "timer-3",
+                            node_id: "wait",
+                            due_at: ghost_now,
+                            payload: &json!({"wake": true}),
+                            now: ghost_now,
+                        },
                     )
                     .await
                     .unwrap_err(),
@@ -1863,7 +2140,7 @@ async fn graph_timer_wake_stale_lease_duplicate_after_restart_keeps_schedules() 
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             assert_eq!(
-                store.list_for_run(&mut *tx, &scope).await.unwrap(),
+                store.list_for_run(&mut tx, &scope).await.unwrap(),
                 vec![fired_timer, timer2]
             );
             tx.rollback().await.unwrap();
@@ -1887,13 +2164,15 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
                 .schedule(
-                    &mut *tx,
-                    &scope,
-                    "timer-1",
-                    "wait",
-                    due_at,
-                    &json!({"wake": true}),
-                    created_before,
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at,
+                        payload: &json!({"wake": true}),
+                        now: created_before,
+                    },
                 )
                 .await
                 .unwrap();
@@ -1908,7 +2187,13 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let timers = store
-                .claim_due(&mut *tx, "worker-a", claim_before, claim_before + LEASE_MS, 10)
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    claim_before,
+                    claim_before + LEASE_MS,
+                    10,
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1933,7 +2218,7 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let store = PgGraphTimerStore::new();
             let timers = store
                 .claim_due(
-                    &mut *tx,
+                    &mut tx,
                     "worker-b",
                     takeover_before,
                     takeover_before + LEASE_MS,
@@ -1981,20 +2266,32 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let store = PgGraphTimerStore::new();
             let stale = if kind == "complete" {
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, version, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: version,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err()
             } else {
                 store
                     .release(
-                        &mut *tx,
-                        &scope,
-                        "timer-1",
-                        "worker-a",
-                        1,
-                        version,
-                        stale_now,
-                        Some(stale_due),
+                        &mut tx,
+                        ReleaseArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: version,
+                            now: stale_now,
+                            new_due_at: Some(stale_due),
+                        },
                     )
                     .await
                     .unwrap_err()
@@ -2014,7 +2311,17 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-b", 2, 4, fired_before)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-b",
+                        claim_fence: 2,
+                        expected_version: 4,
+                        now: fired_before,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2051,20 +2358,32 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let store = PgGraphTimerStore::new();
             let stale = if kind == "complete" {
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, version, stale_now)
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: version,
+                            now: stale_now,
+                        },
+                    )
                     .await
                     .unwrap_err()
             } else {
                 store
                     .release(
-                        &mut *tx,
-                        &scope,
-                        "timer-1",
-                        "worker-a",
-                        1,
-                        version,
-                        stale_now,
-                        Some(stale_due),
+                        &mut tx,
+                        ReleaseArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: version,
+                            now: stale_now,
+                            new_due_at: Some(stale_due),
+                        },
                     )
                     .await
                     .unwrap_err()
@@ -2084,7 +2403,17 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .complete(&mut *tx, &scope, "timer-1", "worker-b", 2, 4, replay_now)
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-b",
+                        claim_fence: 2,
+                        expected_version: 4,
+                        now: replay_now,
+                    },
+                )
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2103,7 +2432,7 @@ async fn graph_timer_stale_wake_after_takeover_rejected_with_current_version() {
             let fresh_now = db_now(&pool).await;
             assert!(
                 store
-                    .claim_due(&mut *tx, "worker-fresh", fresh_now, fresh_now + LEASE_MS, 10)
+                    .claim_due(&mut tx, "worker-fresh", fresh_now, fresh_now + LEASE_MS, 10)
                     .await
                     .unwrap()
                     .is_empty()
@@ -2133,15 +2462,7 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let (timer, outcome) = store
-                .schedule(
-                    &mut *tx,
-                    &scope,
-                    timer_key,
-                    node_id,
-                    due,
-                    &json!({"wake": true}),
-                    created_before,
-                )
+                .schedule(&mut tx, ScheduleArgs { scope: &scope, timer_key, node_id, due_at: due, payload: &json!({"wake": true}), now: created_before })
                 .await
                 .unwrap();
             assert_eq!(outcome, GraphTimerSchedule::Scheduled);
@@ -2157,7 +2478,7 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             let store = PgGraphTimerStore::new();
             let timers = store
                 .claim_due(
-                    &mut *tx,
+                    &mut tx,
                     "worker-a",
                     claim_before,
                     claim_before + LEASE_MS,
@@ -2220,7 +2541,7 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             let now = db_now(&cancel_pool).await;
             let _ = cancel_handshake_tx.send(now);
             let _ = cancel_go_rx.await;
-            let result = store.cancel(&mut *tx, &scope, "timer-1", now).await;
+            let result = store.cancel(&mut tx, &scope, "timer-1", now).await;
             match result {
                 Ok((timer, outcome)) => {
                     let text = format!(
@@ -2250,7 +2571,7 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             let _ = claim_handshake_tx.send(now);
             let _ = claim_go_rx.await;
             let result = store
-                .claim_due(&mut *tx, "worker-b", now, now + LEASE_MS, 10)
+                .claim_due(&mut tx, "worker-b", now, now + LEASE_MS, 10)
                 .await;
             match result {
                 Ok(timers) => {
@@ -2373,7 +2694,7 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             let fresh_now = db_now(&pool).await;
             assert!(
                 store
-                    .claim_due(&mut *tx, "worker-b", fresh_now, fresh_now + LEASE_MS, 10)
+                    .claim_due(&mut tx, "worker-b", fresh_now, fresh_now + LEASE_MS, 10)
                     .await
                     .unwrap()
                     .is_empty()
@@ -2387,7 +2708,7 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             let store = PgGraphTimerStore::new();
             let error = business(
                 store
-                    .complete(&mut *tx, &scope, "timer-1", "worker-a", 1, 3, stale_now)
+                    .complete(&mut tx, TimerCompleteArgs { scope: &scope, timer_key: "timer-1", claim_token: "worker-a", claim_fence: 1, expected_version: 3, now: stale_now })
                     .await
                     .unwrap_err(),
             );
@@ -2404,7 +2725,7 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphTimerStore::new();
             let result = store
-                .cancel(&mut *tx, &scope, "timer-1", replay_now)
+                .cancel(&mut tx, &scope, "timer-1", replay_now)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2419,6 +2740,415 @@ async fn graph_timer_cancel_races_expired_lease_claim_skip_locked() {
             Some(row)
         );
         assert_eq!(graph_timer_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_timer_missing_transaction_and_stale_caller_clock() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        seed_timer_revision(&pool, "company-1").await;
+        seed_timer_run(&pool, "company-1", "run-1").await;
+        let scope = timer_scope("company-1", "run-1");
+        let start_now = db_now(&pool).await;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let error = business(
+                store
+                    .schedule(
+                        &mut connection,
+                        ScheduleArgs {
+                            scope: &scope,
+                            timer_key: "timer-1",
+                            node_id: "wait",
+                            due_at: start_now,
+                            payload: &json!({"wake": true}),
+                            now: start_now,
+                        },
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_TIMER_TRANSACTION_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+        assert_eq!(graph_timer_count(&pool, "company-1").await, 0);
+        for timer_key in ["timer-1", "timer-2"] {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let (timer, outcome) = store
+                .schedule(
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key,
+                        node_id: "wait",
+                        due_at: start_now,
+                        payload: &json!({"wake": true}),
+                        now: start_now,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, GraphTimerSchedule::Scheduled);
+            assert_eq!(timer.version, 1);
+            tx.commit().await.unwrap();
+        }
+        let claim_before = db_now(&pool).await;
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let timers = store
+                .claim_due(
+                    &mut tx,
+                    "worker-a",
+                    claim_before,
+                    claim_before + LEASE_MS,
+                    10,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            timers
+        };
+        assert_eq!(claimed.len(), 2);
+        let future_now = claimed[0].claim_until.unwrap() + LEASE_MS;
+        let fired_before = db_now(&pool).await;
+        let (fired_timer, outcome) = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let result = store
+                .complete(
+                    &mut tx,
+                    TimerCompleteArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        claim_token: "worker-a",
+                        claim_fence: 1,
+                        expected_version: 2,
+                        now: future_now,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            result
+        };
+        let fired_after = db_now(&pool).await;
+        assert_eq!(outcome, GraphTimerComplete::Fired);
+        assert_eq!(fired_timer.status, "fired");
+        assert_eq!(fired_timer.version, 3);
+        in_range(fired_timer.fired_at.unwrap(), fired_before, fired_after);
+        assert!(fired_timer.fired_at.unwrap() < future_now);
+        let released = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let timer = store
+                .release(
+                    &mut tx,
+                    ReleaseArgs {
+                        scope: &scope,
+                        timer_key: "timer-2",
+                        claim_token: "worker-a",
+                        claim_fence: 1,
+                        expected_version: 2,
+                        now: 1,
+                        new_due_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            timer
+        };
+        assert_eq!(released.status, "pending");
+        assert_eq!(released.claim_token, None);
+        assert_eq!(released.due_at, start_now);
+        assert_eq!(released.version, 3);
+        assert_eq!(graph_timer_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_timer_cancelled_deadline_cannot_rearm_on_stale_release() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        seed_timer_revision(&pool, "company-1").await;
+        seed_timer_run(&pool, "company-1", "run-1").await;
+        let scope = timer_scope("company-1", "run-1");
+        let start_now = db_now(&pool).await;
+        let rearmed_due = start_now + LEASE_MS / 60;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let (timer, outcome) = store
+                .schedule(
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-1",
+                        node_id: "wait",
+                        due_at: start_now,
+                        payload: &json!({"wake": true}),
+                        now: start_now,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, GraphTimerSchedule::Scheduled);
+            assert_eq!(timer.version, 1);
+            tx.commit().await.unwrap();
+        }
+        let (cancelled, outcome) = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let result = store
+                .cancel(&mut tx, &scope, "timer-1", db_now(&pool).await)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            result
+        };
+        assert_eq!(outcome, GraphTimerCancel::Cancelled);
+        assert_eq!(cancelled.status, "cancelled");
+        assert_eq!(cancelled.claim_token, None);
+        assert_eq!(cancelled.version, 2);
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let (timer, outcome) = store
+                .schedule(
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-2",
+                        node_id: "wait",
+                        due_at: start_now,
+                        payload: &json!({"wake": true}),
+                        now: start_now,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, GraphTimerSchedule::Scheduled);
+            assert_eq!(timer.version, 1);
+            tx.commit().await.unwrap();
+        }
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let now = db_now(&pool).await;
+            let timers = store
+                .claim_due(&mut tx, "worker-a", now, now + LEASE_MS, 10)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            timers
+        };
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].timer_key, "timer-2");
+        assert_eq!(claimed[0].version, 2);
+        let released = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let timer = store
+                .release(
+                    &mut tx,
+                    ReleaseArgs {
+                        scope: &scope,
+                        timer_key: "timer-2",
+                        claim_token: "worker-a",
+                        claim_fence: 1,
+                        expected_version: 2,
+                        now: db_now(&pool).await,
+                        new_due_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            timer
+        };
+        assert_eq!(released.status, "pending");
+        assert_eq!(released.claim_token, None);
+        assert_eq!(released.version, 3);
+        let (cancelled, outcome) = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let result = store
+                .cancel(&mut tx, &scope, "timer-2", db_now(&pool).await)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            result
+        };
+        assert_eq!(outcome, GraphTimerCancel::Cancelled);
+        assert_eq!(cancelled.status, "cancelled");
+        assert_eq!(cancelled.claim_token, None);
+        assert_eq!(cancelled.claim_fence, 1);
+        assert_eq!(cancelled.version, 4);
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let (timer, outcome) = store
+                .schedule(
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-3",
+                        node_id: "wait",
+                        due_at: start_now,
+                        payload: &json!({"wake": true}),
+                        now: start_now,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, GraphTimerSchedule::Scheduled);
+            assert_eq!(timer.version, 1);
+            tx.commit().await.unwrap();
+        }
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let now = db_now(&pool).await;
+            let timers = store
+                .claim_due(&mut tx, "worker-a", now, now + LEASE_MS, 10)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            timers
+        };
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].timer_key, "timer-3");
+        assert_eq!(claimed[0].version, 2);
+        let (cancelled, outcome) = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let result = store
+                .cancel(&mut tx, &scope, "timer-3", db_now(&pool).await)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            result
+        };
+        assert_eq!(outcome, GraphTimerCancel::Cancelled);
+        assert_eq!(cancelled.status, "cancelled");
+        assert_eq!(cancelled.claim_token.as_deref(), Some("worker-a"));
+        assert_eq!(cancelled.version, 3);
+        let rows_before = [
+            graph_timer_row(&pool, "company-1", "run-1", "timer-1").await,
+            graph_timer_row(&pool, "company-1", "run-1", "timer-2").await,
+            graph_timer_row(&pool, "company-1", "run-1", "timer-3").await,
+        ];
+        for (timer_key, token, fence, version, code) in [
+            ("timer-1", "worker-a", 1, 2, "GRAPH_TIMER_CANCELLED"),
+            ("timer-1", "worker-a", 1, 1, "GRAPH_TIMER_CANCELLED"),
+            ("timer-2", "worker-a", 1, 2, "GRAPH_TIMER_CLAIM_STALE"),
+            ("timer-2", "worker-a", 1, 4, "GRAPH_TIMER_CANCELLED"),
+            ("timer-3", "worker-b", 1, 3, "GRAPH_TIMER_CLAIM_STALE"),
+            ("timer-3", "worker-a", 1, 3, "GRAPH_TIMER_CANCELLED"),
+        ] {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let error = business(
+                store
+                    .release(
+                        &mut tx,
+                        ReleaseArgs {
+                            scope: &scope,
+                            timer_key,
+                            claim_token: token,
+                            claim_fence: fence,
+                            expected_version: version,
+                            now: db_now(&pool).await,
+                            new_due_at: Some(rearmed_due),
+                        },
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, code, "{timer_key} {token} {version}");
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let error = business(
+                store
+                    .complete(
+                        &mut tx,
+                        TimerCompleteArgs {
+                            scope: &scope,
+                            timer_key: "timer-2",
+                            claim_token: "worker-a",
+                            claim_fence: 1,
+                            expected_version: 2,
+                            now: db_now(&pool).await,
+                        },
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_TIMER_CLAIM_STALE");
+            tx.rollback().await.unwrap();
+        }
+        let (replayed, outcome) = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphTimerStore::new();
+            let result = store
+                .schedule(
+                    &mut tx,
+                    ScheduleArgs {
+                        scope: &scope,
+                        timer_key: "timer-3",
+                        node_id: "wait",
+                        due_at: start_now,
+                        payload: &json!({"wake": true}),
+                        now: db_now(&pool).await,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            result
+        };
+        assert_eq!(outcome, GraphTimerSchedule::Replayed);
+        assert_eq!(replayed.status, "cancelled");
+        assert_eq!(replayed.version, 3);
+        assert_eq!(replayed.due_at, start_now);
+        assert_eq!(
+            graph_timer_row(&pool, "company-1", "run-1", "timer-1").await,
+            rows_before[0]
+        );
+        assert_eq!(
+            graph_timer_row(&pool, "company-1", "run-1", "timer-2").await,
+            rows_before[1]
+        );
+        assert_eq!(
+            graph_timer_row(&pool, "company-1", "run-1", "timer-3").await,
+            rows_before[2]
+        );
+        assert_eq!(graph_timer_count(&pool, "company-1").await, 3);
     })
     .await;
 }

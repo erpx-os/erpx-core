@@ -12,11 +12,13 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
 use erpx_workflow_server::public::graph::GraphDocument;
 use erpx_workflow_server::public::graph_revision::{
-    GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
+    ActivateArgs, GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
-use erpx_workflow_server::public::graph_run::{GraphRun, GraphRunScope, PgGraphRunStore};
+use erpx_workflow_server::public::graph_run::{
+    GraphRun, GraphRunScope, PgGraphRunStore, RunCompleteStepArgs,
+};
 use erpx_workflow_server::public::graph_timer::{
-    GraphTimer, GraphTimerSchedule, GraphTimerScope, PgGraphTimerStore,
+    GraphTimer, GraphTimerSchedule, GraphTimerScope, PgGraphTimerStore, ScheduleArgs,
 };
 use serde_json::json;
 use sqlx::Connection;
@@ -117,7 +119,10 @@ async fn db_now(pool: &DatabasePool) -> i64 {
 
 fn assert_bracket(at: Option<i64>, before: i64, after: i64) {
     let at = at.unwrap();
-    assert!(before <= at && at <= after, "{at} outside [{before}, {after}]");
+    assert!(
+        before <= at && at <= after,
+        "{at} outside [{before}, {after}]"
+    );
 }
 
 async fn insert_valid_graph_revision(
@@ -193,7 +198,17 @@ async fn seed(pool: &DatabasePool) {
         GraphRevisionInsert::Inserted
     );
     revisions
-        .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+        .activate(
+            &mut *tx,
+            ActivateArgs {
+                company: &company,
+                product: "finance",
+                workflow: "approve",
+                target_version: 1,
+                expected_pointer: 0,
+                now: 100,
+            },
+        )
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -249,6 +264,14 @@ async fn load_timer(pool: &DatabasePool, run_key: &str, timer_key: &str) -> Grap
 }
 
 async fn complete_downstream(pool: &DatabasePool, scope: &GraphRunScope) -> GraphRun {
+    complete_downstream_as(pool, scope, WAKE_OWNER).await
+}
+
+async fn complete_downstream_as(
+    pool: &DatabasePool,
+    scope: &GraphRunScope,
+    owner_token: &str,
+) -> GraphRun {
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -263,14 +286,16 @@ async fn complete_downstream(pool: &DatabasePool, scope: &GraphRunScope) -> Grap
     let run = store
         .complete_step(
             &mut *tx,
-            scope,
-            WAKE_OWNER,
-            revision,
-            "wait",
-            "k-wait",
-            "out-wait",
-            Some("e"),
-            now,
+            RunCompleteStepArgs {
+                scope,
+                owner_token,
+                expected_revision: revision,
+                node_id: "wait",
+                step_key: "k-wait",
+                output: "out-wait",
+                next_node: Some("e"),
+                now,
+            },
         )
         .await
         .unwrap();
@@ -297,14 +322,16 @@ async fn attempt_downstream(
     let result = store
         .complete_step(
             &mut *tx,
-            scope,
-            WAKE_OWNER,
-            revision,
-            "wait",
-            "k-wait",
-            output,
-            Some("e"),
-            now,
+            RunCompleteStepArgs {
+                scope,
+                owner_token: WAKE_OWNER,
+                expected_revision: revision,
+                node_id: "wait",
+                step_key: "k-wait",
+                output,
+                next_node: Some("e"),
+                now,
+            },
         )
         .await;
     match result {
@@ -338,14 +365,16 @@ async fn advance(pool: &DatabasePool, scope: &GraphRunScope) {
         PgGraphRunStore::new()
             .complete_step(
                 &mut *tx,
-                scope,
-                OWNER,
-                leased.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some("wait"),
-                now,
+                RunCompleteStepArgs {
+                    scope,
+                    owner_token: OWNER,
+                    expected_revision: leased.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some("wait"),
+                    now,
+                },
             )
             .await
             .unwrap();
@@ -420,12 +449,14 @@ async fn schedule(pool: &DatabasePool, run_key: &str, timer_key: &str, due_at: i
     let (_, outcome) = PgGraphTimerStore::new()
         .schedule(
             &mut *tx,
-            &scope,
-            timer_key,
-            "wait",
-            due_at,
-            &json!({"wake": true}),
-            now,
+            ScheduleArgs {
+                scope: &scope,
+                timer_key,
+                node_id: "wait",
+                due_at,
+                payload: &json!({"wake": true}),
+                now,
+            },
         )
         .await
         .unwrap();
@@ -447,7 +478,9 @@ async fn claim(pool: &DatabasePool, worker: &str, now: i64, until: i64) -> Vec<G
 async fn expire_claim(pool: &DatabasePool, run_key: &str, timer_key: &str) -> i64 {
     let expired: Option<i64> = sqlx::query_scalar(
         "UPDATE workflow_graph_timers \
-         SET claim_until=(extract(epoch FROM clock_timestamp()) * 1000)::bigint - 1 \
+         SET claim_until=(extract(epoch FROM clock_timestamp()) * 1000)::bigint - 1, \
+         version=version+1, \
+         updated_at=(extract(epoch FROM clock_timestamp()) * 1000)::bigint \
          WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
          AND run_key=$1 AND timer_key=$2 AND status='claimed' \
          RETURNING claim_until",
@@ -574,7 +607,17 @@ async fn seed_in(pool: &DatabasePool, company_id: &str) {
         GraphRevisionInsert::Inserted
     );
     revisions
-        .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+        .activate(
+            &mut *tx,
+            ActivateArgs {
+                company: &company,
+                product: "finance",
+                workflow: "approve",
+                target_version: 1,
+                expected_pointer: 0,
+                now: 100,
+            },
+        )
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -665,12 +708,14 @@ async fn schedule_in(
     let (_, outcome) = PgGraphTimerStore::new()
         .schedule(
             &mut *tx,
-            &scope,
-            timer_key,
-            "wait",
-            due_at,
-            &json!({"wake": true}),
-            now,
+            ScheduleArgs {
+                scope: &scope,
+                timer_key,
+                node_id: "wait",
+                due_at,
+                payload: &json!({"wake": true}),
+                now,
+            },
         )
         .await
         .unwrap();
@@ -804,12 +849,186 @@ async fn duplicate_resume_replays_without_refiring() {
         assert_eq!(duplicate.claim_fence, 1);
         assert_eq!(duplicate.lease_fence, None);
         assert_eq!(timer_row(&pool, "run-1", "timer-1").await.unwrap().6, 3);
-        assert_eq!(timer_row(&pool, "run-1", "timer-1").await.unwrap().7, durable);
+        assert_eq!(
+            timer_row(&pool, "run-1", "timer-1").await.unwrap().7,
+            durable
+        );
         assert_eq!(run_row(&pool, "run-1").await.unwrap().3, fence + 2);
         let swept = committed_wake(&pool, &cfg(), db_now(&pool).await + 2_000)
             .await
             .unwrap();
         assert!(swept.is_empty(), "{swept:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn duplicate_wake_after_release_and_consumer_advance_cannot_steal_lease() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, fence) = start_at_wait(&pool, "run-1").await;
+        let t0 = db_now(&pool).await;
+        schedule(&pool, "run-1", "timer-1", t0 - 1_000, t0).await;
+        let claimed = claim(&pool, WORKER, t0, t0 + LEASE_SPAN).await;
+        assert_eq!(claimed.len(), 1);
+        let snapshot = claimed[0].clone();
+        assert_eq!(snapshot.claim_fence, 1);
+        assert_eq!(snapshot.version, 2);
+        let first = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(first.kind, WakeKind::Resumed);
+        assert_eq!(first.claim_fence, 1);
+        assert_eq!(first.lease_fence, Some(fence + 1));
+        let durable = timer_row(&pool, "run-1", "timer-1").await.unwrap().7;
+        release_lease(&pool, &scope, WAKE_OWNER).await;
+        let released = run_row(&pool, "run-1").await.unwrap();
+        assert_eq!(released.0, "paused");
+        assert_eq!(released.1.as_deref(), Some("wait"));
+        assert_eq!(released.3, fence + 1);
+        assert_eq!(released.4, None);
+        assert!(!released.5);
+        let resumed = acquire(&pool, &scope, OTHER).await;
+        assert_eq!(resumed.lease_fence, fence + 2);
+        let stepped = complete_downstream_as(&pool, &scope, OTHER).await;
+        assert_eq!(stepped.cursor_node.as_deref(), Some("e"));
+        let committed_run = run_row(&pool, "run-1").await.unwrap();
+        assert_eq!(committed_run.0, "running");
+        assert_eq!(committed_run.1.as_deref(), Some("e"));
+        assert_eq!(committed_run.3, fence + 2);
+        assert!(committed_run.5);
+        let committed_steps = step_rows(&pool, "run-1").await;
+        assert_eq!(committed_steps.len(), 2);
+        assert_eq!(committed_steps[0].1, "k-s");
+        assert_eq!(committed_steps[0].2, "s");
+        assert_eq!(committed_steps[0].3.as_deref(), Some("wait"));
+        assert_eq!(committed_steps[1].1, "k-wait");
+        assert_eq!(committed_steps[1].2, "wait");
+        assert_eq!(committed_steps[1].3.as_deref(), Some("e"));
+        assert_eq!(committed_steps[1].4, "completed");
+        assert_eq!(committed_steps[1].5, json!("out-wait"));
+        let fired_row = Some((
+            "fired".to_owned(),
+            t0 - 1_000,
+            Some(WORKER.to_owned()),
+            None,
+            1,
+            1,
+            3,
+            durable,
+            None,
+        ));
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
+        let stale = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(
+            stale.kind,
+            WakeKind::Deferred {
+                reason: DeferredReason::CursorMismatch,
+            }
+        );
+        assert_eq!(stale.claim_fence, 1);
+        assert_eq!(stale.lease_fence, None);
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
+        assert_eq!(run_row(&pool, "run-1").await, Some(committed_run.clone()));
+        assert_eq!(step_rows(&pool, "run-1").await, committed_steps);
+        let reloaded = load_timer(&pool, "run-1", "timer-1").await;
+        assert_eq!(reloaded.status, "fired");
+        assert_eq!(reloaded.claim_fence, 1);
+        assert_eq!(reloaded.version, 3);
+        assert_eq!(reloaded.fired_at, durable);
+        let replayed = committed_resume(&pool, &cfg(), &reloaded, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(replayed.kind, WakeKind::ResumedReplayed);
+        assert_eq!(replayed.claim_fence, 1);
+        assert_eq!(replayed.lease_fence, None);
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
+        assert_eq!(run_row(&pool, "run-1").await, Some(committed_run.clone()));
+        assert_eq!(step_rows(&pool, "run-1").await, committed_steps);
+        let swept = committed_wake(&pool, &cfg(), db_now(&pool).await + 1_000)
+            .await
+            .unwrap();
+        assert!(swept.is_empty(), "{swept:?}");
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
+        assert_eq!(run_row(&pool, "run-1").await, Some(committed_run));
+        assert_eq!(step_rows(&pool, "run-1").await, committed_steps);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn duplicate_wake_retry_replays_after_run_terminates() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, fence) = start_at_wait(&pool, "run-1").await;
+        let t0 = db_now(&pool).await;
+        schedule(&pool, "run-1", "timer-1", t0 - 1_000, t0).await;
+        let claimed = claim(&pool, WORKER, t0, t0 + LEASE_SPAN).await;
+        assert_eq!(claimed.len(), 1);
+        let snapshot = claimed[0].clone();
+        assert_eq!(snapshot.claim_fence, 1);
+        assert_eq!(snapshot.version, 2);
+        let t1 = db_now(&pool).await;
+        let before = db_now(&pool).await;
+        let first = committed_resume(&pool, &cfg(), &snapshot, t1)
+            .await
+            .unwrap();
+        let after = db_now(&pool).await;
+        assert_eq!(first.kind, WakeKind::Resumed);
+        assert_eq!(first.claim_fence, 1);
+        assert_eq!(first.lease_fence, Some(fence + 1));
+        let durable = timer_row(&pool, "run-1", "timer-1").await.unwrap().7;
+        assert_bracket(durable, before, after);
+        let stepped = complete_downstream(&pool, &scope).await;
+        assert_eq!(stepped.cursor_node.as_deref(), Some("e"));
+        let now = db_now(&pool).await;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let revision = store
+                .load(&mut *tx, &scope)
+                .await
+                .unwrap()
+                .unwrap()
+                .checkpoint
+                .revision();
+            store
+                .finish(&mut *tx, &scope, WAKE_OWNER, revision, "fin-1", now)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let finished = run_row(&pool, "run-1").await.unwrap();
+        assert_eq!(finished.0, "completed");
+        assert_eq!(finished.1, None);
+        assert_eq!(finished.4, None);
+        assert!(!finished.5);
+        let steps_before = step_rows(&pool, "run-1").await;
+        assert_eq!(steps_before.len(), 2);
+        let fired_row = Some((
+            "fired".to_owned(),
+            t0 - 1_000,
+            Some(WORKER.to_owned()),
+            None,
+            1,
+            1,
+            3,
+            durable,
+            None,
+        ));
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
+        let retry = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await + 1_000)
+            .await
+            .unwrap();
+        assert_eq!(retry.kind, WakeKind::ResumedReplayed);
+        assert_eq!(retry.claim_fence, 1);
+        assert_eq!(retry.lease_fence, None);
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
+        assert_eq!(run_row(&pool, "run-1").await, Some(finished));
+        assert_eq!(step_rows(&pool, "run-1").await, steps_before);
     })
     .await;
 }
@@ -1198,10 +1417,9 @@ async fn wake_rejects_stale_not_due_and_invalid_attempts() {
         let expired_until = expire_claim(&pool, "run-1", "timer-1").await;
         let mut expired_snapshot = snapshot.clone();
         expired_snapshot.claim_until = Some(expired_until);
-        let expired =
-            committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
-                .await
-                .unwrap();
+        let expired = committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
         assert_eq!(expired.kind, WakeKind::Stale);
         assert_eq!(expired.claim_fence, 1);
         assert_eq!(expired.lease_fence, None);
@@ -1212,7 +1430,7 @@ async fn wake_rejects_stale_not_due_and_invalid_attempts() {
             Some(expired_until),
             1,
             1,
-            2,
+            3,
             None,
             None,
         ));
@@ -1291,10 +1509,9 @@ async fn wake_reclaims_expired_claim_once() {
         let expired_until = expire_claim(&pool, "run-1", "timer-1").await;
         let mut expired_snapshot = snapshot.clone();
         expired_snapshot.claim_until = Some(expired_until);
-        let stale =
-            committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
-                .await
-                .unwrap();
+        let stale = committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
         assert_eq!(stale.kind, WakeKind::Stale);
         assert_eq!(stale.claim_fence, 1);
         assert_eq!(stale.lease_fence, None);
@@ -1307,7 +1524,7 @@ async fn wake_reclaims_expired_claim_once() {
                 Some(expired_until),
                 1,
                 1,
-                2,
+                3,
                 None,
                 None,
             ))
@@ -1329,7 +1546,7 @@ async fn wake_reclaims_expired_claim_once() {
         assert_eq!(fired.3, None);
         assert_eq!(fired.4, 2);
         assert_eq!(fired.5, 2);
-        assert_eq!(fired.6, 4);
+        assert_eq!(fired.6, 5);
         assert_bracket(fired.7, before, after);
         assert_eq!(fired.8, None);
         let run = run_row(&pool, "run-1").await.unwrap();
@@ -1341,15 +1558,81 @@ async fn wake_reclaims_expired_claim_once() {
             .await
             .unwrap();
         assert!(again.is_empty(), "{again:?}");
-        let late =
-            committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
-                .await
-                .unwrap();
+        let late = committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
         assert_eq!(late.kind, WakeKind::Stale);
         assert_eq!(late.claim_fence, 1);
         assert_eq!(late.lease_fence, None);
-        assert_eq!(timer_row(&pool, "run-1", "timer-1").await.unwrap().6, 4);
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await.unwrap().6, 5);
         assert_eq!(run_row(&pool, "run-1").await.unwrap().3, fence + 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn expired_claim_takeover_by_other_worker_blocks_stale_resume() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (_, fence) = start_at_wait(&pool, "run-1").await;
+        let t0 = db_now(&pool).await;
+        schedule(&pool, "run-1", "timer-1", t0 - 1_000, t0).await;
+        let claimed = claim(&pool, WORKER, t0, t0 + 60_000).await;
+        assert_eq!(claimed.len(), 1);
+        let snapshot = claimed[0].clone();
+        assert_eq!(snapshot.claim_fence, 1);
+        assert_eq!(snapshot.version, 2);
+        expire_claim(&pool, "run-1", "timer-1").await;
+        let takeover_now = db_now(&pool).await;
+        let claimed_b = claim(&pool, "worker-wake-b", takeover_now, takeover_now + 60_000).await;
+        assert_eq!(claimed_b.len(), 1);
+        let held_by_b = claimed_b[0].clone();
+        assert_eq!(held_by_b.claim_token.as_deref(), Some("worker-wake-b"));
+        assert_eq!(held_by_b.claim_fence, 2);
+        assert_eq!(held_by_b.claim_count, 2);
+        assert_eq!(held_by_b.version, 4);
+        let timer_before = timer_row(&pool, "run-1", "timer-1").await;
+        let run_before = run_row(&pool, "run-1").await;
+        let steps_before = step_rows(&pool, "run-1").await;
+        let stale = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(stale.kind, WakeKind::Stale);
+        assert_eq!(stale.claim_fence, 1);
+        assert_eq!(stale.lease_fence, None);
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, timer_before);
+        assert_eq!(run_row(&pool, "run-1").await, run_before);
+        assert_eq!(step_rows(&pool, "run-1").await, steps_before);
+        let mut cfg_b = cfg();
+        cfg_b.worker_id = "worker-wake-b".to_owned();
+        let before = db_now(&pool).await;
+        let resumed = committed_resume(&pool, &cfg_b, &held_by_b, db_now(&pool).await)
+            .await
+            .unwrap();
+        let after = db_now(&pool).await;
+        assert_eq!(resumed.kind, WakeKind::Resumed);
+        assert_eq!(resumed.claim_fence, 2);
+        assert_eq!(resumed.lease_fence, Some(fence + 1));
+        let fired = timer_row(&pool, "run-1", "timer-1").await.unwrap();
+        assert_eq!(fired.0, "fired");
+        assert_eq!(fired.2.as_deref(), Some("worker-wake-b"));
+        assert_eq!(fired.3, None);
+        assert_eq!(fired.4, 2);
+        assert_eq!(fired.5, 2);
+        assert_eq!(fired.6, 5);
+        assert_bracket(fired.7, before, after);
+        assert_eq!(fired.8, None);
+        let fired_row = timer_row(&pool, "run-1", "timer-1").await;
+        let run_after_b = run_row(&pool, "run-1").await;
+        let late = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(late.kind, WakeKind::Stale);
+        assert_eq!(late.claim_fence, 1);
+        assert_eq!(late.lease_fence, None);
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
+        assert_eq!(run_row(&pool, "run-1").await, run_after_b);
+        assert_eq!(step_rows(&pool, "run-1").await, steps_before);
     })
     .await;
 }
@@ -1402,26 +1685,21 @@ async fn fired_replay_denied_for_foreign_or_early_attempts() {
             worker_id: "worker-wake-b".to_owned(),
             ..cfg()
         };
-        let denied = committed_resume(&pool, &foreign, &fired, t2)
-            .await
-            .unwrap();
+        let denied = committed_resume(&pool, &foreign, &fired, t2).await.unwrap();
         assert_eq!(denied.kind, WakeKind::Stale);
         assert_eq!(denied.claim_fence, 1);
         assert_eq!(denied.lease_fence, None);
         let mut expired_snapshot = snapshot.clone();
         expired_snapshot.claim_until = Some(db_now(&pool).await - 1);
-        let expired =
-            committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
-                .await
-                .unwrap();
+        let expired = committed_resume(&pool, &cfg(), &expired_snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
         assert_eq!(expired.kind, WakeKind::Stale);
         assert_eq!(expired.claim_fence, 1);
         assert_eq!(expired.lease_fence, None);
         let mut early = fired.clone();
         early.fired_at = Some(t2 + 60_000);
-        let premature = committed_resume(&pool, &cfg(), &early, t2)
-            .await
-            .unwrap();
+        let premature = committed_resume(&pool, &cfg(), &early, t2).await.unwrap();
         assert_eq!(premature.kind, WakeKind::Stale);
         assert_eq!(premature.claim_fence, 1);
         assert_eq!(premature.lease_fence, None);
@@ -1435,9 +1713,7 @@ async fn fired_replay_denied_for_foreign_or_early_attempts() {
         assert_eq!(undue.lease_fence, None);
         assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
         assert_eq!(run_row(&pool, "run-1").await, Some(paused.clone()));
-        let replayed = committed_resume(&pool, &cfg(), &fired, t2)
-            .await
-            .unwrap();
+        let replayed = committed_resume(&pool, &cfg(), &fired, t2).await.unwrap();
         assert_eq!(replayed.kind, WakeKind::ResumedReplayed);
         assert_eq!(replayed.claim_fence, 1);
         assert_eq!(replayed.lease_fence, None);
@@ -1597,14 +1873,16 @@ async fn timer_resume_cannot_bypass_edge_validation() {
             let result = store
                 .complete_step(
                     &mut *tx,
-                    &scope,
-                    WAKE_OWNER,
-                    revision,
-                    "wait",
-                    "k-wait-bad-edge",
-                    "out-wait-bad-edge",
-                    Some("s"),
-                    now,
+                    RunCompleteStepArgs {
+                        scope: &scope,
+                        owner_token: WAKE_OWNER,
+                        expected_revision: revision,
+                        node_id: "wait",
+                        step_key: "k-wait-bad-edge",
+                        output: "out-wait-bad-edge",
+                        next_node: Some("s"),
+                        now,
+                    },
                 )
                 .await;
             match result {
@@ -1730,14 +2008,9 @@ async fn wake_same_identity_is_isolated_per_tenant() {
         let held2 = run_row_in(&pool, "company-2", "run-1").await;
         let mut foreign_tenant = fired_timer.clone();
         foreign_tenant.company = CompanyId::new("company-3").unwrap();
-        let missing = committed_resume(
-            &pool,
-            &cfg(),
-            &foreign_tenant,
-            db_now(&pool).await + 1_000,
-        )
-        .await
-        .unwrap();
+        let missing = committed_resume(&pool, &cfg(), &foreign_tenant, db_now(&pool).await + 1_000)
+            .await
+            .unwrap();
         assert_eq!(missing.company, "company-3");
         assert_eq!(missing.product, "finance");
         assert_eq!(missing.run_key, "run-1");
@@ -1750,24 +2023,29 @@ async fn wake_same_identity_is_isolated_per_tenant() {
         );
         assert_eq!(missing.claim_fence, 1);
         assert_eq!(missing.lease_fence, None);
-        assert_eq!(timer_row_in(&pool, "company-1", "run-1", "timer-1").await, timer1);
-        assert_eq!(timer_row_in(&pool, "company-2", "run-1", "timer-1").await, timer2);
+        assert_eq!(
+            timer_row_in(&pool, "company-1", "run-1", "timer-1").await,
+            timer1
+        );
+        assert_eq!(
+            timer_row_in(&pool, "company-2", "run-1", "timer-1").await,
+            timer2
+        );
         assert_eq!(run_row_in(&pool, "company-1", "run-1").await, held1);
         assert_eq!(run_row_in(&pool, "company-2", "run-1").await, held2);
         assert_eq!(step_rows_in(&pool, "company-1", "run-1").await, steps1);
         assert_eq!(step_rows_in(&pool, "company-2", "run-1").await, steps2);
         assert_eq!(run_row_in(&pool, "company-3", "run-1").await, None);
-        assert_eq!(timer_row_in(&pool, "company-3", "run-1", "timer-1").await, None);
+        assert_eq!(
+            timer_row_in(&pool, "company-3", "run-1", "timer-1").await,
+            None
+        );
         let mut foreign_product = fired_timer;
         foreign_product.product = "other-product".to_owned();
-        let missing = committed_resume(
-            &pool,
-            &cfg(),
-            &foreign_product,
-            db_now(&pool).await + 2_000,
-        )
-        .await
-        .unwrap();
+        let missing =
+            committed_resume(&pool, &cfg(), &foreign_product, db_now(&pool).await + 2_000)
+                .await
+                .unwrap();
         assert_eq!(missing.company, "company-1");
         assert_eq!(missing.product, "other-product");
         assert_eq!(missing.run_key, "run-1");
@@ -1780,8 +2058,14 @@ async fn wake_same_identity_is_isolated_per_tenant() {
         );
         assert_eq!(missing.claim_fence, 1);
         assert_eq!(missing.lease_fence, None);
-        assert_eq!(timer_row_in(&pool, "company-1", "run-1", "timer-1").await, timer1);
-        assert_eq!(timer_row_in(&pool, "company-2", "run-1", "timer-1").await, timer2);
+        assert_eq!(
+            timer_row_in(&pool, "company-1", "run-1", "timer-1").await,
+            timer1
+        );
+        assert_eq!(
+            timer_row_in(&pool, "company-2", "run-1", "timer-1").await,
+            timer2
+        );
         assert_eq!(run_row_in(&pool, "company-1", "run-1").await, held1);
         assert_eq!(run_row_in(&pool, "company-2", "run-1").await, held2);
         assert_eq!(step_rows_in(&pool, "company-1", "run-1").await, steps1);
@@ -1874,7 +2158,10 @@ async fn wake_denies_stale_source_pin_without_mutating_timer() {
         assert_eq!(denied.kind, WakeKind::Stale);
         assert_eq!(denied.claim_fence, 1);
         assert_eq!(denied.lease_fence, None);
-        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, Some(fired.clone()));
+        assert_eq!(
+            timer_row(&pool, "run-1", "timer-1").await,
+            Some(fired.clone())
+        );
         assert_eq!(run_row(&pool, "run-1").await, Some(leased_run.clone()));
         assert_eq!(step_rows(&pool, "run-1").await, steps_before);
         let mut stale_fence_pin = fired_snapshot.clone();
@@ -1885,7 +2172,10 @@ async fn wake_denies_stale_source_pin_without_mutating_timer() {
         assert_eq!(denied.kind, WakeKind::Stale);
         assert_eq!(denied.claim_fence, 99);
         assert_eq!(denied.lease_fence, None);
-        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, Some(fired.clone()));
+        assert_eq!(
+            timer_row(&pool, "run-1", "timer-1").await,
+            Some(fired.clone())
+        );
         assert_eq!(run_row(&pool, "run-1").await, Some(leased_run.clone()));
         assert_eq!(step_rows(&pool, "run-1").await, steps_before);
         let replayed = committed_resume(&pool, &cfg(), &fired_snapshot, db_now(&pool).await)
@@ -1924,29 +2214,35 @@ async fn missing_stored_timer_is_stale_without_acquiring_lease() {
         assert_eq!(paused.4, None);
         assert!(!paused.5);
         let steps_before = step_rows(&pool, "run-1").await;
-        let deleted = sqlx::query(
-            "DELETE FROM workflow_graph_timers \
-             WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
-             AND run_key='run-1' AND timer_key='timer-1'",
-        )
-        .execute(pool.raw())
-        .await
-        .unwrap();
-        assert_eq!(deleted.rows_affected(), 1);
-        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, None);
-        let stale = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await)
+        let held_row = Some((
+            "claimed".to_owned(),
+            t0 - 1_000,
+            Some(WORKER.to_owned()),
+            Some(held_until),
+            1,
+            1,
+            2,
+            None,
+            None,
+        ));
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, held_row);
+        let mut absent = snapshot.clone();
+        absent.timer_key = "timer-absent".to_owned();
+        assert_eq!(timer_row(&pool, "run-1", "timer-absent").await, None);
+        let stale = committed_resume(&pool, &cfg(), &absent, db_now(&pool).await)
             .await
             .unwrap();
         assert_eq!(stale.company, "company-1");
         assert_eq!(stale.product, "finance");
         assert_eq!(stale.workflow, "approve");
         assert_eq!(stale.run_key, "run-1");
-        assert_eq!(stale.timer_key, "timer-1");
+        assert_eq!(stale.timer_key, "timer-absent");
         assert_eq!(stale.node_id, "wait");
         assert_eq!(stale.kind, WakeKind::Stale);
         assert_eq!(stale.claim_fence, 1);
         assert_eq!(stale.lease_fence, None);
-        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, None);
+        assert_eq!(timer_row(&pool, "run-1", "timer-absent").await, None);
+        assert_eq!(timer_row(&pool, "run-1", "timer-1").await, held_row);
         assert_eq!(run_row(&pool, "run-1").await, Some(paused.clone()));
         assert_eq!(step_rows(&pool, "run-1").await, steps_before);
         let swept = committed_wake(&pool, &cfg(), db_now(&pool).await)
@@ -1954,15 +2250,8 @@ async fn missing_stored_timer_is_stale_without_acquiring_lease() {
             .unwrap();
         assert!(swept.is_empty(), "{swept:?}");
         assert_eq!(run_row(&pool, "run-1").await, Some(paused));
-        let t1 = db_now(&pool).await;
-        schedule(&pool, "run-1", "timer-1", t1 - 1_000, t1).await;
-        let reclaimed = claim(&pool, WORKER, t1, t1 + LEASE_SPAN).await;
-        assert_eq!(reclaimed.len(), 1);
-        let legitimate = reclaimed[0].clone();
-        assert_eq!(legitimate.claim_fence, 1);
-        assert_eq!(legitimate.version, 2);
         let before = db_now(&pool).await;
-        let resumed = committed_resume(&pool, &cfg(), &legitimate, before)
+        let resumed = committed_resume(&pool, &cfg(), &snapshot, before)
             .await
             .unwrap();
         let after = db_now(&pool).await;
@@ -1971,7 +2260,7 @@ async fn missing_stored_timer_is_stale_without_acquiring_lease() {
         assert_eq!(resumed.lease_fence, Some(fence + 1));
         let fired = timer_row(&pool, "run-1", "timer-1").await.unwrap();
         assert_eq!(fired.0, "fired");
-        assert_eq!(fired.1, t1 - 1_000);
+        assert_eq!(fired.1, t0 - 1_000);
         assert_eq!(fired.2.as_deref(), Some(WORKER));
         assert_eq!(fired.3, None);
         assert_eq!(fired.4, 1);
@@ -2049,9 +2338,7 @@ async fn absent_fired_snapshot_is_stale_without_acquiring_lease() {
         assert_eq!(absent.fired_at, durable);
         assert_eq!(timer_row(&pool, "run-1", "timer-absent").await, None);
         let t2 = db_now(&pool).await;
-        let stale = committed_resume(&pool, &cfg(), &absent, t2)
-            .await
-            .unwrap();
+        let stale = committed_resume(&pool, &cfg(), &absent, t2).await.unwrap();
         assert_eq!(stale.company, "company-1");
         assert_eq!(stale.product, "finance");
         assert_eq!(stale.workflow, "approve");
@@ -2065,9 +2352,7 @@ async fn absent_fired_snapshot_is_stale_without_acquiring_lease() {
         assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
         assert_eq!(run_row(&pool, "run-1").await, Some(paused.clone()));
         assert_eq!(step_rows(&pool, "run-1").await, steps_before);
-        let replayed = committed_resume(&pool, &cfg(), &fired, t2)
-            .await
-            .unwrap();
+        let replayed = committed_resume(&pool, &cfg(), &fired, t2).await.unwrap();
         assert_eq!(replayed.kind, WakeKind::ResumedReplayed);
         assert_eq!(replayed.claim_fence, 1);
         assert_eq!(replayed.lease_fence, None);
@@ -2083,6 +2368,242 @@ async fn absent_fired_snapshot_is_stale_without_acquiring_lease() {
         assert_eq!(timer_row(&pool, "run-1", "timer-1").await, fired_row);
         assert_eq!(run_row(&pool, "run-1").await, Some(paused));
         assert_eq!(step_rows(&pool, "run-1").await, steps_before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelled_and_superseded_stale_timers_cannot_resume_or_advance() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope1, fence1) = start_at_wait(&pool, "run-1").await;
+        let t0 = db_now(&pool).await;
+        schedule(&pool, "run-1", "timer-1", t0 - 1_000, t0).await;
+        let claimed = claim(&pool, WORKER, t0, t0 + LEASE_SPAN).await;
+        assert_eq!(claimed.len(), 1);
+        let snapshot = claimed[0].clone();
+        assert_eq!(snapshot.claim_fence, 1);
+        assert_eq!(snapshot.version, 2);
+        let run_before = run_row(&pool, "run-1").await.unwrap();
+        assert_eq!(run_before.0, "paused");
+        assert_eq!(run_before.1.as_deref(), Some("wait"));
+        assert_eq!(run_before.3, fence1);
+        assert_eq!(run_before.4, None);
+        assert!(!run_before.5);
+        let steps_before = step_rows(&pool, "run-1").await;
+        assert_eq!(steps_before.len(), 1);
+        let t1 = db_now(&pool).await;
+        let before = db_now(&pool).await;
+        let count = committed_cancel_run(&pool, "run-1", t1).await.unwrap();
+        let after = db_now(&pool).await;
+        assert_eq!(count, 1);
+        let cancelled_row = timer_row(&pool, "run-1", "timer-1").await.unwrap();
+        assert_eq!(cancelled_row.0, "cancelled");
+        assert_eq!(cancelled_row.1, t0 - 1_000);
+        assert_eq!(cancelled_row.2.as_deref(), Some(WORKER));
+        assert_eq!(cancelled_row.3, None);
+        assert_eq!(cancelled_row.4, 1);
+        assert_eq!(cancelled_row.5, 1);
+        assert_eq!(cancelled_row.6, 3);
+        assert_eq!(cancelled_row.7, None);
+        assert_bracket(cancelled_row.8, before, after);
+        let denied = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(denied.run_key, "run-1");
+        assert_eq!(denied.timer_key, "timer-1");
+        assert_eq!(denied.node_id, "wait");
+        assert_eq!(
+            denied.kind,
+            WakeKind::Cancelled {
+                reason: CancelReason::TimerCancelled,
+            }
+        );
+        assert_eq!(denied.claim_fence, 1);
+        assert_eq!(denied.lease_fence, None);
+        assert_eq!(
+            timer_row(&pool, "run-1", "timer-1").await,
+            Some(cancelled_row.clone())
+        );
+        assert_eq!(run_row(&pool, "run-1").await, Some(run_before.clone()));
+        assert_eq!(step_rows(&pool, "run-1").await, steps_before);
+        assert_eq!(
+            code_of(attempt_downstream(&pool, &scope1, "out-wait").await),
+            (FailureKind::Conflict, "GRAPH_RUN_LEASE_STALE")
+        );
+        assert_eq!(
+            timer_row(&pool, "run-1", "timer-1").await,
+            Some(cancelled_row)
+        );
+        assert_eq!(run_row(&pool, "run-1").await, Some(run_before));
+        assert_eq!(step_rows(&pool, "run-1").await, steps_before);
+        let swept = committed_wake(&pool, &cfg(), db_now(&pool).await)
+            .await
+            .unwrap();
+        assert!(swept.is_empty(), "{swept:?}");
+        let (scope2, fence2) = start_at_wait(&pool, "run-2").await;
+        let t0 = db_now(&pool).await;
+        schedule(&pool, "run-2", "timer-1", t0 - 1_000, t0).await;
+        let claimed_a = claim(&pool, WORKER, t0, t0 + 60_000).await;
+        assert_eq!(claimed_a.len(), 1);
+        let snap_a = claimed_a[0].clone();
+        assert_eq!(snap_a.claim_fence, 1);
+        assert_eq!(snap_a.version, 2);
+        expire_claim(&pool, "run-2", "timer-1").await;
+        let takeover_now = db_now(&pool).await;
+        let claimed_b = claim(&pool, "worker-wake-b", takeover_now, takeover_now + 60_000).await;
+        assert_eq!(claimed_b.len(), 1);
+        let snap_b = claimed_b[0].clone();
+        assert_eq!(snap_b.claim_token.as_deref(), Some("worker-wake-b"));
+        assert_eq!(snap_b.claim_fence, 2);
+        assert_eq!(snap_b.version, 4);
+        let timer_before = timer_row(&pool, "run-2", "timer-1").await;
+        let run_before = run_row(&pool, "run-2").await;
+        let steps_before = step_rows(&pool, "run-2").await;
+        let stale = committed_resume(&pool, &cfg(), &snap_a, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(stale.kind, WakeKind::Stale);
+        assert_eq!(stale.claim_fence, 1);
+        assert_eq!(stale.lease_fence, None);
+        assert_eq!(timer_row(&pool, "run-2", "timer-1").await, timer_before);
+        assert_eq!(run_row(&pool, "run-2").await, run_before);
+        assert_eq!(step_rows(&pool, "run-2").await, steps_before);
+        assert_eq!(
+            code_of(attempt_downstream(&pool, &scope2, "out-wait").await),
+            (FailureKind::Conflict, "GRAPH_RUN_LEASE_STALE")
+        );
+        assert_eq!(timer_row(&pool, "run-2", "timer-1").await, timer_before);
+        assert_eq!(run_row(&pool, "run-2").await, run_before);
+        assert_eq!(step_rows(&pool, "run-2").await, steps_before);
+        let mut cfg_b = cfg();
+        cfg_b.worker_id = "worker-wake-b".to_owned();
+        let resumed = committed_resume(&pool, &cfg_b, &snap_b, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(resumed.kind, WakeKind::Resumed);
+        assert_eq!(resumed.claim_fence, 2);
+        assert_eq!(resumed.lease_fence, Some(fence2 + 1));
+        let stepped = complete_downstream(&pool, &scope2).await;
+        assert_eq!(stepped.cursor_node.as_deref(), Some("e"));
+        let steps_after = step_rows(&pool, "run-2").await;
+        assert_eq!(steps_after.len(), 2);
+        assert_eq!(steps_after[1].1, "k-wait");
+        assert_eq!(steps_after[1].2, "wait");
+        assert_eq!(steps_after[1].3.as_deref(), Some("e"));
+        assert_eq!(steps_after[1].4, "completed");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn late_wake_after_cancel_run_cannot_resurrect_or_duplicate() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (_, fence) = start_at_wait(&pool, "run-1").await;
+        let run_before = run_row(&pool, "run-1").await.unwrap();
+        assert_eq!(run_before.0, "paused");
+        assert_eq!(run_before.1.as_deref(), Some("wait"));
+        assert_eq!(run_before.3, fence);
+        assert_eq!(run_before.4, None);
+        assert!(!run_before.5);
+        let steps_before = step_rows(&pool, "run-1").await;
+        assert_eq!(steps_before.len(), 1);
+        let t0 = db_now(&pool).await;
+        schedule(&pool, "run-1", "timer-1", t0 - 1_000, t0).await;
+        let claimed = claim(&pool, WORKER, t0, t0 + LEASE_SPAN).await;
+        assert_eq!(claimed.len(), 1);
+        let snapshot = claimed[0].clone();
+        assert_eq!(snapshot.timer_key, "timer-1");
+        assert_eq!(snapshot.claim_fence, 1);
+        assert_eq!(snapshot.version, 2);
+        schedule(&pool, "run-1", "timer-2", t0 - 500, t0).await;
+        let t1 = db_now(&pool).await;
+        let before = db_now(&pool).await;
+        let count = committed_cancel_run(&pool, "run-1", t1).await.unwrap();
+        let after = db_now(&pool).await;
+        assert_eq!(count, 2);
+        let cancelled1 = timer_row(&pool, "run-1", "timer-1").await.unwrap();
+        assert_eq!(cancelled1.0, "cancelled");
+        assert_eq!(cancelled1.1, t0 - 1_000);
+        assert_eq!(cancelled1.2.as_deref(), Some(WORKER));
+        assert_eq!(cancelled1.3, None);
+        assert_eq!(cancelled1.4, 1);
+        assert_eq!(cancelled1.5, 1);
+        assert_eq!(cancelled1.6, 3);
+        assert_eq!(cancelled1.7, None);
+        assert_bracket(cancelled1.8, before, after);
+        let cancelled2 = timer_row(&pool, "run-1", "timer-2").await.unwrap();
+        assert_eq!(cancelled2.0, "cancelled");
+        assert_eq!(cancelled2.1, t0 - 500);
+        assert_eq!(cancelled2.2, None);
+        assert_eq!(cancelled2.3, None);
+        assert_eq!(cancelled2.4, 0);
+        assert_eq!(cancelled2.5, 0);
+        assert_eq!(cancelled2.6, 2);
+        assert_eq!(cancelled2.7, None);
+        assert_eq!(cancelled2.8, cancelled1.8);
+        for _ in 0..2 {
+            let late = committed_resume(&pool, &cfg(), &snapshot, db_now(&pool).await)
+                .await
+                .unwrap();
+            assert_eq!(late.run_key, "run-1");
+            assert_eq!(late.timer_key, "timer-1");
+            assert_eq!(late.node_id, "wait");
+            assert_eq!(
+                late.kind,
+                WakeKind::Cancelled {
+                    reason: CancelReason::TimerCancelled,
+                }
+            );
+            assert_eq!(late.claim_fence, 1);
+            assert_eq!(late.lease_fence, None);
+            assert_eq!(timer_row(&pool, "run-1", "timer-1").await.unwrap(), cancelled1);
+            assert_eq!(timer_row(&pool, "run-1", "timer-2").await.unwrap(), cancelled2);
+            assert_eq!(run_row(&pool, "run-1").await, Some(run_before.clone()));
+            assert_eq!(step_rows(&pool, "run-1").await, steps_before);
+        }
+        let cancelled_snapshot = load_timer(&pool, "run-1", "timer-1").await;
+        assert_eq!(cancelled_snapshot.status, "cancelled");
+        assert_eq!(cancelled_snapshot.version, 3);
+        let late = committed_resume(&pool, &cfg(), &cancelled_snapshot, db_now(&pool).await)
+            .await
+            .unwrap();
+        assert_eq!(
+            late.kind,
+            WakeKind::Cancelled {
+                reason: CancelReason::TimerCancelled,
+            }
+        );
+        assert_eq!(late.claim_fence, 1);
+        assert_eq!(late.lease_fence, None);
+        let pending_snapshot = load_timer(&pool, "run-1", "timer-2").await;
+        assert_eq!(pending_snapshot.status, "cancelled");
+        assert_eq!(pending_snapshot.version, 2);
+        assert_eq!(pending_snapshot.claim_fence, 0);
+        let late_pending =
+            committed_resume(&pool, &cfg(), &pending_snapshot, db_now(&pool).await)
+                .await
+                .unwrap();
+        assert_eq!(late_pending.timer_key, "timer-2");
+        assert_eq!(
+            late_pending.kind,
+            WakeKind::Cancelled {
+                reason: CancelReason::TimerCancelled,
+            }
+        );
+        assert_eq!(late_pending.claim_fence, 0);
+        assert_eq!(late_pending.lease_fence, None);
+        for _ in 0..2 {
+            let swept = committed_wake(&pool, &cfg(), db_now(&pool).await)
+                .await
+                .unwrap();
+            assert!(swept.is_empty(), "{swept:?}");
+            assert_eq!(timer_row(&pool, "run-1", "timer-1").await.unwrap(), cancelled1);
+            assert_eq!(timer_row(&pool, "run-1", "timer-2").await.unwrap(), cancelled2);
+            assert_eq!(run_row(&pool, "run-1").await, Some(run_before.clone()));
+            assert_eq!(step_rows(&pool, "run-1").await, steps_before);
+        }
     })
     .await;
 }
