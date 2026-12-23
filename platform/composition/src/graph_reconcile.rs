@@ -62,7 +62,16 @@ fn receipt_stale() -> BusinessError {
 }
 
 fn ok_id(value: &str) -> bool {
-    !value.is_empty() && value.encode_utf16().count() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn ok_key(value: &str) -> bool {
+    let limit = if value.starts_with("comp:") { 128 } else { 123 };
+    !value.is_empty()
+        && value.chars().count() <= limit
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,7 +90,7 @@ impl ReconcileRequest {
     pub fn validate(&self) -> Result<(), BusinessError> {
         self.scope.validate()?;
         if ok_id(&self.owner_id)
-            && ok_id(&self.action_key)
+            && ok_key(&self.action_key)
             && ok_id(&self.node_id)
             && self.attempt >= 1
             && self.now > 0
@@ -118,7 +127,7 @@ impl OwnerReceipt {
         self.scope.validate()?;
         if !ok_id(&self.receipt_id)
             || !ok_id(&self.owner_id)
-            || !ok_id(&self.action_key)
+            || !ok_key(&self.action_key)
             || !ok_id(&self.node_id)
             || self.attempt == 0
             || self.observed_at <= 0
@@ -207,6 +216,13 @@ pub fn note_unknown(
             && reversible == request.reversible
         {
             if outcome == Outcome::Unknown {
+                if let Ok(item) = escalated_item(state, &request.action_key) {
+                    return Ok(Resolution::Escalated {
+                        action_key: request.action_key.clone(),
+                        receipt_id: None,
+                        item,
+                    });
+                }
                 return Ok(Resolution::PendingProbe {
                     action_key: request.action_key.clone(),
                 });
@@ -221,14 +237,27 @@ pub fn note_unknown(
             return Ok(Resolution::Duplicate { decision });
         }
     }
+    if let Some(record) = state.record(&request.action_key) {
+        if record.node_id() != request.node_id || record.reversible() != request.reversible {
+            return Err(key_conflict());
+        }
+    }
     check_revision(state, request.expected_revision)?;
-    let decision = state.record_attempt(
-        &request.action_key,
-        &request.node_id,
-        request.reversible,
-        request.attempt,
-        Outcome::Unknown,
-    )?;
+    let decision = state
+        .record_attempt(
+            &request.action_key,
+            &request.node_id,
+            request.reversible,
+            request.attempt,
+            Outcome::Unknown,
+        )
+        .map_err(|error| {
+            if error.code == "GRAPH_RECOVERY_KEY_CONFLICT" {
+                key_conflict()
+            } else {
+                error
+            }
+        })?;
     match decision {
         RecoveryDecision::ProbeReceipt { action_key } => {
             Ok(Resolution::PendingProbe { action_key })
@@ -258,7 +287,6 @@ pub fn escalate_unknown(
             }
         }
     }
-    check_revision(state, request.expected_revision)?;
     let Some(record) = state.record(&request.action_key) else {
         return Err(key_unknown());
     };
@@ -279,6 +307,7 @@ pub fn escalate_unknown(
         )?;
         return Ok(Resolution::Duplicate { decision });
     }
+    check_revision(state, request.expected_revision)?;
     state.record_probe(&request.action_key, ProbeResult::Inconclusive)?;
     let item = escalated_item(state, &request.action_key)?;
     Ok(Resolution::Escalated {
@@ -294,6 +323,97 @@ pub fn manual_items(
 ) -> Result<Vec<ManualItem>, BusinessError> {
     bind(state, scope)?;
     Ok(state.inbox().to_vec())
+}
+
+fn duplicate_retry(
+    state: &mut RecoveryState,
+    request: &ReconcileRequest,
+) -> Result<Resolution, BusinessError> {
+    let decision = state.record_attempt(
+        &request.action_key,
+        &request.node_id,
+        request.reversible,
+        request.attempt,
+        Outcome::ConfirmedFailure,
+    )?;
+    Ok(Resolution::Duplicate { decision })
+}
+
+fn settle_late(
+    state: &mut RecoveryState,
+    request: &ReconcileRequest,
+) -> Result<(), BusinessError> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&state.encode()?).map_err(|_| source_invalid())?;
+    let revision = value
+        .get("revision")
+        .and_then(|revision| revision.as_u64())
+        .ok_or_else(source_invalid)?;
+    let next = revision.checked_add(1).ok_or_else(source_invalid)?;
+    value["revision"] = serde_json::Value::from(next);
+    let Some(records) = value
+        .get_mut("records")
+        .and_then(|records| records.as_array_mut())
+    else {
+        return Err(source_invalid());
+    };
+    let Some(record) = records.iter_mut().find(|record| {
+        record.get("key").and_then(|key| key.as_str()) == Some(request.action_key.as_str())
+    }) else {
+        return Err(source_invalid());
+    };
+    record["outcome"] = serde_json::Value::from("confirmedSuccess");
+    let encoded = serde_json::to_string(&value).map_err(|_| source_invalid())?;
+    let parsed = RecoveryState::parse(&encoded)?;
+    let Some(record) = parsed.record(&request.action_key) else {
+        return Err(source_invalid());
+    };
+    if parsed.revision() != next
+        || record.outcome() != Outcome::ConfirmedSuccess
+        || record.attempts() != request.attempt
+        || record.node_id() != request.node_id
+        || record.reversible() != request.reversible
+    {
+        return Err(source_invalid());
+    }
+    *state = parsed;
+    Ok(())
+}
+
+fn late_retry(
+    state: &mut RecoveryState,
+    probe: &dyn ReceiptProbe,
+    request: &ReconcileRequest,
+) -> Result<Resolution, BusinessError> {
+    if state.revision() != request.expected_revision {
+        return duplicate_retry(state, request);
+    }
+    let receipt = match probe.probe(request) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            if matches!(
+                error.code,
+                "GRAPH_RECONCILE_SOURCE_INVALID"
+                    | "GRAPH_RECONCILE_SCOPE_MISMATCH"
+                    | "GRAPH_RECONCILE_KEY_CONFLICT"
+            ) || error.kind != FailureKind::Unavailable
+            {
+                return Err(error);
+            }
+            return Ok(Resolution::PendingProbe {
+                action_key: request.action_key.clone(),
+            });
+        }
+    };
+    receipt.validate(request)?;
+    if receipt.outcome != ProbeResult::ConfirmedSuccess {
+        return duplicate_retry(state, request);
+    }
+    settle_late(state, request)?;
+    Ok(Resolution::Settled {
+        action_key: request.action_key.clone(),
+        receipt_id: receipt.receipt_id,
+    })
 }
 
 pub fn reconcile(
@@ -318,6 +438,9 @@ pub fn reconcile(
     if outcome != Outcome::Unknown {
         if attempts != request.attempt {
             return Err(key_conflict());
+        }
+        if outcome == Outcome::ConfirmedFailure && attempts < state.policy().max_attempts() {
+            return late_retry(state, probe, request);
         }
         let decision = state.record_attempt(
             &request.action_key,
@@ -350,7 +473,8 @@ pub fn reconcile(
                 "GRAPH_RECONCILE_SOURCE_INVALID"
                     | "GRAPH_RECONCILE_SCOPE_MISMATCH"
                     | "GRAPH_RECONCILE_KEY_CONFLICT"
-            ) {
+            ) || error.kind != FailureKind::Unavailable
+            {
                 return Err(error);
             }
             if let Some(item) = &prior {
@@ -360,11 +484,8 @@ pub fn reconcile(
                     item: item.clone(),
                 });
             }
-            state.record_probe(&request.action_key, ProbeResult::Inconclusive)?;
-            return Ok(Resolution::Escalated {
+            return Ok(Resolution::PendingProbe {
                 action_key: request.action_key.clone(),
-                receipt_id: None,
-                item: escalated_item(state, &request.action_key)?,
             });
         }
     };
@@ -383,15 +504,6 @@ pub fn reconcile(
         }
         return Err(error);
     }
-    if receipt.outcome == ProbeResult::ConfirmedFailure {
-        if let Some(item) = &prior {
-            return Ok(Resolution::Escalated {
-                action_key: request.action_key.clone(),
-                receipt_id: None,
-                item: item.clone(),
-            });
-        }
-    }
     let decision = state.record_probe(&request.action_key, receipt.outcome)?;
     Ok(match receipt.outcome {
         ProbeResult::ConfirmedSuccess => Resolution::Settled {
@@ -405,10 +517,68 @@ pub fn reconcile(
         },
         ProbeResult::Inconclusive => Resolution::Escalated {
             action_key: request.action_key.clone(),
-            receipt_id: Some(receipt.receipt_id),
+            receipt_id: None,
             item: escalated_item(state, &request.action_key)?,
         },
     })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UncertainIntent {
+    pub action_key: String,
+    pub node_id: String,
+    pub reversible: bool,
+    pub attempt: u32,
+}
+
+pub fn uncertain_intents(
+    state: &RecoveryState,
+    scope: &GraphRunScope,
+) -> Result<Vec<UncertainIntent>, BusinessError> {
+    bind(state, scope)?;
+    Ok(state
+        .records()
+        .iter()
+        .filter(|record| {
+            record.outcome() == Outcome::Unknown
+                || (record.outcome() == Outcome::ConfirmedFailure
+                    && record.attempts() < state.policy().max_attempts())
+        })
+        .map(|record| UncertainIntent {
+            action_key: record.key().to_owned(),
+            node_id: record.node_id().to_owned(),
+            reversible: record.reversible(),
+            attempt: record.attempts(),
+        })
+        .collect())
+}
+
+pub fn reconcile_uncertain(
+    state: &mut RecoveryState,
+    probe: &dyn ReceiptProbe,
+    scope: &GraphRunScope,
+    owner_id: &str,
+    now: i64,
+) -> Result<Vec<Result<Resolution, BusinessError>>, BusinessError> {
+    if !ok_id(owner_id) || now <= 0 {
+        return Err(invalid());
+    }
+    let intents = uncertain_intents(state, scope)?;
+    let mut results = Vec::with_capacity(intents.len());
+    for intent in intents {
+        let request = ReconcileRequest {
+            scope: scope.clone(),
+            owner_id: owner_id.to_owned(),
+            action_key: intent.action_key,
+            node_id: intent.node_id,
+            reversible: intent.reversible,
+            attempt: intent.attempt,
+            expected_revision: state.revision(),
+            now,
+        };
+        results.push(reconcile(state, probe, &request));
+    }
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -511,11 +681,57 @@ mod tests {
         }
     }
 
+    struct StaleKeyProbe {
+        key: String,
+        calls: Mutex<usize>,
+    }
+
+    impl StaleKeyProbe {
+        fn calls(&self) -> usize {
+            *self.calls.lock().unwrap()
+        }
+    }
+
+    impl ReceiptProbe for StaleKeyProbe {
+        fn probe(&self, request: &ReconcileRequest) -> Result<OwnerReceipt, BusinessError> {
+            *self.calls.lock().unwrap() += 1;
+            let mut receipt = receipt(request, ProbeResult::ConfirmedSuccess);
+            if request.action_key == self.key {
+                receipt.observed_at = request.now - MAX_RECEIPT_AGE_MS - 1;
+            }
+            Ok(receipt)
+        }
+    }
+
     struct SourceInvalidProbe;
 
     impl ReceiptProbe for SourceInvalidProbe {
         fn probe(&self, _request: &ReconcileRequest) -> Result<OwnerReceipt, BusinessError> {
             Err(source_invalid())
+        }
+    }
+
+    struct TimeoutProbe;
+
+    impl ReceiptProbe for TimeoutProbe {
+        fn probe(&self, _request: &ReconcileRequest) -> Result<OwnerReceipt, BusinessError> {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "OWNER_RECEIPT_TIMEOUT",
+                "The owner receipt probe timed out.",
+            ))
+        }
+    }
+
+    struct DefinitiveProbe;
+
+    impl ReceiptProbe for DefinitiveProbe {
+        fn probe(&self, _request: &ReconcileRequest) -> Result<OwnerReceipt, BusinessError> {
+            Err(BusinessError::new(
+                FailureKind::InvalidInput,
+                "OWNER_RECEIPT_REJECTED",
+                "The owner definitively rejected this receipt probe.",
+            ))
         }
     }
 
@@ -551,7 +767,7 @@ mod tests {
             panic!("expected escalation")
         };
         assert_eq!(action_key, "k1");
-        assert_eq!(receipt_id.as_deref(), Some("rcpt-1"));
+        assert_eq!(*receipt_id, None);
         assert_eq!(item.action_key(), "k1");
         assert_eq!(item.node_id(), "n1");
         assert_eq!(item.reason(), ManualItemReason::UnknownOutcome);
@@ -881,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_key_rejected_and_probe_failure_escalates_without_retry() {
+    fn unknown_key_rejected_and_inconclusive_probe_escalates_without_retry() {
         let mut state = state();
         let request = request(&state);
         let probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
@@ -893,7 +1109,12 @@ mod tests {
         let (mut state, mut request) = pending();
         request.expected_revision = state.revision();
         let revision = state.revision();
-        let resolution = reconcile(&mut state, &FailingProbe, &request).unwrap();
+        let resolution = reconcile(
+            &mut state,
+            &CountingProbe::new(ProbeResult::Inconclusive),
+            &request,
+        )
+        .unwrap();
         let Resolution::Escalated {
             action_key,
             receipt_id,
@@ -998,6 +1219,7 @@ mod tests {
         };
         assert_eq!(action_key, "k1");
         assert_eq!(*receipt_id, None);
+        assert_eq!(replay, resolution);
         let Resolution::Escalated { item: original, .. } = &resolution else {
             panic!("expected escalation")
         };
@@ -1141,6 +1363,103 @@ mod tests {
     }
 
     #[test]
+    fn late_success_after_operator_resolution_and_retry_does_not_reapply_next_node() {
+        let (mut state, mut request) = pending();
+        request.expected_revision = state.revision();
+        assert!(matches!(
+            reconcile(
+                &mut state,
+                &CountingProbe::new(ProbeResult::Inconclusive),
+                &request
+            )
+            .unwrap(),
+            Resolution::Escalated { .. }
+        ));
+        request.expected_revision = state.revision();
+        assert_eq!(
+            reconcile(
+                &mut state,
+                &CountingProbe::new(ProbeResult::ConfirmedFailure),
+                &request
+            )
+            .unwrap(),
+            Resolution::ConfirmedFailure {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+                decision: RecoveryDecision::Retry {
+                    action_key: "k1".into(),
+                    next_attempt: 2,
+                    delay_ms: 100,
+                },
+            }
+        );
+        let mut retry = request.clone();
+        retry.attempt = 2;
+        retry.expected_revision = state.revision();
+        assert_eq!(
+            note_unknown(&mut state, &retry).unwrap(),
+            Resolution::PendingProbe {
+                action_key: "k1".into()
+            }
+        );
+        retry.expected_revision = state.revision();
+        assert_eq!(
+            reconcile(
+                &mut state,
+                &CountingProbe::new(ProbeResult::ConfirmedSuccess),
+                &retry
+            )
+            .unwrap(),
+            Resolution::Settled {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+            }
+        );
+        let mut next = request.clone();
+        next.action_key = "k2".into();
+        next.node_id = "n2".into();
+        next.expected_revision = state.revision();
+        assert_eq!(
+            note_unknown(&mut state, &next).unwrap(),
+            Resolution::PendingProbe {
+                action_key: "k2".into()
+            }
+        );
+        next.expected_revision = state.revision();
+        assert_eq!(
+            reconcile(
+                &mut state,
+                &CountingProbe::new(ProbeResult::ConfirmedSuccess),
+                &next
+            )
+            .unwrap(),
+            Resolution::Settled {
+                action_key: "k2".into(),
+                receipt_id: "rcpt-1".into(),
+            }
+        );
+        let revision = state.revision();
+        let late = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        assert_eq!(
+            code(reconcile(&mut state, &late, &request)),
+            "GRAPH_RECONCILE_KEY_CONFLICT"
+        );
+        assert_eq!(late.calls(), 0);
+        assert_eq!(state.revision(), revision);
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert_eq!(state.record("k1").unwrap().attempts(), 2);
+        assert_eq!(
+            state.record("k2").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert_eq!(state.record("k2").unwrap().attempts(), 1);
+        assert!(state.inbox().is_empty());
+    }
+
+    #[test]
     fn receipt_validate_rejects_matching_but_malformed_identity() {
         let (_state, request) = pending();
         let mut bad_request = request.clone();
@@ -1154,26 +1473,21 @@ mod tests {
     }
 
     #[test]
-    fn probe_unavailable_escalates_then_settles_once() {
+    fn probe_unavailable_stays_pending_then_settles_once() {
         let (mut state, mut request) = pending();
         request.expected_revision = state.revision();
         let revision = state.revision();
-        let escalated = reconcile(&mut state, &FailingProbe, &request).unwrap();
-        let Resolution::Escalated {
-            action_key,
-            receipt_id,
-            item,
-        } = &escalated
-        else {
-            panic!("expected escalation")
-        };
-        assert_eq!(action_key, "k1");
-        assert_eq!(*receipt_id, None);
-        assert_eq!(item.reason(), ManualItemReason::UnknownOutcome);
-        assert_eq!(state.revision(), revision + 1);
+        let pending_probe = reconcile(&mut state, &FailingProbe, &request).unwrap();
+        assert_eq!(
+            pending_probe,
+            Resolution::PendingProbe {
+                action_key: "k1".into()
+            }
+        );
+        assert_eq!(state.revision(), revision);
         assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
         assert_eq!(state.record("k1").unwrap().attempts(), 1);
-        assert_eq!(state.inbox().len(), 1);
+        assert!(state.inbox().is_empty());
         assert_eq!(
             code(state.record_attempt("k1", "n1", true, 2, Outcome::ConfirmedFailure)),
             "GRAPH_RECOVERY_PROBE_REQUIRED"
@@ -1193,6 +1507,150 @@ mod tests {
             state.record("k1").unwrap().outcome(),
             Outcome::ConfirmedSuccess
         );
+        assert!(state.inbox().is_empty());
+    }
+
+    #[test]
+    fn room_charge_lost_reply_settles_once_from_trusted_receipt() {
+        let action_key = format!("pos-room-charge-{}", "a".repeat(64));
+        let payload_hash = "c".repeat(64);
+        let room_scope = GraphRunScope {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "pos".into(),
+            workflow: "charge_to_room".into(),
+            run_key: "run-room-1".into(),
+        };
+        let mut state = RecoveryState::new(
+            "company-1",
+            "charge_to_room",
+            RetryPolicy::new(3, 100, 250).unwrap(),
+        )
+        .unwrap();
+        let request = ReconcileRequest {
+            scope: room_scope.clone(),
+            owner_id: "pos-owner".into(),
+            action_key: action_key.clone(),
+            node_id: "charge_to_room".into(),
+            reversible: true,
+            attempt: 1,
+            expected_revision: state.revision(),
+            now: NOW,
+        };
+        assert_eq!(
+            note_unknown(&mut state, &request).unwrap(),
+            Resolution::PendingProbe {
+                action_key: action_key.clone()
+            }
+        );
+        let mut request = request;
+        request.expected_revision = state.revision();
+        let revision = state.revision();
+        let mut foreign = receipt(&request, ProbeResult::ConfirmedSuccess);
+        foreign.scope.run_key = "run-room-2".into();
+        foreign.receipt_id = payload_hash.clone();
+        assert_eq!(
+            code(reconcile(
+                &mut state,
+                &FixedReceiptProbe { receipt: foreign },
+                &request
+            )),
+            "GRAPH_RECONCILE_SOURCE_INVALID"
+        );
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.record(&action_key).unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(
+            reconcile(&mut state, &TimeoutProbe, &request).unwrap(),
+            Resolution::PendingProbe {
+                action_key: action_key.clone()
+            }
+        );
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.record(&action_key).unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(state.record(&action_key).unwrap().attempts(), 1);
+        assert!(state.inbox().is_empty());
+        let mut trusted = receipt(&request, ProbeResult::ConfirmedSuccess);
+        trusted.receipt_id = payload_hash.clone();
+        trusted.observed_at = request.now - 60_000;
+        assert_eq!(
+            reconcile(
+                &mut state,
+                &FixedReceiptProbe { receipt: trusted },
+                &request
+            )
+            .unwrap(),
+            Resolution::Settled {
+                action_key: action_key.clone(),
+                receipt_id: payload_hash.clone(),
+            }
+        );
+        assert_eq!(
+            state.record(&action_key).unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert_eq!(state.record(&action_key).unwrap().attempts(), 1);
+        assert!(state.inbox().is_empty());
+        let settled_revision = state.revision();
+        let counting = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        assert_eq!(
+            reconcile(&mut state, &counting, &request).unwrap(),
+            Resolution::Duplicate {
+                decision: RecoveryDecision::Settled {
+                    action_key: action_key.clone()
+                },
+            }
+        );
+        assert_eq!(counting.calls(), 0);
+        assert_eq!(state.revision(), settled_revision);
+    }
+
+    #[test]
+    fn timeout_and_unavailable_owner_never_record_failure() {
+        let (mut state, mut request) = pending();
+        request.expected_revision = state.revision();
+        let revision = state.revision();
+        let pending_probe = Resolution::PendingProbe {
+            action_key: "k1".into(),
+        };
+        assert_eq!(
+            reconcile(&mut state, &TimeoutProbe, &request).unwrap(),
+            pending_probe
+        );
+        assert_eq!(
+            reconcile(&mut state, &FailingProbe, &request).unwrap(),
+            pending_probe
+        );
+        assert_eq!(
+            code(reconcile(&mut state, &DefinitiveProbe, &request)),
+            "OWNER_RECEIPT_REJECTED"
+        );
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert!(state.inbox().is_empty());
+        let mut delayed = receipt(&request, ProbeResult::ConfirmedFailure);
+        delayed.observed_at = request.now - 60_000;
+        assert_eq!(
+            reconcile(
+                &mut state,
+                &FixedReceiptProbe { receipt: delayed },
+                &request
+            )
+            .unwrap(),
+            Resolution::ConfirmedFailure {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+                decision: RecoveryDecision::Retry {
+                    action_key: "k1".into(),
+                    next_attempt: 2,
+                    delay_ms: 100,
+                },
+            }
+        );
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
         assert!(state.inbox().is_empty());
     }
 
@@ -1328,55 +1786,58 @@ mod tests {
     }
 
     #[test]
-    fn escalated_unknown_rejects_predated_failure_receipt_without_retry() {
+    fn escalated_unknown_delayed_failure_confirmation_retries() {
         let (mut state, mut request) = pending();
         request.expected_revision = state.revision();
-        let escalated = reconcile(&mut state, &FailingProbe, &request).unwrap();
+        let escalated = reconcile(
+            &mut state,
+            &CountingProbe::new(ProbeResult::Inconclusive),
+            &request,
+        )
+        .unwrap();
         let Resolution::Escalated { item, .. } = &escalated else {
             panic!("expected escalation")
         };
         let item = item.clone();
-        let revision = state.revision();
         assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
         assert_eq!(state.inbox(), std::slice::from_ref(&item));
-        request.expected_revision = revision;
-        let mut predated = receipt(&request, ProbeResult::ConfirmedFailure);
-        predated.observed_at = request.now - 60_000;
-        let predated_probe = FixedReceiptProbe { receipt: predated };
-        let replay = Resolution::Escalated {
-            action_key: "k1".into(),
-            receipt_id: None,
-            item: item.clone(),
-        };
+        request.expected_revision = state.revision();
+        let mut delayed = receipt(&request, ProbeResult::ConfirmedFailure);
+        delayed.observed_at = request.now - 60_000;
+        let delayed_probe = FixedReceiptProbe { receipt: delayed };
         assert_eq!(
-            reconcile(&mut state, &predated_probe, &request).unwrap(),
-            replay
-        );
-        let fresh_probe = CountingProbe::new(ProbeResult::ConfirmedFailure);
-        assert_eq!(
-            reconcile(&mut state, &fresh_probe, &request).unwrap(),
-            replay
-        );
-        assert_eq!(fresh_probe.calls(), 1);
-        assert_eq!(state.revision(), revision);
-        assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
-        assert_eq!(state.record("k1").unwrap().attempts(), 1);
-        assert_eq!(state.inbox(), std::slice::from_ref(&item));
-        assert_eq!(
-            code(state.record_attempt("k1", "n1", true, 2, Outcome::ConfirmedFailure)),
-            "GRAPH_RECOVERY_PROBE_REQUIRED"
-        );
-        let success_probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
-        assert_eq!(
-            reconcile(&mut state, &success_probe, &request).unwrap(),
-            Resolution::Settled {
+            reconcile(&mut state, &delayed_probe, &request).unwrap(),
+            Resolution::ConfirmedFailure {
                 action_key: "k1".into(),
                 receipt_id: "rcpt-1".into(),
+                decision: RecoveryDecision::Retry {
+                    action_key: "k1".into(),
+                    next_attempt: 2,
+                    delay_ms: 100,
+                },
             }
         );
         assert_eq!(
             state.record("k1").unwrap().outcome(),
-            Outcome::ConfirmedSuccess
+            Outcome::ConfirmedFailure
+        );
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert!(state.inbox().is_empty());
+        let revision = state.revision();
+        assert!(matches!(
+            reconcile(&mut state, &delayed_probe, &request).unwrap(),
+            Resolution::Duplicate { .. }
+        ));
+        let success_probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        assert!(matches!(
+            reconcile(&mut state, &success_probe, &request).unwrap(),
+            Resolution::Duplicate { .. }
+        ));
+        assert_eq!(success_probe.calls(), 0);
+        assert_eq!(state.revision(), revision);
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
         );
         assert_eq!(state.record("k1").unwrap().attempts(), 1);
         assert!(state.inbox().is_empty());
@@ -1386,7 +1847,12 @@ mod tests {
     fn escalated_reconcile_rejects_wrong_company_and_key_without_retry() {
         let (mut state, mut request) = pending();
         request.expected_revision = state.revision();
-        let escalated = reconcile(&mut state, &FailingProbe, &request).unwrap();
+        let escalated = reconcile(
+            &mut state,
+            &CountingProbe::new(ProbeResult::Inconclusive),
+            &request,
+        )
+        .unwrap();
         let Resolution::Escalated { item, .. } = &escalated else {
             panic!("expected escalation")
         };
@@ -1432,5 +1898,663 @@ mod tests {
         assert_eq!(probe.calls(), 1);
         assert_eq!(state.record("k1").unwrap().attempts(), 1);
         assert!(state.inbox().is_empty());
+    }
+
+    #[test]
+    fn escalated_unknown_missing_or_mismatched_failure_receipt_never_retries() {
+        let (mut state, mut request) = pending();
+        request.expected_revision = state.revision();
+        let escalated = reconcile(
+            &mut state,
+            &CountingProbe::new(ProbeResult::Inconclusive),
+            &request,
+        )
+        .unwrap();
+        let Resolution::Escalated { item, .. } = &escalated else {
+            panic!("expected escalation")
+        };
+        let item = item.clone();
+        let revision = state.revision();
+        request.expected_revision = revision;
+        assert_eq!(
+            reconcile(&mut state, &FailingProbe, &request).unwrap(),
+            escalated
+        );
+        assert_eq!(
+            code(reconcile(&mut state, &SourceInvalidProbe, &request)),
+            "GRAPH_RECONCILE_SOURCE_INVALID"
+        );
+        let mut wrong_owner = receipt(&request, ProbeResult::ConfirmedFailure);
+        wrong_owner.owner_id = "owner-cmd-2".into();
+        let mut wrong_attempt = receipt(&request, ProbeResult::ConfirmedFailure);
+        wrong_attempt.attempt = request.attempt + 1;
+        let mut wrong_node = receipt(&request, ProbeResult::ConfirmedFailure);
+        wrong_node.node_id = "n2".into();
+        let mut stale = receipt(&request, ProbeResult::ConfirmedFailure);
+        stale.observed_at = request.now - MAX_RECEIPT_AGE_MS - 1;
+        for bad in [wrong_owner, wrong_attempt, wrong_node, stale] {
+            let probe = FixedReceiptProbe { receipt: bad };
+            assert_eq!(reconcile(&mut state, &probe, &request).unwrap(), escalated);
+            assert_eq!(state.revision(), revision);
+            assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
+            assert_eq!(state.record("k1").unwrap().attempts(), 1);
+            assert_eq!(state.inbox(), std::slice::from_ref(&item));
+        }
+        assert_eq!(
+            code(state.record_attempt("k1", "n1", true, 2, Outcome::ConfirmedFailure)),
+            "GRAPH_RECOVERY_PROBE_REQUIRED"
+        );
+        let probe = FixedReceiptProbe {
+            receipt: receipt(&request, ProbeResult::ConfirmedFailure),
+        };
+        assert_eq!(
+            reconcile(&mut state, &probe, &request).unwrap(),
+            Resolution::ConfirmedFailure {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+                decision: RecoveryDecision::Retry {
+                    action_key: "k1".into(),
+                    next_attempt: 2,
+                    delay_ms: 100,
+                },
+            }
+        );
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert!(state.inbox().is_empty());
+    }
+
+    #[test]
+    fn late_success_after_terminal_failure_does_not_settle() {
+        let (mut state, mut request) = pending();
+        let manual = RecoveryDecision::ManualReview {
+            action_key: "k1".into(),
+            reason: ManualItemReason::RetriesExhausted,
+        };
+        for attempt in 1..=3 {
+            request.attempt = attempt;
+            request.expected_revision = state.revision();
+            if attempt > 1 {
+                assert_eq!(
+                    note_unknown(&mut state, &request).unwrap(),
+                    Resolution::PendingProbe {
+                        action_key: "k1".into()
+                    }
+                );
+                request.expected_revision = state.revision();
+            }
+            let probe = CountingProbe::new(ProbeResult::ConfirmedFailure);
+            let resolution = reconcile(&mut state, &probe, &request).unwrap();
+            if attempt == 3 {
+                assert_eq!(
+                    resolution,
+                    Resolution::ConfirmedFailure {
+                        action_key: "k1".into(),
+                        receipt_id: "rcpt-1".into(),
+                        decision: manual.clone(),
+                    }
+                );
+            }
+        }
+        assert_eq!(state.record("k1").unwrap().attempts(), 3);
+        assert_eq!(state.inbox().len(), 1);
+        assert_eq!(
+            state.inbox()[0].reason(),
+            ManualItemReason::RetriesExhausted
+        );
+        let revision = state.revision();
+        let success = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        assert_eq!(
+            reconcile(&mut state, &success, &request).unwrap(),
+            Resolution::Duplicate {
+                decision: manual.clone()
+            }
+        );
+        let mut next = request.clone();
+        next.attempt = 4;
+        next.expected_revision = revision;
+        assert_eq!(
+            note_unknown(&mut state, &next).unwrap(),
+            Resolution::Duplicate {
+                decision: manual.clone()
+            }
+        );
+        assert_eq!(code(reconcile(&mut state, &success, &next)), "GRAPH_RECONCILE_KEY_CONFLICT");
+        let mut escalate = request.clone();
+        escalate.expected_revision = revision;
+        assert_eq!(
+            escalate_unknown(&mut state, &escalate).unwrap(),
+            Resolution::Duplicate { decision: manual }
+        );
+        assert_eq!(success.calls(), 0);
+        assert_eq!(state.revision(), revision);
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        assert_eq!(state.record("k1").unwrap().attempts(), 3);
+        assert_eq!(state.inbox().len(), 1);
+        assert_eq!(
+            state.inbox()[0].reason(),
+            ManualItemReason::RetriesExhausted
+        );
+    }
+
+    #[test]
+    fn late_success_after_polling_retry_settles_once_and_blocks_retry() {
+        let (mut state, request) = pending();
+        let resolutions = reconcile_uncertain(
+            &mut state,
+            &CountingProbe::new(ProbeResult::ConfirmedFailure),
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        assert_eq!(
+            resolutions,
+            vec![Ok(Resolution::ConfirmedFailure {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+                decision: RecoveryDecision::Retry {
+                    action_key: "k1".into(),
+                    next_attempt: 2,
+                    delay_ms: 100,
+                },
+            })]
+        );
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        assert!(state.inbox().is_empty());
+        let mut late = request.clone();
+        late.expected_revision = state.revision();
+        assert_eq!(
+            uncertain_intents(&state, &scope()).unwrap(),
+            vec![UncertainIntent {
+                action_key: "k1".into(),
+                node_id: "n1".into(),
+                reversible: true,
+                attempt: 1,
+            }]
+        );
+        let probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        let resolutions = reconcile_uncertain(
+            &mut state,
+            &probe,
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        assert_eq!(
+            resolutions,
+            vec![Ok(Resolution::Settled {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+            })]
+        );
+        assert_eq!(probe.calls(), 1);
+        assert!(uncertain_intents(&state, &scope()).unwrap().is_empty());
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert!(state.inbox().is_empty());
+        assert!(manual_items(&state, &scope()).unwrap().is_empty());
+        let mut retry = request.clone();
+        retry.attempt = 2;
+        retry.expected_revision = state.revision();
+        assert_eq!(
+            code(note_unknown(&mut state, &retry)),
+            "GRAPH_RECONCILE_KEY_CONFLICT"
+        );
+        let counting = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        assert_eq!(
+            code(reconcile(&mut state, &counting, &retry)),
+            "GRAPH_RECONCILE_KEY_CONFLICT"
+        );
+        assert_eq!(counting.calls(), 0);
+        assert_eq!(
+            reconcile(&mut state, &probe, &late).unwrap(),
+            Resolution::Duplicate {
+                decision: RecoveryDecision::Settled {
+                    action_key: "k1".into()
+                },
+            }
+        );
+        assert_eq!(probe.calls(), 1);
+    }
+
+    #[test]
+    fn late_unconfirmed_outcome_after_retry_keeps_duplicate_without_review() {
+        let (mut state, request) = pending();
+        reconcile_uncertain(
+            &mut state,
+            &CountingProbe::new(ProbeResult::ConfirmedFailure),
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        let revision = state.revision();
+        let duplicate = Resolution::Duplicate {
+            decision: RecoveryDecision::Retry {
+                action_key: "k1".into(),
+                next_attempt: 2,
+                delay_ms: 100,
+            },
+        };
+        let probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        assert_eq!(reconcile(&mut state, &probe, &request).unwrap(), duplicate);
+        assert_eq!(probe.calls(), 0);
+        let mut late = request.clone();
+        late.expected_revision = revision;
+        for outcome in [ProbeResult::ConfirmedFailure, ProbeResult::Inconclusive] {
+            assert_eq!(
+                reconcile(&mut state, &CountingProbe::new(outcome), &late).unwrap(),
+                duplicate
+            );
+            assert_eq!(state.revision(), revision);
+            assert_eq!(
+                state.record("k1").unwrap().outcome(),
+                Outcome::ConfirmedFailure
+            );
+            assert_eq!(state.record("k1").unwrap().attempts(), 1);
+            assert!(state.inbox().is_empty());
+        }
+        assert_eq!(
+            reconcile(&mut state, &FailingProbe, &late).unwrap(),
+            Resolution::PendingProbe {
+                action_key: "k1".into()
+            }
+        );
+        let mut stale = receipt(&late, ProbeResult::ConfirmedSuccess);
+        stale.observed_at = late.now - MAX_RECEIPT_AGE_MS - 1;
+        assert_eq!(
+            code(reconcile(
+                &mut state,
+                &FixedReceiptProbe { receipt: stale },
+                &late
+            )),
+            "GRAPH_RECONCILE_RECEIPT_STALE"
+        );
+        let mut forged = receipt(&late, ProbeResult::ConfirmedSuccess);
+        forged.owner_id = "owner-cmd-2".into();
+        assert_eq!(
+            code(reconcile(
+                &mut state,
+                &FixedReceiptProbe { receipt: forged },
+                &late
+            )),
+            "GRAPH_RECONCILE_SOURCE_INVALID"
+        );
+        assert_eq!(state.revision(), revision);
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        assert!(state.inbox().is_empty());
+        let mut retry = request.clone();
+        retry.attempt = 2;
+        retry.expected_revision = revision;
+        assert_eq!(
+            note_unknown(&mut state, &retry).unwrap(),
+            Resolution::PendingProbe {
+                action_key: "k1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn late_temporary_unavailable_never_confirms_or_redispatches() {
+        let (mut state, mut request) = pending();
+        request.expected_revision = state.revision();
+        reconcile(
+            &mut state,
+            &CountingProbe::new(ProbeResult::ConfirmedFailure),
+            &request,
+        )
+        .unwrap();
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        let revision = state.revision();
+        request.expected_revision = revision;
+        for probe in [
+            &FailingProbe as &dyn ReceiptProbe,
+            &TimeoutProbe as &dyn ReceiptProbe,
+        ] {
+            assert_eq!(
+                reconcile(&mut state, probe, &request).unwrap(),
+                Resolution::PendingProbe {
+                    action_key: "k1".into()
+                }
+            );
+            assert_eq!(state.revision(), revision);
+            assert_eq!(
+                state.record("k1").unwrap().outcome(),
+                Outcome::ConfirmedFailure
+            );
+            assert_eq!(state.record("k1").unwrap().attempts(), 1);
+            assert!(state.inbox().is_empty());
+        }
+        let mut foreign = receipt(&request, ProbeResult::ConfirmedSuccess);
+        foreign.scope.company = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            code(reconcile(
+                &mut state,
+                &FixedReceiptProbe { receipt: foreign },
+                &request
+            )),
+            "GRAPH_RECONCILE_SOURCE_INVALID"
+        );
+        assert_eq!(state.revision(), revision);
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedFailure
+        );
+        assert_eq!(
+            reconcile(
+                &mut state,
+                &CountingProbe::new(ProbeResult::ConfirmedFailure),
+                &request
+            )
+            .unwrap(),
+            Resolution::Duplicate {
+                decision: RecoveryDecision::Retry {
+                    action_key: "k1".into(),
+                    next_attempt: 2,
+                    delay_ms: 100,
+                },
+            }
+        );
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+    }
+
+    #[test]
+    fn persisted_unknown_discovered_and_settled_by_status_probe_only() {
+        let (state, request) = pending();
+        assert!(state.inbox().is_empty());
+        assert!(manual_items(&state, &scope()).unwrap().is_empty());
+        let mut state = RecoveryState::parse(&state.encode().unwrap()).unwrap();
+        assert_eq!(
+            uncertain_intents(&state, &scope()).unwrap(),
+            vec![UncertainIntent {
+                action_key: "k1".into(),
+                node_id: "n1".into(),
+                reversible: true,
+                attempt: 1,
+            }]
+        );
+        let probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        let resolutions = reconcile_uncertain(
+            &mut state,
+            &probe,
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        assert_eq!(
+            resolutions,
+            vec![Ok(Resolution::Settled {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+            })]
+        );
+        assert_eq!(probe.calls(), 1);
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert!(uncertain_intents(&state, &scope()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn persisted_unknown_unavailable_stays_pending_then_inconclusive_escalates() {
+        let (mut state, request) = pending();
+        let resolutions = reconcile_uncertain(
+            &mut state,
+            &FailingProbe,
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        assert_eq!(
+            resolutions,
+            vec![Ok(Resolution::PendingProbe {
+                action_key: "k1".into()
+            })]
+        );
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
+        assert!(state.inbox().is_empty());
+        let probe = CountingProbe::new(ProbeResult::Inconclusive);
+        let again = reconcile_uncertain(
+            &mut state,
+            &probe,
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        assert_eq!(probe.calls(), 1);
+        assert!(matches!(&again[0], Ok(Resolution::Escalated { .. })));
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert_eq!(state.inbox().len(), 1);
+    }
+
+    #[test]
+    fn uncertain_discovery_rejects_foreign_scope_without_probing() {
+        let (mut state, request) = pending();
+        let mut foreign = scope();
+        foreign.company = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            code(uncertain_intents(&state, &foreign)),
+            "GRAPH_RECONCILE_SCOPE_MISMATCH"
+        );
+        let probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        assert_eq!(
+            code(reconcile_uncertain(
+                &mut state,
+                &probe,
+                &foreign,
+                &request.owner_id,
+                request.now,
+            )),
+            "GRAPH_RECONCILE_SCOPE_MISMATCH"
+        );
+        assert_eq!(probe.calls(), 0);
+        assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
+        assert!(state.inbox().is_empty());
+    }
+
+    #[test]
+    fn sweep_continues_after_stale_receipt_and_settles_later_intent() {
+        let (mut state, request) = pending();
+        let mut second = request.clone();
+        second.action_key = "k2".into();
+        second.node_id = "n2".into();
+        second.expected_revision = state.revision();
+        assert_eq!(
+            note_unknown(&mut state, &second).unwrap(),
+            Resolution::PendingProbe {
+                action_key: "k2".into()
+            }
+        );
+        let probe = StaleKeyProbe {
+            key: "k1".into(),
+            calls: Mutex::new(0),
+        };
+        let resolutions = reconcile_uncertain(
+            &mut state,
+            &probe,
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        assert_eq!(probe.calls(), 2);
+        assert_eq!(resolutions.len(), 2);
+        assert_eq!(
+            resolutions[0].as_ref().unwrap_err().code,
+            "GRAPH_RECONCILE_RECEIPT_STALE"
+        );
+        assert_eq!(
+            resolutions[1],
+            Ok(Resolution::Settled {
+                action_key: "k2".into(),
+                receipt_id: "rcpt-1".into(),
+            })
+        );
+        assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        assert_eq!(
+            state.record("k2").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        assert!(state.inbox().is_empty());
+        let probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        let resolutions = reconcile_uncertain(
+            &mut state,
+            &probe,
+            &scope(),
+            &request.owner_id,
+            request.now,
+        )
+        .unwrap();
+        assert_eq!(
+            resolutions,
+            vec![Ok(Resolution::Settled {
+                action_key: "k1".into(),
+                receipt_id: "rcpt-1".into(),
+            })]
+        );
+        assert!(state.inbox().is_empty());
+    }
+
+    #[test]
+    fn id_validation_matches_workflow_char_limits() {
+        let (state, request) = pending();
+        let mut astral = request.clone();
+        astral.action_key = "🔑".repeat(101);
+        assert!(astral.validate().is_ok());
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+        let mut bad = request.clone();
+        bad.action_key = "a".repeat(124);
+        assert_eq!(code(bad.validate()), "GRAPH_RECONCILE_INVALID");
+        let mut bad = request.clone();
+        bad.action_key = "k 1".into();
+        assert_eq!(code(bad.validate()), "GRAPH_RECONCILE_INVALID");
+        let mut bad = request.clone();
+        bad.owner_id = "o 1".into();
+        assert_eq!(code(bad.validate()), "GRAPH_RECONCILE_INVALID");
+        let mut bad = request.clone();
+        bad.node_id = "n\t1".into();
+        assert_eq!(code(bad.validate()), "GRAPH_RECONCILE_INVALID");
+        let mut bad = request.clone();
+        bad.owner_id = "o".repeat(129);
+        assert_eq!(code(bad.validate()), "GRAPH_RECONCILE_INVALID");
+        let mut edge = request.clone();
+        edge.owner_id = "o".repeat(128);
+        edge.action_key = "a".repeat(123);
+        assert!(edge.validate().is_ok());
+        let mut bad_receipt = receipt(&request, ProbeResult::ConfirmedSuccess);
+        bad_receipt.receipt_id = "r 1".into();
+        assert_eq!(
+            code(bad_receipt.validate(&request)),
+            "GRAPH_RECONCILE_INVALID"
+        );
+        let mut comp = request.clone();
+        comp.action_key = format!("comp:{}", "a".repeat(123));
+        assert!(comp.validate().is_ok());
+        let comp_receipt = receipt(&comp, ProbeResult::ConfirmedFailure);
+        assert!(comp_receipt.validate(&comp).is_ok());
+        let mut bad_comp = request.clone();
+        bad_comp.action_key = format!("comp:{}", "a".repeat(124));
+        assert_eq!(code(bad_comp.validate()), "GRAPH_RECONCILE_INVALID");
+        let bad_comp_receipt = receipt(&bad_comp, ProbeResult::ConfirmedFailure);
+        assert_eq!(
+            code(bad_comp_receipt.validate(&bad_comp)),
+            "GRAPH_RECONCILE_INVALID"
+        );
+    }
+
+    #[test]
+    fn note_unknown_mismatch_returns_reconcile_key_conflict() {
+        let (mut state, mut request) = pending();
+        request.expected_revision = state.revision();
+        let revision = state.revision();
+        let mut bad = request.clone();
+        bad.node_id = "n2".into();
+        let noted = note_unknown(&mut state, &bad).unwrap_err();
+        assert_eq!(noted.code, "GRAPH_RECONCILE_KEY_CONFLICT");
+        assert_eq!(noted.kind, FailureKind::Conflict);
+        let probe = CountingProbe::new(ProbeResult::ConfirmedSuccess);
+        let probed = reconcile(&mut state, &probe, &bad).unwrap_err();
+        assert_eq!(probed.code, noted.code);
+        assert_eq!(probed.kind, noted.kind);
+        assert_eq!(probe.calls(), 0);
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+    }
+
+    #[test]
+    fn note_unknown_replay_after_escalation_returns_escalated() {
+        let (mut state, mut request) = pending();
+        request.expected_revision = state.revision();
+        let escalated = escalate_unknown(&mut state, &request).unwrap();
+        let revision = state.revision();
+        assert_eq!(note_unknown(&mut state, &request).unwrap(), escalated);
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.inbox().len(), 1);
+        assert_eq!(state.record("k1").unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(state.record("k1").unwrap().attempts(), 1);
+    }
+
+    #[test]
+    fn escalate_terminal_with_stale_revision_replays_duplicate() {
+        let (mut state, mut request) = pending();
+        request.expected_revision = state.revision();
+        let claimed = request.clone();
+        reconcile(
+            &mut state,
+            &CountingProbe::new(ProbeResult::ConfirmedSuccess),
+            &request,
+        )
+        .unwrap();
+        let revision = state.revision();
+        assert_eq!(
+            escalate_unknown(&mut state, &claimed).unwrap(),
+            Resolution::Duplicate {
+                decision: RecoveryDecision::Settled {
+                    action_key: "k1".into()
+                },
+            }
+        );
+        assert_eq!(state.revision(), revision);
+        assert!(state.inbox().is_empty());
+        assert_eq!(
+            state.record("k1").unwrap().outcome(),
+            Outcome::ConfirmedSuccess
+        );
+        let mut missing = claimed.clone();
+        missing.action_key = "k9".into();
+        assert_eq!(
+            code(escalate_unknown(&mut state, &missing)),
+            "GRAPH_RECONCILE_KEY_UNKNOWN"
+        );
+        assert_eq!(state.revision(), revision);
     }
 }
