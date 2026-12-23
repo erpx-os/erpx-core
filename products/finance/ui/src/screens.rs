@@ -226,6 +226,7 @@ pub fn error_line(error: &FinanceError) -> String {
             "This record changed since it was loaded. Refresh the record, then try again."
                 .to_owned()
         }
+        FinanceError::SelectionBlocked(message) => message.clone(),
         FinanceError::Unavailable(message) => message.clone(),
         FinanceError::Invalid(message) => message.clone(),
     }

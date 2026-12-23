@@ -4210,6 +4210,7 @@ pub enum FinanceError {
     Conflict(String),
     Unavailable(String),
     Invalid(String),
+    SelectionBlocked(String),
 }
 
 impl fmt::Display for FinanceError {
@@ -4221,6 +4222,9 @@ impl fmt::Display for FinanceError {
             FinanceError::Conflict(message) => write!(f, "conflict: {message}"),
             FinanceError::Unavailable(message) => write!(f, "unavailable: {message}"),
             FinanceError::Invalid(message) => write!(f, "invalid request: {message}"),
+            FinanceError::SelectionBlocked(message) => {
+                write!(f, "workflow selection blocked: {message}")
+            }
         }
     }
 }
@@ -9768,15 +9772,30 @@ impl FetchError {
             FetchError::Transport(message) => FinanceError::Unavailable(message),
             FetchError::Invalid(message) => FinanceError::Invalid(message),
             FetchError::Http {
-                status, message, ..
-            } => match status {
-                401 => FinanceError::Unauthorized,
-                403 => FinanceError::Forbidden(message),
-                404 => FinanceError::NotFound,
-                409 => FinanceError::Conflict(message),
-                400 | 422 => FinanceError::Invalid(message),
-                _ => FinanceError::Unavailable(message),
-            },
+                status,
+                code,
+                message,
+            } => {
+                if matches!(
+                    code.as_deref(),
+                    Some(
+                        "DEFAULT_WORKFLOW_SELECTION_MISSING"
+                            | "DEFAULT_WORKFLOW_SELECTION_STALE"
+                            | "WORKFLOW_INSTALL_COMPANY_NOT_ALLOWED"
+                    )
+                ) {
+                    FinanceError::SelectionBlocked(message)
+                } else {
+                    match status {
+                        401 => FinanceError::Unauthorized,
+                        403 => FinanceError::Forbidden(message),
+                        404 => FinanceError::NotFound,
+                        409 => FinanceError::Conflict(message),
+                        400 | 422 => FinanceError::Invalid(message),
+                        _ => FinanceError::Unavailable(message),
+                    }
+                }
+            }
         }
     }
 }
@@ -35879,5 +35898,37 @@ mod finance_entry_tests {
                 "{href}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_blocked_tests {
+    use super::*;
+
+    #[test]
+    fn selection_codes_map_to_selection_blocked() {
+        for code in [
+            "DEFAULT_WORKFLOW_SELECTION_MISSING",
+            "DEFAULT_WORKFLOW_SELECTION_STALE",
+            "WORKFLOW_INSTALL_COMPANY_NOT_ALLOWED",
+        ] {
+            let error = FetchError::Http {
+                status: 503,
+                code: Some(code.to_owned()),
+                message: "blocked".to_owned(),
+            }
+            .into_error();
+            assert!(
+                matches!(error, FinanceError::SelectionBlocked(_)),
+                "{code}: {error}"
+            );
+        }
+        let plain = FetchError::Http {
+            status: 503,
+            code: Some("OTHER".to_owned()),
+            message: "down".to_owned(),
+        }
+        .into_error();
+        assert!(matches!(plain, FinanceError::Unavailable(_)));
     }
 }
