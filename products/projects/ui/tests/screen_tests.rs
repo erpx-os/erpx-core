@@ -4330,6 +4330,165 @@ fn http_decide_handoff_posts_and_reads_receipt() {
     );
 }
 
+struct HandoffTrip {
+    prepared: Arc<Mutex<bool>>,
+    accepted: Arc<Mutex<bool>>,
+    calls: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+}
+
+impl HandoffTrip {
+    fn new() -> Self {
+        Self {
+            prepared: Arc::new(Mutex::new(false)),
+            accepted: Arc::new(Mutex::new(false)),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn row(status: &str, version: i64, decided_by: &str, decided_at: &str, reason: &str) -> String {
+        let sha = "a".repeat(64);
+        format!(
+            r#"{{"id":"project-handoff-proj-handoff-key-1","company_id":"co1","project_id":"project-1","source_project_version":5,"recipient_id":"user-2","status":"{status}","version":{version},"snapshot_sha256":"{sha}","evidence":"All fictional work is ready for acceptance.","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":{decided_by},"decided_at":{decided_at},"decision_reason":{reason},"snapshot":{{"project":{{"id":"project-1"}},"packages":[{{"id":"m-root"}}],"actuals":[],"canReadCosts":true,"isProjectOwner":false,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}}}}"#
+        )
+    }
+}
+
+impl Transport for HandoffTrip {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.calls.lock().expect("trip lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        if !url.contains("/handoffs") {
+            return Err("unexpected get".to_owned());
+        }
+        let body = if *self.accepted.lock().expect("trip lock") {
+            format!(
+                r#"{{"data":[{}]}}"#,
+                Self::row("accepted", 2, r#""user-2""#, "1768435200000", r#""Snapshot reviewed and accepted.""#)
+            )
+        } else if *self.prepared.lock().expect("trip lock") {
+            format!(r#"{{"data":[{}]}}"#, Self::row("pending", 1, "null", "null", "null"))
+        } else {
+            r#"{"data":[]}"#.to_owned()
+        };
+        Ok(TransportResponse { status: 200, body })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.calls.lock().expect("trip lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        if body.contains(r#""action":"prepare-handoff""#) {
+            *self.prepared.lock().expect("trip lock") = true;
+            return Ok(TransportResponse {
+                status: 200,
+                body: handoff_body("project-handoff-proj-handoff-key-1", "handoff_pending", 6),
+            });
+        }
+        if body.contains(r#""action":"accept-handoff""#)
+            && body.contains(r#""handoffId":"project-handoff-proj-handoff-key-1""#)
+            && body.contains(r#""handoffVersion":1"#)
+        {
+            *self.accepted.lock().expect("trip lock") = true;
+            return Ok(TransportResponse {
+                status: 200,
+                body: handoff_body("project-handoff-proj-handoff-key-1", "completed", 7),
+            });
+        }
+        Err("unexpected post".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by handoffs".to_owned())
+    }
+}
+
+#[test]
+fn http_handoff_prepare_accept_reopens_from_list_round_trip() {
+    let trip = HandoffTrip::new();
+    let calls = trip.calls.clone();
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-user".to_owned(), "user-1".to_owned()),
+        ],
+        trip,
+    )
+    .with_context(ctx())
+    .with_context_user("user-1");
+    let prepared = run(port.prepare_handoff(&prepare_w())).expect("prepare receipt");
+    assert_eq!(prepared.id, "project-1");
+    assert_eq!(prepared.state, "handoff_pending");
+    assert_eq!(prepared.version, 6);
+    assert_eq!(prepared.handoff_id, "project-handoff-proj-handoff-key-1");
+    let pending_page = run(port.list_handoffs("project-1")).expect("pending handoffs");
+    assert_eq!(pending_page.items.len(), 1);
+    let pending = &pending_page.items[0];
+    assert_eq!(pending.id, prepared.handoff_id);
+    assert_eq!(pending.status, "pending");
+    assert_eq!(pending.version, 1);
+    assert!(!pending.is_project_owner);
+    assert_eq!(handoff_actions(pending), vec!["accept-handoff", "reject-handoff"]);
+    let dkey = decide_handoff_key("0123456789abcdef0123456789abcdef", pending.version);
+    let decide = decide_handoff_draft(
+        "project-1",
+        prepared.version,
+        pending,
+        "accept-handoff",
+        "Snapshot reviewed and accepted.",
+        &dkey,
+    )
+    .expect("decide draft");
+    assert_eq!(decide.handoff_id, prepared.handoff_id);
+    assert_eq!(decide.handoff_version, 1);
+    assert_eq!(decide.expected_version, 6);
+    let decided = run(port.decide_handoff(&decide)).expect("decide receipt");
+    assert_eq!(decided.state, "completed");
+    assert_eq!(decided.version, 7);
+    assert_eq!(decided.handoff_id, prepared.handoff_id);
+    let reopened = run(port.list_handoffs("project-1")).expect("reopened handoffs");
+    assert_eq!(reopened.items.len(), 1);
+    let found = find_handoff(&reopened, &prepared.handoff_id).expect("persisted handoff");
+    assert_eq!(found.status, "accepted");
+    assert_eq!(found.version, 2);
+    assert_eq!(found.decided_by, "user-2");
+    assert_eq!(found.decided_at, Some(1_768_435_200_000));
+    assert_eq!(handoff_actions(found), vec!["reopen"]);
+    assert_eq!(handoff_label("reopen"), "Reopen");
+    assert_eq!(
+        pick_handoff(&reopened, &prepared.handoff_id),
+        Pick::Show(prepared.handoff_id.clone())
+    );
+    let calls = calls.lock().expect("trip lock").clone();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[0].0.contains(r#""action":"prepare-handoff""#));
+    assert!(calls[0].0.contains(r#""recipientId":"user-2""#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("proj-handoff-key-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert!(calls[1].1.ends_with("/projects/project-1/handoffs"));
+    assert!(calls[2].0.contains(r#""action":"accept-handoff""#));
+    assert!(calls[2].0.contains(r#""handoffId":"project-handoff-proj-handoff-key-1""#));
+    assert_eq!(header(&calls[2].2, "idempotency-key"), Some(dkey.as_str()));
+    assert_eq!(calls[3].0, "GET");
+    assert!(calls[3].1.ends_with("/projects/project-1/handoffs"));
+}
+
 #[test]
 fn http_decide_handoff_validates_before_any_request() {
     let rec = Rec::posting(200, "{}", 200, "{}");
