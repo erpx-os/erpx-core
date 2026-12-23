@@ -1,0 +1,514 @@
+[
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "read_social_home_images",
+    "table": "social_posts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "read_social_home_images",
+    "table": "social_post_drafts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "read_social_home_images",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "read_social_home_images_independent",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "read_social_home_images_independent",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "retain_social_comment_images",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "retain_social_comment_images",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "retain_social_comment_images",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "revoke_social_draft_uploads",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/social_draft_uploads.rs",
+    "symbol": "revoke_social_draft_uploads",
+    "table": "upload_intents",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_write_sources",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_write_sources",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_write_sources",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_write_sources",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_write_sources",
+    "table": "messaging_files",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_read_sources",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_read_sources",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_read_sources",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "lock_read_sources",
+    "table": "messaging_files",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "load_source",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "load_intent",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "load_set",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "recorded_set_id",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "recorded_set_id",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "insert_messaging_file",
+    "table": "messaging_files",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "platform/composition/src/collaboration.rs",
+    "symbol": "CompositionMessagingFilesAudience::load_room_on",
+    "table": "messaging_rooms",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "messaging_files",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "upload_intents",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "attachment_links",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "attachment_scan_attempts",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "attachment_scan_attempts",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "attachment_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "upload_attachment",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_sets",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_storage_ledger",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "beta_policy",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_links",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "upload_intents",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_scan_attempts",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "complete_fresh_upload",
+    "table": "attachment_storage_ledger",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "platform/composition/src/collaboration.rs",
+    "symbol": "CompositionMessagingFilesAudience::require_message_on",
+    "table": "messaging_messages",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "platform/composition/src/collaboration.rs",
+    "symbol": "CompositionMessagingFilesAudience::require_message_on",
+    "table": "messaging_rooms",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "platform/composition/src/collaboration.rs",
+    "symbol": "CompositionMessagingFilesAudience::require_member_on",
+    "table": "messaging_room_members",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "platform/composition/src/collaboration.rs",
+    "symbol": "CompositionMessagingFilesAudience::require_member_on",
+    "table": "messaging_rooms",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "messaging_files",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "attachment_links",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "attachment_sets",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "messaging_files",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "bind_attachment",
+    "table": "attachment_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "read_content",
+    "table": "messaging_files",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0004_messaging.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "read_content",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "read_content",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "read_content",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/messaging_files.rs",
+    "symbol": "read_content",
+    "table": "attachment_access_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  }
+]

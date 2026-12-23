@@ -1,0 +1,290 @@
+[
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "apply",
+    "table": "attachment_links",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "apply",
+    "table": "attachment_sets",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "apply",
+    "table": "attachment_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "require_after",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "require_after",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "require_after",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "snapshot",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "snapshot",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "snapshot",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_descriptors.rs",
+    "symbol": "lock_quality_inspection_descriptors",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_descriptors.rs",
+    "symbol": "capture",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_descriptors.rs",
+    "symbol": "unit",
+    "table": "pg_class",
+    "access": "read",
+    "boundary": "unresolved",
+    "migration": null
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_descriptors.rs",
+    "symbol": "unit",
+    "table": "pg_locks",
+    "access": "read",
+    "boundary": "unresolved",
+    "migration": null
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "lock_quality_inspection_evidence_sources",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "lock_quality_inspection_evidence_sources",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "lock_quality_inspection_evidence_sources",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "capture",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "capture",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "capture",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "capture_sets",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "capture_sets",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "capture_sets",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "upload_intents",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachment_sets",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachment_links",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_disposition_evidence.rs",
+    "symbol": "lock_quality_disposition_evidence_sources",
+    "table": "attachment_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_descriptors.rs",
+    "symbol": "lock_quality_inspection_descriptors",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "lock_quality_inspection_evidence_sources",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "lock_quality_inspection_evidence_sources",
+    "table": "upload_intents",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/quality_inspection_evidence.rs",
+    "symbol": "lock_quality_inspection_evidence_sources",
+    "table": "attachment_sets",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  }
+]
