@@ -167,7 +167,7 @@ impl Db {
                 "events": [{
                     "id": "levent-1", "landed_cost_id": "landed-1",
                     "action": "created", "actor_id": "user-1",
-                    "reason": "Created", "created_at": 1700000000000
+                    "reason": "Created", "created_at": 1700000000000_i64
                 }]
             }
         });

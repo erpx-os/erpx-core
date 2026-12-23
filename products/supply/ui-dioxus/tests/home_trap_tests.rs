@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, Properties};
 use dioxus::prelude::*;
 use erpx_client::{Transport, TransportResponse};
 use erpx_supply_product_ui::port::{HttpSupplyPort, SupplyPort};
@@ -171,7 +171,7 @@ fn collect(out: &mut Vec<String>, mutations: &Mutations) {
 
 fn render_texts<P>(root: fn(P) -> Element, props: P) -> Vec<String>
 where
-    P: Clone + PartialEq + Props + 'static,
+    P: Clone + PartialEq + Properties + 'static,
 {
     let mut dom = VirtualDom::new_with_props(root, props);
     let mut texts = Vec::new();
