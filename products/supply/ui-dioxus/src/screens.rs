@@ -144,10 +144,13 @@ pub fn error_line(error: &SupplyError) -> String {
 }
 
 pub fn retryable(error: &SupplyError) -> bool {
-    matches!(
-        error,
-        SupplyError::Unauthorized | SupplyError::Forbidden | SupplyError::Unavailable(_)
-    )
+    match error {
+        SupplyError::Unauthorized | SupplyError::Forbidden => true,
+        SupplyError::Unavailable(message) => {
+            !message.ends_with("not supported by this port")
+        }
+        _ => false,
+    }
 }
 
 pub fn rfq_row(rfq: &Rfq) -> Row {
@@ -8344,10 +8347,12 @@ fn count_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: StockCountDetail,
     on_transitioned: Callback<String>,
+    current: bool,
 ) -> Element {
+    let heading = if current { "Counted lines" } else { "" };
     rsx! {
         {count_detail_view(&detail)}
-        h3 { class: "sup-h3", "Counted lines" }
+        h3 { class: "sup-h3", "{heading}" }
         {count_lines_view(detail.lines.clone(), &detail.currency)}
         StockCountReviseJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned: on_transitioned.clone() }
         StockCountTransitionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned }
@@ -11616,7 +11621,7 @@ fn stock_count_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_record),
                     View::Ready(Some(detail)) => rsx! {
-                        {count_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                        {count_record_sections(port.clone(), detail.clone(), on_transitioned, true)}
                     },
                     View::Ready(None) => not_found("Stock count not found"),
                 }
@@ -12127,28 +12132,40 @@ fn stock_count_record_section_body(
     record_section: String,
 ) -> Element {
     let section = count_section(&record_section);
-    let record_scope = scope_key(
-        &holding_slug,
-        &port,
-        &format!("{id}\u{1f}{record_section}"),
-    );
-    let first = port.clone();
-    let want = id.clone();
-    let tag = record_scope.clone();
-    let fetch = section.is_some();
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        )
+    });
+    let held_now = held.read().clone();
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        ));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        let tag = tag.clone();
         async move {
-            let out = if fetch {
-                p.get_stock_count_detail(&want).await
+            let (p, want) = held.read().clone();
+            let out = if count_section(&want.1).is_some() {
+                p.get_stock_count_detail(&want.0).await
             } else {
                 Ok(None)
             };
-            (tag, out)
+            (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
+    let mut shown = use_signal(|| want_pair.clone());
+    use_effect(move || {
+        let pair = held.read().clone().1;
+        if shown.read().clone() != pair {
+            shown.set(pair);
+        }
+    });
+    let shown_pair = shown.read().clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -12160,11 +12177,11 @@ fn stock_count_record_section_body(
     });
     let inner = match section {
         None => not_found("Stock count section not found"),
-        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry),
             View::Ready(Some(detail)) => rsx! {
-                {count_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                {count_record_sections(port.clone(), detail.clone(), on_transitioned, shown_pair == want_pair)}
             },
             View::Ready(None) => not_found("Stock count not found"),
         },
@@ -12387,28 +12404,32 @@ fn transfer_record_section_body(
     record_section: String,
 ) -> Element {
     let section = transfer_section(&record_section);
-    let record_scope = scope_key(
-        &holding_slug,
-        &port,
-        &format!("{id}\u{1f}{record_section}"),
-    );
-    let first = port.clone();
-    let want = id.clone();
-    let tag = record_scope.clone();
-    let fetch = section.is_some();
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        )
+    });
+    let held_now = held.read().clone();
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        ));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        let tag = tag.clone();
         async move {
-            let out = if fetch {
-                p.get_transfer(&want).await
+            let (p, want) = held.read().clone();
+            let out = if transfer_section(&want.1).is_some() {
+                p.get_transfer(&want.0).await
             } else {
                 Ok(None)
             };
-            (tag, out)
+            (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -12420,7 +12441,7 @@ fn transfer_record_section_body(
     });
     let inner = match section {
         None => not_found("Warehouse transfer section not found"),
-        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry),
             View::Ready(Some(transfer)) => rsx! {
@@ -12966,24 +12987,32 @@ fn transit_record_section_body(
     record_section: String,
 ) -> Element {
     let section = transit_section(&record_section);
-    let record_scope = format!("{id}\u{1f}{record_section}");
-    let first = port.clone();
-    let want = id.clone();
-    let tag = record_scope.clone();
-    let fetch = section.is_some();
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        )
+    });
+    let held_now = held.read().clone();
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        ));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        let tag = tag.clone();
         async move {
-            let out = if fetch {
-                p.get_transit_detail(&want).await
+            let (p, want) = held.read().clone();
+            let out = if transit_section(&want.1).is_some() {
+                p.get_transit_detail(&want.0).await
             } else {
                 Ok(None)
             };
-            (tag, out)
+            (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -12995,7 +13024,7 @@ fn transit_record_section_body(
     });
     let inner = match section {
         None => not_found("Stock in transit section not found"),
-        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry),
             View::Ready(Some(detail)) => rsx! {
@@ -20567,28 +20596,32 @@ fn landed_cost_record_section_body(
     record_section: String,
 ) -> Element {
     let section = landed_section(&record_section);
-    let record_scope = scope_key(
-        &holding_slug,
-        &port,
-        &format!("{id}\u{1f}{record_section}"),
-    );
-    let first = port.clone();
-    let want = id.clone();
-    let tag = record_scope.clone();
-    let fetch = section.is_some();
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        )
+    });
+    let held_now = held.read().clone();
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        ));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        let tag = tag.clone();
         async move {
-            let out = if fetch {
-                p.get_landed_cost_detail(&want).await
+            let (p, want) = held.read().clone();
+            let out = if landed_section(&want.1).is_some() {
+                p.get_landed_cost_detail(&want.0).await
             } else {
                 Ok(None)
             };
-            (tag, out)
+            (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -20600,7 +20633,7 @@ fn landed_cost_record_section_body(
     });
     let inner = match section {
         None => not_found("Landed cost section not found"),
-        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry),
             View::Ready(Some(detail)) => rsx! {
@@ -20792,30 +20825,34 @@ fn reorder_policy_record_section_body(
     record_section: String,
 ) -> Element {
     let section = reorder_section(&record_section);
-    let record_scope = scope_key(
-        &holding_slug,
-        &port,
-        &format!("{id}\u{1f}{record_section}"),
-    );
-    let first = port.clone();
-    let want = id.clone();
-    let tag = record_scope.clone();
-    let fetch = section.is_some();
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        )
+    });
+    let held_now = held.read().clone();
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        ));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        let tag = tag.clone();
         async move {
-            let out = if fetch {
+            let (p, want) = held.read().clone();
+            let out = if reorder_section(&want.1).is_some() {
                 p.list_reorder_policies().await.map(|page| {
-                    page.items.iter().find(|item| item.id == want).cloned()
+                    page.items.iter().find(|item| item.id == want.0).cloned()
                 })
             } else {
                 Ok(None)
             };
-            (tag, out)
+            (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -20827,7 +20864,7 @@ fn reorder_policy_record_section_body(
     });
     let inner = match section {
         None => not_found("Reorder policy section not found"),
-        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry),
             View::Ready(Some(policy)) => rsx! {

@@ -6122,7 +6122,7 @@ fn posting_setup_http_allowed_and_wrong_tenant_rejected() {
     assert_eq!(calls[0].0, "GET");
 }
 
-const LANDED_COST_BODY: &str = r#"{"id":"landed-1","number":"LC-1","status":"submitted","version":1,"fulfillment_id":"fulfillment-1","fulfillment_number":"FR-1","order_id":"order-1","order_number":"PO-1","cost_date":"2026-12-01","description":"Freight charges","allocation_method":"quantity","amount_minor":5000,"currency":"THB","credit_account_id":"account-1","warehouse_name":"Main warehouse"}"#;
+const LANDED_COST_BODY: &str = r#"{"id":"landed-1","company_id":"co1","number":"LC-1","status":"submitted","version":1,"fulfillment_id":"fulfillment-1","fulfillment_number":"FR-1","order_id":"order-1","order_number":"PO-1","cost_date":"2026-12-01","description":"Freight charges","allocation_method":"quantity","amount_minor":5000,"currency":"THB","credit_account_id":"account-1","warehouse_name":"Main warehouse"}"#;
 
 fn landed_detail_body() -> String {
     format!(
@@ -6152,6 +6152,25 @@ fn landed_cost_http_allowed_and_wrong_id_or_tenant_rejected() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/landed-costs/for-order/order-1"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+
+    let unstamped_body = format!(
+        r#"{{"data":[{}]}}"#,
+        LANDED_COST_BODY.replace("\"company_id\":\"co1\",", "")
+    );
+    let unstamped = http(Rec::new(200, &unstamped_body));
+    assert_eq!(
+        run(unstamped.list_landed_for_order("order-1")),
+        Err(SupplyError::Unavailable("malformed landed cost row".to_owned()))
+    );
+    let alien_body = format!(
+        r#"{{"data":[{}]}}"#,
+        LANDED_COST_BODY.replace("\"company_id\":\"co1\"", "\"company_id\":\"co2\"")
+    );
+    let alien = http(Rec::new(200, &alien_body));
+    assert_eq!(
+        run(alien.list_landed_for_order("order-1")),
+        Err(SupplyError::Unavailable("malformed landed cost row".to_owned()))
+    );
 
     let rec = Rec::new(200, &landed_detail_body());
     let port = http(rec.clone());
