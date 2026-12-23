@@ -642,6 +642,34 @@ async fn revenue_recognition_completes_bounds_and_company_isolation() {
             .await),
             "OBLIGATION_NOT_FOUND"
         );
+        let foreign: (i64, String) = sqlx::query_as(
+            "SELECT recognized_minor,status FROM finance_revenue_obligations \
+             WHERE id='revenue-obligation-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign, (0, "pending".into()));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM finance_journals \
+                 WHERE source_id='revenue-obligation-foreign'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} \
+                 WHERE command_id='revenue-recognize-foreign'"
+            )))
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
         sqlx::query("UPDATE finance_accounts SET status='inactive' WHERE id='sales'")
             .execute(pool.raw())
             .await

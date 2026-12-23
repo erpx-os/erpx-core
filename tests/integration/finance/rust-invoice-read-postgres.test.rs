@@ -455,6 +455,66 @@ async fn invoice_page_and_aging_http_routes_accept_real_session() {
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["data"].as_array().unwrap().len(), 3);
 
+        sqlx::raw_sql(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,is_control,control_kind,status,version,created_at,updated_at)VALUES\
+             ('foreign-ar','another-company','chart','1910','Foreign receivables','asset','THB',1,'receivable','active',1,0,0),\
+             ('foreign-sales','another-company','chart','4900','Foreign sales','revenue','THB',0,'none','active',1,0,0) ON CONFLICT DO NOTHING;\
+             INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,version,created_at,updated_at)VALUES\
+             ('foreign-aging-customer','another-company','customer','FGE-C','Foreign aging customer','THB','active',1,0,0) ON CONFLICT DO NOTHING;\
+             INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,status,version,created_by,created_at,updated_at,base_total_minor,base_outstanding_minor,journal_id,fx_rate_micros)VALUES\
+             ('foreign-aging-current','another-company','foreign-aging-customer','receivable','INV-AGE-CURRENT','2026-10-01','2026-11-10','THB',7700,0,7700,7700,'foreign-ar','foreign-sales','draft',1,'fixture-a',0,0,7700,7700,NULL,1000000) ON CONFLICT DO NOTHING;",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+
+        let foreign_detail = Request::builder()
+            .method("GET")
+            .uri("/api/v1/holdings/acme/finance/invoices/foreign-aging-current")
+            .header("host", "acme.example.test")
+            .header(
+                "cookie",
+                format!("__Host-erpx-product={}", p.maker_token.expose()),
+            )
+            .header("origin", "https://acme.example.test")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-a")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(foreign_detail).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "INVOICE_NOT_FOUND");
+
+        let own_detail = Request::builder()
+            .method("GET")
+            .uri("/api/v1/holdings/acme/finance/invoices/aging-current")
+            .header("host", "acme.example.test")
+            .header(
+                "cookie",
+                format!("__Host-erpx-product={}", p.maker_token.expose()),
+            )
+            .header("origin", "https://acme.example.test")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-a")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(own_detail).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["id"], "aging-current");
+        assert_eq!(value["data"]["invoice_number"], "INV-AGE-CURRENT");
+        assert_eq!(value["data"]["party_name"], "Aging customer");
+        assert_eq!(value["data"]["outstanding_minor"], 10_000);
+
         let invalid = Request::builder()
             .method("GET")
             .uri("/api/v1/holdings/acme/finance/invoices/aging?kind=other&asOf=2026-11-04")

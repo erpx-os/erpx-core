@@ -455,3 +455,38 @@ async fn port_writes_nothing_outside_the_caller_transaction() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn durable_restart_replays_schedule_without_a_second_draft() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping due_draft_schedule_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database_pair(2, |source, target, restorer| async move {
+        seed(&source).await;
+        let first = schedule(&source, "idem-potent-key-8", "contract-active", "{}")
+            .await
+            .unwrap();
+        restorer.restore().await;
+        let replayed = schedule(&target, "idem-potent-key-8", "contract-active", "{}")
+            .await
+            .unwrap();
+        assert_eq!(replayed, first);
+        for pool in [&source, &target] {
+            let drafts: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM finance_due_drafts WHERE company_id='co'")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(drafts, 1);
+            let receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM command_receipts WHERE command_id='idem-potent-key-8'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(receipts, 1);
+        }
+    })
+    .await;
+}

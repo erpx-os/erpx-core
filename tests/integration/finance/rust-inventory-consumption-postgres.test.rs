@@ -631,3 +631,12 @@ async fn asset_acquisition_money_snapshots_use_acquired_date_scale_and_same_unit
         let mut writer=p.raw().begin().await.unwrap();sqlx::query("LOCK TABLE public.company_fx_rates IN ROW EXCLUSIVE MODE").execute(&mut *writer).await.unwrap();let mut blocked=p.raw().begin().await.unwrap();serial(&mut blocked).await;let conflict=lock_asset_acquisition_money_sources(&mut blocked).await;assert!(matches!(conflict,Err(PgTransactionError::Persistence(ref e)) if e.code=="PRE_SNAPSHOT_LOCK_CONTENDED" && e.sql_state()==Some("55P03") && e.retryable()));blocked.rollback().await.unwrap();writer.rollback().await.unwrap();
     }).await;
 }
+
+#[tokio::test]
+async fn rejected_consumption_posts_no_cost_or_journal_after_quote_drift() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping inventory_consumption_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2,|p|async move{setup(&p).await;let mut tx=p.raw().begin().await.unwrap();serial(&mut tx).await;rate(&mut tx,"rejected-old","2026-01-01","2",1).await;let source=read(&mut tx).await;let plan=prepare_consumption_stock_cost_money(&mut tx,&source,id("operational-part-rejected"),100,&TestClock).await.unwrap();rate(&mut tx,"rejected-new","2026-01-01","3",2).await;denied(plan.persist(&mut tx).await,"INVENTORY_FINANCE_SOURCE_CHANGED");let posted:i64=sqlx::query_scalar("SELECT count(*) FROM money_transaction_snapshots WHERE source_id='operational-part-rejected'").fetch_one(&mut *tx).await.unwrap();assert_eq!(posted,0);tx.rollback().await.unwrap();let counts:(i64,i64,i64)=sqlx::query_as("SELECT(SELECT count(*)FROM money_transaction_snapshots),(SELECT count(*)FROM finance_journals),(SELECT count(*)FROM finance_journal_lines)").fetch_one(p.raw()).await.unwrap();assert_eq!(counts,(0,0,0));}).await;
+}

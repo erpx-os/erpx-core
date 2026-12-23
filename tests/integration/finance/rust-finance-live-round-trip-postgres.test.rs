@@ -311,6 +311,43 @@ async fn finance_live_journal_create_re_read_replay_and_denied_role() {
         .unwrap();
         assert_eq!(after_replay, (1, 2, 1));
 
+        let mut fh = hdrs(&maker, "finance-fixture-a", Some("finance-live-create-1"));
+        for (name, value) in &mut fh {
+            if name == "x-erpx-context-company" {
+                *value = "other-company".to_owned();
+            }
+        }
+        fh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, foreign) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/finance/journals",
+            fh,
+            Some(body()),
+        )
+        .await;
+        assert_eq!(status, 403, "{foreign}");
+        assert_eq!(
+            foreign["error"]["code"], "FINANCE_CURRENT_AUTHORITY_REQUIRED",
+            "{foreign}"
+        );
+
+        let after_foreign: (i64, i64, i64, i64, i64, String, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM finance_journals WHERE company_id='other-company'),\
+             (SELECT count(*)::bigint FROM finance_journal_lines WHERE journal_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='finance-live-create-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='finance-live-create-1'),\
+             (SELECT status FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT version::bigint FROM finance_journals WHERE id=$1 AND company_id='company')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(after_foreign, (1, 0, 2, 1, 1, "draft".into(), 1));
+
         revoke_write(&p).await;
 
         let mut dh = hdrs(&maker, "finance-fixture-a", Some("finance-live-denied-1"));

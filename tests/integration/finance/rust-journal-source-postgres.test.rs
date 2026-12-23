@@ -206,6 +206,53 @@ async fn arbitrary_labels_missing_origin_and_mismatched_company_creator_or_sourc
 }
 
 #[tokio::test]
+async fn cross_company_post_same_id_denied_and_journal_unchanged() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping journal_source_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        review::setup(&pool, false).await;
+        create(&pool, "cross-company", false, false).await.unwrap();
+        let result = PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), |c| {
+                Box::pin(async move {
+                    lock_journal_review_sources(c).await?;
+                    let mut actor = review::actor();
+                    actor.company_id = CompanyId::new("outside-company").unwrap();
+                    let policy = Mutex::new(review::Policy::default());
+                    let clock = review::FixedClock;
+                    let mut ids = review::Ids;
+                    let mut ports = PgJournalReview::new(
+                        actor.holding_id.clone(),
+                        actor.company_id.clone(),
+                        c,
+                        &policy,
+                        &clock,
+                        &mut ids,
+                    )
+                    .map_err(convert)?;
+                    review_journal(
+                        &mut ports,
+                        &actor,
+                        &command("journal-cross-company", "cross-company-post"),
+                    )
+                    .await
+                    .map_err(convert)?;
+                    Ok(())
+                })
+            })
+            .await;
+        denied(result, "FINANCE_SOURCE_ACCESS_CHANGED");
+        let scope = inspect(&pool, "journal-cross-company").await.unwrap();
+        assert_eq!(scope.journal_status(), "draft");
+        assert_eq!(scope.journal_version(), 1);
+        assert_eq!(counts(&pool, "cross-company-post").await, (0, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn forged_inventory_transit_loss_label_is_not_a_journal_source() {
     if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
         eprintln!("skipping journal_source_postgres: ERPX_TEST_ADMIN_URL absent");

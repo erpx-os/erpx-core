@@ -221,3 +221,87 @@ async fn import_rejects_unbalanced_duplicate_and_foreign_scope() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn foreign_company_transaction_reusing_statement_reference_cannot_be_reconciled() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, true).await;
+        seed(&p).await;
+        let pool = &p.system.holdings[0];
+        let clock = p.system.scenario.clock.clone();
+        let maker = actor("fixture-a", "company");
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let plan = prepare_bank_import(&mut tx, &maker, "bank-import-1", &import("1"), clock.as_ref())
+            .await
+            .unwrap();
+        let statement = plan.statement_id();
+        plan.persist(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query(
+            "INSERT INTO finance_bank_transactions(id,statement_id,company_id,transaction_date,external_id,description,amount_minor,currency)\
+             VALUES($1,$2,'foreign','2026-01-05','EXT-REUSED-1','Customer settlement',1500,'THB')",
+        )
+        .bind("foreign-bankrow-reused")
+        .bind(&statement)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (who, key) in [
+            (maker.clone(), "bank-reconcile-foreign-row"),
+            (actor("fixture-a", "foreign"), "bank-reconcile-foreign-owner"),
+        ] {
+            let mut tx = pool.raw().begin().await.unwrap();
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            match reconcile_bank_transaction(
+                &mut tx,
+                &who,
+                key,
+                "foreign-bankrow-reused",
+                &BankReconcileInput {
+                    expected_version: 1,
+                    matched_type: "payment".into(),
+                    matched_id: "bank-payment".into(),
+                    proof: "Matched the customer settlement to the released receipt.".into(),
+                },
+                clock.as_ref(),
+            )
+            .await
+            {
+                Err(
+                    erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                        error,
+                    ),
+                ) => {
+                    assert_eq!(error.code, "BANK_EVIDENCE_CHANGED")
+                }
+                Err(other) => panic!("expected BANK_EVIDENCE_CHANGED, got {other:?}"),
+                Ok(_) => panic!("expected BANK_EVIDENCE_CHANGED, got success"),
+            }
+            tx.rollback().await.unwrap();
+        }
+        let row = sqlx::query_as::<_, (String, String, String, Option<String>, i64)>(
+            "SELECT company_id,statement_id,match_status,matched_id,version FROM finance_bank_transactions WHERE id='foreign-bankrow-reused'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "foreign".into(),
+                statement,
+                "unmatched".into(),
+                None,
+                1
+            )
+        );
+    })
+    .await;
+}

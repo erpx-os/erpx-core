@@ -242,6 +242,127 @@ async fn reversal_rejects_creator_closed_period_and_stale_version() {
     .await;
 }
 
+#[tokio::test]
+async fn cross_company_same_ids_are_denied_without_mutation() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
+        let mut foreign = actor("fixture-b");
+        foreign.company_id = CompanyId::new("foreign").unwrap();
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        match allocate_payment(
+            &mut tx,
+            &foreign,
+            "pay-alloc",
+            &PaymentAllocationInput {
+                invoice_id: "bill-open".into(),
+                amount: "6.00".into(),
+                expected_version: 1,
+            },
+            "alloc-cross-company",
+            1_700_000_000_000,
+        )
+        .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(e)) => {
+                assert_eq!(e.code, "PAYMENT_ALLOCATION_INVALID")
+            }
+            Err(other) => panic!("expected business denial PAYMENT_ALLOCATION_INVALID, got {other:?}"),
+            Ok(_) => panic!("expected business denial PAYMENT_ALLOCATION_INVALID, got success"),
+        }
+        match reverse_payment(
+            &mut tx,
+            &foreign,
+            "pay-settled",
+            &PaymentReversalInput {
+                expected_version: 1,
+                period_id: "period".into(),
+                entry_date: "2026-01-15".into(),
+                reason: "Independent correction after bank review".into(),
+            },
+            "reverse-cross-company",
+            1_700_000_000_000,
+        )
+        .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(e)) => {
+                assert_eq!(e.code, "POSTED_PAYMENT_NOT_FOUND")
+            }
+            Err(other) => panic!("expected business denial POSTED_PAYMENT_NOT_FOUND, got {other:?}"),
+            Ok(_) => panic!("expected business denial POSTED_PAYMENT_NOT_FOUND, got success"),
+        }
+        let pay_alloc: (i64, String, i64) = sqlx::query_as(
+            "SELECT outstanding_minor,status,version FROM finance_payments WHERE id='pay-alloc'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(pay_alloc, (1000, "settled".into(), 1));
+        let bill_open: (i64, String, i64) = sqlx::query_as(
+            "SELECT outstanding_minor,status,version FROM finance_invoices WHERE id='bill-open'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(bill_open, (1000, "posted".into(), 1));
+        let allocations: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_allocations WHERE id='allocation-alloc-cross-company'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(allocations, 0);
+        let pay_settled: (i64, String, i64) = sqlx::query_as(
+            "SELECT outstanding_minor,status,version FROM finance_payments WHERE id='pay-settled'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(pay_settled, (0, "settled".into(), 1));
+        let bill_settled: (i64, String, i64) = sqlx::query_as(
+            "SELECT outstanding_minor,status,version FROM finance_invoices WHERE id='bill-settled'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(bill_settled, (0, "paid".into(), 1));
+        let journal: String =
+            sqlx::query_scalar("SELECT status FROM finance_journals WHERE id='journal-pay'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(journal, "posted");
+        let bank: String = sqlx::query_scalar(
+            "SELECT match_status FROM finance_bank_transactions WHERE id='bankrow-pay'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(bank, "matched");
+        let reversals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_payment_reversals WHERE payment_id='pay-settled'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(reversals, 0);
+        let reversal_journals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_journals WHERE id='payment-reversal-reverse-cross-company'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(reversal_journals, 0);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------
 // Native supplier payment batches and bank instructions. The owner functions
 // are exercised directly; the composition receipt/IAM/purchase/HTTP gates are

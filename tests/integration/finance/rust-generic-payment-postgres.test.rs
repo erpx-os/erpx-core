@@ -722,3 +722,233 @@ async fn generic_payment_unlinked_prepare_persist_retain_and_replay() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn generic_payment_duplicate_confirm_with_different_amount_or_destination_cannot_double_settle()
+{
+    use erpx_finance_server::public::{
+        FinanceCollation, JournalStatus, PgJournalPreparation, embedded_currency_rules,
+        prepare_journal,
+    };
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
+        let clock = p.system.scenario.clock.clone();
+        let id = "pay-duplicate-settle";
+        let key = "confirm-duplicate-key";
+        let releaser = actor("fixture-c");
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        prepare_generic_payment(
+            &mut tx,
+            &actor("fixture-a"),
+            id,
+            &payment("payment", "bill-open", "supplier"),
+            clock.as_ref(),
+        )
+        .await
+        .unwrap()
+        .persist(&mut tx)
+        .await
+        .unwrap();
+        let reviewer = actor("fixture-b");
+        read_service_receipt_review(&mut tx, &reviewer, id)
+            .await
+            .unwrap()
+            .apply(&mut tx, &reviewer, true, 1, false, false, clock.now().get())
+            .await
+            .unwrap();
+        read_service_receipt_review(&mut tx, &releaser, id)
+            .await
+            .unwrap()
+            .apply(&mut tx, &releaser, false, 2, false, false, clock.now().get())
+            .await
+            .unwrap();
+        let confirm = prepare_service_receipt_confirm(
+            &mut tx,
+            &releaser,
+            id,
+            "bill-open",
+            key,
+            &ServiceReceiptConfirmInput {
+                expected_version: 3,
+                period_id: "period".into(),
+                bank_transaction_id: "bankrow-payment".into(),
+                bank_version: 1,
+                bank_reference: "REF-DUP-SETTLE".into(),
+                proof: "Reviewed the bank result".into(),
+                fx_rate: None,
+                fx_gain_account_id: None,
+                fx_loss_account_id: None,
+                allocations: vec![ServiceReceiptAllocationInput {
+                    invoice_id: "bill-open".into(),
+                    amount: "10.00".into(),
+                }],
+                attachment_set_ids: Vec::new(),
+            },
+            clock.as_ref(),
+        )
+        .await
+        .unwrap();
+        let rules = embedded_currency_rules().unwrap();
+        let collation = FinanceCollation::english().unwrap();
+        let mut authority = AllowJournal;
+        let mut facts = PgJournalPreparation::new(
+            &mut tx,
+            &releaser,
+            &mut authority,
+            clock.as_ref(),
+            &rules,
+            &collation,
+        )
+        .unwrap();
+        let primary = prepare_journal(
+            &mut facts,
+            &releaser,
+            confirm.primary_draft(),
+            &CommandKey::new(format!("{key}-journal")).unwrap(),
+            JournalStatus::Posted,
+        )
+        .await
+        .unwrap();
+        let fx = match confirm.fx_draft() {
+            Some(draft) => {
+                let mut facts = PgJournalPreparation::new(
+                    &mut tx,
+                    &releaser,
+                    &mut authority,
+                    clock.as_ref(),
+                    &rules,
+                    &collation,
+                )
+                .unwrap();
+                Some(
+                    prepare_journal(
+                        &mut facts,
+                        &releaser,
+                        draft,
+                        &CommandKey::new(format!("{key}-fx")).unwrap(),
+                        JournalStatus::Posted,
+                    )
+                    .await
+                    .unwrap(),
+                )
+            }
+            None => None,
+        };
+        let retained = confirm
+            .apply(&mut tx, &primary, fx.as_ref(), clock.as_ref())
+            .await
+            .unwrap();
+        flush_service_receipt_confirm_effects(&mut tx).await.unwrap();
+        retained.require_finalized(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        for (retry_key, invoice, amount, bank_row) in [
+            (key, "bill-open", "5.00", "bankrow-payment"),
+            (key, "invoice-open", "10.00", "bankrow-receipt"),
+            ("confirm-duplicate-other-key", "bill-open", "10.00", "bankrow-payment"),
+        ] {
+            let mut tx = pool.raw().begin().await.unwrap();
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            match prepare_service_receipt_confirm(
+                &mut tx,
+                &releaser,
+                id,
+                invoice,
+                retry_key,
+                &ServiceReceiptConfirmInput {
+                    expected_version: 3,
+                    period_id: "period".into(),
+                    bank_transaction_id: bank_row.into(),
+                    bank_version: 1,
+                    bank_reference: "REF-DUP-RETRY".into(),
+                    proof: "Reviewed the bank result".into(),
+                    fx_rate: None,
+                    fx_gain_account_id: None,
+                    fx_loss_account_id: None,
+                    allocations: vec![ServiceReceiptAllocationInput {
+                        invoice_id: invoice.into(),
+                        amount: amount.into(),
+                    }],
+                    attachment_set_ids: Vec::new(),
+                },
+                clock.as_ref(),
+            )
+            .await
+            {
+                Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    e,
+                )) => assert_eq!(e.code, "PAYMENT_NOT_CONFIRMABLE"),
+                Err(other) => panic!("expected business denial, got {other:?}"),
+                Ok(_) => panic!("expected business denial, got success"),
+            }
+            tx.rollback().await.unwrap();
+        }
+        let (status, outstanding, version): (String, i64, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version FROM finance_payments WHERE id=$1 AND company_id='company'",
+        )
+        .bind(id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!((status.as_str(), outstanding, version), ("settled", 0, 4));
+        let (allocations, amount): (i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint,coalesce(sum(amount_minor),0)::bigint FROM finance_allocations WHERE payment_id=$1 AND company_id='company'",
+        )
+        .bind(id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!((allocations, amount), (1, 1000));
+        let journals: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type='payment' AND source_id=$1",
+        )
+        .bind(id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(journals, 1);
+        let (invoice_status, invoice_outstanding): (String, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor FROM finance_invoices WHERE id=$1 AND company_id='company'",
+        )
+        .bind("bill-open")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!((invoice_status.as_str(), invoice_outstanding), ("paid", 0));
+        let (other_status, other_outstanding): (String, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor FROM finance_invoices WHERE id=$1 AND company_id='company'",
+        )
+        .bind("invoice-open")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (other_status.as_str(), other_outstanding),
+            ("posted", 1000)
+        );
+        let (bank_status, matched_id): (String, String) = sqlx::query_as(
+            "SELECT match_status,matched_id FROM finance_bank_transactions WHERE id=$1 AND company_id='company'",
+        )
+        .bind("bankrow-payment")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!((bank_status.as_str(), matched_id.as_str()), ("matched", id));
+        let other_bank: String = sqlx::query_scalar(
+            "SELECT match_status FROM finance_bank_transactions WHERE id='bankrow-receipt' AND company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(other_bank, "unmatched");
+    })
+    .await;
+}

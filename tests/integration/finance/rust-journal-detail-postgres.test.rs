@@ -80,7 +80,7 @@ async fn actual_read_only_account_gets_b0_detail_and_original_render_context_wit
     account::with_system(|system|async move{let p=setup(system).await;p.create("detail-original",false).await.unwrap();p.create("opening-detail",true).await.unwrap();
  p.review("journal-detail-original","detail-post",post()).await.unwrap();p.review("journal-detail-original","detail-reverse",reverse()).await.unwrap();
  let pool=&p.system.holdings[0];sqlx::raw_sql("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)VALUES('inactive-author','fixture-a','company','Original inactive Company Person','TH','inactive','fixture-a',0,0);UPDATE finance_accounts SET status='inactive'WHERE id='cash'").execute(pool.raw()).await.unwrap();read_only(&p).await;
- let app=router(&p);for id in ["journal-detail-original","journal-opening-detail","reversal-detail-reverse"]{let(status,value)=invoke(&app,request(&p,id)).await;assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["context"]["userId"],"fixture-b");assert_eq!(value["context"]["assignmentId"],"finance-fixture-b");assert_eq!(value["context"]["assignmentVersion"],3);assert_eq!(value["context"]["revision"],7);assert_eq!(value["context"]["permissions"],serde_json::json!(["finance.read","module.finance.read"]));assert_eq!(value["data"]["journal"]["id"],id);assert_eq!(value["data"]["journal"]["company_id"],value["context"]["companyId"]);assert_eq!(value["data"]["lines"].as_array().unwrap().len(),2);assert_eq!(value["data"]["lines"][0]["ordinal"],0);if id=="journal-detail-original"{assert_eq!(value["data"]["journal"]["created_by_name"],"Original inactive Company Person");assert_eq!(value["data"]["journal"]["posted_by_name"],"Unlinked account");}
+ let app=router(&p);for id in ["journal-detail-original","journal-opening-detail","reversal-detail-reverse"]{let(status,value)=invoke(&app,request(&p,id)).await;assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["context"]["userId"],"fixture-b");assert_eq!(value["context"]["assignmentId"],"finance-fixture-b");assert_eq!(value["context"]["assignmentVersion"],3);assert_eq!(value["context"]["revision"],7);assert_eq!(value["context"]["permissions"],serde_json::json!(["finance.read","module.finance.read"]));assert_eq!(value["data"]["journal"]["id"],id);assert_eq!(value["context"]["companyId"],"company");assert_eq!(value["data"]["journal"]["company_id"],"company");assert_eq!(value["data"]["lines"].as_array().unwrap().len(),2);assert_eq!(value["data"]["lines"][0]["ordinal"],0);if id=="journal-detail-original"{assert_eq!(value["data"]["journal"]["created_by_name"],"Original inactive Company Person");assert_eq!(value["data"]["journal"]["posted_by_name"],"Unlinked account");}
  let expected:serde_json::Value=sqlx::query_scalar("SELECT to_jsonb(j)||jsonb_build_object('created_by_name',COALESCE((SELECT p.legal_name FROM hr_people p WHERE p.user_id=j.created_by AND p.company_id=j.company_id AND p.merged_into_id IS NULL LIMIT 1),'Unlinked account'),'posted_by_name',COALESCE((SELECT p.legal_name FROM hr_people p WHERE p.user_id=j.posted_by AND p.company_id=j.company_id AND p.merged_into_id IS NULL LIMIT 1),'Unlinked account'))FROM finance_journals j WHERE id=$1").bind(id).fetch_one(pool.raw()).await.unwrap();assert_eq!(value["data"]["journal"],expected);
  }
  assert!(FinanceJournalReadConfiguration::new(FinanceJournalEnvironment::Production,HoldingId::new("h001").unwrap(),CompanyId::new("company").unwrap(),Arc::new(current_package_catalogue().unwrap())).is_ok());
@@ -247,8 +247,8 @@ async fn full_record_workspace_preserves_b0_reference_scope_order_and_read_only_
   // native period-close or chart-archive command has already been migrated.
   sqlx::raw_sql("UPDATE finance_accounts SET status='inactive'WHERE id='cash';UPDATE finance_charts SET status='archived'WHERE id='chart';INSERT INTO finance_periods(id,company_id,name,start_date,end_date,state,created_at)VALUES('older-closed','company','Retained closed period','2025-01-01','2025-01-31','closed',0),('later-open','company','Later period','2027-01-01','2027-01-31','open',0);INSERT INTO finance_dimension_definitions(id,company_id,code,name,required,status,created_by,created_at)VALUES('a-dimension','company','a_region','Region',0,'active','fixture-a',0),('b-dimension','company','b_project','Project',1,'active','fixture-a',0),('inactive-dimension','company','old','Old',0,'inactive','fixture-a',0);INSERT INTO finance_dimension_values(id,dimension_id,company_id,code,name,status,created_at)VALUES('active-value','b-dimension','company','a','Active value','active',0),('active-old-parent','inactive-dimension','company','b','Active value for inactive parent','active',0),('inactive-value','a-dimension','company','c','Inactive value','inactive',0)").execute(pool.raw()).await.unwrap();
   read_only(&p).await;let(status,value)=invoke(&router(&p),workspace_request(&p,"journal-workspace-original")).await;assert_eq!(status,StatusCode::OK,"{value}");
-  assert_eq!(value["context"]["userId"],"fixture-b");assert_eq!(value["context"]["assignmentVersion"],3);assert_eq!(value["context"]["permissions"],serde_json::json!(["finance.read","module.finance.read"]));
-  let d=&value["data"];assert_eq!(d.as_object().unwrap().len(),8);assert_eq!(d["chart"]["id"],"chart");assert_eq!(d["chart"]["status"],"archived");assert_eq!(d["accounts"].as_array().unwrap().iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["cash","sales"]);assert_eq!(d["accounts"][0]["status"],"inactive");
+  assert_eq!(value["context"]["userId"],"fixture-b");assert_eq!(value["context"]["companyId"],"company");assert_eq!(value["context"]["assignmentVersion"],3);assert_eq!(value["context"]["permissions"],serde_json::json!(["finance.read","module.finance.read"]));
+  let d=&value["data"];assert_eq!(d.as_object().unwrap().len(),8);assert_eq!(d["journal"]["company_id"],"company");assert_eq!(d["chart"]["id"],"chart");assert_eq!(d["chart"]["status"],"archived");assert_eq!(d["accounts"].as_array().unwrap().iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["cash","sales"]);assert_eq!(d["accounts"][0]["status"],"inactive");
   assert_eq!(d["periods"].as_array().unwrap().iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["later-open","period","older-closed"]);assert_eq!(d["periods"][2]["state"],"closed");
   assert_eq!(d["dimensions"].as_array().unwrap().iter().map(|r|r["code"].as_str().unwrap()).collect::<Vec<_>>(),vec!["a_region","b_project"]);assert_eq!(d["dimensions"][1]["required"],1);
   assert_eq!(d["dimensionValues"].as_array().unwrap().iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["active-value","active-old-parent"]);assert_eq!(d["dimensionValues"][1]["dimension_id"],"inactive-dimension");
@@ -374,11 +374,15 @@ async fn generic_field_finance_history_reads_a_field_payment_journal_on_both_nat
         assert_eq!(value["data"]["journal"]["source_type"], "payment");
         assert_eq!(value["data"]["lines"].as_array().unwrap().len(), 2);
         assert_eq!(value["context"]["userId"], "fixture-b");
+        assert_eq!(value["context"]["companyId"], "company");
+        assert_eq!(value["data"]["journal"]["company_id"], "company");
         let (status, value) = invoke(&app, workspace("journal-field-payment")).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         assert_eq!(value["data"]["journal"]["id"], "journal-field-payment");
         assert_eq!(value["data"]["chart"]["id"], "chart");
         assert_eq!(value["data"]["accounts"].as_array().unwrap().len(), 2);
+        assert_eq!(value["context"]["companyId"], "company");
+        assert_eq!(value["data"]["journal"]["company_id"], "company");
         // A manual journal with no joined Field source is not admitted by the
         // generic route even though it exists in the same Company.
         assert_eq!(
@@ -387,6 +391,85 @@ async fn generic_field_finance_history_reads_a_field_payment_journal_on_both_nat
                 .0,
             StatusCode::NOT_FOUND
         );
+    })
+    .await;
+}
+#[tokio::test]
+async fn foreign_company_same_id_journal_detail_and_workspace_are_not_found_and_unchanged() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("foreign-detail", false).await.unwrap();
+        let app = router(&p);
+        let (status, value) = invoke(&app, request(&p, "journal-foreign-detail")).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["context"]["companyId"], "company");
+        assert_eq!(value["data"]["journal"]["company_id"], "company");
+        let pool = &p.system.holdings[0];
+        sqlx::query(
+            "UPDATE finance_journals SET company_id='other-company' WHERE id='journal-foreign-detail'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let before_journal: serde_json::Value = sqlx::query_scalar(
+            "SELECT to_jsonb(j) FROM finance_journals j WHERE id=$1",
+        )
+        .bind("journal-foreign-detail")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(before_journal["company_id"], "other-company");
+        let before_lines: serde_json::Value = sqlx::query_scalar(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.ordinal),'[]'::jsonb) FROM finance_journal_lines l WHERE l.journal_id=$1",
+        )
+        .bind("journal-foreign-detail")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(before_lines.as_array().unwrap().len(), 2);
+        let (status, value) = invoke(&app, request(&p, "journal-foreign-detail")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "JOURNAL_NOT_FOUND");
+        assert!(value.get("data").is_none(), "{value}");
+        let (status, value) =
+            invoke(&app, workspace_request(&p, "journal-foreign-detail")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "JOURNAL_NOT_FOUND");
+        assert!(value.get("data").is_none(), "{value}");
+        let mut field_detail = request(&p, "journal-foreign-detail");
+        *field_detail.uri_mut() =
+            "/api/v1/holdings/acme/finance/journals/journal-foreign-detail/field-history"
+                .parse()
+                .unwrap();
+        let (status, value) = invoke(&app, field_detail).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "JOURNAL_NOT_FOUND");
+        assert!(value.get("data").is_none(), "{value}");
+        let mut field_workspace = request(&p, "journal-foreign-detail");
+        *field_workspace.uri_mut() =
+            "/api/v1/holdings/acme/finance/journals/journal-foreign-detail/field-history/workspace"
+                .parse()
+                .unwrap();
+        let (status, value) = invoke(&app, field_workspace).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "JOURNAL_NOT_FOUND");
+        assert!(value.get("data").is_none(), "{value}");
+        let after_journal: serde_json::Value = sqlx::query_scalar(
+            "SELECT to_jsonb(j) FROM finance_journals j WHERE id=$1",
+        )
+        .bind("journal-foreign-detail")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after_journal, before_journal);
+        let after_lines: serde_json::Value = sqlx::query_scalar(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.ordinal),'[]'::jsonb) FROM finance_journal_lines l WHERE l.journal_id=$1",
+        )
+        .bind("journal-foreign-detail")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after_lines, before_lines);
     })
     .await;
 }

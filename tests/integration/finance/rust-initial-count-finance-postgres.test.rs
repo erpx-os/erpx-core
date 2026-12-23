@@ -446,3 +446,48 @@ async fn native_service_customer_creation_keeps_the_original_reference_delta_and
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM finance_parties WHERE id='party-tampered-service'").fetch_one(p.raw()).await.unwrap();assert_eq!(count,0);
     }).await;
 }
+
+#[tokio::test]
+async fn initial_stock_journal_visible_only_to_owning_company() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping initial_count_finance_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    use erpx_finance_server::public::journal_detail::{
+        FinanceLedgerValue, read_journal_detail, require_journal_exists_on,
+    };
+    use erpx_platform_shared_server::public::RecordId;
+    fixture::with_database(2, |p| async move {
+        setup(&p).await;
+        let mut other_actor = actor();
+        other_actor.company_id = CompanyId::new("other-company").unwrap();
+        let mut other_basis = basis();
+        other_basis.company_id = CompanyId::new("other-company").unwrap();
+        let mut tx = p.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+        lock_initial_count_finance_sources(&mut tx).await.unwrap();
+        denied(read_initial_count_finance(&mut tx, &actor().holding_id, &other_basis, "2026-05-01").await, "VARIANCE_MAPPING_REQUIRED");
+        let finance = read_initial_count_finance(&mut tx, &actor().holding_id, &basis(), "2026-05-01").await.unwrap();
+        let source = TestSource { finance, facts: InitialCountPostingFacts { actor: actor(), command_key: erpx_platform_shared_server::public::CommandKey::new("company-scope").unwrap(), count_id: "count-company-scope".into(), count_number: "COUNT-5".into(), reason: "Verified physical count".into(), actual_cost_delta_minor: 125 } };
+        let retained = prepare_initial_count_posting(&mut tx, &source, &TestClock).await.unwrap().persist(&mut tx).await.unwrap();
+        retained.flush_and_require_after(&mut tx).await.unwrap();
+        let journal_id = retained.journal_id().unwrap().to_owned();
+        assert_eq!(journal_id, "journal-company-scope");
+        tx.commit().await.unwrap();
+        let record = RecordId::new(&journal_id).unwrap();
+        let mut tx = p.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+        let current = read_journal_detail(&mut tx, &actor(), &record).await.unwrap();
+        assert_eq!(current.detail().journal.get("company_id"), Some(&FinanceLedgerValue::Text("company".into())));
+        assert_eq!(current.detail().journal.get("source_type"), Some(&FinanceLedgerValue::Text("stock_count".into())));
+        assert_eq!(current.detail().journal.get("source_id"), Some(&FinanceLedgerValue::Text("count-company-scope".into())));
+        assert_eq!(current.detail().lines.len(), 2);
+        require_journal_exists_on(&mut tx, &actor(), &record).await.unwrap();
+        tx.rollback().await.unwrap();
+        let mut tx = p.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+        denied(read_journal_detail(&mut tx, &other_actor, &record).await, "JOURNAL_NOT_FOUND");
+        denied(require_journal_exists_on(&mut tx, &other_actor, &record).await, "JOURNAL_NOT_FOUND");
+        tx.rollback().await.unwrap();
+    }).await;
+}

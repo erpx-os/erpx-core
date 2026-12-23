@@ -431,6 +431,16 @@ fn invoice_page_aging_read_allowed_denied_missing_and_reread() {
             assert!(ghost.items.is_empty());
             assert!(!ghost.has_more);
             assert!(ghost.next_cursor.is_none());
+            let foreign_chart = invoice_page(
+                &pool,
+                "company",
+                query("", "", "", "", Some("chart-f"), None),
+            )
+            .await
+            .unwrap();
+            assert!(foreign_chart.items.is_empty());
+            assert!(!foreign_chart.has_more);
+            assert!(foreign_chart.next_cursor.is_none());
             let searched = invoice_page(
                 &pool,
                 "company",
