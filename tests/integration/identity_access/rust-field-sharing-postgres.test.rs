@@ -1,8 +1,10 @@
 use erpx_identity_access_server::public::field_sharing::{
-    AppGrantBatch, AppGrantBatchOutcome, AppGrantChange, DecidePair, FieldSharingError,
+    AppGrantBatch, AppGrantBatchOutcome, AppGrantChange, DecidePair, FieldClass,
+    FieldSharingError,
     FieldSharingKey, InstallationId, InstallationPair, InstallationPairRepository, PairAppGrant,
     PairAppGrantRepository, PairDirection, PairState, PgFieldSharing, ProposePair,
-    PublicationRegistry, SharingDecision, SnapshotFreshness,
+    PublicationRegistry, PublishedField, SharingDecision, SharingDisposition,
+    SnapshotFreshness,
     admit_pair_app_traffic, apply_pair_app_grant_batch, decide_installation_pair,
     field_sharing_decision, pair_app_grant_revision, project_publication,
     propose_installation_pair, revoke_installation_pair,
@@ -389,6 +391,16 @@ fn key(field_id: &str) -> FieldSharingKey {
     }
 }
 
+fn entry(field_id: &str, sharing: SharingDisposition, kind: FieldClass) -> PublishedField {
+    PublishedField {
+        key: key(field_id),
+        sharing,
+        purpose: "contact".to_owned(),
+        kind,
+        effective_at: 150,
+    }
+}
+
 fn with_database<F, Fut>(test: F)
 where
     F: FnOnce(DatabasePool) -> Fut,
@@ -608,8 +620,19 @@ fn field_sharing_persistence_pair_grants_register_and_projection() {
                 digest: "c".repeat(64),
             };
             let registry = load_registry(&pool, active.clone(), freshness).await;
-            assert_eq!(registry.fields.len(), 1);
-            assert_eq!(registry.fields[0].key, key("customer.phone"));
+            let expected = vec![
+                entry("customer.core", SharingDisposition::Shareable, FieldClass::Core),
+                entry(
+                    "customer.phone",
+                    SharingDisposition::Shareable,
+                    FieldClass::Normal,
+                ),
+                entry("customer.secret", SharingDisposition::Shareable, FieldClass::Core),
+            ];
+            assert_eq!(registry.fields.len(), expected.len());
+            for field in &expected {
+                assert!(registry.fields.contains(field), "{field:?}");
+            }
             assert_eq!(registry.freshness.fresh_until, 1_000_000);
 
             let projected = project_publication(

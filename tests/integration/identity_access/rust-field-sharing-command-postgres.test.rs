@@ -1207,3 +1207,65 @@ fn persisted_peer_dedup_after_reconnect() {
         })
     });
 }
+
+#[test]
+fn expired_policy_holds_queued_drain_after_restart() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            let proposed = run_propose(&pool, propose()).await.unwrap();
+            assert_eq!(proposed.state, PairState::Proposed);
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+            seed_grant(&pool).await;
+            let mut expired = policy("room_charge.amount");
+            expired.fresh_until = Some(500);
+            let policies = vec![expired, policy("room_charge.locked")];
+            let grants = accesses();
+            PgUnitOfWork::new(pool.clone())
+                .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let policies = policies.clone();
+                    let grants = grants.clone();
+                    Box::pin(async move {
+                        let mut repository = PgFieldSharing::new(connection);
+                        repository
+                            .save_field_sharing_policies(&policies, &grants)
+                            .await
+                    })
+                })
+                .await
+                .unwrap();
+            let mut t_lost = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let lost = run_prepare(
+                &pool,
+                &mut t_lost,
+                cmd_input("cmd-exp", "room_charge.amount", 1500),
+                200,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome);
+            save_binding(&pool, binding("cmd-exp", 180)).await;
+            let mut t_drain = FakeTransport::default();
+            let report = run_drain(&pool, &mut t_drain, 600).await.unwrap();
+            assert_eq!(report.outcomes.len(), 1);
+            assert_eq!(report.outcomes[0].command_id, "cmd-exp");
+            assert_eq!(report.outcomes[0].status, CommandStatus::AwaitingOutcome);
+            assert_eq!(
+                report.outcomes[0].held.as_deref(),
+                Some("SNAPSHOT_STALE")
+            );
+            assert!(!report.outcomes[0].resent);
+            assert!(report.outcomes[0].receipt.is_none());
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(load_receipt(&pool, "cmd-exp").await, None);
+            assert_eq!(
+                load_intent(&pool, "cmd-exp").await,
+                Some(expected_intent("cmd-exp", 1500, 200, Some(200)))
+            );
+        })
+    });
+}
