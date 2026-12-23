@@ -3139,6 +3139,7 @@ mod tests {
             role: None,
             reasons: vec![MenuImpactReason::CoreStorageBinding],
         }];
+        found.requires_reapproval = true;
         let record = found.clone().decide(
             MenuHumanDecision::PublishApproved,
             Some("approver-1".to_owned()),
