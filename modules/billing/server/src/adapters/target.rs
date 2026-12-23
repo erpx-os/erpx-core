@@ -203,12 +203,7 @@ const HOLDING_LICENSE_SQL: &str = "WITH server_now AS \
  (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms) \
  SELECT EXISTS(SELECT 1 FROM holding_bindings b CROSS JOIN server_now n \
  WHERE b.holding_id=$1 AND b.status='active' \
- AND EXISTS(SELECT 1 FROM assignments a \
- WHERE a.id=$2 AND a.user_id=$3 AND a.role='holding_owner' AND a.scope_kind='holding' \
- AND a.revoked_at IS NULL AND a.valid_from<=n.now_ms \
- AND (a.valid_until IS NULL OR a.valid_until>n.now_ms) \
- AND iam_assignment_active(a.id,n.now_ms) \
- AND iam_principal_active(a.user_id,a.company_id,n.now_ms)))";
+ AND ($2::bigint IS NULL OR $2::bigint>n.now_ms))";
 
 async fn license_active(
     connection: &mut PgConnection,
@@ -225,8 +220,7 @@ async fn license_active(
     } else {
         sqlx::query_scalar::<_, bool>(HOLDING_LICENSE_SQL)
             .bind(target.as_str())
-            .bind(actor.assignment_id.as_str())
-            .bind(actor.user_id.as_str())
+            .bind(actor.expires_at)
             .fetch_one(connection)
             .await?
     };
@@ -1910,11 +1904,11 @@ mod tests {
         assert!(PLATFORM_LICENSE_SQL.contains("clock_timestamp"));
         assert!(PLATFORM_LICENSE_SQL.contains("FROM holding_bindings b"));
         assert!(PLATFORM_LICENSE_SQL.contains("b.status='active'"));
-        assert!(HOLDING_LICENSE_SQL.contains("FROM holding_bindings"));
-        assert!(HOLDING_LICENSE_SQL.contains("status='active'"));
-        assert!(HOLDING_LICENSE_SQL.contains("FROM assignments a"));
-        assert!(HOLDING_LICENSE_SQL.contains("iam_assignment_active"));
-        assert!(HOLDING_LICENSE_SQL.contains("iam_principal_active(a.user_id,a.company_id"));
+        assert!(HOLDING_LICENSE_SQL.contains("FROM holding_bindings b"));
+        assert!(HOLDING_LICENSE_SQL.contains("b.status='active'"));
+        assert!(HOLDING_LICENSE_SQL.contains("clock_timestamp"));
+        assert!(HOLDING_LICENSE_SQL.contains("$2::bigint IS NULL OR $2::bigint>n.now_ms"));
+        assert!(!HOLDING_LICENSE_SQL.contains("FROM assignments"));
     }
 
     #[test]
@@ -1923,10 +1917,6 @@ mod tests {
         assert!(!PLATFORM_LICENSE_SQL.contains("a.role=$3"));
         assert!(!PLATFORM_LICENSE_SQL.contains("::bigint>n.now_ms"));
         assert!(PLATFORM_LICENSE_SQL.contains("a.valid_until IS NULL"));
-        assert!(!HOLDING_LICENSE_SQL.contains("::bigint>n.now_ms"));
-        assert!(HOLDING_LICENSE_SQL.contains("a.role='holding_owner'"));
-        assert!(HOLDING_LICENSE_SQL.contains("a.scope_kind='holding'"));
-        assert!(HOLDING_LICENSE_SQL.contains("a.revoked_at IS NULL"));
-        assert!(HOLDING_LICENSE_SQL.contains("a.valid_until IS NULL"));
+        assert!(HOLDING_LICENSE_SQL.contains("$2::bigint>n.now_ms"));
     }
 }
