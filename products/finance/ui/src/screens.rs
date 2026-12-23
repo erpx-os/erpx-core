@@ -18453,7 +18453,7 @@ fn RefundRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -18577,7 +18577,7 @@ fn BankTransactionRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, i
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -18721,7 +18721,7 @@ fn BankProfileRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -18840,7 +18840,7 @@ fn BankStatementRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id:
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -19109,7 +19109,7 @@ fn PaymentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -32888,7 +32888,7 @@ fn FixedAssetRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: St
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -38780,7 +38780,7 @@ fn TaxEntryRecordBody(
     let want = id.clone();
     let detail_res = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -40069,7 +40069,7 @@ fn TaxCorrectionRecordBody(
     let want = id.clone();
     let detail_res = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -60839,8 +60839,14 @@ fn SalesReceiptRecordBody(
     let receipt_id = id.clone();
     let detail_res = use_resource(move || {
         let p = first.clone();
-        let target = receipt_id.clone();
-        async move { p.get_sales_receipt(&target).await }
+        let target = receipt_id.trim().to_owned();
+        async move {
+            if target.is_empty() {
+                Ok(None)
+            } else {
+                p.get_sales_receipt(&target).await
+            }
+        }
     });
     let mut want_export = use_signal(|| false);
     let export_sig = want_export;

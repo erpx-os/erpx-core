@@ -6732,7 +6732,7 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn invoice_by_id(&self, id: &str) -> Result<Option<InvoiceDetail>, FinanceError> {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return Err(FinanceError::Invalid("invoice id is required".into()));
         }
         let held = self.held_context();
@@ -6760,7 +6760,7 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn journal_by_id(&self, id: &str) -> Result<Option<JournalDetail>, FinanceError> {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return Err(FinanceError::Invalid("journal id is required".into()));
         }
         let held = self.held_context();
@@ -6805,7 +6805,7 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn refund_by_id(&self, id: &str) -> Result<Option<RefundDetail>, FinanceError> {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return Err(FinanceError::Invalid("refund id is required".into()));
         }
         let suffix = format!("/refunds/{}", escape(id));
@@ -6819,7 +6819,7 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn refund_payout_by_id(&self, id: &str) -> Result<Option<RefundPayoutContext>, FinanceError> {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return Err(FinanceError::Invalid("refund id is required".into()));
         }
         let suffix = format!("/refunds/{}", escape(id));
@@ -6856,7 +6856,7 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn refund_confirm_by_id(&self, id: &str) -> Result<Option<RefundConfirmContext>, FinanceError> {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return Err(FinanceError::Invalid("refund id is required".into()));
         }
         let suffix = format!("/refunds/{}", escape(id));
@@ -7068,7 +7068,7 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn payment_by_id(&self, id: &str) -> Result<Option<PaymentDetail>, FinanceError> {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return Err(FinanceError::Invalid("payment id is required".into()));
         }
         let held = self.held_context();
@@ -21339,7 +21339,7 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, Voided> {
         Box::pin(async move {
-            if id.is_empty() {
+            if id.trim().is_empty() {
                 return Err(FinanceError::Invalid("invoice id is required".into()));
             }
             if !(1..=9_007_199_254_740_990).contains(&expected_version) {
@@ -30004,6 +30004,14 @@ mod detail_tests {
     fn invoice_detail_empty_id_is_invalid_without_transport() {
         let (port, seen) = get_port(vec![]);
         let error = run(port.get_invoice_detail("")).expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn invoice_detail_whitespace_id_is_invalid_without_transport() {
+        let (port, seen) = get_port(vec![]);
+        let error = run(port.get_invoice_detail(" ")).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
     }

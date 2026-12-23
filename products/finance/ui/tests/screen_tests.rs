@@ -9316,6 +9316,23 @@ fn refund_record_pane_section_identity_section_and_http_fallbacks() {
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
 }
 
+#[test]
+fn refund_record_blank_id_not_found_without_load() {
+    for id in ["", " "] {
+        let rec = Rec::new(200, "{}");
+        let texts = render_screen_record(
+            refund_pane_root,
+            http(rec.clone()),
+            "acme",
+            id,
+            None,
+        );
+        assert!(case_has(&texts, "Refund not found"), "{texts:?}");
+        assert!(!case_has(&texts, "RET-1"), "{texts:?}");
+        assert!(rec.calls().is_empty(), "{:?}", rec.calls());
+    }
+}
+
 struct StmtFake {
     access: Access,
     charts: Vec<ChartRef>,
