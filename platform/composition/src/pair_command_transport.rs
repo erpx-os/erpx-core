@@ -668,6 +668,9 @@ pub fn receipt_from_wire(wire: &PairCommandReceiptWire) -> Result<CommandReceipt
 pub type PairOwnerFuture<'a> =
     Pin<Box<dyn Future<Output = (ReceiptOutcome, Option<String>)> + Send + 'a>>;
 
+pub type PairOwnerRecordedFuture<'a> =
+    Pin<Box<dyn Future<Output = Option<(ReceiptOutcome, Option<String>)>> + Send + 'a>>;
+
 pub const PAIR_CHARGE_TARGET_MISMATCH: &str = "PAIR_CHARGE_TARGET_MISMATCH";
 pub const PAIR_CHARGE_TARGET_UNSUPPORTED: &str = "PAIR_CHARGE_TARGET_UNSUPPORTED";
 pub const PAIR_CHARGE_TARGET_REQUIRED: &str = "PAIR_CHARGE_TARGET_REQUIRED";
@@ -717,6 +720,15 @@ pub trait PairCommandOwner: Send + Sync {
             }
         }
     }
+
+    fn recorded<'a>(
+        &'a self,
+        envelope: &'a CommandEnvelope,
+        target: Option<&'a PairChargeTargetWire>,
+    ) -> PairOwnerRecordedFuture<'a> {
+        let _ = (envelope, target);
+        Box::pin(async move { None })
+    }
 }
 
 pub struct DeniedPairCommandOwner;
@@ -737,6 +749,7 @@ pub const SCOPED_PAIR_COMMAND_SEEN_MAX: usize = 1024;
 struct ScopedFlight {
     identity: String,
     waiters: Vec<Arc<tokio::sync::Notify>>,
+    probe: bool,
 }
 
 struct ScopedSeen {
@@ -795,10 +808,42 @@ impl Drop for ScopedLeader {
     }
 }
 
+struct ScopedProbe {
+    seen: Arc<std::sync::Mutex<ScopedSeen>>,
+    command_id: String,
+    identity: String,
+    active: bool,
+}
+
+impl Drop for ScopedProbe {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let waiters = {
+            let mut seen = seen_lock(&self.seen);
+            match seen.in_flight.remove(&self.command_id) {
+                Some(flight) if flight.probe && flight.identity == self.identity => {
+                    flight.waiters
+                }
+                Some(flight) => {
+                    seen.in_flight.insert(self.command_id.clone(), flight);
+                    Vec::new()
+                }
+                None => Vec::new(),
+            }
+        };
+        for waiter in &waiters {
+            waiter.notify_one();
+        }
+    }
+}
+
 enum ScopedStep {
     Done((ReceiptOutcome, Option<String>)),
     Wait(ScopedWaiter, Pin<Box<tokio::sync::futures::OwnedNotified>>),
     Lead(ScopedLeader),
+    Probe(ScopedProbe),
 }
 
 pub struct ScopedPairCommandOwner {
@@ -916,6 +961,7 @@ impl PairCommandOwner for ScopedPairCommandOwner {
                             ScopedFlight {
                                 identity: identity.clone(),
                                 waiters: Vec::new(),
+                                probe: false,
                             },
                         );
                         ScopedStep::Lead(ScopedLeader {
@@ -938,31 +984,184 @@ impl PairCommandOwner for ScopedPairCommandOwner {
                             let mut seen = seen_lock(&self.seen);
                             leader.active = false;
                             let flight = seen.in_flight.remove(&envelope.command_id);
-                            if seen
-                                .completed
-                                .insert(
-                                    envelope.command_id.clone(),
-                                    (identity.clone(), outcome.0, outcome.1.clone()),
-                                )
-                                .is_none()
+                            if flight
+                                .as_ref()
+                                .is_some_and(|flight| flight.identity != identity)
                             {
-                                seen.order.push_back(envelope.command_id.clone());
-                            }
-                            while seen.completed.len() > SCOPED_PAIR_COMMAND_SEEN_MAX {
-                                let Some(oldest) = seen.order.pop_front() else {
-                                    break;
-                                };
-                                if oldest != envelope.command_id {
-                                    seen.completed.remove(&oldest);
+                                seen.in_flight
+                                    .insert(envelope.command_id.clone(), flight.unwrap());
+                                Vec::new()
+                            } else {
+                                if matches!(
+                                    outcome.0,
+                                    ReceiptOutcome::Confirmed | ReceiptOutcome::Conflicted
+                                ) && seen
+                                    .completed
+                                    .insert(
+                                        envelope.command_id.clone(),
+                                        (identity.clone(), outcome.0, outcome.1.clone()),
+                                    )
+                                    .is_none()
+                                {
+                                    seen.order.push_back(envelope.command_id.clone());
                                 }
+                                while seen.completed.len() > SCOPED_PAIR_COMMAND_SEEN_MAX {
+                                    let Some(oldest) = seen.order.pop_front() else {
+                                        break;
+                                    };
+                                    if oldest != envelope.command_id {
+                                        seen.completed.remove(&oldest);
+                                    }
+                                }
+                                flight.map(|flight| flight.waiters).unwrap_or_default()
                             }
-                            flight.map(|flight| flight.waiters).unwrap_or_default()
                         };
                         for waiter in &waiters {
                             waiter.notify_one();
                         }
                         return outcome;
                     }
+                    ScopedStep::Probe(_) => unreachable!(),
+                }
+            }
+        })
+    }
+
+    fn recorded<'a>(
+        &'a self,
+        envelope: &'a CommandEnvelope,
+        target: Option<&'a PairChargeTargetWire>,
+    ) -> PairOwnerRecordedFuture<'a> {
+        Box::pin(async move {
+            if envelope.validate().is_err()
+                || target.is_some_and(|target| target.validate().is_err())
+            {
+                return Some((
+                    ReceiptOutcome::Denied,
+                    Some(transport_invalid().code.to_owned()),
+                ));
+            }
+            let identity = scoped_identity(envelope, target);
+            let Some(owner) = self.owners.get(&envelope.kind).cloned() else {
+                return None;
+            };
+            let mut probed = false;
+            loop {
+                let step = {
+                    let mut seen = seen_lock(&self.seen);
+                    if let Some((known, outcome, reason)) =
+                        seen.completed.get(&envelope.command_id)
+                    {
+                        Some(ScopedStep::Done(if *known == identity {
+                            (*outcome, reason.clone())
+                        } else {
+                            (
+                                ReceiptOutcome::Conflicted,
+                                Some("PAIR_COMMAND_CONFLICTED".to_owned()),
+                            )
+                        }))
+                    } else if let Some(flight) = seen.in_flight.get_mut(&envelope.command_id) {
+                        if flight.identity != identity {
+                            Some(ScopedStep::Done((
+                                ReceiptOutcome::Conflicted,
+                                Some("PAIR_COMMAND_CONFLICTED".to_owned()),
+                            )))
+                        } else {
+                            let notify = Arc::new(tokio::sync::Notify::new());
+                            flight.waiters.push(notify.clone());
+                            let mut notified = Box::pin(notify.clone().notified_owned());
+                            notified.as_mut().enable();
+                            Some(ScopedStep::Wait(
+                                ScopedWaiter {
+                                    seen: self.seen.clone(),
+                                    command_id: envelope.command_id.clone(),
+                                    notify,
+                                },
+                                notified,
+                            ))
+                        }
+                    } else if probed {
+                        None
+                    } else {
+                        seen.in_flight.insert(
+                            envelope.command_id.clone(),
+                            ScopedFlight {
+                                identity: identity.clone(),
+                                waiters: Vec::new(),
+                                probe: true,
+                            },
+                        );
+                        Some(ScopedStep::Probe(ScopedProbe {
+                            seen: self.seen.clone(),
+                            command_id: envelope.command_id.clone(),
+                            identity: identity.clone(),
+                            active: true,
+                        }))
+                    }
+                };
+                match step {
+                    Some(ScopedStep::Done(outcome)) => return Some(outcome),
+                    Some(ScopedStep::Wait(waiter, notified)) => {
+                        notified.await;
+                        drop(waiter);
+                    }
+                    Some(ScopedStep::Probe(mut probe)) => {
+                        probed = true;
+                        let outcome = owner.recorded(envelope, target).await;
+                        let (waiters, resolved) = {
+                            let mut seen = seen_lock(&self.seen);
+                            probe.active = false;
+                            match seen.in_flight.remove(&envelope.command_id) {
+                                Some(flight)
+                                    if flight.probe && flight.identity == identity =>
+                                {
+                                    if let Some((outcome, reason)) = outcome {
+                                        if matches!(
+                                            outcome,
+                                            ReceiptOutcome::Confirmed
+                                                | ReceiptOutcome::Conflicted
+                                        ) && seen
+                                            .completed
+                                            .insert(
+                                                envelope.command_id.clone(),
+                                                (identity.clone(), outcome, reason.clone()),
+                                            )
+                                            .is_none()
+                                        {
+                                            seen.order.push_back(envelope.command_id.clone());
+                                        }
+                                        while seen.completed.len()
+                                            > SCOPED_PAIR_COMMAND_SEEN_MAX
+                                        {
+                                            let Some(oldest) = seen.order.pop_front() else {
+                                                break;
+                                            };
+                                            if oldest != envelope.command_id {
+                                                seen.completed.remove(&oldest);
+                                            }
+                                        }
+                                        (flight.waiters, Some((outcome, reason)))
+                                    } else {
+                                        (flight.waiters, None)
+                                    }
+                                }
+                                Some(flight) => {
+                                    seen.in_flight
+                                        .insert(envelope.command_id.clone(), flight);
+                                    (Vec::new(), outcome)
+                                }
+                                None => (Vec::new(), outcome),
+                            }
+                        };
+                        for waiter in &waiters {
+                            waiter.notify_one();
+                        }
+                        if let Some(resolved) = resolved {
+                            return Some(resolved);
+                        }
+                    }
+                    Some(ScopedStep::Lead(_)) => unreachable!(),
+                    None => return None,
                 }
             }
         })
