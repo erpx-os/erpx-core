@@ -646,6 +646,12 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
     ) -> Result<(), Error> {
         let now = self.clock.now().get();
         let actor = self.current.user_id().as_str().to_owned();
+        if let Some(journal) = self.journal.take() {
+            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
+                .persist(&journal)
+                .await
+                .map_err(journal_error)?;
+        }
         match self.prepared.take().ok_or_else(changed)? {
             Prepared::Create(plan) => {
                 apply_landed_cost_create(c, &plan, self.request.key.as_str(), &actor, now).await?;
@@ -661,12 +667,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 )
                 .await?;
             }
-        }
-        if let Some(journal) = self.journal.take() {
-            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
-                .persist(&journal)
-                .await
-                .map_err(journal_error)?;
         }
         Ok(())
     }
