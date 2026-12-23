@@ -26,7 +26,7 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOpti
 use std::{
     collections::{BTreeMap, BTreeSet},
     str::FromStr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}},
     time::Duration,
 };
 
@@ -368,51 +368,78 @@ where
         .execute(&mut admin)
         .await
         .unwrap();
-        sqlx::raw_sql(AssertSqlSafe(format!(
-            "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; COMMENT ON DATABASE \"{name}\" IS '{lease}'"
-        )))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-        let config = DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
-        let pool = connect_pool(
-            &config,
-            PoolLimits {
-                max_connections: 2,
-                acquire_timeout: Duration::from_secs(5),
-            },
-        )
-        .await
-        .unwrap();
-        test(pool.clone()).await;
-        pool.close().await;
-        let ownership = sqlx::query(
-            "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
-        )
-        .bind(&name)
-        .fetch_one(&mut admin)
-        .await
-        .unwrap();
-        assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
-        assert_eq!(ownership.get::<String, _>("lease"), lease);
-        for attempt in 0..30 {
-            match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
-                .execute(&mut admin)
-                .await
-            {
-                Ok(_) => break,
-                Err(error)
-                    if error.as_database_error().and_then(|e| e.code()).as_deref()
-                        == Some("55006")
-                        && attempt < 29 =>
+        let retained: Arc<Mutex<Option<DatabasePool>>> = Arc::new(Mutex::new(None));
+        let slot = retained.clone();
+        let outcome = run_guarded(async {
+            sqlx::raw_sql(AssertSqlSafe(format!(
+                "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; COMMENT ON DATABASE \"{name}\" IS '{lease}'"
+            )))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+            let config =
+                DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
+            let pool = connect_pool(
+                &config,
+                PoolLimits {
+                    max_connections: 2,
+                    acquire_timeout: Duration::from_secs(5),
+                },
+            )
+            .await
+            .unwrap();
+            slot.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .replace(pool.clone());
+            test(pool.clone()).await;
+        })
+        .await;
+        let pool = retained.lock().unwrap_or_else(|error| error.into_inner()).take();
+        if let Some(pool) = pool {
+            pool.close().await;
+        }
+        let cleanup = run_guarded(async {
+            let ownership = sqlx::query(
+                "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
+            )
+            .bind(&name)
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
+            assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
+            assert_eq!(ownership.get::<String, _>("lease"), lease);
+            for attempt in 0..30 {
+                match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+                    .execute(&mut admin)
+                    .await
                 {
-                    std::thread::sleep(Duration::from_millis(100))
+                    Ok(_) => break,
+                    Err(error)
+                        if error.as_database_error().and_then(|e| e.code()).as_deref()
+                            == Some("55006")
+                            && attempt < 29 =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100))
+                    }
+                    Err(error) => panic!(
+                        "owned test database cleanup failed (SQLSTATE {:?})",
+                        error.as_database_error().and_then(|e| e.code())
+                    ),
                 }
-                Err(error) => panic!(
-                    "owned test database cleanup failed (SQLSTATE {:?})",
-                    error.as_database_error().and_then(|e| e.code())
-                ),
             }
+        })
+        .await;
+        match (outcome, cleanup) {
+            (Err(panic), Err(cleanup_panic)) => {
+                eprintln!(
+                    "owned test database cleanup failed after test panic: {}",
+                    panic_text(&cleanup_panic)
+                );
+                std::panic::resume_unwind(panic);
+            }
+            (Err(panic), Ok(())) => std::panic::resume_unwind(panic),
+            (Ok(()), Err(panic)) => std::panic::resume_unwind(panic),
+            (Ok(()), Ok(())) => {}
         }
     });
 }
@@ -424,16 +451,6 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
             migrate(&pool).await;
 
             let denied_cases: Vec<(MenuPublishInput, MenuPublishGateReason)> = vec![
-                (
-                    input(
-                        draft("Shift record", 1, false),
-                        MenuHumanDecision::Pending,
-                        Some("editor-1".to_owned()),
-                        true,
-                        0,
-                    ),
-                    MenuPublishGateReason::AwaitingDecision,
-                ),
                 (
                     input(
                         draft("Shift record", 1, false),
@@ -488,13 +505,39 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
                 &pool,
                 routed_input(
                     draft("Shift record", 1, false),
+                    MenuHumanDecision::SentForReview,
+                    Some("author-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            assert_eq!(gate.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(gate.actor_id.as_deref(), Some("author-1"));
+            assert!(reread_published(&pool).await.is_none());
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.version, 1);
+            assert_eq!(pending.title, "Shift record");
+            assert_eq!(record.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 4);
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
                     MenuHumanDecision::PublishApproved,
                     Some("editor-1".to_owned()),
                     true,
                     0,
                     &[],
                     true,
-                    Some("author-1"),
+                    None,
                 ),
             )
             .await
@@ -515,6 +558,7 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
             assert_eq!(saved.state.as_str(), "published");
             assert_eq!(saved.company_id, COMPANY);
             assert_eq!(saved.fields.len(), 1);
+            assert!(reread_pending(&pool).await.is_none());
             assert_eq!(assessment_count(&pool, MENU).await, 5);
             let row = sqlx::query(
                 "SELECT published_version,draft_version,impact_level,reason_codes,decision,actor_id,version_in_use \
@@ -688,9 +732,83 @@ fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
             assert_eq!(assessment_count(&pool, MENU).await, 1);
             assert!(reread_published(&pool).await.is_none());
 
+            let mut author_context = routed_context(true, &[], false, None);
+            author_context.actor_id = Some("author-1".to_owned());
             let gate = initial_via_http(
                 &pool,
-                routed_context(true, &[], true, Some("author-1")),
+                author_context.clone(),
+                http_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::SentForReview,
+                    0,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            assert_eq!(gate.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(gate.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(gate.version_in_use, 0);
+            assert_eq!(gate.assessment.published_version, 0);
+            assert_eq!(gate.assessment.draft_version, 1);
+            assert!(reread_published(&pool).await.is_none());
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.version, 1);
+            assert_eq!(pending.title, "Shift record");
+            assert_eq!(record.outcome, MenuPublishOutcome::RequiresReview);
+            assert_eq!(record.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 2);
+
+            let mut self_context = author_context.clone();
+            self_context.organization_approver = true;
+            let gate = initial_via_http(
+                &pool,
+                self_context,
+                http_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    0,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert_eq!(gate.actor_id.as_deref(), Some("author-1"));
+            assert!(reread_published(&pool).await.is_none());
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.title, "Shift record");
+            assert_eq!(record.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 3);
+
+            let mut approver_context = routed_context(true, &[], true, None);
+            approver_context.actor_id = Some("approver-1".to_owned());
+            let gate = initial_via_http(
+                &pool,
+                approver_context.clone(),
+                http_input(
+                    draft("Shift notes", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    0,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert_eq!(gate.actor_id.as_deref(), Some("approver-1"));
+            assert!(reread_published(&pool).await.is_none());
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.title, "Shift record");
+            assert_eq!(record.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 4);
+
+            let gate = initial_via_http(
+                &pool,
+                approver_context,
                 http_input(
                     draft("Shift record", 1, false),
                     MenuHumanDecision::PublishApproved,
@@ -700,7 +818,11 @@ fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
             .await
             .unwrap();
             assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
-            assert_eq!(assessment_count(&pool, MENU).await, 2);
+            assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+            assert_eq!(gate.actor_id.as_deref(), Some("approver-1"));
+            assert_eq!(gate.version_in_use, 0);
+            assert!(reread_pending(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 5);
 
             let gate = publish_via_http(
                 &pool,
@@ -715,7 +837,7 @@ fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
             .unwrap();
             assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
             assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
-            assert_eq!(assessment_count(&pool, MENU).await, 3);
+            assert_eq!(assessment_count(&pool, MENU).await, 6);
             let saved = reread_published(&pool).await.unwrap();
             assert_eq!(saved.version, 1);
             assert_eq!(saved.title, "Shift record");
@@ -733,7 +855,7 @@ fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
             .await
             .unwrap();
             assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
-            assert_eq!(assessment_count(&pool, MENU).await, 4);
+            assert_eq!(assessment_count(&pool, MENU).await, 7);
             assert!(reread_pending(&pool).await.is_some());
 
             let gate = review_via_http(
@@ -748,12 +870,12 @@ fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
             .unwrap();
             assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
             assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
-            assert_eq!(assessment_count(&pool, MENU).await, 5);
+            assert_eq!(assessment_count(&pool, MENU).await, 8);
             assert_eq!(reread_published(&pool).await.unwrap().version, 1);
             assert!(reread_pending(&pool).await.is_some());
 
             let stored = stored_via_ports(&pool, MENU, 100).await;
-            assert_eq!(stored.len(), 5);
+            assert_eq!(stored.len(), 8);
             assert_eq!(stored[0].reason, MenuPublishGateReason::MoneyWriteDenied);
             assert_eq!(stored[0].assessment.draft_version, 2);
             assert_eq!(stored[0].assessment.published_version, 1);
@@ -789,7 +911,7 @@ fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
                 Some("23514"),
                 "{delete}"
             );
-            assert_eq!(assessment_count(&pool, MENU).await, 5);
+            assert_eq!(assessment_count(&pool, MENU).await, 8);
         })
     });
 }
@@ -913,13 +1035,29 @@ async fn ws_bootstrap_menu(pool: &DatabasePool) {
         pool,
         routed_input(
             draft("Shift record", 1, false),
+            MenuHumanDecision::SentForReview,
+            Some("author-1".to_owned()),
+            true,
+            0,
+            &[],
+            false,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+    let gate = bootstrap(
+        pool,
+        routed_input(
+            draft("Shift record", 1, false),
             MenuHumanDecision::PublishApproved,
             Some("editor-1".to_owned()),
             true,
             0,
             &[],
             true,
-            Some("author-1"),
+            None,
         ),
     )
     .await
@@ -1155,6 +1293,10 @@ fn ws_db_code(error: &sqlx::Error) -> Option<String> {
         .and_then(|e| e.code())
         .as_deref()
         .map(str::to_owned)
+}
+
+fn ws_db_message(error: &sqlx::Error) -> Option<String> {
+    error.as_database_error().map(|e| e.message().to_owned())
 }
 
 async fn ws_mint_grant_raw(
@@ -1967,6 +2109,377 @@ fn workspace_revision_database_grant_forgery_denied() {
     });
 }
 
+async fn ws_app_tx<'pool>(
+    pool: &'pool DatabasePool,
+    app_role: &str,
+) -> sqlx::Transaction<'pool, sqlx::Postgres> {
+    let mut tx = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!("SET LOCAL ROLE \"{app_role}\"")))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+async fn ws_set_probe_migration_defaults(pool: &DatabasePool) {
+    sqlx::raw_sql(AssertSqlSafe(
+        "ALTER DEFAULT PRIVILEGES FOR ROLE erpx_probe_migration IN SCHEMA public \
+         GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO erpx_probe_app; \
+         ALTER DEFAULT PRIVILEGES FOR ROLE erpx_probe_migration IN SCHEMA public \
+         GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO erpx_probe_jobs; \
+         ALTER DEFAULT PRIVILEGES FOR ROLE erpx_probe_migration IN SCHEMA public \
+         GRANT USAGE,SELECT ON SEQUENCES TO erpx_probe_app; \
+         ALTER DEFAULT PRIVILEGES FOR ROLE erpx_probe_migration IN SCHEMA public \
+         GRANT USAGE,SELECT ON SEQUENCES TO erpx_probe_jobs",
+    ))
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = panic.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = panic.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic payload".to_owned()
+    }
+}
+
+async fn run_guarded<F>(checks: F) -> Result<F::Output, Box<dyn std::any::Any + Send + 'static>>
+where
+    F: std::future::Future,
+{
+    let mut checks = std::pin::pin!(checks);
+    std::future::poll_fn(|context| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            checks.as_mut().poll(context)
+        })) {
+            Ok(poll) => poll.map(Ok),
+            Err(panic) => std::task::Poll::Ready(Err(panic)),
+        }
+    })
+    .await
+}
+
+fn with_probe_database<F, Fut>(test: F)
+where
+    F: FnOnce(DatabasePool) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    sqlx::test_block_on(async move {
+        let fixture_url = std::env::var("ERPX_PROBE_FIXTURE_URL")
+            .expect("ERPX_PROBE_FIXTURE_URL required for isolated probe role fixture");
+        let fixture_options =
+            PgConnectOptions::from_str(&fixture_url).expect("invalid probe fixture URL");
+        assert_eq!(fixture_options.get_username(), "erpx_probe_migration");
+        assert_eq!(fixture_options.get_database(), Some("postgres"));
+        let socket = fixture_options
+            .get_socket()
+            .expect("probe fixture must use a unix socket")
+            .clone();
+        assert!(socket.is_absolute(), "probe fixture socket must be absolute");
+        let link =
+            std::fs::symlink_metadata(&socket).expect("probe fixture socket directory must exist");
+        assert!(
+            link.is_dir() && !link.file_type().is_symlink(),
+            "probe fixture socket directory must not be a symlink"
+        );
+        let socket = std::fs::canonicalize(&socket)
+            .expect("probe fixture socket directory must canonicalize");
+        let tmp = std::fs::canonicalize("/tmp").expect("/tmp must canonicalize");
+        let temp =
+            std::fs::canonicalize(std::env::temp_dir()).expect("temporary directory must canonicalize");
+        assert_ne!(
+            socket, tmp,
+            "probe fixture socket must not be the shared /tmp directory itself"
+        );
+        assert_ne!(
+            socket, temp,
+            "probe fixture socket must not be the shared temporary directory itself"
+        );
+        assert!(
+            socket.parent() == Some(tmp.as_path()) || socket.parent() == Some(temp.as_path()),
+            "probe fixture socket directory must be a private folder directly under /tmp or the temporary directory"
+        );
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let directory = std::fs::metadata(&socket).unwrap();
+        assert!(
+            directory.is_dir() && directory.mode() & 0o077 == 0,
+            "probe fixture socket directory must be owner-only private"
+        );
+        let socket_file = socket.join(format!(".s.PGSQL.{}", fixture_options.get_port()));
+        let socket_file =
+            std::fs::metadata(&socket_file).expect("probe fixture socket file must exist");
+        assert!(
+            socket_file.file_type().is_socket(),
+            "probe fixture socket file must be a socket"
+        );
+        assert_eq!(
+            directory.uid(),
+            socket_file.uid(),
+            "probe fixture socket directory must be owned by the socket owner"
+        );
+        let mut admin = PgConnection::connect_with(&fixture_options)
+            .await
+            .expect("probe migration role unavailable");
+        static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
+        let token = format!(
+            "{}{}{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT_DATABASE.fetch_add(1, Ordering::SeqCst)
+        );
+        let name = format!("erpx_probe_{token}");
+        let lease = format!("erpx-probe-role-test:{token}");
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE DATABASE \"{name}\" OWNER erpx_probe_migration TEMPLATE template0"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let retained: Arc<Mutex<Option<DatabasePool>>> = Arc::new(Mutex::new(None));
+        let slot = retained.clone();
+        let outcome = run_guarded(async {
+            sqlx::raw_sql(AssertSqlSafe(format!(
+                "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; GRANT CONNECT ON DATABASE \"{name}\" TO erpx_probe_app, erpx_probe_jobs; COMMENT ON DATABASE \"{name}\" IS '{lease}'"
+            )))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+            let config =
+                DatabaseConfig::from_options(fixture_options.clone().database(&name)).unwrap();
+            let pool = connect_pool(
+                &config,
+                PoolLimits {
+                    max_connections: 2,
+                    acquire_timeout: Duration::from_secs(5),
+                },
+            )
+            .await
+            .unwrap();
+            slot.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .replace(pool.clone());
+            ws_set_probe_migration_defaults(&pool).await;
+            test(pool.clone()).await;
+        })
+        .await;
+        let pool = retained.lock().unwrap_or_else(|error| error.into_inner()).take();
+        if let Some(pool) = pool {
+            pool.close().await;
+        }
+        let cleanup = run_guarded(async {
+            let ownership = sqlx::query(
+                "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
+            )
+            .bind(&name)
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
+            assert_eq!(ownership.get::<String, _>("owner"), "erpx_probe_migration");
+            assert_eq!(ownership.get::<String, _>("lease"), lease);
+            for attempt in 0..30 {
+                match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+                    .execute(&mut admin)
+                    .await
+                {
+                    Ok(_) => break,
+                    Err(error)
+                        if error.as_database_error().and_then(|e| e.code()).as_deref()
+                            == Some("55006")
+                            && attempt < 29 =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100))
+                    }
+                    Err(error) => panic!(
+                        "owned probe database cleanup failed (SQLSTATE {:?})",
+                        error.as_database_error().and_then(|e| e.code())
+                    ),
+                }
+            }
+        })
+        .await;
+        match (outcome, cleanup) {
+            (Err(panic), Err(cleanup_panic)) => {
+                eprintln!(
+                    "owned probe database cleanup failed after test panic: {}",
+                    panic_text(&cleanup_panic)
+                );
+                std::panic::resume_unwind(panic);
+            }
+            (Err(panic), Ok(())) => std::panic::resume_unwind(panic),
+            (Ok(()), Err(panic)) => std::panic::resume_unwind(panic),
+            (Ok(()), Ok(())) => {}
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL role fixture"]
+fn workspace_revision_app_role_activation_grant_boundary() {
+    with_probe_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            let privileges = sqlx::query(
+                "SELECT has_table_privilege('erpx_probe_app','public.workspace_document_activation_grants','INSERT') AS app_insert,has_table_privilege('erpx_probe_app','public.workspace_document_activation_grants','UPDATE') AS app_update,has_table_privilege('erpx_probe_app','public.workspace_document_activation_grants','DELETE') AS app_delete,has_table_privilege('erpx_probe_app','public.workspace_document_activation_grants','TRUNCATE') AS app_truncate,has_table_privilege('erpx_probe_jobs','public.workspace_document_activation_grants','INSERT') AS jobs_insert,has_table_privilege('erpx_probe_jobs','public.workspace_document_activation_grants','UPDATE') AS jobs_update,has_table_privilege('erpx_probe_jobs','public.workspace_document_activation_grants','DELETE') AS jobs_delete,has_table_privilege('erpx_probe_jobs','public.workspace_document_activation_grants','TRUNCATE') AS jobs_truncate",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            for alias in [
+                "app_insert",
+                "app_update",
+                "app_delete",
+                "app_truncate",
+                "jobs_insert",
+                "jobs_update",
+                "jobs_delete",
+                "jobs_truncate",
+            ] {
+                assert!(
+                    !privileges.get::<bool, _>(alias),
+                    "migration must leave {alias} denied"
+                );
+            }
+            let gate = sqlx::query(
+                "SELECT current_user::text AS actor,session_user::text AS session_actor,rolsuper,rolcreaterole,EXISTS(SELECT 1 FROM pg_roles WHERE rolname='erpx_probe_app') AS app_exists,COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname='erpx_probe_app'),false) AS app_canlogin,pg_has_role(current_user::text,'erpx_probe_app','MEMBER') AS app_member,EXISTS(SELECT 1 FROM pg_roles WHERE rolname='erpx_probe_jobs') AS jobs_exists,COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname='erpx_probe_jobs'),false) AS jobs_canlogin FROM pg_roles WHERE rolname=current_user",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(gate.get::<String, _>("actor"), "erpx_probe_migration");
+            assert_eq!(
+                gate.get::<String, _>("session_actor"),
+                "erpx_probe_migration"
+            );
+            assert!(!gate.get::<bool, _>("rolsuper"));
+            assert!(!gate.get::<bool, _>("rolcreaterole"));
+            assert!(
+                gate.get::<bool, _>("app_exists"),
+                "isolated fixture must pre-create erpx_probe_app"
+            );
+            assert!(
+                gate.get::<bool, _>("app_member"),
+                "erpx_probe_migration must be a member of erpx_probe_app"
+            );
+            assert!(
+                !gate.get::<bool, _>("app_canlogin"),
+                "erpx_probe_app must be NOLOGIN"
+            );
+            assert!(
+                gate.get::<bool, _>("jobs_exists"),
+                "isolated fixture must pre-create erpx_probe_jobs"
+            );
+            assert!(
+                !gate.get::<bool, _>("jobs_canlogin"),
+                "erpx_probe_jobs must be NOLOGIN"
+            );
+            let app_role = "erpx_probe_app".to_owned();
+            ws_seed_principals(&pool).await;
+            ws_bootstrap_menu(&pool).await;
+            let doc1 = ws_document(1, "Shift workspace", "ext/shift-record", false, "published");
+            let doc2 = ws_document(2, "Shift boards", "ext/shift-record", false, "published");
+            ws_insert(&pool, ws_record(doc1.clone())).await.unwrap();
+            ws_insert(&pool, ws_record(doc2.clone())).await.unwrap();
+            ws_publish_doc(&pool, &doc1, &doc1, 0, "approver-1", 1_700_000_100).await;
+            let assessment = ws_assessment(&pool, &doc1, &doc2).await;
+            let menu_hash = assessment.menu_hash.clone();
+            let decision = assessment.decide(
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+            );
+            let request = ws_request(COMPANY, 2, 1, decision, "approver-1", 1_700_000_200);
+            let mut tx = ws_app_tx(&pool, &app_role).await;
+            let applied = {
+                let mut ports = PgWorkspaceRevision::new(&mut *tx);
+                ports.publish(&request).await.unwrap()
+            };
+            tx.commit().await.unwrap();
+            assert_eq!(applied.assessment.candidate_version, 2);
+            let pointer = ws_active(&pool).await.unwrap().unwrap();
+            assert_eq!(pointer.version, 2);
+            assert_eq!(pointer.pointer_version, 2);
+            let mut tx = ws_app_tx(&pool, &app_role).await;
+            let direct_insert = sqlx::query(
+                "INSERT INTO public.workspace_document_activation_grants(grant_id,company_id,workspace_id,menu_id,candidate_version,candidate_hash,baseline_version,baseline_hash,menu_hash,actor_id,expected_pointer_version,granted_at,expires_at) VALUES ('app-role-direct-insert',$1,$2,$3,2,$4,1,$5,$6,'approver-1',2,1700000500,1700000800)",
+            )
+            .bind(COMPANY)
+            .bind(WS)
+            .bind(MENU)
+            .bind(doc2.content_hash())
+            .bind(doc1.content_hash())
+            .bind(&menu_hash)
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+            assert_eq!(
+                ws_db_code(&direct_insert).as_deref(),
+                Some("42501"),
+                "{direct_insert}"
+            );
+            tx.rollback().await.unwrap();
+            let mut tx = ws_app_tx(&pool, &app_role).await;
+            let direct_update = sqlx::query(
+                "UPDATE public.workspace_document_activation_grants SET actor_id='editor-1' WHERE company_id=$1 AND workspace_id=$2 AND consumed_at IS NOT NULL",
+            )
+            .bind(COMPANY)
+            .bind(WS)
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+            assert_eq!(
+                ws_db_code(&direct_update).as_deref(),
+                Some("42501"),
+                "{direct_update}"
+            );
+            tx.rollback().await.unwrap();
+            let mut tx = ws_app_tx(&pool, &app_role).await;
+            let direct_delete = sqlx::query(
+                "DELETE FROM public.workspace_document_activation_grants WHERE company_id=$1 AND workspace_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(WS)
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+            assert_eq!(
+                ws_db_code(&direct_delete).as_deref(),
+                Some("42501"),
+                "{direct_delete}"
+            );
+            tx.rollback().await.unwrap();
+            let mut tx = ws_app_tx(&pool, &app_role).await;
+            let forged = sqlx::query_scalar::<_, String>(
+                "SELECT public.workspace_document_create_activation_grant('app-role-forged',$1,$2,$3,2,$4,2,$5,$6,'editor-1',2,1700000500,1700000800,false,'{}'::text[])",
+            )
+            .bind(COMPANY)
+            .bind(WS)
+            .bind(MENU)
+            .bind(doc2.content_hash())
+            .bind(doc2.content_hash())
+            .bind(&menu_hash)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_err();
+            assert_eq!(ws_db_code(&forged).as_deref(), Some("23514"), "{forged}");
+            assert!(
+                ws_db_message(&forged)
+                    .is_some_and(|message| message.contains("WORKSPACE_DOCUMENT_GRANT_SAME_ACTOR")),
+                "{forged}"
+            );
+            tx.rollback().await.unwrap();
+            let pointer = ws_active(&pool).await.unwrap().unwrap();
+            assert_eq!(pointer.version, 2);
+            assert_eq!(pointer.pointer_version, 2);
+        })
+    });
+}
+
 #[test]
 fn workspace_revision_publish_under_pg_catalog_search_path() {
     with_database(|pool| {
@@ -2034,7 +2547,7 @@ fn initial_and_routed_diff_publication_reject_unrouted_and_self_approval() {
                     0,
                     &[],
                     true,
-                    Some("editor-1"),
+                    Some("author-1"),
                 ),
             )
             .await
@@ -2042,7 +2555,83 @@ fn initial_and_routed_diff_publication_reject_unrouted_and_self_approval() {
             assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
             assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
             assert!(reread_published(&pool).await.is_none());
+            assert!(reread_pending(&pool).await.is_none());
             assert_eq!(assessment_count(&pool, MENU).await, 2);
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::SentForReview,
+                    Some("author-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            assert_eq!(gate.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(gate.actor_id.as_deref(), Some("author-1"));
+            assert!(reread_published(&pool).await.is_none());
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.version, 1);
+            assert_eq!(pending.title, "Shift record");
+            assert_eq!(record.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 3);
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("author-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    true,
+                    Some("editor-1"),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert_eq!(gate.actor_id.as_deref(), Some("author-1"));
+            assert!(reread_published(&pool).await.is_none());
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.title, "Shift record");
+            assert_eq!(record.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 4);
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift notes", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    true,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert!(reread_published(&pool).await.is_none());
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.title, "Shift record");
+            assert_eq!(record.decision, MenuHumanDecision::SentForReview);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 5);
 
             let gate = bootstrap(
                 &pool,
@@ -2059,30 +2648,12 @@ fn initial_and_routed_diff_publication_reject_unrouted_and_self_approval() {
             )
             .await
             .unwrap();
-            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
-            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
-            assert!(reread_published(&pool).await.is_none());
-            assert_eq!(assessment_count(&pool, MENU).await, 3);
-
-            let gate = bootstrap(
-                &pool,
-                routed_input(
-                    draft("Shift record", 1, false),
-                    MenuHumanDecision::PublishApproved,
-                    Some("editor-1".to_owned()),
-                    true,
-                    0,
-                    &[],
-                    true,
-                    Some("author-1"),
-                ),
-            )
-            .await
-            .unwrap();
             assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
             assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+            assert_eq!(gate.actor_id.as_deref(), Some("editor-1"));
             assert_eq!(reread_published(&pool).await.unwrap().version, 1);
-            assert_eq!(assessment_count(&pool, MENU).await, 4);
+            assert!(reread_pending(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 6);
 
             let gate = publish(
                 &pool,
@@ -2099,7 +2670,7 @@ fn initial_and_routed_diff_publication_reject_unrouted_and_self_approval() {
             assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
             assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Low);
             assert_eq!(reread_published(&pool).await.unwrap().version, 2);
-            assert_eq!(assessment_count(&pool, MENU).await, 5);
+            assert_eq!(assessment_count(&pool, MENU).await, 7);
 
             let required_change = json!({
                 "id": MENU,
@@ -2133,49 +2704,93 @@ fn initial_and_routed_diff_publication_reject_unrouted_and_self_approval() {
             );
             assert_eq!(reread_published(&pool).await.unwrap().version, 2);
             assert!(reread_pending(&pool).await.is_none());
-            assert_eq!(assessment_count(&pool, MENU).await, 6);
+            assert_eq!(assessment_count(&pool, MENU).await, 8);
 
             let gate = publish(
                 &pool,
                 routed_input(
                     required_change.clone(),
-                    MenuHumanDecision::PublishApproved,
-                    Some("editor-1".to_owned()),
+                    MenuHumanDecision::Pending,
+                    Some("author-1".to_owned()),
                     true,
                     2,
                     &[],
-                    true,
-                    Some("editor-1"),
-                ),
-            )
-            .await
-            .unwrap();
-            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
-            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
-            assert_eq!(reread_published(&pool).await.unwrap().version, 2);
-            assert!(reread_pending(&pool).await.is_none());
-            assert_eq!(assessment_count(&pool, MENU).await, 7);
-
-            let gate = publish(
-                &pool,
-                routed_input(
-                    required_change,
-                    MenuHumanDecision::PublishApproved,
-                    Some("editor-1".to_owned()),
-                    true,
-                    2,
-                    &[],
-                    true,
-                    Some("author-1"),
+                    false,
+                    None,
                 ),
             )
             .await
             .unwrap();
             assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
             assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
+            assert_eq!(gate.decision, MenuHumanDecision::Pending);
+            assert_eq!(gate.actor_id.as_deref(), Some("author-1"));
             assert_eq!(reread_published(&pool).await.unwrap().version, 2);
-            assert!(reread_pending(&pool).await.is_some());
-            assert_eq!(assessment_count(&pool, MENU).await, 8);
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.version, 3);
+            assert_eq!(record.decision, MenuHumanDecision::Pending);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 9);
+
+            let mut self_context = routed_context(true, &[], true, None);
+            self_context.actor_id = Some("author-1".to_owned());
+            let gate = publish_via_http(
+                &pool,
+                self_context,
+                http_input(
+                    required_change.clone(),
+                    MenuHumanDecision::PublishApproved,
+                    2,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert_eq!(gate.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(reread_published(&pool).await.unwrap().version, 2);
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.version, 3);
+            assert_eq!(record.decision, MenuHumanDecision::Pending);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 10);
+
+            let approver_context = routed_context(true, &[], true, None);
+            let error = publish_via_http(
+                &pool,
+                approver_context.clone(),
+                http_input(
+                    draft("Shift notes revised", 3, false),
+                    MenuHumanDecision::PublishApproved,
+                    2,
+                ),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                record_code(&error),
+                "MENU_PUBLISH_STORED_DRAFT_MISMATCH"
+            );
+            assert_eq!(reread_published(&pool).await.unwrap().version, 2);
+            let (pending, record) = reread_pending(&pool).await.unwrap();
+            assert_eq!(pending.version, 3);
+            assert_eq!(record.decision, MenuHumanDecision::Pending);
+            assert_eq!(record.actor_id.as_deref(), Some("author-1"));
+            assert_eq!(assessment_count(&pool, MENU).await, 10);
+
+            let gate = publish_via_http(
+                &pool,
+                approver_context,
+                http_input(required_change, MenuHumanDecision::PublishApproved, 2),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+            assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+            assert_eq!(gate.actor_id.as_deref(), Some("editor-1"));
+            assert_eq!(reread_published(&pool).await.unwrap().version, 3);
+            assert!(reread_pending(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 11);
         })
     });
 }
