@@ -259,6 +259,19 @@ async fn apps_live_post_comment_reaction_round_trip_and_denied_writes() {
         .unwrap();
         assert_eq!(post_count, 1);
 
+        let reads_before: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM social_posts WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM social_comments WHERE post_id=$1),\
+             (SELECT count(*)::bigint FROM social_reactions WHERE post_id=$1),\
+             (SELECT version::bigint FROM social_posts WHERE id=$1),\
+             (SELECT count(*)::bigint FROM social_post_drafts WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM social_follows WHERE target_type='post' AND target_id=$1)",
+        )
+        .bind(&post_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
         let (status, feed) = call(
             addr,
             "GET",
@@ -269,6 +282,48 @@ async fn apps_live_post_comment_reaction_round_trip_and_denied_writes() {
         .await;
         assert_eq!(status, 200, "{feed}");
         assert!(feed_has(&feed, &post_id), "{feed}");
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/posts/{post_id}"),
+            hdrs(&reviewer, "finance-fixture-b", "3", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["id"], post_id, "{detail}");
+
+        let (status, home) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/page",
+            hdrs(&reviewer, "finance-fixture-b", "3", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{home}");
+        assert!(
+            home["data"]["posts"].as_array().is_some_and(|posts| posts
+                .iter()
+                .any(|row| row.get("id").and_then(|v| v.as_str()) == Some(post_id.as_str()))),
+            "{home}"
+        );
+        assert!(home["data"]["milestones"].is_array(), "{home}");
+
+        let reads_after: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM social_posts WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM social_comments WHERE post_id=$1),\
+             (SELECT count(*)::bigint FROM social_reactions WHERE post_id=$1),\
+             (SELECT version::bigint FROM social_posts WHERE id=$1),\
+             (SELECT count(*)::bigint FROM social_post_drafts WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM social_follows WHERE target_type='post' AND target_id=$1)",
+        )
+        .bind(&post_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(reads_after, reads_before);
 
         let mut ch = hdrs(
             &reviewer,
