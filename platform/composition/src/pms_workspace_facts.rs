@@ -192,6 +192,62 @@ async fn pos_totals(
     ))
 }
 
+async fn guarded_pos_totals(
+    c: &mut PgConnection,
+    company: &str,
+    branch: &str,
+    date: &str,
+    property: &str,
+    tx_bound: bool,
+) -> Option<(i64, i64, i64, i64)> {
+    if tx_bound {
+        sqlx::query(GUARD_SAVEPOINT_SQL)
+            .execute(&mut *c)
+            .await
+            .ok()?;
+    }
+    let counted = match pos_tables_present(c).await {
+        Ok(true) => pos_totals(c, company, branch, date, property).await.ok(),
+        _ => None,
+    };
+    if tx_bound {
+        if counted.is_none() {
+            sqlx::query(GUARD_ROLLBACK_SQL)
+                .execute(&mut *c)
+                .await
+                .ok()?;
+        }
+        sqlx::query(GUARD_RELEASE_SQL)
+            .execute(&mut *c)
+            .await
+            .ok()?;
+    }
+    counted
+}
+
+async fn guarded_exists(
+    c: &mut PgConnection,
+    sql: &'static str,
+    binds: &[&str],
+) -> bool {
+    if sqlx::query(GUARD_SAVEPOINT_SQL).execute(&mut *c).await.is_err() {
+        return false;
+    }
+    let found = exists(c, sql, binds).await.ok();
+    if found.is_none()
+        && sqlx::query(GUARD_ROLLBACK_SQL)
+            .execute(&mut *c)
+            .await
+            .is_err()
+    {
+        return false;
+    }
+    if sqlx::query(GUARD_RELEASE_SQL).execute(&mut *c).await.is_err() {
+        return false;
+    }
+    found.unwrap_or(false)
+}
+
 async fn guarded_day_controls(
     c: &mut PgConnection,
     scope: &PmsNightControlScope,
@@ -978,7 +1034,7 @@ pub async fn precompute_workspace_cross_owner(
     let stripe_connection = match &mut pos_connection {
         Some(pos) => exists(&mut *pos, STRIPE_CONNECTION_SQL, &[company]).await?,
         None if matches!(pos_reads, PmsWorkspacePosReads::LegacyHolding) => {
-            exists(connection, STRIPE_CONNECTION_SQL, &[company]).await?
+            guarded_exists(connection, STRIPE_CONNECTION_SQL, &[company]).await
         }
         None => false,
     };
@@ -987,7 +1043,7 @@ pub async fn precompute_workspace_cross_owner(
             exists(&mut *pos, CONNECT_READY_SQL, &[company, stripe_live.as_str()]).await?
         }
         None if matches!(pos_reads, PmsWorkspacePosReads::LegacyHolding) => {
-            exists(connection, CONNECT_READY_SQL, &[company, stripe_live.as_str()]).await?
+            guarded_exists(connection, CONNECT_READY_SQL, &[company, stripe_live.as_str()]).await
         }
         None => false,
     };
@@ -1037,39 +1093,56 @@ pub async fn precompute_workspace_cross_owner(
             let timezone = property_timezone(&row.config_json)?;
             let totals = match &mut pos_connection {
                 Some(pos) => {
-                    pos_totals(&mut *pos, company, &row.branch_id, &row.business_date, &row.id)
-                        .await?
-                }
-                None if matches!(pos_reads, PmsWorkspacePosReads::LegacyHolding) => {
-                    pos_totals(connection, company, &row.branch_id, &row.business_date, &row.id)
-                        .await?
-                }
-                None => (0, 0, 0, 0),
-            };
-            let day_controls = match &mut pos_connection {
-                Some(pos) => {
-                    split_day_controls(
+                    guarded_pos_totals(
                         &mut *pos,
-                        connection,
-                        &control_scope,
-                        &timezone,
+                        company,
+                        &row.branch_id,
                         &row.business_date,
-                        totals,
+                        &row.id,
+                        false,
                     )
-                    .await?
+                    .await
                 }
                 None if matches!(pos_reads, PmsWorkspacePosReads::LegacyHolding) => {
-                    guarded_day_controls(
+                    guarded_pos_totals(
                         connection,
-                        &control_scope,
-                        &timezone,
+                        company,
+                        &row.branch_id,
                         &row.business_date,
-                        totals,
+                        &row.id,
                         true,
                     )
-                    .await?
+                    .await
                 }
                 None => None,
+            };
+            let day_controls = match totals {
+                None => None,
+                Some(totals) => match &mut pos_connection {
+                    Some(pos) => {
+                        split_day_controls(
+                            &mut *pos,
+                            connection,
+                            &control_scope,
+                            &timezone,
+                            &row.business_date,
+                            totals,
+                        )
+                        .await?
+                    }
+                    None if matches!(pos_reads, PmsWorkspacePosReads::LegacyHolding) => {
+                        guarded_day_controls(
+                            connection,
+                            &control_scope,
+                            &timezone,
+                            &row.business_date,
+                            totals,
+                            true,
+                        )
+                        .await?
+                    }
+                    None => None,
+                },
             };
             (
                 Some(scope),
@@ -1202,6 +1275,70 @@ mod tests {
                 .day_controls("company-1", "branch-1", "property-2", "2026-09-02")
                 .await
                 .unwrap_err(),
+        );
+        closed(
+            &owner
+                .day_controls("company-2", "branch-1", "property-1", "2026-09-02")
+                .await
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn absent_pos_tables_degrade_totals_to_no_day_controls() {
+        let source = include_str!("pms_workspace_facts.rs");
+        let impl_source = source.split("\n#[cfg(test)]").next().unwrap();
+        assert_eq!(impl_source.matches("guarded_pos_totals(").count(), 3);
+        assert_eq!(impl_source.matches("fn pos_totals(").count(), 1);
+        assert_eq!(impl_source.matches("pos_totals(c, company").count(), 1);
+        let precompute = impl_source
+            .split("pub async fn precompute_workspace_cross_owner")
+            .nth(1)
+            .unwrap();
+        assert!(!precompute.contains("pos_totals(&mut *pos"));
+        assert!(!precompute.contains("pos_totals(connection"));
+        assert!(precompute.contains("None => None,\n                Some(totals) => match &mut pos_connection"));
+    }
+
+    #[test]
+    fn legacy_pos_connections_degrade_to_false() {
+        let source = include_str!("pms_workspace_facts.rs");
+        let impl_source = source.split("\n#[cfg(test)]").next().unwrap();
+        let helper = impl_source
+            .split("async fn guarded_exists(")
+            .nth(1)
+            .unwrap()
+            .split("async fn guarded_day_controls(")
+            .next()
+            .unwrap();
+        assert!(helper.contains("GUARD_SAVEPOINT_SQL"));
+        assert!(helper.contains("GUARD_ROLLBACK_SQL"));
+        assert!(helper.contains("GUARD_RELEASE_SQL"));
+        assert!(helper.contains("found.unwrap_or(false)"));
+        let precompute = impl_source
+            .split("pub async fn precompute_workspace_cross_owner")
+            .nth(1)
+            .unwrap();
+        assert_eq!(precompute.matches("guarded_exists(connection").count(), 2);
+        assert_eq!(
+            precompute
+                .matches("exists(connection, STRIPE_CONNECTION_SQL")
+                .count(),
+            1
+        );
+        assert_eq!(
+            precompute
+                .matches("exists(connection, CONNECT_READY_SQL")
+                .count(),
+            1
+        );
+        assert_eq!(
+            precompute.matches("exists(&mut *pos, STRIPE_CONNECTION_SQL").count(),
+            1
+        );
+        assert_eq!(
+            precompute.matches("exists(&mut *pos, CONNECT_READY_SQL").count(),
+            1
         );
     }
 

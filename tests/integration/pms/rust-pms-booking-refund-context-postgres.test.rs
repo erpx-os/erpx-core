@@ -104,6 +104,18 @@ async fn seed(control: &DatabasePool, holding: &DatabasePool, now: i64) {
         .bind(COMPANY).execute(&mut *h).await.unwrap();
     sqlx::query("INSERT INTO pms_booking_refund_requests(id,payment_id,amount_minor,allocations_json,reason,requested_by,state,generation,created_at,updated_at) VALUES('req-3','pay-3',2000,'[]','Guest asked','user-1','failed',0,1,1)")
         .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('guest-1','prop-1','guest','{\"name\":\"Shared Guest\"}',1,1)")
+        .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('prop-2','other-co','branch','Harbor','2026-11-04','open','{}',1,'maker',1)")
+        .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('res-2','prop-2','reservation','{\"number\":\"BK-2\"}',1,1)")
+        .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('guest-2','prop-2','guest','{\"name\":\"Shared Guest\"}',1,1)")
+        .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-4','prop-2','res-2','other-co','other','acct-4',false,5000,'THB','cs-4','https://pay.example/cs-4','confirmed',99,1,1)")
+        .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_booking_refund_requests(id,payment_id,amount_minor,allocations_json,reason,requested_by,state,generation,created_at,updated_at) VALUES('req-4','pay-4',2000,'[]','Guest asked','user-1','failed',0,1,1)")
+        .execute(&mut *h).await.unwrap();
 }
 
 async fn call(port: u16, path: &str, cookie: Option<&str>) -> (u16, serde_json::Value, String) {
@@ -190,6 +202,12 @@ async fn refund_context_end_to_end_against_native_service() {
         sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-1','prop-1','res-1',$1,'acme','acct-pos',true,5000,'THB','cs-pos','https://pay.example/cs-pos','confirmed',99,1,1)")
             .bind(COMPANY).execute(&mut *c).await.unwrap();
         sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-2','prop-1','res-1','other-co','acme','acct-pos-2',true,5000,'THB','cs-pos-2','https://pay.example/cs-pos-2','confirmed',99,1,1)")
+            .execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('prop-2','other-co','branch','Harbor','2026-11-04','open','{}',1,'maker',1)")
+            .execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('res-2','prop-2','reservation','{\"number\":\"BK-2\"}',1,1)")
+            .execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-4','prop-2','res-2','other-co','other','acct-4',true,5000,'THB','cs-4','https://pay.example/cs-4','confirmed',99,1,1)")
             .execute(&mut *c).await.unwrap();
     }
     let now = now_ms();
@@ -430,6 +448,18 @@ async fn refund_context_end_to_end_against_native_service() {
         "PMS_REFUND_CONTEXT_ABSENT"
     );
 
+    let (other_hotel, other_hotel_value, _) = call(
+        PORT,
+        "/api/v1/holdings/acme/pms/booking-refunds/context?request=req-4",
+        Some(TOKEN_CHILD),
+    )
+    .await;
+    assert_eq!(other_hotel, 404, "{other_hotel_value}");
+    assert_eq!(
+        other_hotel_value["error"]["code"],
+        "PMS_REFUND_CONTEXT_ABSENT"
+    );
+
     let (unavailable_status, unavailable_value, _) = call(
         PORT,
         "/api/v1/holdings/acme/pms/booking-refunds/context?request=req-3",
@@ -507,6 +537,25 @@ async fn refund_context_end_to_end_against_native_service() {
                 .await
                 .unwrap();
         assert_eq!(foreign_state, "failed");
+        let other_hotel_state: String =
+            sqlx::query_scalar("SELECT state FROM pms_booking_refund_requests WHERE id='req-4'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(other_hotel_state, "failed");
+        let guest_names: Vec<String> = sqlx::query_scalar(
+            "SELECT data_json::jsonb->>'name' FROM pms_records WHERE id IN ('guest-1','guest-2') ORDER BY id",
+        )
+        .fetch_all(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(
+            guest_names,
+            vec![
+                "Shared Guest".to_owned(),
+                "Shared Guest".to_owned()
+            ]
+        );
     }
     {
         let mut c = pos.raw().acquire().await.unwrap();

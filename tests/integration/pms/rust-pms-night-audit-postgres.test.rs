@@ -2549,3 +2549,89 @@ async fn sequential_two_night_close_posts_each_night_once() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn night_job_retry_after_commit_does_not_close_the_next_business_day() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(
+            &holding,
+            "night-retry",
+            "property-closing",
+            "company",
+            "2026-11-04",
+            1,
+        )
+        .await;
+        priced_stay(&holding, "property-closing", "stay-priced", "account-priced").await;
+        guest_account(&holding, "property-closing", "account-priced", 50, 0).await;
+        let job = pending_job(&holding, "property-closing", "night-retry").await;
+        let unit = PgUnitOfWork::new(holding.clone());
+        let key = CommandKey::new("night-job-retry-001").unwrap();
+        let settlement = run_night_audit_job(&unit, &job, &company_actor(), &key, 5_000)
+            .await
+            .unwrap();
+        match settlement {
+            PmsNightAuditSettlement::Completed(result) => {
+                assert_eq!(result.id, "night-retry");
+                assert_eq!(result.property_id, "property-closing");
+                assert_eq!(result.version, 2);
+            }
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+
+        let retry_key = CommandKey::new("night-job-retry-002").unwrap();
+        let retry = run_night_audit_job(&unit, &job, &company_actor(), &retry_key, 9_000)
+            .await
+            .unwrap();
+        match retry {
+            PmsNightAuditSettlement::Blocked { code } => {
+                assert_eq!(code, "PMS_NIGHT_CLOSED")
+            }
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+        let mut tx = serializable(&holding).await;
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("open".to_owned(), "2026-11-05".to_owned(), 2)
+        );
+        let night = json_value(&mut tx, "night-retry").await;
+        assert_eq!(night["state"], "completed");
+        assert_eq!(night["completedAt"], 5_000);
+        let (state, _, error) = job_row(&mut tx, "night-retry").await.unwrap();
+        assert_eq!(state, "completed");
+        assert_eq!(error, "");
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-priced:2026-11-05").await,
+            0
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-priced:2026-11-05").await,
+            0
+        );
+        let (account, version, updated_at) = account_row(&mut tx, "account-priced").await;
+        assert_eq!(account["due"], 284);
+        assert_eq!(account["advance"], 0);
+        assert_eq!(account["state"], "open");
+        assert_eq!(version, 2);
+        assert_eq!(updated_at, 5_000);
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, key.as_str()).await, 1, "{sql}");
+            assert_eq!(count(&mut tx, sql, retry_key.as_str()).await, 0, "{sql}");
+        }
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}

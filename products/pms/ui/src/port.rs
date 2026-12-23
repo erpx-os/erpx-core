@@ -244,6 +244,48 @@ pub struct GuestAccountDetail {
     pub entries: Vec<Entry>,
 }
 
+pub const HOTEL_METRICS: [&str; 4] = ["occupancy", "adr", "revpar", "room_revenue"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HotelOverview {
+    pub id: String,
+    pub name: String,
+    pub branch_id: String,
+    pub business_date: String,
+    pub state: String,
+    pub capacity: i64,
+    pub sold: i64,
+    pub inspected: i64,
+    pub room_count: i64,
+    pub arrivals: i64,
+    pub departures: i64,
+    pub currency: String,
+    pub occupancy: Option<f64>,
+    pub room_revenue: Option<i64>,
+    pub adr: Option<f64>,
+    pub revpar: Option<f64>,
+    pub receivable: Option<i64>,
+    pub advance: Option<i64>,
+    pub deposit: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HotelSourceRow {
+    pub id: String,
+    pub kind: String,
+    pub version: i64,
+    pub data: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HotelSourcesPage {
+    pub hotel: HotelOverview,
+    pub metric: String,
+    pub rows: Vec<HotelSourceRow>,
+    pub page: i64,
+    pub has_next: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refund {
     pub id: String,
@@ -830,6 +872,26 @@ pub struct SettingsPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushPreferences {
+    pub enabled: bool,
+    pub work_enabled: bool,
+    pub mention_enabled: bool,
+    pub system_enabled: bool,
+    pub calendar_enabled: bool,
+    pub notice_enabled: bool,
+    pub quiet_start_minute: Option<i64>,
+    pub quiet_end_minute: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushSettings {
+    pub available: bool,
+    pub public_key: Option<String>,
+    pub preferences: Option<PushPreferences>,
+    pub device_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PmsError {
     Unauthorized,
     Forbidden,
@@ -1349,6 +1411,202 @@ pub fn can_audit_write(permissions: &[String]) -> bool {
 
 pub fn can_cashier(permissions: &[String]) -> bool {
     has_perm(permissions, "pms.cashier")
+}
+
+pub const CASHIER_RECORD_KINDS: [&str; 4] = [
+    "pms_record",
+    "pms_entry",
+    "pms_hotel_sources",
+    "pms_hotel_record",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CashierRecordTarget {
+    Stay,
+    Entry,
+    HotelSources,
+    HotelRecord,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CashierRecord {
+    Stay(Stay),
+    Entry(Entry),
+    HotelSources(HotelSourcesPage),
+    HotelRecord(HotelSourceRow),
+}
+
+pub fn cashier_record_target(
+    app: &str,
+    kind: &str,
+    section: &str,
+) -> Result<CashierRecordTarget, PmsError> {
+    if app != "pms" || section != "overview" {
+        return Err(PmsError::NotFound);
+    }
+    match kind {
+        "pms_record" => Ok(CashierRecordTarget::Stay),
+        "pms_entry" => Ok(CashierRecordTarget::Entry),
+        "pms_hotel_sources" => Ok(CashierRecordTarget::HotelSources),
+        "pms_hotel_record" => Ok(CashierRecordTarget::HotelRecord),
+        _ => Err(PmsError::NotFound),
+    }
+}
+
+pub fn can_cashier_record(permissions: &[String]) -> bool {
+    can_cashier(permissions)
+}
+
+pub const ROOMS_RECORD_KINDS: [&str; 4] = [
+    "pms_record",
+    "pms_entry",
+    "pms_hotel_sources",
+    "pms_hotel_record",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomsRecordRoute {
+    Room,
+    Entry,
+    HotelSources,
+    HotelRecord,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoomsRecord {
+    Room(Room),
+    Entry(Entry),
+    HotelSources(HotelSourcesPage),
+    HotelRecord(HotelSourceRow),
+}
+
+pub fn rooms_record_route(
+    app: &str,
+    kind: &str,
+    section: &str,
+) -> Result<RoomsRecordRoute, PmsError> {
+    if app != "pms" || section != "overview" {
+        return Err(PmsError::NotFound);
+    }
+    match kind {
+        "pms_record" => Ok(RoomsRecordRoute::Room),
+        "pms_entry" => Ok(RoomsRecordRoute::Entry),
+        "pms_hotel_sources" => Ok(RoomsRecordRoute::HotelSources),
+        "pms_hotel_record" => Ok(RoomsRecordRoute::HotelRecord),
+        _ => Err(PmsError::NotFound),
+    }
+}
+
+pub fn can_rooms_record(
+    route: RoomsRecordRoute,
+    permissions: &[String],
+) -> bool {
+    match route {
+        RoomsRecordRoute::Room
+        | RoomsRecordRoute::Entry
+        | RoomsRecordRoute::HotelSources
+        | RoomsRecordRoute::HotelRecord => {
+            can_housekeeping(permissions) || can_maintenance(permissions)
+        }
+    }
+}
+
+pub const FRONT_DESK_RECORD_KINDS: [&str; 4] = [
+    "pms_record",
+    "pms_entry",
+    "pms_hotel_sources",
+    "pms_hotel_record",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontDeskRecordTarget {
+    Stay,
+    Entry,
+    HotelSources,
+    HotelRecord,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FrontDeskRecord {
+    Stay(Stay),
+    Entry(Entry),
+    HotelSources(HotelSourcesPage),
+    HotelRecord(HotelSourceRow),
+}
+
+pub fn front_desk_record_target(
+    app: &str,
+    kind: &str,
+    section: &str,
+) -> Result<FrontDeskRecordTarget, PmsError> {
+    if app != "pms" || section != "overview" {
+        return Err(PmsError::NotFound);
+    }
+    match kind {
+        "pms_record" => Ok(FrontDeskRecordTarget::Stay),
+        "pms_entry" => Ok(FrontDeskRecordTarget::Entry),
+        "pms_hotel_sources" => Ok(FrontDeskRecordTarget::HotelSources),
+        "pms_hotel_record" => Ok(FrontDeskRecordTarget::HotelRecord),
+        _ => Err(PmsError::NotFound),
+    }
+}
+
+pub fn can_front_desk_record(permissions: &[String]) -> bool {
+    can_frontdesk(permissions)
+}
+
+pub const HOUSEKEEPING_RECORD_KINDS: [&str; 4] = [
+    "pms_record",
+    "pms_entry",
+    "pms_hotel_sources",
+    "pms_hotel_record",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HousekeepingRecordRoute {
+    Task,
+    Entry,
+    HotelSources,
+    HotelRecord,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HousekeepingRecord {
+    Task(Task),
+    Entry(Entry),
+    HotelSources(HotelSourcesPage),
+    HotelRecord(HotelSourceRow),
+}
+
+pub fn housekeeping_record_route(
+    app: &str,
+    kind: &str,
+    section: &str,
+) -> Result<HousekeepingRecordRoute, PmsError> {
+    if app != "pms" || section != "overview" {
+        return Err(PmsError::NotFound);
+    }
+    match kind {
+        "pms_record" => Ok(HousekeepingRecordRoute::Task),
+        "pms_entry" => Ok(HousekeepingRecordRoute::Entry),
+        "pms_hotel_sources" => Ok(HousekeepingRecordRoute::HotelSources),
+        "pms_hotel_record" => Ok(HousekeepingRecordRoute::HotelRecord),
+        _ => Err(PmsError::NotFound),
+    }
+}
+
+pub fn can_housekeeping_record(
+    route: HousekeepingRecordRoute,
+    permissions: &[String],
+) -> bool {
+    match route {
+        HousekeepingRecordRoute::Task
+        | HousekeepingRecordRoute::HotelSources
+        | HousekeepingRecordRoute::HotelRecord => {
+            can_housekeeping(permissions) || can_inspect(permissions)
+        }
+        HousekeepingRecordRoute::Entry => can_financial(permissions),
+    }
 }
 
 pub fn can_approve(permissions: &[String]) -> bool {
@@ -4630,6 +4888,13 @@ pub fn session_front_choice(
     if !slug(branch) {
         return None;
     }
+    let location = match work.department_slug() {
+        None => format!("branches/{branch}"),
+        Some(department) if slug(department) => {
+            format!("branches/{branch}/departments/{department}")
+        }
+        Some(_) => return None,
+    };
     let label = work
         .company_name()
         .map(str::trim)
@@ -4643,7 +4908,7 @@ pub fn session_front_choice(
             holding: holding.to_owned(),
             slug: company_slug.to_owned(),
         },
-        location: format!("branches/{branch}"),
+        location,
     })
 }
 
@@ -4821,6 +5086,105 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "guest account entries are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_hotel_sources<'a>(
+        &'a self,
+        _id: &'a str,
+        _metric: &'a str,
+        _business_date: &'a str,
+        _page: i64,
+    ) -> Fut<'a, HotelSourcesPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "hotel sources are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_hotel_record<'a>(
+        &'a self,
+        _id: &'a str,
+        _property: &'a str,
+    ) -> Fut<'a, Option<HotelSourceRow>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "hotel record is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_cashier_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+        _property: &'a str,
+        _metric: &'a str,
+        _business_date: &'a str,
+        _page: i64,
+    ) -> Fut<'a, Option<CashierRecord>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "cashier record is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_rooms_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+        _property: &'a str,
+        _metric: &'a str,
+        _business_date: &'a str,
+        _page: i64,
+    ) -> Fut<'a, Option<RoomsRecord>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "rooms record is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_push_settings<'a>(&'a self) -> Fut<'a, PushSettings> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "notification settings are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_front_desk_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+        _property: &'a str,
+        _metric: &'a str,
+        _business_date: &'a str,
+        _page: i64,
+    ) -> Fut<'a, Option<FrontDeskRecord>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "front desk record is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_housekeeping_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+        _property: &'a str,
+        _metric: &'a str,
+        _business_date: &'a str,
+        _page: i64,
+    ) -> Fut<'a, Option<HousekeepingRecord>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "housekeeping record is not supported by this port".to_owned(),
             ))
         })
     }
@@ -5012,6 +5376,7 @@ struct PendingPin {
     intent: PendingIntent,
     body: String,
     facts: Option<(String, i64, Option<i64>)>,
+    acked: bool,
 }
 
 pub struct HttpPmsPort<T: Transport> {
@@ -5076,6 +5441,34 @@ impl<T: Transport> HttpPmsPort<T> {
             escape(&self.slug),
             suffix
         )
+    }
+
+    fn push_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/push",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn get_push_reply(&self) -> Result<TransportResponse, PmsError> {
+        if self.slug.is_empty() {
+            return Err(PmsError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(&self.push_url(), &self.send_headers())
+            .map_err(PmsError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
     }
 
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
@@ -5223,6 +5616,7 @@ impl<T: Transport> HttpPmsPort<T> {
         let pins = self.pins.lock().expect("pending command pins lock");
         match pins.get(key) {
             None => Ok(None),
+            Some(pin) if pin.intent == *intent && pin.acked => Err(acked_receipt_error()),
             Some(pin) if pin.intent == *intent => Ok(Some(pin.clone())),
             Some(_) => Err(PmsError::Conflict(
                 "this key already belongs to the original action; nothing was sent. Reload the page, then try again."
@@ -5247,8 +5641,30 @@ impl<T: Transport> HttpPmsPort<T> {
                     intent,
                     body,
                     facts,
+                    acked: false,
                 },
             );
+    }
+
+    fn mark_acked(&self, key: &str) {
+        if let Ok(mut pins) = self.pins.lock() {
+            if let Some(pin) = pins.get_mut(key) {
+                pin.acked = true;
+            }
+        }
+    }
+
+    fn acked_error(&self, key: &str, error: PmsError) -> PmsError {
+        let acked = self
+            .pins
+            .lock()
+            .map(|pins| pins.get(key).is_some_and(|pin| pin.acked))
+            .unwrap_or(false);
+        if acked {
+            acked_receipt_error()
+        } else {
+            error
+        }
     }
 
     fn drop_pin(&self, key: &str) {
@@ -5310,6 +5726,13 @@ fn bad(message: &str) -> PmsError {
     PmsError::Unavailable(message.to_owned())
 }
 
+fn acked_receipt_error() -> PmsError {
+    PmsError::Conflict(
+        "the server accepted this change but the receipt could not be verified; nothing was resent. Reload the record to check whether it landed before trying again."
+            .to_owned(),
+    )
+}
+
 fn conflict_text(code: Option<String>, message: String) -> String {
     match code {
         Some(code) if !code.is_empty() && code != message => format!("{code}: {message}"),
@@ -5338,6 +5761,97 @@ fn snapshot_of(data: &Value) -> Result<Option<&Value>, PmsError> {
         return Err(bad("malformed snapshot in PMS response"));
     }
     Ok(Some(snapshot))
+}
+
+fn push_bad() -> PmsError {
+    bad("invalid notification settings")
+}
+
+fn session_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
+fn push_minute_of(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => {
+            let minute = value.as_i64()?;
+            if (0..=1439).contains(&minute) {
+                Some(Some(minute))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn push_quiet_ok(start: Option<i64>, end: Option<i64>) -> bool {
+    match (start, end) {
+        (None, None) => true,
+        (Some(start), Some(end)) => {
+            (0..=1439).contains(&start) && (0..=1439).contains(&end) && start != end
+        }
+        _ => false,
+    }
+}
+
+fn push_preferences_of(row: &Value) -> Option<PushPreferences> {
+    let prefs = PushPreferences {
+        enabled: row.get("enabled")?.as_bool()?,
+        work_enabled: row.get("work_enabled")?.as_bool()?,
+        mention_enabled: row.get("mention_enabled")?.as_bool()?,
+        system_enabled: row.get("system_enabled")?.as_bool()?,
+        calendar_enabled: row.get("calendar_enabled")?.as_bool()?,
+        notice_enabled: row.get("notice_enabled")?.as_bool()?,
+        quiet_start_minute: push_minute_of(row, "quiet_start_minute")?,
+        quiet_end_minute: push_minute_of(row, "quiet_end_minute")?,
+    };
+    if push_quiet_ok(prefs.quiet_start_minute, prefs.quiet_end_minute) {
+        Some(prefs)
+    } else {
+        None
+    }
+}
+
+fn push_settings_of(body: &str) -> Result<PushSettings, PmsError> {
+    let data = data_of(body)?;
+    let available = data
+        .get("available")
+        .and_then(Value::as_bool)
+        .ok_or_else(push_bad)?;
+    let public_key = match data.get("publicKey") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let key = value.as_str().ok_or_else(push_bad)?;
+            if key.is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
+                return Err(push_bad());
+            }
+            Some(key.to_owned())
+        }
+    };
+    let preferences = match data.get("preferences") {
+        None | Some(Value::Null) => None,
+        Some(row) if row.is_object() => Some(push_preferences_of(row).ok_or_else(push_bad)?),
+        Some(_) => return Err(push_bad()),
+    };
+    let device_count = data
+        .get("deviceCount")
+        .and_then(Value::as_i64)
+        .filter(|count| (0..=1_000_000).contains(count))
+        .ok_or_else(push_bad)?;
+    if !available && (public_key.is_some() || preferences.is_some() || device_count != 0) {
+        return Err(push_bad());
+    }
+    Ok(PushSettings {
+        available,
+        public_key,
+        preferences,
+        device_count,
+    })
 }
 
 fn meta_of(snapshot: &Value) -> Result<Meta, PmsError> {
@@ -5698,6 +6212,9 @@ fn page_param(cursor: Option<&str>) -> Result<Option<String>, PmsError> {
             let page: u32 = cursor
                 .parse()
                 .map_err(|_| PmsError::Invalid("invalid page cursor".into()))?;
+            if page > 10_000 {
+                return Err(PmsError::Invalid("invalid page cursor".into()));
+            }
             Ok(Some(page.to_string()))
         }
         _ => Ok(None),
@@ -6232,11 +6749,12 @@ fn entries_of(snapshot: &Value) -> Result<Vec<Entry>, PmsError> {
 
 fn entry_detail_of(snapshot: &Value, id: &str) -> Result<Option<Entry>, PmsError> {
     let Some(row) = row_by_id(snapshot, id)? else {
-        return Ok(None);
+        return Err(bad("selected entry missing from PMS response"));
     };
     if row_kind(row)? != "entry" {
         return Ok(None);
     }
+    property_id_version(snapshot)?;
     let currency =
         currency_of(snapshot).ok_or_else(|| bad("missing currency in PMS response"))?;
     let entry = entry_of(row, &currency)?;
@@ -6244,6 +6762,164 @@ fn entry_detail_of(snapshot: &Value, id: &str) -> Result<Option<Entry>, PmsError
         return Err(bad("entry id mismatch in PMS response"));
     }
     Ok(Some(entry))
+}
+
+const HOTEL_SOURCE_DATA_KEYS: [&str; 18] = [
+    "name",
+    "number",
+    "description",
+    "kind",
+    "state",
+    "cleanliness",
+    "active",
+    "roomId",
+    "guestAccountId",
+    "arrival",
+    "departure",
+    "date",
+    "reference",
+    "quantity",
+    "net",
+    "service",
+    "tax",
+    "total",
+];
+
+fn opt_int_of(data: &Value, key: &str, what: &str) -> Result<Option<i64>, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn opt_f64_of(data: &Value, key: &str, what: &str) -> Result<Option<f64>, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn hotel_overview_of(data: &Value) -> Result<HotelOverview, PmsError> {
+    if !data.is_object() {
+        return Err(bad("malformed hotel in PMS response"));
+    }
+    Ok(HotelOverview {
+        id: req_text(data, &["id"], true, "hotel id")?.to_owned(),
+        name: req_text(data, &["name"], false, "hotel name")?.to_owned(),
+        branch_id: opt_text_of(data, "branchId", "hotel branch")?,
+        business_date: req_text(data, &["businessDate"], true, "hotel business date")?.to_owned(),
+        state: req_text(data, &["state"], true, "hotel state")?.to_owned(),
+        capacity: req_int_of(data, "capacity", "hotel capacity")?,
+        sold: req_int_of(data, "sold", "hotel sold")?,
+        inspected: req_int_of(data, "inspected", "hotel inspected")?,
+        room_count: req_int_of(data, "roomCount", "hotel room count")?,
+        arrivals: req_int_of(data, "arrivals", "hotel arrivals")?,
+        departures: req_int_of(data, "departures", "hotel departures")?,
+        currency: req_text(data, &["currency"], false, "hotel currency")?.to_owned(),
+        occupancy: opt_f64_of(data, "occupancy", "hotel occupancy")?,
+        room_revenue: opt_int_of(data, "roomRevenue", "hotel room revenue")?,
+        adr: opt_f64_of(data, "adr", "hotel ADR")?,
+        revpar: opt_f64_of(data, "revpar", "hotel RevPAR")?,
+        receivable: opt_int_of(data, "receivable", "hotel receivable")?,
+        advance: opt_int_of(data, "advance", "hotel advance")?,
+        deposit: opt_int_of(data, "deposit", "hotel deposit")?,
+    })
+}
+
+fn hotel_source_row_of(row: &Value, projected: bool) -> Result<HotelSourceRow, PmsError> {
+    let data = row
+        .get("data")
+        .ok_or_else(|| bad("missing hotel source data in PMS response"))?;
+    let Some(map) = data.as_object() else {
+        return Err(bad("malformed hotel source data in PMS response"));
+    };
+    if projected
+        && map
+            .keys()
+            .any(|key| !HOTEL_SOURCE_DATA_KEYS.contains(&key.as_str()))
+    {
+        return Err(bad("malformed hotel source data in PMS response"));
+    }
+    Ok(HotelSourceRow {
+        id: req_id(row)?,
+        kind: req_text(row, &["kind"], true, "hotel source kind")?.to_owned(),
+        version: req_int_of(row, "version", "hotel source version")?,
+        data: data.clone(),
+    })
+}
+
+fn hotel_sources_of(
+    body: &str,
+    id: &str,
+    metric: &str,
+    business_date: &str,
+    page: i64,
+) -> Result<HotelSourcesPage, PmsError> {
+    let data = data_of(body)?;
+    let hotel = hotel_overview_of(
+        data.get("hotel")
+            .ok_or_else(|| bad("missing hotel in PMS response"))?,
+    )?;
+    if hotel.id != id {
+        return Err(bad("mismatched hotel id in PMS response"));
+    }
+    if hotel.business_date != business_date {
+        return Err(bad("mismatched hotel business date in PMS response"));
+    }
+    if req_text(&data, &["metric"], true, "hotel source metric")? != metric {
+        return Err(bad("mismatched hotel source metric in PMS response"));
+    }
+    if req_int_of(&data, "page", "hotel source page")? != page {
+        return Err(bad("mismatched hotel source page in PMS response"));
+    }
+    let has_next = data
+        .get("hasNext")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| bad("missing hotel source hasNext in PMS response"))?;
+    let rows = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("missing hotel source rows in PMS response"))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(hotel_source_row_of(row, true)?);
+    }
+    Ok(HotelSourcesPage {
+        hotel,
+        metric: metric.to_owned(),
+        rows: out,
+        page,
+        has_next,
+    })
+}
+
+fn hotel_record_of(
+    body: &str,
+    id: &str,
+    property: &str,
+) -> Result<Option<HotelSourceRow>, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(None);
+    };
+    let (property_id, _) = property_id_version(snapshot)?;
+    if property_id != property {
+        return Err(bad("mismatched hotel id in PMS response"));
+    }
+    let Some(row) = row_by_id(snapshot, id)? else {
+        return Ok(None);
+    };
+    let record = hotel_source_row_of(row, false)?;
+    if record.id != id || record.version < 1 {
+        return Err(bad("mismatched hotel record in PMS response"));
+    }
+    Ok(Some(record))
 }
 
 fn refund_of(row: &Value) -> Result<Refund, PmsError> {
@@ -6278,15 +6954,11 @@ fn counter_refund_of(data: &Value, id: &str) -> Result<CounterRefund, PmsError> 
     {
         return Err(bad("booking refund is not a counter refund"));
     }
-    if let Some(kind) = data.get("kind").and_then(Value::as_str) {
-        if kind != "pms_counter_refund" {
-            return Err(bad("malformed counter refund in PMS response"));
-        }
+    if data.get("kind").and_then(Value::as_str) != Some("pms_counter_refund") {
+        return Err(bad("malformed counter refund in PMS response"));
     }
-    if let Some(kind) = data.get("refundKind").and_then(Value::as_str) {
-        if kind != "counter" {
-            return Err(bad("booking refund is not a counter refund"));
-        }
+    if data.get("refundKind").and_then(Value::as_str) != Some("counter") {
+        return Err(bad("booking refund is not a counter refund"));
     }
     let row = data
         .get("row")
@@ -6546,10 +7218,7 @@ fn stays_page_of(body: &str) -> Result<StayPage, PmsError> {
 }
 
 fn housekeeping_suffix(filter: &RoomFilter, cursor: Option<&str>) -> Result<String, PmsError> {
-    let mut params = vec![
-        "view=list".to_owned(),
-        "section=housekeeping".to_owned(),
-    ];
+    let mut params = vec!["section=housekeeping".to_owned()];
     if !filter.status.is_empty() {
         params.push(format!("status={}", escape(&filter.status)));
     }
@@ -6574,7 +7243,7 @@ fn housekeeping_suffix(filter: &RoomFilter, cursor: Option<&str>) -> Result<Stri
     if let Some(page) = page_param(cursor)? {
         params.push(format!("page={page}"));
     }
-    Ok(format!("?{}", params.join("&")))
+    Ok(suffix("/rooms", params))
 }
 
 fn list_suffix(section: &str, status: &str, q: &str, from: &Option<String>, to: &Option<String>, cursor: Option<&str>, extra: &[&str]) -> Result<String, PmsError> {
@@ -7435,11 +8104,11 @@ fn booking_emails_of(body: &str) -> Result<Vec<BookingEmail>, PmsError> {
 fn settings_suffix(property_id: Option<&str>) -> Result<String, PmsError> {
     match property_id {
         None => Ok("?view=setup".to_owned()),
-        Some(raw) => {
-            let id = raw.trim();
-            if id.is_empty() {
-                Ok("?view=setup".to_owned())
-            } else if id.chars().count() > 200 || id.chars().any(char::is_control) {
+        Some(id) => {
+            if id.trim().is_empty()
+                || id.chars().count() > 200
+                || id.chars().any(char::is_control)
+            {
                 Err(PmsError::Invalid("choose a valid hotel".into()))
             } else {
                 Ok(format!("?view=setup&property={}", escape(id)))
@@ -7610,6 +8279,7 @@ fn correction_request_receipt(
 fn correction_review_receipt(
     data: &Value,
     property_id: &str,
+    property_version: i64,
     correction_id: &str,
     expected_version: i64,
     approve: bool,
@@ -7632,9 +8302,14 @@ fn correction_review_receipt(
         .get("correctionVersion")
         .and_then(Value::as_i64)
         .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
     let want_status = if approve { "approved" } else { "rejected" };
     if id != correction_id
         || receipt_property != property_id
+        || version != property_version + 1
         || status != want_status
         || correction_version != expected_version + 1
     {
@@ -7651,10 +8326,11 @@ fn correction_review_receipt(
 fn transfer_receipt(
     data: &Value,
     property_id: &str,
-    property_version: i64,
+    want_property_version: i64,
     expect_id: Option<&str>,
     want_state: &str,
     want_transfer_version: i64,
+    want_bank: Option<&str>,
 ) -> Result<(), PmsError> {
     let id = data
         .get("id")
@@ -7679,7 +8355,7 @@ fn transfer_receipt(
         .and_then(Value::as_i64)
         .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
     if receipt_property != property_id
-        || version != property_version + 1
+        || version != want_property_version
         || state != want_state
         || transfer_version != want_transfer_version
     {
@@ -7687,6 +8363,22 @@ fn transfer_receipt(
     }
     if let Some(expected) = expect_id {
         if id != expected {
+            return Err(bad("malformed transfer receipt in PMS response"));
+        }
+    }
+    if let Some(expected) = want_bank {
+        let bank = data
+            .get("bankTransactionId")
+            .and_then(Value::as_str)
+            .filter(|value| valid_id(value))
+            .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
+        let entry = data
+            .get("entryId")
+            .and_then(Value::as_str)
+            .filter(|value| valid_id(value))
+            .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
+        let _ = entry;
+        if bank != expected {
             return Err(bad("malformed transfer receipt in PMS response"));
         }
     }
@@ -7724,6 +8416,39 @@ fn charge_receipt(
         || version != property_version + 1
     {
         return Err(bad("malformed charge receipt in PMS response"));
+    }
+    data.get("state")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed charge receipt in PMS response"))?;
+    req_int_of(data, "due", "charge due")?;
+    req_int_of(data, "advance", "charge advance")?;
+    req_int_of(data, "deposit", "charge deposit")?;
+    Ok(())
+}
+
+fn stay_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    stay_id: &str,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed checkout receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed checkout receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed checkout receipt in PMS response"))?;
+    if id != stay_id || receipt_property != property_id || version != property_version + 1 {
+        return Err(bad("malformed checkout receipt in PMS response"));
     }
     Ok(())
 }
@@ -7897,11 +8622,25 @@ fn channel_of(row: &Value) -> Result<ChannelReport, PmsError> {
     })
 }
 
-fn range_report_of(data: &Value, from: &str, to: &str) -> Result<RangeReport, PmsError> {
+fn range_report_of(
+    data: &Value,
+    property_id: &str,
+    from: &str,
+    to: &str,
+) -> Result<RangeReport, PmsError> {
     let property = data
         .get("property")
         .filter(|value| value.is_object())
         .ok_or_else(|| bad("missing report hotel in PMS response"))?;
+    let got_id = req_text(property, &["id"], true, "report hotel id")?;
+    if got_id != property_id {
+        return Err(bad("mismatched hotel id in PMS response"));
+    }
+    let got_from = req_text(data, &["from"], true, "report start")?;
+    let got_to = req_text(data, &["to"], true, "report end")?;
+    if got_from != from || got_to != to {
+        return Err(bad("mismatched report range in PMS response"));
+    }
     let flow = data
         .get("flow")
         .filter(|value| value.is_object())
@@ -7927,7 +8666,7 @@ fn range_report_of(data: &Value, from: &str, to: &str) -> Result<RangeReport, Pm
         channel_rows.push(channel_of(row)?);
     }
     Ok(RangeReport {
-        property_id: req_text(property, &["id"], true, "report hotel id")?.to_owned(),
+        property_id: got_id.to_owned(),
         property_name: req_text(property, &["name"], false, "report hotel name")?.to_owned(),
         branch_id: req_text(property, &["branchId"], true, "report branch")?.to_owned(),
         property_state: req_text(property, &["state"], true, "report hotel state")?.to_owned(),
@@ -7936,8 +8675,8 @@ fn range_report_of(data: &Value, from: &str, to: &str) -> Result<RangeReport, Pm
         property_business_date: req_text(property, &["businessDate"], true, "hotel business date")?
             .to_owned(),
         currency: req_text(data, &["currency"], true, "report currency")?.to_owned(),
-        from: req_text(data, &["from"], true, "report start")?.to_owned(),
-        to: req_text(data, &["to"], true, "report end")?.to_owned(),
+        from: got_from.to_owned(),
+        to: got_to.to_owned(),
         days: report_days_of(data, from, to)?,
         totals: report_totals_of(data)?,
         flow: ReportFlow {
@@ -8130,15 +8869,33 @@ fn documents_of(body: &str, property_id: &str) -> Result<Vec<DocumentSummary>, P
 
 impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
     fn scope_stamp(&self) -> String {
-        ContextIdentity::stamp_with_selector(
-            &format!(
-                "{}:{};{}",
-                self.slug.len(),
-                self.slug,
-                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
-            ),
-            &self.send_headers(),
-        )
+        fn framed(out: &mut String, value: Option<&str>) {
+            match value {
+                Some(value) => {
+                    out.push_str(&value.len().to_string());
+                    out.push(':');
+                    out.push_str(value);
+                }
+                None => out.push('-'),
+            }
+            out.push(';');
+        }
+        let mut base = format!("{}:{};", self.slug.len(), self.slug);
+        if let Some(work) = &self.work {
+            framed(&mut base, Some(if work.valid() { "1" } else { "0" }));
+            framed(&mut base, work.company_id());
+            framed(&mut base, work.company_slug());
+            framed(&mut base, work.branch_slug());
+            framed(&mut base, work.department_slug());
+            framed(&mut base, work.role());
+            framed(&mut base, work.user_id());
+            base.push(';');
+        }
+        base.push_str(&ContextIdentity::stamp_with_user(
+            &self.context,
+            self.context_user.as_deref(),
+        ));
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
     }
 
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage> {
@@ -8163,7 +8920,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn get_room<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Room>> {
         Box::pin(async move {
-            if id.is_empty() {
+            if !valid_id(id) {
                 return Err(PmsError::Invalid("room id is required".into()));
             }
             let Some(data) = self.detail_opt(id)? else {
@@ -8178,7 +8935,12 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             if row_kind(row)? != "room" {
                 return Ok(None);
             }
-            Ok(Some(room_of(row)?))
+            property_id_version(snapshot)?;
+            let room = room_of(row)?;
+            if room.id != id {
+                return Err(bad("room id mismatch in PMS response"));
+            }
+            Ok(Some(room))
         })
     }
 
@@ -8204,7 +8966,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn get_stay<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Stay>> {
         Box::pin(async move {
-            if id.is_empty() {
+            if !valid_id(id) {
                 return Err(PmsError::Invalid("stay id is required".into()));
             }
             let Some(data) = self.detail_opt(id)? else {
@@ -8219,6 +8981,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             if row_kind(row)? != "stay" {
                 return Ok(None);
             }
+            property_id_version(snapshot)?;
             let currency =
                 currency_of(snapshot).ok_or_else(|| bad("missing currency in PMS response"))?;
             let permissions = permissions_of(&data)?;
@@ -8282,8 +9045,11 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
     fn stay_action<'a>(&'a self, intent: &'a StayIntent) -> Fut<'a, Value> {
         Box::pin(async move {
             let want = PendingIntent::Stay(intent.clone());
-            let body = match self.pending_pin(&intent.key, &want)? {
-                Some(pin) => pin.body,
+            let (body, property_id, property_version) = match self.pending_pin(&intent.key, &want)? {
+                Some(pin) => {
+                    let (property_id, property_version, _) = pin.facts.unwrap_or_default();
+                    (pin.body, property_id, property_version)
+                }
                 None => {
                     let (property_id, property_version, stay_version) =
                         self.stay_facts(&intent.stay_id)?;
@@ -8298,13 +9064,22 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                         &intent.key,
                         want,
                         body.clone(),
-                        Some((property_id, property_version, Some(stay_version))),
+                        Some((property_id.clone(), property_version, Some(stay_version))),
                     );
-                    body
+                    (body, property_id, property_version)
                 }
             };
             let reply = self.post_settled("", &body, &intent.key)?;
-            let data = data_of(&reply.body)?;
+            self.mark_acked(&intent.key);
+            let data = data_of(&reply.body)
+                .map_err(|error| self.acked_error(&intent.key, error))?;
+            if matches!(
+                intent.action,
+                StayAction::CheckOut { .. } | StayAction::PreviewCheckout
+            ) {
+                stay_receipt(&data, &property_id, property_version, &intent.stay_id)
+                    .map_err(|error| self.acked_error(&intent.key, error))?;
+            }
             self.drop_pin(&intent.key);
             Ok(data)
         })
@@ -8497,12 +9272,15 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 }
             };
             let reply = self.post_settled("/reservation", &body, key)?;
-            let data = data_of(&reply.body)?;
+            self.mark_acked(key);
+            let data =
+                data_of(&reply.body).map_err(|error| self.acked_error(key, error))?;
             let receipt = crate::booking::receipt_of(
                 &data,
                 &command.request.reservation_id,
                 &command.property_id,
-            )?;
+            )
+            .map_err(|error| self.acked_error(key, error))?;
             self.drop_pin(key);
             Ok(receipt)
         })
@@ -8530,7 +9308,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn get_guest_account<'a>(&'a self, id: &'a str) -> Fut<'a, Option<GuestAccountDetail>> {
         Box::pin(async move {
-            if id.is_empty() {
+            if !valid_id(id) {
                 return Err(PmsError::Invalid("guest account id is required".into()));
             }
             let Some(data) = self.detail_opt(id)? else {
@@ -8545,14 +9323,20 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             if row_kind(row)? != "guest_account" {
                 return Ok(None);
             }
+            property_id_version(snapshot)?;
             let permissions = permissions_of(&data)?;
             let currency = currency_of(snapshot)
                 .ok_or_else(|| bad("missing currency in PMS response"))?;
-            let account = account_of(row, &currency, can_financial(&permissions))?;
-            let entries: Vec<Entry> = entries_of(snapshot)?
-                .into_iter()
-                .filter(|entry| entry.account_id == id)
-                .collect();
+            let financial = can_financial(&permissions);
+            let account = account_of(row, &currency, financial)?;
+            let entries: Vec<Entry> = if financial {
+                entries_of(snapshot)?
+                    .into_iter()
+                    .filter(|entry| entry.account_id == id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             Ok(Some(GuestAccountDetail { account, entries }))
         })
     }
@@ -8568,7 +9352,386 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             let Some(snapshot) = snapshot_of(&data)? else {
                 return Ok(None);
             };
+            if !can_financial(&permissions_of(&data)?) {
+                return Ok(None);
+            }
             entry_detail_of(snapshot, id)
+        })
+    }
+
+    fn get_hotel_sources<'a>(
+        &'a self,
+        id: &'a str,
+        metric: &'a str,
+        business_date: &'a str,
+        page: i64,
+    ) -> Fut<'a, HotelSourcesPage> {
+        Box::pin(async move {
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("hotel id is required".into()));
+            }
+            if !HOTEL_METRICS.contains(&metric) {
+                return Err(PmsError::Invalid("choose a hotel source metric".into()));
+            }
+            if parse_day(business_date).is_none() {
+                return Err(PmsError::Invalid("choose a valid business date".into()));
+            }
+            if !(1..=100_000).contains(&page) {
+                return Err(PmsError::Invalid("choose a valid hotel source page".into()));
+            }
+            if !slug(&self.slug) {
+                return Err(PmsError::Invalid("holding slug is required".into()));
+            }
+            let work = self
+                .work
+                .as_ref()
+                .filter(|work| work.valid() && !work.lease_expired(erpx_client::now_ms()))
+                .ok_or_else(|| {
+                    PmsError::Invalid("hotel sources need a company choice".into())
+                })?;
+            if work.department_slug().is_some() {
+                return Err(PmsError::Forbidden);
+            }
+            let company = work
+                .company_slug()
+                .filter(|company| slug(company))
+                .ok_or_else(|| {
+                    PmsError::Invalid("hotel sources need a company choice".into())
+                })?;
+            let url = format!(
+                "{}/api/v1/front/{}/{}/pms/home/hotel-sources/{}?metric={}&businessDate={}&page={}",
+                self.base,
+                escape(&self.slug),
+                escape(company),
+                escape(id),
+                escape(metric),
+                escape(business_date),
+                page
+            );
+            let reply = self
+                .transport
+                .get(&url, &self.send_headers())
+                .map_err(PmsError::Unavailable)?;
+            if (200..300).contains(&reply.status) {
+                return hotel_sources_of(&reply.body, id, metric, business_date, page);
+            }
+            let status = reply.status;
+            Err(FetchError::Http {
+                status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {status}")),
+            }
+            .into_error())
+        })
+    }
+
+    fn get_hotel_record<'a>(
+        &'a self,
+        id: &'a str,
+        property: &'a str,
+    ) -> Fut<'a, Option<HotelSourceRow>> {
+        Box::pin(async move {
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("hotel record id is required".into()));
+            }
+            if !valid_id(property) {
+                return Err(PmsError::Invalid("hotel id is required".into()));
+            }
+            if !slug(&self.slug) {
+                return Err(PmsError::Invalid("holding slug is required".into()));
+            }
+            let work = self
+                .work
+                .as_ref()
+                .filter(|work| work.valid() && !work.lease_expired(erpx_client::now_ms()))
+                .ok_or_else(|| {
+                    PmsError::Invalid("hotel record needs a company choice".into())
+                })?;
+            if work.department_slug().is_some() {
+                return Err(PmsError::Forbidden);
+            }
+            let company = work
+                .company_slug()
+                .filter(|company| slug(company))
+                .ok_or_else(|| {
+                    PmsError::Invalid("hotel record needs a company choice".into())
+                })?;
+            let url = format!(
+                "{}/api/v1/front/{}/{}/pms/home/hotel-record/{}?property={}",
+                self.base,
+                escape(&self.slug),
+                escape(company),
+                escape(id),
+                escape(property)
+            );
+            let reply = self
+                .transport
+                .get(&url, &self.send_headers())
+                .map_err(PmsError::Unavailable)?;
+            if (200..300).contains(&reply.status) {
+                return hotel_record_of(&reply.body, id, property);
+            }
+            let status = reply.status;
+            let code = error_code(&reply.body);
+            if status == 404 && code.as_deref() == Some("PMS_RECORD_NOT_FOUND") {
+                return Ok(None);
+            }
+            Err(FetchError::Http {
+                status,
+                code,
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {status}")),
+            }
+            .into_error())
+        })
+    }
+
+    fn get_cashier_record<'a>(
+        &'a self,
+        app: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        id: &'a str,
+        property: &'a str,
+        metric: &'a str,
+        business_date: &'a str,
+        page: i64,
+    ) -> Fut<'a, Option<CashierRecord>> {
+        Box::pin(async move {
+            let target = cashier_record_target(app, kind, section)?;
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("cashier record id is required".into()));
+            }
+            match target {
+                CashierRecordTarget::HotelSources => self
+                    .get_hotel_sources(id, metric, business_date, page)
+                    .await
+                    .map(|page| Some(CashierRecord::HotelSources(page))),
+                CashierRecordTarget::HotelRecord => self
+                    .get_hotel_record(id, property)
+                    .await
+                    .map(|record| record.map(CashierRecord::HotelRecord)),
+                CashierRecordTarget::Stay | CashierRecordTarget::Entry => {
+                    let Some(data) = self.detail_opt(id)? else {
+                        return Ok(None);
+                    };
+                    let Some(snapshot) = snapshot_of(&data)? else {
+                        return Ok(None);
+                    };
+                    let permissions = permissions_of(&data)?;
+                    if !can_cashier_record(&permissions) {
+                        return Ok(None);
+                    }
+                    match target {
+                        CashierRecordTarget::Stay => {
+                            let Some(row) = row_by_id(snapshot, id)? else {
+                                return Err(bad("selected stay missing from PMS response"));
+                            };
+                            if row_kind(row)? != "stay" {
+                                return Ok(None);
+                            }
+                            property_id_version(snapshot)?;
+                            let currency = currency_of(snapshot)
+                                .ok_or_else(|| bad("missing currency in PMS response"))?;
+                            let stay = stay_of(row, &currency, &permissions)?;
+                            Ok(Some(CashierRecord::Stay(stay)))
+                        }
+                        _ => Ok(entry_detail_of(snapshot, id)?.map(CashierRecord::Entry)),
+                    }
+                }
+            }
+        })
+    }
+
+    fn get_rooms_record<'a>(
+        &'a self,
+        app: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        id: &'a str,
+        property: &'a str,
+        metric: &'a str,
+        business_date: &'a str,
+        page: i64,
+    ) -> Fut<'a, Option<RoomsRecord>> {
+        Box::pin(async move {
+            let target = rooms_record_route(app, kind, section)?;
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("rooms record id is required".into()));
+            }
+            match target {
+                RoomsRecordRoute::HotelSources => self
+                    .get_hotel_sources(id, metric, business_date, page)
+                    .await
+                    .map(|page| Some(RoomsRecord::HotelSources(page))),
+                RoomsRecordRoute::HotelRecord => self
+                    .get_hotel_record(id, property)
+                    .await
+                    .map(|record| record.map(RoomsRecord::HotelRecord)),
+                RoomsRecordRoute::Room | RoomsRecordRoute::Entry => {
+                    let Some(data) = self.detail_opt(id)? else {
+                        return Ok(None);
+                    };
+                    let Some(snapshot) = snapshot_of(&data)? else {
+                        return Ok(None);
+                    };
+                    if !can_rooms_record(target, &permissions_of(&data)?) {
+                        return Ok(None);
+                    }
+                    match target {
+                        RoomsRecordRoute::Room => {
+                            let Some(row) = row_by_id(snapshot, id)? else {
+                                return Err(bad("selected room missing from PMS response"));
+                            };
+                            if row_kind(row)? != "room" {
+                                return Ok(None);
+                            }
+                            property_id_version(snapshot)?;
+                            let room = room_of(row)?;
+                            if room.id != id {
+                                return Err(bad("room id mismatch in PMS response"));
+                            }
+                            Ok(Some(RoomsRecord::Room(room)))
+                        }
+                        _ => Ok(entry_detail_of(snapshot, id)?.map(RoomsRecord::Entry)),
+                    }
+                }
+            }
+        })
+    }
+
+    fn get_push_settings<'a>(&'a self) -> Fut<'a, PushSettings> {
+        Box::pin(async move {
+            if self.context.is_none() || self.context_user.is_none() {
+                return Err(PmsError::Invalid(
+                    "Select an authorized PMS workspace.".into(),
+                ));
+            }
+            let scoped = self.send_headers().iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("x-erpx-context-session") && session_text(value)
+            });
+            if !scoped {
+                return Err(PmsError::Invalid(
+                    "Select an authorized PMS workspace.".into(),
+                ));
+            }
+            let reply = self.get_push_reply()?;
+            push_settings_of(&reply.body)
+        })
+    }
+
+    fn get_front_desk_record<'a>(
+        &'a self,
+        app: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        id: &'a str,
+        property: &'a str,
+        metric: &'a str,
+        business_date: &'a str,
+        page: i64,
+    ) -> Fut<'a, Option<FrontDeskRecord>> {
+        Box::pin(async move {
+            let target = front_desk_record_target(app, kind, section)?;
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("front desk record id is required".into()));
+            }
+            match target {
+                FrontDeskRecordTarget::HotelSources => self
+                    .get_hotel_sources(id, metric, business_date, page)
+                    .await
+                    .map(|page| Some(FrontDeskRecord::HotelSources(page))),
+                FrontDeskRecordTarget::HotelRecord => self
+                    .get_hotel_record(id, property)
+                    .await
+                    .map(|record| record.map(FrontDeskRecord::HotelRecord)),
+                FrontDeskRecordTarget::Stay | FrontDeskRecordTarget::Entry => {
+                    let Some(data) = self.detail_opt(id)? else {
+                        return Ok(None);
+                    };
+                    let Some(snapshot) = snapshot_of(&data)? else {
+                        return Ok(None);
+                    };
+                    let permissions = permissions_of(&data)?;
+                    if !can_front_desk_record(&permissions) {
+                        return Ok(None);
+                    }
+                    match target {
+                        FrontDeskRecordTarget::Stay => {
+                            let Some(row) = row_by_id(snapshot, id)? else {
+                                return Err(bad("selected stay missing from PMS response"));
+                            };
+                            if row_kind(row)? != "stay" {
+                                return Ok(None);
+                            }
+                            property_id_version(snapshot)?;
+                            let currency = currency_of(snapshot)
+                                .ok_or_else(|| bad("missing currency in PMS response"))?;
+                            let stay = stay_of(row, &currency, &permissions)?;
+                            Ok(Some(FrontDeskRecord::Stay(stay)))
+                        }
+                        _ => Ok(entry_detail_of(snapshot, id)?.map(FrontDeskRecord::Entry)),
+                    }
+                }
+            }
+        })
+    }
+
+    fn get_housekeeping_record<'a>(
+        &'a self,
+        app: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        id: &'a str,
+        property: &'a str,
+        metric: &'a str,
+        business_date: &'a str,
+        page: i64,
+    ) -> Fut<'a, Option<HousekeepingRecord>> {
+        Box::pin(async move {
+            let target = housekeeping_record_route(app, kind, section)?;
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("housekeeping record id is required".into()));
+            }
+            match target {
+                HousekeepingRecordRoute::HotelSources => self
+                    .get_hotel_sources(id, metric, business_date, page)
+                    .await
+                    .map(|page| Some(HousekeepingRecord::HotelSources(page))),
+                HousekeepingRecordRoute::HotelRecord => self
+                    .get_hotel_record(id, property)
+                    .await
+                    .map(|record| record.map(HousekeepingRecord::HotelRecord)),
+                HousekeepingRecordRoute::Task | HousekeepingRecordRoute::Entry => {
+                    let Some(data) = self.detail_opt(id)? else {
+                        return Ok(None);
+                    };
+                    let Some(snapshot) = snapshot_of(&data)? else {
+                        return Ok(None);
+                    };
+                    if !can_housekeeping_record(target, &permissions_of(&data)?) {
+                        return Ok(None);
+                    }
+                    match target {
+                        HousekeepingRecordRoute::Task => {
+                            let Some(row) = row_by_id(snapshot, id)? else {
+                                return Err(bad("selected task missing from PMS response"));
+                            };
+                            if row_kind(row)? != "task" {
+                                return Ok(None);
+                            }
+                            property_id_version(snapshot)?;
+                            let task = task_of(row)?;
+                            if task.id != id {
+                                return Err(bad("task id mismatch in PMS response"));
+                            }
+                            Ok(Some(HousekeepingRecord::Task(task)))
+                        }
+                        _ => Ok(entry_detail_of(snapshot, id)?.map(HousekeepingRecord::Entry)),
+                    }
+                }
+            }
         })
     }
 
@@ -8604,6 +9767,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 .context
                 .as_ref()
                 .is_some_and(|context| context.branch().is_some() || context.department().is_some())
+                || self.work.as_ref().is_some_and(|work| {
+                    work.branch_slug().is_some() || work.department_slug().is_some()
+                })
             {
                 return Err(PmsError::Forbidden);
             }
@@ -8778,11 +9944,12 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 }
             };
             let reply = self.post_settled("", &body, &intent.key)?;
-            let data = data_of(&reply.body)?;
+            self.mark_acked(&intent.key);
+            let data = data_of(&reply.body)
+                .map_err(|error| self.acked_error(&intent.key, error))?;
+            let checked = (|| -> Result<(), PmsError> {
             if matches!(intent.action, SectionAction::PropertyCreate { .. }) {
                 property_receipt(&data, None)?;
-                self.drop_pin(&intent.key);
-                return Ok(data);
             }
             if matches!(
                 intent.action,
@@ -8861,13 +10028,22 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                     correction_review_receipt(
                         &data,
                         &property_id,
+                        property_version,
                         correction_id,
                         *expected_version,
                         *approve,
                     )?;
                 }
                 SectionAction::PaymentTransferRequest { .. } => {
-                    transfer_receipt(&data, &property_id, property_version, None, "pending", 1)?;
+                    transfer_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        None,
+                        "pending",
+                        1,
+                        None,
+                    )?;
                 }
                 SectionAction::PaymentTransferCancel {
                     transfer_id,
@@ -8880,23 +10056,31 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                         Some(transfer_id),
                         "cancelled",
                         expected_version + 1,
+                        None,
                     )?;
                 }
                 SectionAction::PaymentTransferVerify {
                     transfer_id,
                     expected_version,
+                    bank_transaction_id,
                     ..
                 } => {
                     transfer_receipt(
                         &data,
                         &property_id,
-                        property_version,
+                        property_version + 1,
                         Some(transfer_id),
                         "verified",
                         expected_version + 1,
+                        Some(bank_transaction_id),
                     )?;
                 }
                 _ => {}
+            }
+            Ok(())
+            })();
+            if let Err(error) = checked {
+                return Err(self.acked_error(&intent.key, error));
             }
             self.drop_pin(&intent.key);
             Ok(data)
@@ -8946,7 +10130,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             );
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            range_report_of(&data, &filter.from, &filter.to)
+            range_report_of(&data, &filter.property_id, &filter.from, &filter.to)
         })
     }
 
@@ -9013,7 +10197,14 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         Box::pin(async move {
             let suffix = settings_suffix(property_id)?;
             let reply = self.get(&suffix)?;
-            settings_page_of(&reply.body)
+            let page = settings_page_of(&reply.body)?;
+            if let Some(want) = property_id
+                && let Some(property) = &page.property
+                && property.id != want
+            {
+                return Err(bad("mismatched hotel id in PMS response"));
+            }
+            Ok(page)
         })
     }
 
@@ -9064,7 +10255,10 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 }
             };
             let reply = self.post_settled("/imports", &body, &intent.key)?;
-            let data = data_of(&reply.body)?;
+            self.mark_acked(&intent.key);
+            let data = data_of(&reply.body)
+                .map_err(|error| self.acked_error(&intent.key, error))?;
+            let checked = (|| -> Result<(), PmsError> {
             match &intent.action {
                 ImportAction::Preview { definition } => {
                     import_preview_receipt(&data, definition)?;
@@ -9090,6 +10284,11 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                         *property_version,
                     )?;
                 }
+            }
+            Ok(())
+            })();
+            if let Err(error) = checked {
+                return Err(self.acked_error(&intent.key, error));
             }
             self.drop_pin(&intent.key);
             Ok(data)
@@ -9470,6 +10669,69 @@ mod tests {
     }
 
     #[test]
+    fn scope_stamp_tracks_work_company_branch_department_role_and_validity() {
+        fn work(
+            valid: bool,
+            company: Option<&str>,
+            branch: Option<&str>,
+            department: Option<&str>,
+            role: Option<&str>,
+        ) -> WorkContext {
+            WorkContext::new(
+                valid,
+                Vec::new(),
+                Vec::new(),
+                role.map(str::to_owned),
+                branch.map(str::to_owned),
+                department.map(str::to_owned),
+                None,
+            )
+            .with_company(None, company.map(str::to_owned), None)
+        }
+
+        fn build(work: Option<WorkContext>) -> HttpPmsPort<Rec> {
+            let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Rec::default())
+                .with_context(Context::new("co1", "asg1", 3, 1, None, None).expect("context"))
+                .with_context_user("u-1");
+            match work {
+                Some(work) => port.with_work_context(work),
+                None => port,
+            }
+        }
+
+        let base = build(Some(work(true, Some("north"), None, None, None)));
+        assert_eq!(
+            base.scope_stamp(),
+            build(Some(work(true, Some("north"), None, None, None))).scope_stamp()
+        );
+        assert_ne!(base.scope_stamp(), build(None).scope_stamp());
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(work(true, Some("south"), None, None, None))).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(work(true, Some("north"), Some("bkk"), None, None))).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(work(true, Some("north"), None, Some("ops"), None))).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(work(true, Some("north"), None, None, Some("cashier")))).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(work(false, Some("north"), None, None, None))).scope_stamp()
+        );
+        assert_ne!(
+            build(Some(work(true, Some("ab"), Some("c"), None, None))).scope_stamp(),
+            build(Some(work(true, Some("a"), Some("bc"), None, None))).scope_stamp()
+        );
+    }
+
+    #[test]
     fn document_reply_pinned_to_requested_id() {
         let body = r##"{"document":{"id":"doc1","property_id":"prop1","guest_account_id":"ga1","kind":"receipt","finance_id":"finance-1","snapshot_json":"{\"total\":1500}","created_at":1767225600000}}"##;
         let doc = document_of(body, "doc1").expect("document").expect("some");
@@ -9757,6 +11019,128 @@ mod tests {
         let posts = script.posts.lock().expect("posts lock");
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0].1, posts[1].1);
+    }
+
+    #[test]
+    fn checkout_and_charge_receipts_reject_wrong_partial_and_missing_data() {
+        let good_stay = serde_json::json!({"id":"stay1","propertyId":"prop1","version":4});
+        assert!(stay_receipt(&good_stay, "prop1", 3, "stay1").is_ok());
+        for bad in [
+            serde_json::json!({"id":"stay2","propertyId":"prop1","version":4}),
+            serde_json::json!({"id":"stay1","propertyId":"prop2","version":4}),
+            serde_json::json!({"id":"stay1","propertyId":"prop1","version":3}),
+            serde_json::json!({"id":"stay1","propertyId":"prop1"}),
+            serde_json::json!({"id":"stay1"}),
+            serde_json::json!({"ok":true}),
+            serde_json::json!({}),
+        ] {
+            assert!(
+                matches!(stay_receipt(&bad, "prop1", 3, "stay1"), Err(PmsError::Unavailable(_))),
+                "{bad}"
+            );
+        }
+        let good_charge = serde_json::json!({"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":4,"state":"open","due":25050,"advance":0,"deposit":0});
+        assert!(charge_receipt(&good_charge, "prop1", 3, "ga1").is_ok());
+        for key in ["state", "due", "advance", "deposit"] {
+            let mut partial = good_charge.clone();
+            partial.as_object_mut().expect("object").remove(key);
+            assert!(
+                matches!(charge_receipt(&partial, "prop1", 3, "ga1"), Err(PmsError::Unavailable(_))),
+                "missing {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn transfer_and_correction_review_receipts_match_owner_property_versions() {
+        let requested = serde_json::json!({"id":"tr1","propertyId":"prop1","version":3,"state":"pending","transferVersion":1});
+        assert!(transfer_receipt(&requested, "prop1", 3, None, "pending", 1, None).is_ok());
+        let bumped_request = serde_json::json!({"id":"tr1","propertyId":"prop1","version":4,"state":"pending","transferVersion":1});
+        assert!(matches!(
+            transfer_receipt(&bumped_request, "prop1", 3, None, "pending", 1, None),
+            Err(PmsError::Unavailable(_))
+        ));
+        let cancelled = serde_json::json!({"id":"tr1","propertyId":"prop1","version":3,"state":"cancelled","transferVersion":2});
+        assert!(transfer_receipt(&cancelled, "prop1", 3, Some("tr1"), "cancelled", 2, None).is_ok());
+        for bad in [
+            serde_json::json!({"id":"tr2","propertyId":"prop1","version":3,"state":"cancelled","transferVersion":2}),
+            serde_json::json!({"id":"tr1","propertyId":"prop2","version":3,"state":"cancelled","transferVersion":2}),
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":4,"state":"cancelled","transferVersion":2}),
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":3,"state":"pending","transferVersion":2}),
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":3,"state":"cancelled","transferVersion":1}),
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":3,"state":"cancelled"}),
+            serde_json::json!({"ok":true}),
+        ] {
+            assert!(
+                matches!(
+                    transfer_receipt(&bad, "prop1", 3, Some("tr1"), "cancelled", 2, None),
+                    Err(PmsError::Unavailable(_))
+                ),
+                "{bad}"
+            );
+        }
+        let verified = serde_json::json!({"id":"tr1","propertyId":"prop1","version":4,"state":"verified","transferVersion":2,"entryId":"e1","bankTransactionId":"bank1"});
+        assert!(transfer_receipt(&verified, "prop1", 4, Some("tr1"), "verified", 2, Some("bank1")).is_ok());
+        for bad in [
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":3,"state":"verified","transferVersion":2,"entryId":"e1","bankTransactionId":"bank1"}),
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":4,"state":"verified","transferVersion":2,"entryId":"e1","bankTransactionId":"bank2"}),
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":4,"state":"verified","transferVersion":2,"bankTransactionId":"bank1"}),
+            serde_json::json!({"id":"tr1","propertyId":"prop1","version":4,"state":"verified","transferVersion":2,"entryId":"e1"}),
+        ] {
+            assert!(
+                matches!(
+                    transfer_receipt(&bad, "prop1", 4, Some("tr1"), "verified", 2, Some("bank1")),
+                    Err(PmsError::Unavailable(_))
+                ),
+                "{bad}"
+            );
+        }
+        let approved = serde_json::json!({"id":"c1","propertyId":"prop1","version":4,"status":"approved","correctionVersion":2,"reversalEntryId":"e9"});
+        assert!(correction_review_receipt(&approved, "prop1", 3, "c1", 1, true).is_ok());
+        let rejected = serde_json::json!({"id":"c1","propertyId":"prop1","version":4,"status":"rejected","correctionVersion":2,"reversalEntryId":null});
+        assert!(correction_review_receipt(&rejected, "prop1", 3, "c1", 1, false).is_ok());
+        for bad in [
+            serde_json::json!({"id":"c1","propertyId":"prop1","version":3,"status":"approved","correctionVersion":2,"reversalEntryId":"e9"}),
+            serde_json::json!({"id":"c2","propertyId":"prop1","version":4,"status":"approved","correctionVersion":2,"reversalEntryId":"e9"}),
+            serde_json::json!({"id":"c1","propertyId":"prop1","version":4,"status":"rejected","correctionVersion":2,"reversalEntryId":"e9"}),
+            serde_json::json!({"id":"c1","propertyId":"prop1","version":4,"status":"approved","correctionVersion":2,"reversalEntryId":null}),
+            serde_json::json!({"id":"c1","propertyId":"prop1","status":"approved","correctionVersion":2,"reversalEntryId":"e9"}),
+        ] {
+            assert!(
+                matches!(
+                    correction_review_receipt(&bad, "prop1", 3, "c1", 1, true),
+                    Err(PmsError::Unavailable(_))
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn checkout_ack_bad_receipt_settles_without_resending() {
+        let script = Script::new();
+        let port = script_port(script.clone());
+        let intent = StayIntent {
+            stay_id: "stay1".to_owned(),
+            action: StayAction::CheckOut {
+                late_fee_minor: 0,
+                reason: String::new(),
+            },
+            key: "checkout-key-01".to_owned(),
+        };
+        let first = run(port.stay_action(&intent));
+        assert!(matches!(first, Err(PmsError::Unavailable(_))));
+        let retry = run(port.stay_action(&intent));
+        assert!(matches!(retry, Err(PmsError::Conflict(_))));
+        let posts = script.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].1, posts[1].1);
+        assert!(posts[0].1.contains("\"operation\":\"stay.check_out\""));
+        drop(posts);
+        let again = run(port.stay_action(&intent));
+        assert!(matches!(again, Err(PmsError::Conflict(_))));
+        assert_eq!(script.posts.lock().expect("posts lock").len(), 2);
+        assert_eq!(*script.gets.lock().expect("gets lock"), 1);
     }
 
     #[test]
@@ -10096,6 +11480,85 @@ mod tests {
                 .label,
             "north"
         );
+        let department = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            Some("front".to_owned()),
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            None,
+        );
+        assert_eq!(
+            session_front_choice(Some(&department), "acme")
+                .expect("department choice")
+                .location,
+            "branches/main/departments/front"
+        );
+        let bad_department = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            Some("Front Desk".to_owned()),
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            None,
+        );
+        assert_eq!(session_front_choice(Some(&bad_department), "acme"), None);
+        let department_no_branch = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            Some("front".to_owned()),
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            None,
+        );
+        assert_eq!(
+            session_front_choice(Some(&department_no_branch), "acme"),
+            None
+        );
+    }
+
+    #[test]
+    fn page_param_bounds_legacy_page_range() {
+        assert_eq!(page_param(None).expect("no cursor"), None);
+        assert_eq!(page_param(Some("")).expect("empty cursor"), None);
+        assert_eq!(
+            page_param(Some("0")).expect("first page"),
+            Some("0".to_owned())
+        );
+        assert_eq!(
+            page_param(Some("10000")).expect("last page"),
+            Some("10000".to_owned())
+        );
+        assert!(matches!(
+            page_param(Some("10001")),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(matches!(
+            page_param(Some("-1")),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(matches!(
+            page_param(Some("1.5")),
+            Err(PmsError::Invalid(_))
+        ));
     }
 
     #[test]
@@ -10255,6 +11718,79 @@ mod tests {
         assert_eq!(rec.calls.lock().expect("calls lock").len(), 0);
     }
 
+    #[derive(Clone)]
+    struct PushRec {
+        body: String,
+        calls: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    }
+
+    impl PushRec {
+        fn new(body: &str) -> Self {
+            Self {
+                body: body.to_owned(),
+                calls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl Transport for PushRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    fn push_port(body: &str) -> HttpPmsPort<PushRec> {
+        let context =
+            Context::new("company-1", "assign-1", 1, 1, None, None).expect("context");
+        HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![(
+                "x-erpx-context-session".to_owned(),
+                "session-1".to_owned(),
+            )],
+            PushRec::new(body),
+        )
+        .with_context(context)
+        .with_context_user("user-1")
+    }
+
     #[derive(Clone, Default)]
     struct EntryRec {
         status: u16,
@@ -10339,7 +11875,24 @@ mod tests {
 
         let rec = EntryRec::reply(200, &entry_body(""));
         let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
-        assert_eq!(run(port.get_entry("e1")).expect("filtered entry"), None);
+        assert!(matches!(
+            run(port.get_entry("e1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let denied = entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.read");
+        let rec = EntryRec::reply(200, &denied);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_entry("e1")).expect("denied entry"), None);
+
+        let malformed = entry_body(&entry_row("entry", 1053))
+            .replace("\"permissions\":[\"pms.cashier\"]", "\"permissions\":\"pms.cashier\"");
+        let rec = EntryRec::reply(200, &malformed);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_entry("e1")),
+            Err(PmsError::Unavailable(_))
+        ));
 
         let rec = EntryRec::reply(200, &entry_body(&entry_row("entry", 1000)));
         let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
@@ -10364,6 +11917,1477 @@ mod tests {
     }
 
     #[test]
+    fn cashier_record_target_maps_only_pms_overview_kinds() {
+        assert_eq!(
+            cashier_record_target("pms", "pms_record", "overview"),
+            Ok(CashierRecordTarget::Stay)
+        );
+        assert_eq!(
+            cashier_record_target("pms", "pms_entry", "overview"),
+            Ok(CashierRecordTarget::Entry)
+        );
+        assert_eq!(
+            cashier_record_target("pms", "pms_hotel_sources", "overview"),
+            Ok(CashierRecordTarget::HotelSources)
+        );
+        assert_eq!(
+            cashier_record_target("pms", "pms_hotel_record", "overview"),
+            Ok(CashierRecordTarget::HotelRecord)
+        );
+        for (app, kind, section) in [
+            ("pos", "pms_entry", "overview"),
+            ("pms", "pms_room", "overview"),
+            ("pms", "", "overview"),
+            ("pms", " pms_entry", "overview"),
+            ("pms", "PMS_ENTRY", "overview"),
+            ("pms", "pms_entry", "history"),
+            ("pms", "pms_entry", ""),
+            ("pms", "pms_entry", "Overview"),
+            ("pms", "pms_receipt", "overview"),
+            ("pos", "pms_receipt", "overview"),
+            ("pms", "pos_receipt", "overview"),
+            ("pms", "pms_receipt", "history"),
+            ("pms", "pms_receipt ", "overview"),
+        ] {
+            assert_eq!(
+                cashier_record_target(app, kind, section),
+                Err(PmsError::NotFound),
+                "must be not found: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_cashier_record(&["pms.cashier".to_owned()]));
+        assert!(!can_cashier_record(&["pms.reports".to_owned()]));
+        assert!(!can_cashier_record(&["pms.read".to_owned()]));
+        assert!(!can_cashier_record(&[]));
+    }
+
+    #[test]
+    fn http_get_cashier_record_pins_kinds_and_gates_cashier() {
+        let rec = EntryRec::reply(200, &entry_body(&entry_row("entry", 1053)));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_cashier_record(
+            "pms", "pms_entry", "overview", "e1", "", "", "", 0,
+        ))
+        .expect("cashier entry")
+        .expect("pinned entry");
+        match record {
+            CashierRecord::Entry(entry) => {
+                assert_eq!(entry.id, "e1");
+                assert_eq!(entry.account_id, "ga1");
+                assert_eq!(entry.total_minor, 1053);
+                assert_eq!(entry.currency, "THB");
+            }
+            other => panic!("expected entry, got {other:?}"),
+        }
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=e1"), "{}", rec.urls()[0]);
+
+        let reports_only = entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.reports");
+        let rec = EntryRec::reply(200, &reports_only);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_cashier_record("pms", "pms_entry", "overview", "e1", "", "", "", 0))
+                .expect("denied entry"),
+            None
+        );
+
+        let rec = EntryRec::reply(200, &entry_body(&stay_row("stay")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        let record = run(port.get_cashier_record(
+            "pms", "pms_record", "overview", "s1", "", "", "", 0,
+        ))
+        .expect("cashier stay")
+        .expect("pinned stay");
+        match record {
+            CashierRecord::Stay(stay) => {
+                assert_eq!(stay.id, "s1");
+                assert_eq!(stay.total_minor, 1000);
+                assert_eq!(stay.currency, "THB");
+            }
+            other => panic!("expected stay, got {other:?}"),
+        }
+
+        let read_only = entry_body(&stay_row("stay")).replace("pms.cashier", "pms.read");
+        let rec = EntryRec::reply(200, &read_only);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_cashier_record("pms", "pms_record", "overview", "s1", "", "", "", 0))
+                .expect("denied stay"),
+            None
+        );
+
+        let rec = EntryRec::reply(200, &entry_body(&entry_row("entry", 1053)));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        for (app, kind, section) in [
+            ("pos", "pms_entry", "overview"),
+            ("pms", "pms_room", "overview"),
+            ("pms", "pms_entry", "history"),
+            ("pms", "pms_entry", ""),
+        ] {
+            assert_eq!(
+                run(port.get_cashier_record(app, kind, section, "e1", "", "", "", 0)),
+                Err(PmsError::NotFound),
+                "must be not found without fetch: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(rec.urls().is_empty(), "rejected route must not reach transport");
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e1", r#""description":"Minibar","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        assert!(matches!(
+            run(port.get_cashier_record(
+                "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+            )),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(rec.urls().is_empty(), "hotel record without company must not reach transport");
+
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_cashier_record(
+            "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+        ))
+        .expect("cashier hotel record")
+        .expect("pinned hotel record");
+        match record {
+            CashierRecord::HotelRecord(row) => {
+                assert_eq!(row.id, "e1");
+                assert_eq!(row.version, 3);
+            }
+            other => panic!("expected hotel record, got {other:?}"),
+        }
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""name":"Room 1","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_cashier_record(
+            "pms", "pms_hotel_sources", "overview", "prop1", "", "occupancy", "2026-01-01", 1,
+        ))
+        .expect("cashier hotel sources")
+        .expect("pinned hotel sources");
+        match record {
+            CashierRecord::HotelSources(page) => {
+                assert_eq!(page.hotel.id, "prop1");
+                assert_eq!(page.metric, "occupancy");
+                assert_eq!(page.rows.len(), 1);
+            }
+            other => panic!("expected hotel sources, got {other:?}"),
+        }
+
+        let rec = EntryRec::reply(
+            200,
+            r##"{"document":{"id":"doc1","property_id":"prop1","guest_account_id":"ga1","kind":"receipt","finance_id":"finance-1","snapshot_json":"{\"total\":1500}","created_at":1767225600000}}"##,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        for app in ["pms", "pos"] {
+            assert_eq!(
+                run(port.get_cashier_record(
+                    app, "pms_receipt", "overview", "doc1", "prop1", "", "", 0,
+                )),
+                Err(PmsError::NotFound),
+                "receipt kind must not resolve under cashier records: {app}"
+            );
+        }
+        assert!(rec.urls().is_empty(), "rejected receipt kind must not reach transport");
+    }
+
+    #[test]
+    fn rooms_record_route_maps_only_pms_overview_kinds() {
+        assert_eq!(
+            rooms_record_route("pms", "pms_record", "overview"),
+            Ok(RoomsRecordRoute::Room)
+        );
+        assert_eq!(
+            rooms_record_route("pms", "pms_entry", "overview"),
+            Ok(RoomsRecordRoute::Entry)
+        );
+        assert_eq!(
+            rooms_record_route("pms", "pms_hotel_sources", "overview"),
+            Ok(RoomsRecordRoute::HotelSources)
+        );
+        assert_eq!(
+            rooms_record_route("pms", "pms_hotel_record", "overview"),
+            Ok(RoomsRecordRoute::HotelRecord)
+        );
+        for (app, kind, section) in [
+            ("pos", "pms_record", "overview"),
+            ("pms", "pms_room", "overview"),
+            ("pms", "pms_receipt", "overview"),
+            ("pms", "", "overview"),
+            ("pms", " pms_record", "overview"),
+            ("pms", "PMS_RECORD", "overview"),
+            ("pms", "pms_record", "history"),
+            ("pms", "pms_record", ""),
+            ("pms", "pms_record", "Overview"),
+            ("pms", "pms_entry ", "overview"),
+            ("pos", "pms_hotel_record", "overview"),
+        ] {
+            assert_eq!(
+                rooms_record_route(app, kind, section),
+                Err(PmsError::NotFound),
+                "must be not found: {app:?} {kind:?} {section:?}"
+            );
+        }
+        for route in [
+            RoomsRecordRoute::Room,
+            RoomsRecordRoute::Entry,
+            RoomsRecordRoute::HotelSources,
+            RoomsRecordRoute::HotelRecord,
+        ] {
+            assert!(can_rooms_record(route, &["pms.housekeeping".to_owned()]));
+            assert!(can_rooms_record(route, &["pms.maintenance".to_owned()]));
+            assert!(!can_rooms_record(route, &["pms.frontdesk".to_owned()]));
+            assert!(!can_rooms_record(route, &["pms.cashier".to_owned()]));
+            assert!(!can_rooms_record(route, &["pms.read".to_owned()]));
+            assert!(!can_rooms_record(route, &[]));
+        }
+    }
+
+    #[test]
+    fn http_get_rooms_record_pins_kinds_and_gates_rooms() {
+        let housekeeping_room =
+            entry_body(&room_row("room")).replace("pms.cashier", "pms.housekeeping");
+        let rec = EntryRec::reply(200, &housekeeping_room);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_rooms_record(
+            "pms", "pms_record", "overview", "r1", "", "", "", 0,
+        ))
+        .expect("rooms room")
+        .expect("pinned room");
+        match record {
+            RoomsRecord::Room(room) => {
+                assert_eq!(room.id, "r1");
+                assert_eq!(room.number, "101");
+                assert_eq!(room.cleanliness, "dirty");
+            }
+            other => panic!("expected room, got {other:?}"),
+        }
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=r1"), "{}", rec.urls()[0]);
+
+        let rec = EntryRec::reply(200, &entry_body(&room_row("room")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_rooms_record("pms", "pms_record", "overview", "r1", "", "", "", 0))
+                .expect("cashier-only room denied"),
+            None
+        );
+
+        let maintenance_room =
+            entry_body(&room_row("room")).replace("pms.cashier", "pms.maintenance");
+        let rec = EntryRec::reply(200, &maintenance_room);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_rooms_record("pms", "pms_record", "overview", "r1", "", "", "", 0))
+                .expect("maintenance room"),
+            Some(RoomsRecord::Room(_))
+        ));
+
+        let frontdesk_room =
+            entry_body(&room_row("room")).replace("pms.cashier", "pms.frontdesk");
+        let rec = EntryRec::reply(200, &frontdesk_room);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_rooms_record("pms", "pms_record", "overview", "r1", "", "", "", 0))
+                .expect("frontdesk-only room denied"),
+            None
+        );
+
+        let maintenance_entry =
+            entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.maintenance");
+        let rec = EntryRec::reply(200, &maintenance_entry);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_rooms_record(
+            "pms", "pms_entry", "overview", "e1", "", "", "", 0,
+        ))
+        .expect("rooms entry")
+        .expect("pinned entry");
+        match record {
+            RoomsRecord::Entry(entry) => {
+                assert_eq!(entry.id, "e1");
+                assert_eq!(entry.account_id, "ga1");
+                assert_eq!(entry.total_minor, 1053);
+                assert_eq!(entry.currency, "THB");
+            }
+            other => panic!("expected entry, got {other:?}"),
+        }
+        assert!(rec.urls()[0].contains("view=detail&id=e1"), "{}", rec.urls()[0]);
+
+        let read_entry =
+            entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.read");
+        let rec = EntryRec::reply(200, &read_entry);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_rooms_record("pms", "pms_entry", "overview", "e1", "", "", "", 0))
+                .expect("read-only entry denied"),
+            None
+        );
+
+        let housekeeping_stay =
+            entry_body(&room_row("stay")).replace("pms.cashier", "pms.housekeeping");
+        let rec = EntryRec::reply(200, &housekeeping_stay);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_rooms_record("pms", "pms_record", "overview", "r1", "", "", "", 0))
+                .expect("foreign kind room"),
+            None
+        );
+
+        let rec = EntryRec::reply(200, &housekeeping_room);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        for (app, kind, section) in [
+            ("pos", "pms_record", "overview"),
+            ("pms", "pms_receipt", "overview"),
+            ("pms", "pms_record", "history"),
+            ("pms", "pms_entry", ""),
+        ] {
+            assert_eq!(
+                run(port.get_rooms_record(app, kind, section, "r1", "", "", "", 0)),
+                Err(PmsError::NotFound),
+                "must be not found without fetch: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(rec.urls().is_empty(), "rejected route must not reach transport");
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e1", r#""description":"Minibar","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        assert!(matches!(
+            run(port.get_rooms_record(
+                "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+            )),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(rec.urls().is_empty(), "hotel record without company must not reach transport");
+
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_rooms_record(
+            "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+        ))
+        .expect("rooms hotel record")
+        .expect("pinned hotel record");
+        match record {
+            RoomsRecord::HotelRecord(row) => {
+                assert_eq!(row.id, "e1");
+                assert_eq!(row.version, 3);
+            }
+            other => panic!("expected hotel record, got {other:?}"),
+        }
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""name":"Room 1","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_rooms_record(
+            "pms", "pms_hotel_sources", "overview", "prop1", "", "occupancy", "2026-01-01", 1,
+        ))
+        .expect("rooms hotel sources")
+        .expect("pinned hotel sources");
+        match record {
+            RoomsRecord::HotelSources(page) => {
+                assert_eq!(page.hotel.id, "prop1");
+                assert_eq!(page.metric, "occupancy");
+                assert_eq!(page.rows.len(), 1);
+            }
+            other => panic!("expected hotel sources, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_push_settings_wire_and_parse() {
+        let body = r#"{"data":{"available":true,"publicKey":"BPublicKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":false,"system_enabled":true,"calendar_enabled":false,"notice_enabled":true,"quiet_start_minute":1320,"quiet_end_minute":420},"deviceCount":1}}"#;
+        let port = push_port(body);
+        let settings = run(port.get_push_settings()).expect("push settings parse");
+        assert!(settings.available);
+        assert_eq!(settings.public_key.as_deref(), Some("BPublicKey"));
+        assert_eq!(settings.device_count, 1);
+        let prefs = settings.preferences.clone().expect("preferences");
+        assert!(prefs.enabled);
+        assert!(prefs.work_enabled);
+        assert!(!prefs.mention_enabled);
+        assert!(!prefs.calendar_enabled);
+        assert_eq!(prefs.quiet_start_minute, Some(1320));
+        assert_eq!(prefs.quiet_end_minute, Some(420));
+        let calls = port.transport.calls.lock().expect("calls lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/push"
+        );
+        assert_eq!(values(&calls[0].2, "x-erpx-context-company"), vec!["company-1"]);
+        assert_eq!(values(&calls[0].2, "x-erpx-context-user"), vec!["user-1"]);
+        assert_eq!(
+            values(&calls[0].2, "x-erpx-context-session"),
+            vec!["session-1"]
+        );
+        let port = push_port(
+            r#"{"data":{"available":false,"publicKey":null,"preferences":null,"deviceCount":0}}"#,
+        );
+        let settings = run(port.get_push_settings()).expect("unavailable push settings parse");
+        assert!(!settings.available);
+        assert_eq!(settings.public_key, None);
+        assert_eq!(settings.preferences, None);
+        assert_eq!(settings.device_count, 0);
+    }
+
+    #[test]
+    fn http_push_settings_malformed_fails_closed() {
+        let cases = [
+            "{}",
+            r#"{"data":{}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":null,"deviceCount":-1}}"#,
+            r#"{"data":{"available":false,"publicKey":null,"preferences":null,"deviceCount":1}}"#,
+            r#"{"data":{"available":false,"publicKey":"BKey","preferences":null,"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":true,"system_enabled":true,"calendar_enabled":true,"notice_enabled":true,"quiet_start_minute":60,"quiet_end_minute":60},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":true,"system_enabled":true,"calendar_enabled":true,"notice_enabled":true,"quiet_start_minute":1440,"quiet_end_minute":60},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":true,"system_enabled":true,"calendar_enabled":true,"notice_enabled":true,"quiet_start_minute":60,"quiet_end_minute":null},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"","preferences":null,"deviceCount":0}}"#,
+        ];
+        for body in cases {
+            let port = push_port(body);
+            assert!(
+                matches!(run(port.get_push_settings()), Err(PmsError::Unavailable(_))),
+                "malformed push settings must fail closed: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_push_settings_requires_scoped_context() {
+        let body = r#"{"data":{"available":false,"publicKey":null,"preferences":null,"deviceCount":0}}"#;
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), PushRec::new(body));
+        assert!(matches!(
+            run(port.get_push_settings()),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(port.transport.calls.lock().expect("calls lock").is_empty());
+        let context =
+            Context::new("company-1", "assign-1", 1, 1, None, None).expect("context");
+        let port =
+            HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), PushRec::new(body))
+                .with_context(context)
+                .with_context_user("user-1");
+        assert!(matches!(
+            run(port.get_push_settings()),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(port.transport.calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn front_desk_record_target_maps_only_pms_overview_kinds() {
+        assert_eq!(
+            front_desk_record_target("pms", "pms_record", "overview"),
+            Ok(FrontDeskRecordTarget::Stay)
+        );
+        assert_eq!(
+            front_desk_record_target("pms", "pms_entry", "overview"),
+            Ok(FrontDeskRecordTarget::Entry)
+        );
+        assert_eq!(
+            front_desk_record_target("pms", "pms_hotel_sources", "overview"),
+            Ok(FrontDeskRecordTarget::HotelSources)
+        );
+        assert_eq!(
+            front_desk_record_target("pms", "pms_hotel_record", "overview"),
+            Ok(FrontDeskRecordTarget::HotelRecord)
+        );
+        for (app, kind, section) in [
+            ("pos", "pms_record", "overview"),
+            ("pms", "pms_room", "overview"),
+            ("pms", "pms_receipt", "overview"),
+            ("pms", "", "overview"),
+            ("pms", " pms_entry", "overview"),
+            ("pms", "PMS_ENTRY", "overview"),
+            ("pms", "pms_entry", "history"),
+            ("pms", "pms_entry", ""),
+            ("pms", "pms_entry", "Overview"),
+            ("pms", "pms_record ", "overview"),
+        ] {
+            assert_eq!(
+                front_desk_record_target(app, kind, section),
+                Err(PmsError::NotFound),
+                "must be not found: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_front_desk_record(&["pms.frontdesk".to_owned()]));
+        assert!(!can_front_desk_record(&["pms.cashier".to_owned()]));
+        assert!(!can_front_desk_record(&["pms.read".to_owned()]));
+        assert!(!can_front_desk_record(&["pms.reservations".to_owned()]));
+        assert!(!can_front_desk_record(&[]));
+    }
+
+    #[test]
+    fn http_get_front_desk_record_pins_kinds_and_gates_frontdesk() {
+        let frontdesk_stay =
+            entry_body(&stay_row("stay")).replace("pms.cashier", "pms.frontdesk");
+        let rec = EntryRec::reply(200, &frontdesk_stay);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_front_desk_record(
+            "pms", "pms_record", "overview", "s1", "", "", "", 0,
+        ))
+        .expect("front desk stay")
+        .expect("pinned stay");
+        match record {
+            FrontDeskRecord::Stay(stay) => {
+                assert_eq!(stay.id, "s1");
+                assert_eq!(stay.total_minor, 1000);
+                assert_eq!(stay.currency, "THB");
+            }
+            other => panic!("expected stay, got {other:?}"),
+        }
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=s1"), "{}", rec.urls()[0]);
+
+        let foreign_kind =
+            entry_body(&stay_row("room")).replace("pms.cashier", "pms.frontdesk");
+        let rec = EntryRec::reply(200, &foreign_kind);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_front_desk_record("pms", "pms_record", "overview", "s1", "", "", "", 0))
+                .expect("foreign kind stay"),
+            None
+        );
+
+        let cashier_only = entry_body(&stay_row("stay"));
+        let rec = EntryRec::reply(200, &cashier_only);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_front_desk_record("pms", "pms_record", "overview", "s1", "", "", "", 0))
+                .expect("cashier stay denied at front desk"),
+            None
+        );
+
+        let frontdesk_entry =
+            entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.frontdesk");
+        let rec = EntryRec::reply(200, &frontdesk_entry);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_front_desk_record(
+            "pms", "pms_entry", "overview", "e1", "", "", "", 0,
+        ))
+        .expect("front desk entry")
+        .expect("pinned entry");
+        match record {
+            FrontDeskRecord::Entry(entry) => {
+                assert_eq!(entry.id, "e1");
+                assert_eq!(entry.account_id, "ga1");
+                assert_eq!(entry.total_minor, 1053);
+                assert_eq!(entry.currency, "THB");
+            }
+            other => panic!("expected entry, got {other:?}"),
+        }
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=e1"), "{}", rec.urls()[0]);
+
+        let read_only =
+            entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.read");
+        let rec = EntryRec::reply(200, &read_only);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_front_desk_record("pms", "pms_entry", "overview", "e1", "", "", "", 0))
+                .expect("denied entry"),
+            None
+        );
+
+        let rec = EntryRec::reply(200, &frontdesk_entry);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        for (app, kind, section) in [
+            ("pos", "pms_entry", "overview"),
+            ("pms", "pms_receipt", "overview"),
+            ("pms", "pms_entry", "history"),
+            ("pms", "pms_entry", ""),
+        ] {
+            assert_eq!(
+                run(port.get_front_desk_record(app, kind, section, "e1", "", "", "", 0)),
+                Err(PmsError::NotFound),
+                "must be not found without fetch: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(rec.urls().is_empty(), "rejected route must not reach transport");
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e1", r#""description":"Minibar","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        assert!(matches!(
+            run(port.get_front_desk_record(
+                "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+            )),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(rec.urls().is_empty(), "hotel record without company must not reach transport");
+
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_front_desk_record(
+            "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+        ))
+        .expect("front desk hotel record")
+        .expect("pinned hotel record");
+        match record {
+            FrontDeskRecord::HotelRecord(row) => {
+                assert_eq!(row.id, "e1");
+                assert_eq!(row.version, 3);
+            }
+            other => panic!("expected hotel record, got {other:?}"),
+        }
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""name":"Room 1","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_front_desk_record(
+            "pms", "pms_hotel_sources", "overview", "prop1", "", "occupancy", "2026-01-01", 1,
+        ))
+        .expect("front desk hotel sources")
+        .expect("pinned hotel sources");
+        match record {
+            FrontDeskRecord::HotelSources(page) => {
+                assert_eq!(page.hotel.id, "prop1");
+                assert_eq!(page.metric, "occupancy");
+                assert_eq!(page.rows.len(), 1);
+            }
+            other => panic!("expected hotel sources, got {other:?}"),
+        }
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""name":"Room 1","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_work_context(hotel_sources_dept_work());
+        assert_eq!(
+            run(port.get_front_desk_record(
+                "pms", "pms_hotel_sources", "overview", "prop1", "", "occupancy", "2026-01-01", 1,
+            )),
+            Err(PmsError::Forbidden)
+        );
+        assert_eq!(
+            run(port.get_front_desk_record(
+                "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+            )),
+            Err(PmsError::Forbidden)
+        );
+        assert!(rec.urls().is_empty(), "department scope must not reach transport");
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""name":"Room 1","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_work_context(hotel_sources_work());
+        for (metric, business_date, page) in [
+            ("bogus", "2026-01-01", 1),
+            ("occupancy", "2026-13-01", 1),
+            ("occupancy", "2026-01-01", 0),
+        ] {
+            assert!(matches!(
+                run(port.get_front_desk_record(
+                    "pms",
+                    "pms_hotel_sources",
+                    "overview",
+                    "prop1",
+                    "",
+                    metric,
+                    business_date,
+                    page,
+                )),
+                Err(PmsError::Invalid(_))
+            ));
+        }
+        assert!(rec.urls().is_empty(), "invalid hotel source request must not reach transport");
+
+        let rec = EntryRec::reply(200, &hotel_sources_body("prop2", r#""net":900"#));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_front_desk_record(
+                "pms", "pms_hotel_sources", "overview", "prop1", "", "occupancy", "2026-01-01", 1,
+            )),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(
+            404,
+            r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert_eq!(
+            run(port.get_front_desk_record(
+                "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+            ))
+            .expect("missing front desk hotel record"),
+            None
+        );
+    }
+
+    #[test]
+    fn housekeeping_record_route_maps_only_pms_overview_kinds() {
+        assert_eq!(
+            housekeeping_record_route("pms", "pms_record", "overview"),
+            Ok(HousekeepingRecordRoute::Task)
+        );
+        assert_eq!(
+            housekeeping_record_route("pms", "pms_entry", "overview"),
+            Ok(HousekeepingRecordRoute::Entry)
+        );
+        assert_eq!(
+            housekeeping_record_route("pms", "pms_hotel_sources", "overview"),
+            Ok(HousekeepingRecordRoute::HotelSources)
+        );
+        assert_eq!(
+            housekeeping_record_route("pms", "pms_hotel_record", "overview"),
+            Ok(HousekeepingRecordRoute::HotelRecord)
+        );
+        for (app, kind, section) in [
+            ("pos", "pms_record", "overview"),
+            ("pms", "pms_room", "overview"),
+            ("pms", "pms_receipt", "overview"),
+            ("pms", "", "overview"),
+            ("pms", " pms_record", "overview"),
+            ("pms", "PMS_RECORD", "overview"),
+            ("pms", "pms_record", "history"),
+            ("pms", "pms_record", ""),
+            ("pms", "pms_record", "Overview"),
+            ("pms", "pms_entry ", "overview"),
+            ("pos", "pms_hotel_record", "overview"),
+            ("pos", "pms_hotel_sources", "overview"),
+            ("pms", "pms_hotel_sources", "history"),
+            ("pms", "pms_hotel_record", ""),
+        ] {
+            assert_eq!(
+                housekeeping_record_route(app, kind, section),
+                Err(PmsError::NotFound),
+                "must be not found: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_housekeeping_record(
+            HousekeepingRecordRoute::Task,
+            &["pms.housekeeping".to_owned()]
+        ));
+        assert!(can_housekeeping_record(
+            HousekeepingRecordRoute::Task,
+            &["pms.inspect".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(
+            HousekeepingRecordRoute::Task,
+            &["pms.frontdesk".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(
+            HousekeepingRecordRoute::Task,
+            &["pms.cashier".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(
+            HousekeepingRecordRoute::Task,
+            &["pms.reports".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(
+            HousekeepingRecordRoute::Task,
+            &["pms.read".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(HousekeepingRecordRoute::Task, &[]));
+        assert!(can_housekeeping_record(
+            HousekeepingRecordRoute::Entry,
+            &["pms.cashier".to_owned()]
+        ));
+        assert!(can_housekeeping_record(
+            HousekeepingRecordRoute::Entry,
+            &["pms.reports".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(
+            HousekeepingRecordRoute::Entry,
+            &["pms.housekeeping".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(
+            HousekeepingRecordRoute::Entry,
+            &["pms.inspect".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(
+            HousekeepingRecordRoute::Entry,
+            &["pms.read".to_owned()]
+        ));
+        assert!(!can_housekeeping_record(HousekeepingRecordRoute::Entry, &[]));
+        for route in [
+            HousekeepingRecordRoute::HotelSources,
+            HousekeepingRecordRoute::HotelRecord,
+        ] {
+            assert!(can_housekeeping_record(route, &["pms.housekeeping".to_owned()]));
+            assert!(can_housekeeping_record(route, &["pms.inspect".to_owned()]));
+            assert!(!can_housekeeping_record(
+                route,
+                &["pms.frontdesk".to_owned()]
+            ));
+            assert!(!can_housekeeping_record(route, &["pms.cashier".to_owned()]));
+            assert!(!can_housekeeping_record(route, &["pms.reports".to_owned()]));
+            assert!(!can_housekeeping_record(route, &["pms.read".to_owned()]));
+            assert!(!can_housekeeping_record(route, &[]));
+        }
+    }
+
+    #[test]
+    fn http_get_housekeeping_record_pins_kinds_and_gates_housekeeping() {
+        let task_row = |kind: &str| {
+            format!(
+                r#"{{"id":"t1","kind":"{kind}","version":1,"data":{{"roomId":"r1","type":"departure","date":"2026-01-01","state":"pending","priority":"urgent","assigneeId":"u2","checklist":["Bathroom"],"checked":[],"notes":"","completedBy":""}}}}"#
+            )
+        };
+        let housekeeping_task =
+            entry_body(&task_row("task")).replace("pms.cashier", "pms.housekeeping");
+        let rec = EntryRec::reply(200, &housekeeping_task);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_housekeeping_record(
+            "pms", "pms_record", "overview", "t1", "", "", "", 0,
+        ))
+        .expect("housekeeping task")
+        .expect("pinned task");
+        match record {
+            HousekeepingRecord::Task(task) => {
+                assert_eq!(task.id, "t1");
+                assert_eq!(task.room_id, "r1");
+                assert_eq!(task.state, "pending");
+            }
+            other => panic!("expected task, got {other:?}"),
+        }
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=t1"), "{}", rec.urls()[0]);
+
+        let rec = EntryRec::reply(200, &entry_body(&task_row("task")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_housekeeping_record("pms", "pms_record", "overview", "t1", "", "", "", 0))
+                .expect("cashier-only task denied"),
+            None
+        );
+
+        let inspect_task =
+            entry_body(&task_row("task")).replace("pms.cashier", "pms.inspect");
+        let rec = EntryRec::reply(200, &inspect_task);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_housekeeping_record(
+            "pms", "pms_record", "overview", "t1", "", "", "", 0,
+        ))
+        .expect("inspect task")
+        .expect("pinned task");
+        match record {
+            HousekeepingRecord::Task(task) => {
+                assert_eq!(task.id, "t1");
+            }
+            other => panic!("expected task, got {other:?}"),
+        }
+        assert!(rec.urls()[0].contains("view=detail&id=t1"), "{}", rec.urls()[0]);
+
+        let rec = EntryRec::reply(200, &entry_body(&entry_row("entry", 1053)));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_housekeeping_record(
+            "pms", "pms_entry", "overview", "e1", "", "", "", 0,
+        ))
+        .expect("cashier entry")
+        .expect("pinned entry");
+        match record {
+            HousekeepingRecord::Entry(entry) => {
+                assert_eq!(entry.id, "e1");
+                assert_eq!(entry.account_id, "ga1");
+                assert_eq!(entry.total_minor, 1053);
+                assert_eq!(entry.currency, "THB");
+            }
+            other => panic!("expected entry, got {other:?}"),
+        }
+        assert!(rec.urls()[0].contains("view=detail&id=e1"), "{}", rec.urls()[0]);
+
+        let reports_entry =
+            entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.reports");
+        let rec = EntryRec::reply(200, &reports_entry);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let record = run(port.get_housekeeping_record(
+            "pms", "pms_entry", "overview", "e1", "", "", "", 0,
+        ))
+        .expect("reports entry")
+        .expect("pinned entry");
+        match record {
+            HousekeepingRecord::Entry(entry) => {
+                assert_eq!(entry.id, "e1");
+                assert_eq!(entry.total_minor, 1053);
+            }
+            other => panic!("expected entry, got {other:?}"),
+        }
+        assert!(rec.urls()[0].contains("view=detail&id=e1"), "{}", rec.urls()[0]);
+
+        let housekeeping_entry =
+            entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.housekeeping");
+        let rec = EntryRec::reply(200, &housekeeping_entry);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_housekeeping_record("pms", "pms_entry", "overview", "e1", "", "", "", 0))
+                .expect("housekeeping-only entry denied"),
+            None
+        );
+
+        let read_entry =
+            entry_body(&entry_row("entry", 1053)).replace("pms.cashier", "pms.read");
+        let rec = EntryRec::reply(200, &read_entry);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_housekeeping_record("pms", "pms_entry", "overview", "e1", "", "", "", 0))
+                .expect("read-only entry denied"),
+            None
+        );
+
+        let foreign_kind =
+            entry_body(&task_row("room")).replace("pms.cashier", "pms.housekeeping");
+        let rec = EntryRec::reply(200, &foreign_kind);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(
+            run(port.get_housekeeping_record("pms", "pms_record", "overview", "t1", "", "", "", 0))
+                .expect("foreign kind task"),
+            None
+        );
+
+        let rec = EntryRec::reply(200, &housekeeping_task);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        for (app, kind, section) in [
+            ("pos", "pms_record", "overview"),
+            ("pms", "pms_receipt", "overview"),
+            ("pms", "pms_record", "history"),
+            ("pms", "pms_entry", ""),
+            ("pos", "pms_hotel_sources", "overview"),
+            ("pos", "pms_hotel_record", "overview"),
+            ("pms", "pms_hotel_sources", "history"),
+        ] {
+            assert_eq!(
+                run(port.get_housekeeping_record(
+                    app, kind, section, "t1", "prop1", "occupancy", "2026-01-01", 1,
+                )),
+                Err(PmsError::NotFound),
+                "must be not found without fetch: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(rec.urls().is_empty(), "rejected route must not reach transport");
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e1", r#""description":"Minibar","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        assert!(matches!(
+            run(port.get_housekeeping_record(
+                "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+            )),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(
+            rec.urls().is_empty(),
+            "hotel record without company must not reach transport"
+        );
+
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_housekeeping_record(
+            "pms", "pms_hotel_record", "overview", "e1", "prop1", "", "", 0,
+        ))
+        .expect("housekeeping hotel record")
+        .expect("pinned hotel record");
+        match record {
+            HousekeepingRecord::HotelRecord(row) => {
+                assert_eq!(row.id, "e1");
+                assert_eq!(row.version, 3);
+            }
+            other => panic!("expected hotel record, got {other:?}"),
+        }
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""name":"Room 1","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_housekeeping_record(
+            "pms", "pms_hotel_sources", "overview", "prop1", "", "occupancy", "2026-01-01", 1,
+        ))
+        .expect("housekeeping hotel sources")
+        .expect("pinned hotel sources");
+        match record {
+            HousekeepingRecord::HotelSources(page) => {
+                assert_eq!(page.hotel.id, "prop1");
+                assert_eq!(page.metric, "occupancy");
+                assert_eq!(page.rows.len(), 1);
+            }
+            other => panic!("expected hotel sources, got {other:?}"),
+        }
+    }
+
+    fn guest_account_row(kind: &str) -> String {
+        format!(
+            r#"{{"id":"ga1","kind":"{kind}","version":1,"data":{{"name":"101 · 1","guestId":"g1","reservationId":"r1","state":"open","due":100,"advance":0,"deposit":50}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_guest_account_pins_account_and_maps_errors() {
+        let records = format!("{},{}", guest_account_row("guest_account"), entry_row("entry", 1053));
+        let rec = EntryRec::reply(200, &entry_body(&records));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let detail = run(port.get_guest_account("ga1"))
+            .expect("guest account")
+            .expect("pinned guest account");
+        assert_eq!(detail.account.id, "ga1");
+        assert_eq!(detail.account.due_minor, Some(100));
+        assert_eq!(detail.account.deposit_minor, Some(50));
+        assert_eq!(detail.account.currency, "THB");
+        assert_eq!(detail.entries.len(), 1);
+        assert_eq!(detail.entries[0].id, "e1");
+        assert_eq!(detail.entries[0].account_id, "ga1");
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=ga1"), "{}", rec.urls()[0]);
+
+        let rec = EntryRec::reply(200, &entry_body(&guest_account_row("stay")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_guest_account("ga1")).expect("foreign kind"), None);
+
+        let rec = EntryRec::reply(200, &entry_body(""));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_guest_account("ga1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let denied = entry_body(&records).replace("pms.cashier", "pms.frontdesk");
+        let rec = EntryRec::reply(200, &denied);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        let detail = run(port.get_guest_account("ga1"))
+            .expect("non-financial guest account")
+            .expect("account without financial facts");
+        assert_eq!(detail.account.due_minor, None);
+        assert!(detail.entries.is_empty(), "entries must stay hidden without financial permission");
+
+        let no_property = entry_body(&records).replace("\"version\":1,\"config\"", "\"config\"");
+        let rec = EntryRec::reply(200, &no_property);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_guest_account("ga1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(200, &entry_body(&records));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let long = "x".repeat(129);
+        for id in ["", "ga\u{1}1", long.as_str()] {
+            assert!(
+                matches!(run(port.get_guest_account(id)), Err(PmsError::Invalid(_))),
+                "must be invalid: {id:?}"
+            );
+        }
+        assert!(rec.urls().is_empty(), "malformed id must not reach transport");
+
+        let rec = EntryRec::reply(
+            404,
+            r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_guest_account("ga1")).expect("missing account"), None);
+
+        let rec = EntryRec::reply(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_guest_account("ga1")), Err(PmsError::Forbidden));
+    }
+
+    fn stay_row(kind: &str) -> String {
+        format!(
+            r#"{{"id":"s1","kind":"{kind}","version":1,"data":{{"state":"in_house","guestId":"g1","reservationId":"r1","roomId":"room1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"prices":[{{"total":1000}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_stay_pins_stay_and_maps_errors() {
+        let rec = EntryRec::reply(200, &entry_body(&stay_row("stay")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let stay = run(port.get_stay("s1")).expect("stay").expect("pinned stay");
+        assert_eq!(stay.id, "s1");
+        assert_eq!(stay.reservation_id, "r1");
+        assert_eq!(stay.total_minor, 1000);
+        assert_eq!(stay.currency, "THB");
+        assert!(stay.permissions.contains(&"pms.cashier".to_owned()));
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=s1"), "{}", rec.urls()[0]);
+
+        let rec = EntryRec::reply(200, &entry_body(&stay_row("reservation")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_stay("s1")).expect("foreign kind"), None);
+
+        let rec = EntryRec::reply(200, &entry_body(""));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_stay("s1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let no_property = entry_body(&stay_row("stay")).replace("\"version\":1,\"config\"", "\"config\"");
+        let rec = EntryRec::reply(200, &no_property);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_stay("s1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(200, &entry_body(&stay_row("stay")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let long = "x".repeat(129);
+        for id in ["", "s\u{1}1", long.as_str()] {
+            assert!(
+                matches!(run(port.get_stay(id)), Err(PmsError::Invalid(_))),
+                "must be invalid: {id:?}"
+            );
+        }
+        assert!(rec.urls().is_empty(), "malformed id must not reach transport");
+
+        let rec = EntryRec::reply(
+            404,
+            r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_stay("s1")).expect("missing stay"), None);
+
+        let rec = EntryRec::reply(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_stay("s1")), Err(PmsError::Forbidden));
+    }
+
+    fn hotel_sources_work() -> WorkContext {
+        WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            Some("North".to_owned()),
+        )
+    }
+
+    fn hotel_sources_dept_work() -> WorkContext {
+        WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            None,
+            None,
+            Some("ops".to_owned()),
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            Some("North".to_owned()),
+        )
+    }
+
+    fn hotel_sources_body(hotel_id: &str, row_data: &str) -> String {
+        format!(
+            r#"{{"data":{{"hotel":{{"id":"{hotel_id}","name":"Hotel","branchId":"b1","businessDate":"2026-01-01","state":"open","capacity":10,"sold":5,"inspected":2,"roomCount":10,"arrivals":1,"departures":2,"currency":"THB","occupancy":0.5,"roomRevenue":9000,"adr":1800.0,"revpar":900.0,"receivable":100,"advance":50,"deposit":25}},"metric":"occupancy","rows":[{{"id":"e1","kind":"entry","version":3,"data":{{{row_data}}}}}],"page":1,"hasNext":true}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_hotel_sources_reads_front_home_leg_and_pins_hotel() {
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""name":"Room 1","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_work_context(hotel_sources_work());
+        let page = run(port.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1))
+            .expect("hotel sources");
+        assert_eq!(page.hotel.id, "prop1");
+        assert_eq!(page.hotel.capacity, 10);
+        assert_eq!(page.hotel.sold, 5);
+        assert_eq!(page.hotel.occupancy, Some(0.5));
+        assert_eq!(page.hotel.room_revenue, Some(9000));
+        assert_eq!(page.metric, "occupancy");
+        assert_eq!(page.page, 1);
+        assert!(page.has_next);
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].id, "e1");
+        assert_eq!(page.rows[0].kind, "entry");
+        assert_eq!(page.rows[0].version, 3);
+        assert_eq!(page.rows[0].data.get("net").and_then(Value::as_i64), Some(900));
+        assert_eq!(rec.urls().len(), 1);
+        assert_eq!(
+            rec.urls()[0],
+            "http://127.0.0.1:4100/api/v1/front/acme/north/pms/home/hotel-sources/prop1?metric=occupancy&businessDate=2026-01-01&page=1"
+        );
+
+        let rec = EntryRec::reply(200, &hotel_sources_body("prop2", r#""net":900"#));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_sources_body("prop1", r#""net":900"#)
+                .replace("\"businessDate\":\"2026-01-01\"", "\"businessDate\":\"2026-01-02\""),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(200, &hotel_sources_body("prop1", r#""email":"a@b.c"#));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(
+            409,
+            r#"{"error":{"code":"PMS_BUSINESS_DATE_CHANGED","message":"changed"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+            Err(PmsError::Conflict(_))
+        ));
+
+        let rec = EntryRec::reply(200, &hotel_sources_body("prop1", r#""net":900"#));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        assert!(matches!(
+            run(port.get_hotel_sources("prop1", "bogus", "2026-01-01", 1)),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(rec.urls().is_empty());
+
+        let rec = EntryRec::reply(200, &hotel_sources_body("prop1", r#""net":900"#));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_work_context(hotel_sources_dept_work());
+        assert_eq!(
+            run(port.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+            Err(PmsError::Forbidden)
+        );
+        assert!(rec.urls().is_empty(), "department scope must not reach transport");
+    }
+
+    fn hotel_record_body(property_id: &str, record_id: &str, row_data: &str) -> String {
+        format!(
+            r#"{{"data":{{"snapshot":{{"property":{{"id":"{property_id}","version":2}},"records":[{{"id":"{record_id}","kind":"entry","version":3,"data":{{{row_data}}}}}]}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_hotel_record_reads_front_home_leg_and_pins_record_and_hotel() {
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e1", r#""description":"Minibar","net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_hotel_record("e1", "prop1"))
+            .expect("hotel record")
+            .expect("pinned record");
+        assert_eq!(record.id, "e1");
+        assert_eq!(record.kind, "entry");
+        assert_eq!(record.version, 3);
+        assert_eq!(
+            record.data.get("net").and_then(Value::as_i64),
+            Some(900)
+        );
+        assert_eq!(rec.urls().len(), 1);
+        assert_eq!(
+            rec.urls()[0],
+            "http://127.0.0.1:4100/api/v1/front/acme/north/pms/home/hotel-record/e1?property=prop1"
+        );
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop2", "e1", r#""net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_record("e1", "prop1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e2", r#""net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_record("e1", "prop1")),
+            Ok(None)
+        ));
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body(
+                "prop1",
+                "e1",
+                r#""description":"Minibar","net":900,"sourceKey":"pos","currency":"THB","method":"cash""#,
+            ),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        let record = run(port.get_hotel_record("e1", "prop1"))
+            .expect("hotel record")
+            .expect("pinned record");
+        assert_eq!(record.data.get("sourceKey").and_then(Value::as_str), Some("pos"));
+        assert_eq!(record.data.get("currency").and_then(Value::as_str), Some("THB"));
+        assert_eq!(record.data.get("method").and_then(Value::as_str), Some("cash"));
+
+        let rec = EntryRec::reply(
+            404,
+            r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_record("e1", "prop1")),
+            Ok(None)
+        ));
+
+        let rec = EntryRec::reply(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_record("e1", "prop1")),
+            Err(PmsError::NotFound)
+        ));
+
+        let rec = EntryRec::reply(
+            409,
+            r#"{"error":{"code":"PMS_BUSINESS_DATE_CHANGED","message":"changed"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(hotel_sources_work());
+        assert!(matches!(
+            run(port.get_hotel_record("e1", "prop1")),
+            Err(PmsError::Conflict(_))
+        ));
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e1", r#""net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        assert!(matches!(
+            run(port.get_hotel_record("e1", "")),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.get_hotel_record("e1", "prop1")),
+            Err(PmsError::Invalid(_))
+        ));
+        assert!(rec.urls().is_empty());
+
+        let rec = EntryRec::reply(
+            200,
+            &hotel_record_body("prop1", "e1", r#""net":900"#),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_work_context(hotel_sources_dept_work());
+        assert_eq!(
+            run(port.get_hotel_record("e1", "prop1")),
+            Err(PmsError::Forbidden)
+        );
+        assert!(rec.urls().is_empty(), "department scope must not reach transport");
+    }
+
+    fn settings_body(hotel_id: &str) -> String {
+        format!(
+            r#"{{"data":{{"snapshot":{{"property":{{"id":"{hotel_id}","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{{"currency":"THB","taxBps":700,"serviceBps":1000}}}},"records":[]}},"properties":[{{"id":"{hotel_id}","name":"Hotel","branchId":"b1","state":"open","businessDate":"2026-01-01"}}],"defaultDate":"2026-01-01","readiness":[],"permissions":["pms.cashier"],"userId":"u1"}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_settings_pins_hotel_and_never_falls_back_to_first() {
+        let rec = EntryRec::reply(200, &settings_body("prop1"));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let page = run(port.get_settings(Some("prop1"))).expect("hotel settings");
+        assert_eq!(
+            page.property.expect("pinned hotel").id,
+            "prop1"
+        );
+        assert_eq!(rec.urls().len(), 1);
+        assert!(
+            rec.urls()[0].contains("view=setup&property=prop1"),
+            "{}",
+            rec.urls()[0]
+        );
+
+        let rec = EntryRec::reply(200, &settings_body("prop2"));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_settings(Some("prop1"))),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(200, &settings_body("prop1"));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        assert!(matches!(
+            run(port.get_settings(Some(" prop1 "))),
+            Err(PmsError::Unavailable(_))
+        ));
+        assert_eq!(rec.urls().len(), 1);
+        assert!(
+            rec.urls()[0].contains("view=setup&property=%20prop1%20"),
+            "{}",
+            rec.urls()[0]
+        );
+
+        let rec = EntryRec::reply(200, &settings_body("prop1"));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        for id in ["", "   "] {
+            assert!(
+                matches!(run(port.get_settings(Some(id))), Err(PmsError::Invalid(_))),
+                "must be invalid: {id:?}"
+            );
+        }
+        assert!(rec.urls().is_empty());
+    }
+
+    #[test]
     fn http_get_entry_rejects_malformed_id_without_transport() {
         let rec = Rec::default();
         let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
@@ -10375,5 +13399,187 @@ mod tests {
             );
         }
         assert_eq!(rec.calls.lock().expect("calls lock").len(), 0);
+    }
+
+    fn room_row(kind: &str) -> String {
+        format!(
+            r#"{{"id":"r1","kind":"{kind}","version":1,"data":{{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"dirty","dnd":false}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_room_pins_room_and_maps_errors() {
+        let rec = EntryRec::reply(200, &entry_body(&room_row("room")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let room = run(port.get_room("r1")).expect("room").expect("pinned room");
+        assert_eq!(room.id, "r1");
+        assert_eq!(room.number, "101");
+        assert_eq!(room.cleanliness, "dirty");
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=r1"), "{}", rec.urls()[0]);
+
+        let rec = EntryRec::reply(200, &entry_body(&room_row("stay")));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_room("r1")).expect("foreign kind"), None);
+
+        let rec = EntryRec::reply(200, &entry_body(""));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_room("r1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let no_property_version =
+            entry_body(&room_row("room")).replace("\"version\":1,\"config\"", "\"config\"");
+        let rec = EntryRec::reply(200, &no_property_version);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_room("r1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(
+            404,
+            r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_room("r1")).expect("missing room"), None);
+
+        let rec = EntryRec::reply(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_room("r1")), Err(PmsError::Forbidden));
+    }
+
+    #[test]
+    fn http_get_room_rejects_malformed_id_without_transport() {
+        let rec = Rec::default();
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let long = "x".repeat(129);
+        for id in ["", "r\u{1}1", long.as_str()] {
+            assert!(
+                matches!(run(port.get_room(id)), Err(PmsError::Invalid(_))),
+                "must be invalid: {id:?}"
+            );
+        }
+        assert_eq!(rec.calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn http_list_tasks_reads_native_rooms_board_section() {
+        let body = r##"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"t1","kind":"task","version":1,"updatedAt":100,"data":{"roomId":"r1","type":"departure","date":"2026-01-01","state":"pending","priority":"urgent","assigneeId":"u2","checklist":["Bathroom"],"checked":[],"notes":"","completedBy":""}},{"id":"r1","kind":"room","version":1,"updatedAt":100,"data":{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"dirty","dnd":false}}],"listMeta":{"section":"housekeeping","kind":"room","ids":["r1"],"from":"2025-12-02","to":"2026-03-02","page":1,"q":"","status":"dirty","building":"","floor":"","typeId":"","hasNext":false}},"defaultDate":"2026-01-01","permissions":["pms.housekeeping"],"userId":"u1","staff":[{"id":"u2","name":"Bea"}]},"context":{}}"##;
+        let rec = EntryRec::reply(200, body);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let filter = RoomFilter::new(
+            "dirty".to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+            None,
+            None,
+            None,
+        )
+        .expect("filter");
+        let page = run(port.list_tasks_in(&filter, Some("1"))).expect("tasks");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "t1");
+        assert_eq!(page.rooms.len(), 1);
+        assert_eq!(page.rooms[0].cleanliness, "dirty");
+        assert_eq!(page.permissions, vec!["pms.housekeeping".to_owned()]);
+        assert_eq!(
+            rec.urls(),
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/pms/rooms?section=housekeeping&status=dirty&page=1"
+                    .to_owned()
+            ]
+        );
+    }
+
+    fn report_body(hotel_id: &str, from: &str, to: &str) -> String {
+        format!(
+            r#"{{"data":{{"property":{{"id":"{hotel_id}","name":"Hotel One","branchId":"br1","state":"open","businessDate":"2026-01-02"}},"businessDate":"2026-01-02","currency":"THB","from":"{from}","to":"{to}","days":[{{"date":"2026-01-01","capacity":10,"sold":5,"roomRevenue":500000,"netRevenue":540000,"tax":37800,"refunds":0,"cancellations":1,"noShows":0}},{{"date":"2026-01-02","capacity":10,"sold":8,"roomRevenue":800000,"netRevenue":860000,"tax":60200,"refunds":12000,"cancellations":0,"noShows":1}}],"totals":{{"capacity":20,"sold":13,"roomRevenue":1300000,"netRevenue":1400000,"tax":98000,"refunds":12000,"cancellations":1,"noShows":1,"occupancy":0.65,"adr":100000,"revpar":65000}},"flow":{{"arrivals":3,"departures":2,"inHouse":7}},"balances":{{"source":"pms_guest_accounts","due":250000,"advance":40000,"deposit":30000,"totalAccounts":9,"openAccounts":4,"creditAccounts":1,"accountsWithDue":2}},"financeBalances":{{"receivable":250000,"advance":-40000,"deposit":-30000,"refundPayable":-12000,"unallocated":0}},"nightAudit":{{"businessDate":"2026-01-02","nightState":null,"jobState":"completed","ready":true,"blockers":[]}},"asOf":"2026-01-03T00:00:00Z","pace":{{"current":{{"asOf":"2026-01-03T00:00:00Z","coverageSince":null,"covered":true,"reservations":12,"roomNights":30,"quotedTotal":3000000}},"previous":{{"asOf":"2025-12-27T00:00:00Z","coverageSince":"2025-12-01T00:00:00Z","covered":true,"reservations":10,"roomNights":25,"quotedTotal":2400000}},"netPickup":{{"reservations":2,"roomNights":5,"quotedTotal":600000}}}},"channels":[{{"source":"direct","reservations":8,"roomNights":20,"quotedTotal":2000000,"cancelled":1,"noShows":0,"recentPickup":2,"unknownCreation":0}}]}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_report_range_rejects_mismatched_hotel_and_range() {
+        let filter = ReportFilter::new(
+            "prop1".to_owned(),
+            "2026-01-01".to_owned(),
+            "2026-01-02".to_owned(),
+        )
+        .expect("filter");
+        let rec = EntryRec::reply(200, &report_body("prop1", "2026-01-01", "2026-01-02"));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        let report = run(port.report_range_in(&filter)).expect("range report");
+        assert_eq!(report.property_id, "prop1");
+        assert_eq!(report.from, "2026-01-01");
+        assert_eq!(report.to, "2026-01-02");
+        let rec = EntryRec::reply(200, &report_body("prop9", "2026-01-01", "2026-01-02"));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(
+            matches!(
+                run(port.report_range_in(&filter)),
+                Err(PmsError::Unavailable(ref msg)) if msg.as_str() == "mismatched hotel id in PMS response"
+            ),
+            "mismatched hotel id must fail closed"
+        );
+        let rec = EntryRec::reply(200, &report_body("prop1", "2026-01-02", "2026-01-03"));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(
+            matches!(
+                run(port.report_range_in(&filter)),
+                Err(PmsError::Unavailable(ref msg)) if msg.as_str() == "mismatched report range in PMS response"
+            ),
+            "mismatched report range must fail closed"
+        );
+    }
+
+    #[test]
+    fn http_counter_refund_requires_exact_kind_and_company_context() {
+        let row = r#""row":{"id":"crf1","property_id":"prop1","guest_account_id":"ga1","amount_minor":1500,"refund_amount_minor":1200,"refund_state":"requested","last_error":null,"refund_reason":"Guest left early","payer_email":"ada@example.com"}"#;
+        let exact = format!(r#"{{"data":{{"kind":"pms_counter_refund","refundKind":"counter",{row}}},"context":{{}}}}"#);
+        let ctx = Context::new("co1", "asg1", 7, 3, None, None).expect("company context");
+        let rec = EntryRec::reply(200, &exact);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_context(ctx.clone());
+        let got = run(port.get_counter_refund("crf1")).expect("exact counter refund");
+        assert_eq!(got.map(|item| item.id), Some("crf1".to_owned()));
+        assert_eq!(
+            rec.urls(),
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/record-details?kind=pms_counter_refund&id=crf1"
+                    .to_owned()
+            ]
+        );
+        for body in [
+            format!(r#"{{"data":{{"refundKind":"counter",{row}}},"context":{{}}}}"#),
+            format!(r#"{{"data":{{"kind":"pms_counter_refund",{row}}},"context":{{}}}}"#),
+        ] {
+            let rec = EntryRec::reply(200, &body);
+            let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+                .with_context(ctx.clone());
+            assert!(
+                matches!(run(port.get_counter_refund("crf1")), Err(PmsError::Unavailable(_))),
+                "missing kind must deny"
+            );
+        }
+        let work = WorkContext::new(
+            true,
+            vec!["finance.approve".to_owned()],
+            vec!["pms".to_owned()],
+            None,
+            Some("bkk".to_owned()),
+            None,
+            None,
+        );
+        let rec = EntryRec::reply(200, &exact);
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_context(ctx)
+            .with_work_context(work);
+        assert_eq!(run(port.get_counter_refund("crf1")), Err(PmsError::Forbidden));
+        assert!(rec.urls().is_empty());
     }
 }

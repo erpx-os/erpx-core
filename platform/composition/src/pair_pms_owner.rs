@@ -1,7 +1,8 @@
 use crate::pair_command_transport::{
-    PAIR_CHARGE_TARGET_MISMATCH, PAIR_CHARGE_TARGET_REQUIRED, PairChargeTargetWire,
-    PairCommandOwner, PairOwnerFuture, SCOPED_PAIR_COMMAND_SEEN_MAX, charge_payload_hash,
-    domain_target_wire, effective_charge_target, sha256_hex,
+    CHARGE_TO_ROOM_PACKAGE, PAIR_CHARGE_TARGET_MISMATCH, PAIR_CHARGE_TARGET_REQUIRED,
+    PairChargeTargetWire, PairCommandOwner, PairOwnerFuture, PairOwnerRecordedFuture,
+    SCOPED_PAIR_COMMAND_SEEN_MAX, charge_payload_hash, domain_target_wire,
+    effective_charge_target, sha256_hex,
 };
 use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, FieldSharingKey, PairState, ReceiptOutcome, cross_company_forbidden,
@@ -9,7 +10,8 @@ use erpx_identity_access_server::public::field_sharing::{
 };
 use erpx_pms_server::public::guest_account::{
     PgPmsGuestAccountRepository, PmsChargeImportInput, PmsGuestAccountActor,
-    PmsGuestAccountCommand, PmsGuestAccountInput, PmsGuestAccountOperation, pms_guest_account,
+    PmsGuestAccountCommand, PmsGuestAccountInput, PmsGuestAccountOperation,
+    lock_guest_account_sources, pms_guest_account,
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId};
@@ -18,13 +20,14 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Notify;
 
 const CONFLICTED: &str = "PAIR_COMMAND_CONFLICTED";
 const UNAVAILABLE: &str = "PAIR_DESTINATION_UNAVAILABLE";
 const NOT_FOUND: &str = "PMS_NOT_FOUND";
+const ATTEMPTS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmsPairChargeTarget {
@@ -82,7 +85,10 @@ impl PmsPairCommandOwner {
         target: Option<&PairChargeTargetWire>,
     ) -> Result<(i64, PmsPairTenant, PmsPairChargeTarget), String> {
         let invalid = || transport_invalid().code.to_owned();
-        if envelope.kind != crate::pair_command_transport::CHARGE_TO_ROOM_KIND {
+        if envelope.validate().is_err()
+            || envelope.kind != crate::pair_command_transport::CHARGE_TO_ROOM_KIND
+            || envelope.package_id != CHARGE_TO_ROOM_PACKAGE
+        {
             return Err(invalid());
         }
         let tenant = self
@@ -112,37 +118,110 @@ impl PmsPairCommandOwner {
         Ok((amount, tenant.clone(), target))
     }
 
+    async fn pair_gate_persisted(
+        &self,
+        tenant: &PmsPairTenant,
+        envelope: &CommandEnvelope,
+    ) -> Result<(), String> {
+        let pair_row = sqlx::query_as::<_, (String, Option<i64>, i64, String)>(
+            "SELECT state, expires_at, floor(extract(epoch from clock_timestamp())*1000)::bigint, grant_revision FROM installation_pairs WHERE id=$1 AND company_id=$2",
+        )
+        .bind(envelope.pair_id.as_str())
+        .bind(envelope.company_id.as_str())
+        .fetch_optional(tenant.pool.raw())
+        .await;
+        match pair_row {
+            Ok(Some((state, expires_at, db_now, grant_revision))) => pair_gate(
+                Some(&state),
+                expires_at,
+                db_now,
+                &grant_revision,
+                &envelope.grant_revision,
+            ),
+            Ok(None) => Err("INSTALLATION_PAIR_NOT_FOUND".to_owned()),
+            Err(_) => Err(UNAVAILABLE.to_owned()),
+        }
+    }
+
     async fn durable_outcome(
         &self,
         tenant: &PmsPairTenant,
         envelope: &CommandEnvelope,
         target: &PmsPairChargeTarget,
         amount: i64,
-    ) -> Option<(ReceiptOutcome, Option<String>)> {
-        let existing = sqlx::query_as::<_, (String, String)>(
-            "SELECT s.property_id, r.data_json FROM pms_sources s \
+    ) -> Durable {
+        let remote_key = source_key(envelope);
+        let own = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT s.property_id, p.company_id, p.branch_id, r.data_json FROM pms_sources s \
              JOIN pms_records r ON r.id=s.record_id AND r.property_id=s.property_id AND r.kind='entry' \
-             JOIN pms_properties p ON p.id=s.property_id AND p.company_id=$2 \
-             WHERE s.source_key=$1 \
-             ORDER BY (s.property_id=$3) DESC \
-             LIMIT 1",
+             JOIN pms_properties p ON p.id=s.property_id \
+             WHERE s.property_id=$1 AND s.source_key=$2",
         )
-        .bind(&envelope.command_id)
-        .bind(envelope.company_id.as_str())
         .bind(&target.property_id)
+        .bind(&remote_key)
         .fetch_optional(tenant.pool.raw())
         .await;
-        match existing {
-            Ok(Some((property_id, data_json))) => Some(durable_source_outcome(
-                &property_id,
-                &data_json,
+        match own {
+            Ok(Some((property_id, company_id, branch_id, data_json))) => {
+                return Durable::Found(durable_source_outcome(
+                    &property_id,
+                    &company_id,
+                    &branch_id,
+                    envelope.company_id.as_str(),
+                    tenant.actor.board.branch_id.as_deref(),
+                    &data_json,
+                    target,
+                    amount,
+                    &remote_key,
+                ));
+            }
+            Ok(None) => {}
+            Err(_) => return Durable::Retry,
+        }
+        let others = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT s.property_id, p.company_id, p.branch_id, r.data_json FROM pms_sources s \
+             JOIN pms_records r ON r.id=s.record_id AND r.property_id=s.property_id AND r.kind='entry' \
+             JOIN pms_properties p ON p.id=s.property_id \
+             WHERE s.source_key=$1 \
+             ORDER BY s.property_id, p.company_id",
+        )
+        .bind(&remote_key)
+        .fetch_all(tenant.pool.raw())
+        .await;
+        match others {
+            Ok(rows) => match fallback_outcome(
+                &rows,
+                envelope.company_id.as_str(),
+                tenant.actor.board.branch_id.as_deref(),
                 target,
                 amount,
-                &envelope.command_id,
-            )),
-            Ok(None) => None,
-            Err(_) => Some((ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned()))),
+                &remote_key,
+            ) {
+                Some(outcome) => Durable::Found(outcome),
+                None => Durable::Miss,
+            },
+            Err(_) => Durable::Retry,
         }
+    }
+
+    async fn durable_exact(
+        &self,
+        tenant: &PmsPairTenant,
+        envelope: &CommandEnvelope,
+        target: &PmsPairChargeTarget,
+        amount: i64,
+    ) -> Result<Option<(ReceiptOutcome, Option<String>)>, ()> {
+        for probe in 0..ATTEMPTS {
+            match self.durable_outcome(tenant, envelope, target, amount).await {
+                Durable::Found(outcome) => return Ok(Some(outcome)),
+                Durable::Miss => return Ok(None),
+                Durable::Retry if probe + 1 < ATTEMPTS => {
+                    tokio::time::sleep(Duration::from_millis(10 * (1 << probe))).await;
+                }
+                Durable::Retry => return Err(()),
+            }
+        }
+        Err(())
     }
 
     async fn run(
@@ -153,66 +232,122 @@ impl PmsPairCommandOwner {
         target: &PmsPairChargeTarget,
     ) -> (ReceiptOutcome, Option<String>) {
         let denied = |code: &str| (ReceiptOutcome::Denied, Some(code.to_owned()));
-        if let Some(outcome) = self
-            .durable_outcome(tenant, envelope, target, amount)
-            .await
-        {
-            return outcome;
-        }
-        let pair_row = sqlx::query_as::<_, (String, Option<i64>, i64)>(
-            "SELECT state, expires_at, floor(extract(epoch from clock_timestamp())*1000)::bigint FROM installation_pairs WHERE id=$1 AND company_id=$2",
-        )
-        .bind(envelope.pair_id.as_str())
-        .bind(envelope.company_id.as_str())
-        .fetch_optional(tenant.pool.raw())
-        .await;
-        match pair_row {
-            Ok(Some((state, expires_at, db_now))) => {
-                if let Err(code) = pair_acceptance(Some(&state), expires_at, db_now) {
-                    return denied(&code);
-                }
-            }
-            Ok(None) => return denied("INSTALLATION_PAIR_NOT_FOUND"),
-            Err(_) => return denied(UNAVAILABLE),
-        }
-        let stay = sqlx::query_scalar::<_, String>(
-            "SELECT r.data_json FROM pms_records r \
-             JOIN pms_properties p ON p.id=r.property_id AND p.company_id=$3 \
-             WHERE r.property_id=$1 AND r.id=$2 AND r.kind='stay'",
-        )
-        .bind(&target.property_id)
-        .bind(&target.stay_id)
-        .bind(envelope.company_id.as_str())
-        .fetch_optional(tenant.pool.raw())
-        .await;
-        match stay {
-            Ok(Some(data_json)) => match stay_matches(&data_json, &target.account_id) {
-                Ok(true) => {}
-                Ok(false) => return denied(PAIR_CHARGE_TARGET_MISMATCH),
-                Err(()) => return denied(UNAVAILABLE),
-            },
-            Ok(None) => return denied(NOT_FOUND),
-            Err(_) => return denied(UNAVAILABLE),
-        }
-        let version = sqlx::query_scalar::<_, i64>(
-            "SELECT version FROM pms_properties WHERE id=$1 AND company_id=$2",
-        )
-        .bind(&target.property_id)
-        .bind(envelope.company_id.as_str())
-        .fetch_optional(tenant.pool.raw())
-        .await;
-        let expected = match version {
-            Ok(Some(version)) => version,
-            Ok(None) => return denied(NOT_FOUND),
-            Err(_) => return denied(UNAVAILABLE),
+        let durable = match self.durable_exact(tenant, envelope, target, amount).await {
+            Ok(durable) => durable,
+            Err(()) => return denied(UNAVAILABLE),
         };
+        let gate = if durable.is_some() {
+            Ok(())
+        } else {
+            self.pair_gate_persisted(tenant, envelope).await
+        };
+        match preflight(durable, gate) {
+            Ok(Some(outcome)) => return outcome,
+            Ok(None) => {}
+            Err(code) => return denied(&code),
+        }
         let key = match CommandKey::new(format!(
             "pair-charge:{}",
-            sha256_hex(envelope.command_id.as_bytes())
+            sha256_hex(source_key(envelope).as_bytes())
         )) {
             Ok(key) => key,
             Err(_) => return denied(transport_invalid().code),
         };
+        for attempt in 0..ATTEMPTS {
+            match self.attempt(tenant, envelope, amount, target, &key).await {
+                Attempt::Done(outcome) => return outcome,
+                Attempt::Retry if attempt + 1 < ATTEMPTS => {
+                    tokio::time::sleep(Duration::from_millis(10 * (1 << attempt))).await;
+                }
+                Attempt::Retry => return denied(UNAVAILABLE),
+            }
+        }
+        denied(UNAVAILABLE)
+    }
+
+    async fn attempt(
+        &self,
+        tenant: &PmsPairTenant,
+        envelope: &CommandEnvelope,
+        amount: i64,
+        target: &PmsPairChargeTarget,
+        key: &CommandKey,
+    ) -> Attempt {
+        use Attempt::{Done, Retry};
+        let denied = |code: &str| Done((ReceiptOutcome::Denied, Some(code.to_owned())));
+        let mut tx = match tenant.pool.raw().begin().await {
+            Ok(tx) => tx,
+            Err(error) if retryable_sql(&error) => return Retry,
+            Err(_) => return denied(UNAVAILABLE),
+        };
+        if let Err(error) = sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+        {
+            drop(tx);
+            return if retryable_sql(&error) {
+                Retry
+            } else {
+                denied(UNAVAILABLE)
+            };
+        }
+        if let Err(error) = lock_guest_account_sources(&mut *tx).await {
+            drop(tx);
+            return if retryable_tx(&error) {
+                Retry
+            } else {
+                denied(UNAVAILABLE)
+            };
+        }
+        let version = sqlx::query_scalar::<_, i64>(
+            "SELECT version FROM pms_properties WHERE id=$1 AND company_id=$2 \
+             AND ($3::text IS NULL OR branch_id=$3)",
+        )
+        .bind(&target.property_id)
+        .bind(envelope.company_id.as_str())
+        .bind(tenant.actor.board.branch_id.as_deref())
+        .fetch_optional(&mut *tx)
+        .await;
+        let expected = match version {
+            Ok(Some(version)) => version,
+            Ok(None) => {
+                drop(tx);
+                return denied(NOT_FOUND);
+            }
+            Err(error) => {
+                drop(tx);
+                return if retryable_sql(&error) {
+                    Retry
+                } else {
+                    denied(UNAVAILABLE)
+                };
+            }
+        };
+        let remote_key = source_key(envelope);
+        let existing = sqlx::query_scalar::<_, String>(
+            "SELECT r.data_json FROM pms_sources s \
+             JOIN pms_records r ON r.id=s.record_id AND r.property_id=s.property_id AND r.kind='entry' \
+             WHERE s.property_id=$1 AND s.source_key=$2",
+        )
+        .bind(&target.property_id)
+        .bind(&remote_key)
+        .fetch_optional(&mut *tx)
+        .await;
+        let existing = match existing {
+            Ok(existing) => existing,
+            Err(error) => {
+                drop(tx);
+                return if retryable_sql(&error) {
+                    Retry
+                } else {
+                    denied(UNAVAILABLE)
+                };
+            }
+        };
+        if let Some(outcome) = committed_outcome(existing.as_deref(), target, amount, &remote_key) {
+            drop(tx);
+            return Done(outcome);
+        }
         let command = PmsGuestAccountCommand {
             operation: PmsGuestAccountOperation::ChargeImport,
             property_id: target.property_id.clone(),
@@ -220,7 +355,7 @@ impl PmsPairCommandOwner {
             input: PmsGuestAccountInput::ChargeImport(PmsChargeImportInput {
                 account_id: target.account_id.clone(),
                 stay_id: target.stay_id.clone(),
-                source_key: envelope.command_id.clone(),
+                source_key: remote_key.clone(),
                 description: target.description.clone(),
                 net: amount,
                 service: 0,
@@ -228,21 +363,70 @@ impl PmsPairCommandOwner {
                 total: amount,
             }),
         };
-        let mut tx = match tenant.pool.raw().begin().await {
-            Ok(tx) => tx,
-            Err(_) => return denied(UNAVAILABLE),
+        let pair_row = sqlx::query_as::<_, (String, Option<i64>, i64, String)>(
+            "SELECT state, expires_at, floor(extract(epoch from clock_timestamp())*1000)::bigint, grant_revision FROM installation_pairs WHERE id=$1 AND company_id=$2 FOR SHARE",
+        )
+        .bind(envelope.pair_id.as_str())
+        .bind(envelope.company_id.as_str())
+        .fetch_optional(&mut *tx)
+        .await;
+        match pair_row {
+            Ok(Some((state, expires_at, db_now, grant_revision))) => {
+                if let Err(code) = pair_gate(
+                    Some(&state),
+                    expires_at,
+                    db_now,
+                    &grant_revision,
+                    &envelope.grant_revision,
+                ) {
+                    drop(tx);
+                    return denied(&code);
+                }
+            }
+            Ok(None) => {
+                drop(tx);
+                return denied("INSTALLATION_PAIR_NOT_FOUND");
+            }
+            Err(error) => {
+                drop(tx);
+                return if retryable_sql(&error) {
+                    Retry
+                } else {
+                    denied(UNAVAILABLE)
+                };
+            }
+        }
+        let stay = sqlx::query_scalar::<_, String>(
+            "SELECT r.data_json FROM pms_records r \
+             JOIN pms_properties p ON p.id=r.property_id AND p.company_id=$3 \
+             AND ($4::text IS NULL OR p.branch_id=$4) \
+             WHERE r.property_id=$1 AND r.id=$2 AND r.kind='stay'",
+        )
+        .bind(&target.property_id)
+        .bind(&target.stay_id)
+        .bind(envelope.company_id.as_str())
+        .bind(tenant.actor.board.branch_id.as_deref())
+        .fetch_optional(&mut *tx)
+        .await;
+        let stay_json = match stay {
+            Ok(stay_json) => stay_json,
+            Err(error) => {
+                drop(tx);
+                return if retryable_sql(&error) {
+                    Retry
+                } else {
+                    denied(UNAVAILABLE)
+                };
+            }
         };
-        if sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut *tx)
-            .await
-            .is_err()
-        {
-            return denied(UNAVAILABLE);
+        if let Err(outcome) = stay_gate(stay_json.as_deref(), &target.account_id) {
+            drop(tx);
+            return Done(outcome);
         }
         let mut repository = PgPmsGuestAccountRepository::new(&mut tx);
         let result = pms_guest_account(
             &tenant.actor,
-            &key,
+            key,
             &command,
             &mut repository,
             now_millis(),
@@ -257,7 +441,7 @@ impl PmsPairCommandOwner {
                      WHERE s.property_id=$1 AND s.source_key=$2",
                 )
                 .bind(&target.property_id)
-                .bind(&envelope.command_id)
+                .bind(&remote_key)
                 .fetch_optional(&mut *tx)
                 .await;
                 match committed {
@@ -265,15 +449,15 @@ impl PmsPairCommandOwner {
                         &data_json,
                         target,
                         amount,
-                        &envelope.command_id,
+                        &remote_key,
                     ) {
                         Ok(true) => {}
                         Ok(false) => {
                             drop(tx);
-                            return (
+                            return Done((
                                 ReceiptOutcome::Conflicted,
                                 Some(CONFLICTED.to_owned()),
-                            );
+                            ));
                         }
                         Err(()) => {
                             drop(tx);
@@ -284,23 +468,36 @@ impl PmsPairCommandOwner {
                         drop(tx);
                         return denied(UNAVAILABLE);
                     }
-                    Err(_) => {
+                    Err(error) => {
                         drop(tx);
-                        return denied(UNAVAILABLE);
+                        return if retryable_sql(&error) {
+                            Retry
+                        } else {
+                            denied(UNAVAILABLE)
+                        };
                     }
                 }
                 match tx.commit().await {
-                    Ok(()) => (ReceiptOutcome::Confirmed, None),
-                    Err(_) => match self.durable_outcome(tenant, envelope, target, amount).await {
-                        Some(outcome) => outcome,
-                        None => denied(UNAVAILABLE),
-                    },
+                    Ok(()) => Done((ReceiptOutcome::Confirmed, None)),
+                    Err(error) => {
+                        match self.durable_outcome(tenant, envelope, target, amount).await {
+                            Durable::Found(outcome) => Done(outcome),
+                            Durable::Retry => Retry,
+                            Durable::Miss if retryable_sql(&error) => Retry,
+                            Durable::Miss => denied(UNAVAILABLE),
+                        }
+                    }
                 }
             }
             Err(error) => {
                 drop(tx);
-                if let Some(outcome) = self.durable_outcome(tenant, envelope, target, amount).await {
-                    return outcome;
+                match self.durable_outcome(tenant, envelope, target, amount).await {
+                    Durable::Found(outcome) => return Done(outcome),
+                    Durable::Retry => return Retry,
+                    Durable::Miss => {}
+                }
+                if retryable_tx(&error) {
+                    return Retry;
                 }
                 match error {
                     PgTransactionError::Business(error) => denied(error.code),
@@ -326,7 +523,13 @@ impl PairCommandOwner for PmsPairCommandOwner {
                 Ok(resolved) => resolved,
                 Err(code) => return (ReceiptOutcome::Denied, Some(code)),
             };
-            let identity = charge_identity(&envelope.payload_hash, amount, &resolved);
+            let identity = charge_identity(
+                envelope.company_id.as_str(),
+                tenant.actor.board.branch_id.as_deref(),
+                &envelope.payload_hash,
+                amount,
+                &resolved,
+            );
             flight(
                 &self.seen,
                 &envelope.command_id,
@@ -336,6 +539,92 @@ impl PairCommandOwner for PmsPairCommandOwner {
             .await
         })
     }
+
+    fn recorded<'a>(
+        &'a self,
+        envelope: &'a CommandEnvelope,
+        target: Option<&'a PairChargeTargetWire>,
+    ) -> PairOwnerRecordedFuture<'a> {
+        Box::pin(async move {
+            let (amount, tenant, resolved) = match self.validate(envelope, target) {
+                Ok(resolved) => resolved,
+                Err(_) => return None,
+            };
+            let identity = charge_identity(
+                envelope.company_id.as_str(),
+                tenant.actor.board.branch_id.as_deref(),
+                &envelope.payload_hash,
+                amount,
+                &resolved,
+            );
+            loop {
+                let step = {
+                    let mut guard = lock(&self.seen);
+                    if let Some((known, outcome, reason)) =
+                        guard.completed.get(&envelope.command_id)
+                    {
+                        Step::Done(if *known == identity {
+                            (*outcome, reason.clone())
+                        } else {
+                            (
+                                ReceiptOutcome::Conflicted,
+                                Some(CONFLICTED.to_owned()),
+                            )
+                        })
+                    } else if let Some(flight) = guard.in_flight.get_mut(&envelope.command_id)
+                    {
+                        if flight.identity != identity {
+                            Step::Done((
+                                ReceiptOutcome::Conflicted,
+                                Some(CONFLICTED.to_owned()),
+                            ))
+                        } else {
+                            let notify = Arc::new(Notify::new());
+                            flight.waiters.push(notify.clone());
+                            let mut notified = Box::pin(notify.clone().notified_owned());
+                            notified.as_mut().enable();
+                            Step::Wait(
+                                Waiter {
+                                    seen: self.seen.clone(),
+                                    id: envelope.command_id.to_owned(),
+                                    notify,
+                                },
+                                notified,
+                            )
+                        }
+                    } else {
+                        break;
+                    }
+                };
+                match step {
+                    Step::Done(outcome) => return Some(outcome),
+                    Step::Wait(waiter, notified) => {
+                        notified.await;
+                        drop(waiter);
+                    }
+                    Step::Lead(_) => break,
+                }
+            }
+            match self
+                .durable_exact(&tenant, envelope, &resolved, amount)
+                .await
+            {
+                Ok(Some(outcome)) => Some(outcome),
+                Ok(None) | Err(()) => None,
+            }
+        })
+    }
+}
+
+enum Durable {
+    Found((ReceiptOutcome, Option<String>)),
+    Miss,
+    Retry,
+}
+
+enum Attempt {
+    Done((ReceiptOutcome, Option<String>)),
+    Retry,
 }
 
 struct Seen {
@@ -570,8 +859,16 @@ fn check_targets(
     Ok(())
 }
 
-fn charge_identity(payload_hash: &str, amount: i64, target: &PmsPairChargeTarget) -> String {
+fn charge_identity(
+    company_id: &str,
+    branch_id: Option<&str>,
+    payload_hash: &str,
+    amount: i64,
+    target: &PmsPairChargeTarget,
+) -> String {
     serde_json::to_string(&(
+        company_id,
+        branch_id,
         payload_hash,
         amount,
         &target.property_id,
@@ -579,6 +876,30 @@ fn charge_identity(payload_hash: &str, amount: i64, target: &PmsPairChargeTarget
         &target.stay_id,
     ))
     .unwrap_or_else(|_| payload_hash.to_owned())
+}
+
+fn preflight(
+    durable: Option<(ReceiptOutcome, Option<String>)>,
+    gate: Result<(), String>,
+) -> Result<Option<(ReceiptOutcome, Option<String>)>, String> {
+    if let Some(outcome) = durable {
+        return Ok(Some(outcome));
+    }
+    gate?;
+    Ok(None)
+}
+
+fn pair_gate(
+    state: Option<&str>,
+    expires_at: Option<i64>,
+    db_now: i64,
+    grant_revision: &str,
+    expected_grant_revision: &str,
+) -> Result<(), String> {
+    if grant_revision != expected_grant_revision {
+        return Err("FIELD_SHARING_POLICY_STALE".to_owned());
+    }
+    pair_acceptance(state, expires_at, db_now)
 }
 
 fn pair_acceptance(state: Option<&str>, expires_at: Option<i64>, now: i64) -> Result<(), String> {
@@ -607,6 +928,18 @@ fn pair_acceptance(state: Option<&str>, expires_at: Option<i64>, now: i64) -> Re
     }
 }
 
+fn retryable_sql(error: &sqlx::Error) -> bool {
+    retryable_state(error.as_database_error().and_then(|e| e.code()).as_deref())
+}
+
+fn retryable_state(state: Option<&str>) -> bool {
+    matches!(state, Some("40001" | "40P01"))
+}
+
+fn retryable_tx(error: &PgTransactionError<BusinessError>) -> bool {
+    matches!(error, PgTransactionError::Persistence(persistence) if persistence.retryable())
+}
+
 fn stable(outcome: ReceiptOutcome) -> bool {
     matches!(
         outcome,
@@ -614,13 +947,65 @@ fn stable(outcome: ReceiptOutcome) -> bool {
     )
 }
 
+fn fallback_outcome(
+    rows: &[(String, String, String, String)],
+    company: &str,
+    branch: Option<&str>,
+    target: &PmsPairChargeTarget,
+    amount: i64,
+    source_key: &str,
+) -> Option<(ReceiptOutcome, Option<String>)> {
+    if rows
+        .iter()
+        .any(|(_, row_company, _, _)| row_company.as_str() != company)
+    {
+        return Some((
+            ReceiptOutcome::Denied,
+            Some(cross_company_forbidden().code.to_owned()),
+        ));
+    }
+    if rows
+        .iter()
+        .any(|(_, _, row_branch, _)| branch.is_some_and(|scoped| scoped != row_branch.as_str()))
+    {
+        return Some((ReceiptOutcome::Denied, Some(NOT_FOUND.to_owned())));
+    }
+    rows.first()
+        .map(|(property_id, company_id, branch_id, data_json)| {
+            durable_source_outcome(
+                property_id,
+                company_id,
+                branch_id,
+                company,
+                branch,
+                data_json,
+                target,
+                amount,
+                source_key,
+            )
+        })
+}
+
 fn durable_source_outcome(
     property_id: &str,
+    company_id: &str,
+    branch_id: &str,
+    company: &str,
+    branch: Option<&str>,
     data_json: &str,
     target: &PmsPairChargeTarget,
     amount: i64,
     source_key: &str,
 ) -> (ReceiptOutcome, Option<String>) {
+    if company_id != company {
+        return (
+            ReceiptOutcome::Denied,
+            Some(cross_company_forbidden().code.to_owned()),
+        );
+    }
+    if branch.is_some_and(|scoped| scoped != branch_id) {
+        return (ReceiptOutcome::Denied, Some(NOT_FOUND.to_owned()));
+    }
     if property_id != target.property_id {
         return (ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned()));
     }
@@ -638,6 +1023,15 @@ fn source_outcome(
         Ok(false) => (ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())),
         Err(()) => (ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned())),
     }
+}
+
+fn committed_outcome(
+    data_json: Option<&str>,
+    target: &PmsPairChargeTarget,
+    amount: i64,
+    source_key: &str,
+) -> Option<(ReceiptOutcome, Option<String>)> {
+    data_json.map(|data_json| source_outcome(data_json, target, amount, source_key))
 }
 
 fn ecma_trim(value: &str) -> &str {
@@ -679,10 +1073,19 @@ fn source_matches(
         && text("sourceKey") == Some(source_key)
         && text("originalId") == Some("")
         && text("method") == Some("")
+        && entry_currency_ok(&value)
         && value.get("total").and_then(|item| item.as_i64()) == Some(amount)
         && value.get("net").and_then(|item| item.as_i64()) == Some(amount)
         && value.get("service").and_then(|item| item.as_i64()) == Some(0)
         && value.get("tax").and_then(|item| item.as_i64()) == Some(0))
+}
+
+fn entry_currency_ok(value: &serde_json::Value) -> bool {
+    match value.get("currency") {
+        None => true,
+        Some(serde_json::Value::String(currency)) => currency.is_empty() || currency == "THB",
+        Some(_) => false,
+    }
 }
 
 fn stay_matches(data_json: &str, account_id: &str) -> Result<bool, ()> {
@@ -694,9 +1097,30 @@ fn stay_matches(data_json: &str, account_id: &str) -> Result<bool, ()> {
     )
 }
 
+fn stay_gate(
+    data_json: Option<&str>,
+    account_id: &str,
+) -> Result<(), (ReceiptOutcome, Option<String>)> {
+    match data_json {
+        None => Err((ReceiptOutcome::Denied, Some(NOT_FOUND.to_owned()))),
+        Some(data_json) => match stay_matches(data_json, account_id) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err((
+                ReceiptOutcome::Denied,
+                Some(PAIR_CHARGE_TARGET_MISMATCH.to_owned()),
+            )),
+            Err(()) => Err((ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned()))),
+        },
+    }
+}
+
 fn key() -> FieldSharingKey {
     let publications = crate::pair_command_transport::charge_to_room_field_publications();
     publications[0].key.clone()
+}
+
+fn source_key(envelope: &CommandEnvelope) -> String {
+    ecma_trim(&envelope.command_id).to_owned()
 }
 
 fn amount(envelope: &CommandEnvelope) -> Option<i64> {
@@ -748,12 +1172,84 @@ mod tests {
             PAIR_CHARGE_TARGET_REQUIRED
         );
         assert_eq!(
-            charge_identity("a".repeat(64).as_str(), 1500, &bound()),
-            charge_identity("a".repeat(64).as_str(), 1500, &bound())
+            charge_identity(
+                "company-1",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            ),
+            charge_identity(
+                "company-1",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            )
         );
         assert_ne!(
-            charge_identity("a".repeat(64).as_str(), 1500, &bound()),
-            charge_identity("a".repeat(64).as_str(), 1600, &bound())
+            charge_identity(
+                "company-1",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            ),
+            charge_identity(
+                "company-1",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1600,
+                &bound()
+            )
+        );
+        assert_ne!(
+            charge_identity(
+                "company-1",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            ),
+            charge_identity(
+                "company-2",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            )
+        );
+        assert_ne!(
+            charge_identity(
+                "company-1",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            ),
+            charge_identity(
+                "company-1",
+                Some("branch-2"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            )
+        );
+        assert_ne!(
+            charge_identity(
+                "company-1",
+                Some("branch-1"),
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            ),
+            charge_identity(
+                "company-1",
+                None,
+                "a".repeat(64).as_str(),
+                1500,
+                &bound()
+            )
         );
     }
 
@@ -769,8 +1265,8 @@ mod tests {
         assert_eq!(resolved.stay_id, "stay-2");
         assert_eq!(resolved.description, "POS room charge");
         assert_ne!(
-            charge_identity("h", 1500, &resolved),
-            charge_identity("h", 1500, &bound())
+            charge_identity("company-1", Some("branch-1"), "h", 1500, &resolved),
+            charge_identity("company-1", Some("branch-1"), "h", 1500, &bound())
         );
         assert_eq!(
             resolved_target(
@@ -825,6 +1321,52 @@ mod tests {
         assert_eq!(
             stay_matches(r#"{"guestAccountId":"account-2"}"#, "account-2").unwrap(),
             false
+        );
+    }
+
+    #[test]
+    fn foreign_or_inactive_room_fails_closed_on_apply() {
+        assert_eq!(
+            stay_gate(None, "account-2"),
+            Err((ReceiptOutcome::Denied, Some(NOT_FOUND.to_owned())))
+        );
+        assert_eq!(
+            stay_gate(
+                Some(r#"{"guestAccountId":"account-2","state":"checked_out"}"#),
+                "account-2"
+            ),
+            Err((
+                ReceiptOutcome::Denied,
+                Some(PAIR_CHARGE_TARGET_MISMATCH.to_owned())
+            ))
+        );
+        assert_eq!(
+            stay_gate(
+                Some(r#"{"guestAccountId":"account-1","state":"in_house"}"#),
+                "account-2"
+            ),
+            Err((
+                ReceiptOutcome::Denied,
+                Some(PAIR_CHARGE_TARGET_MISMATCH.to_owned())
+            ))
+        );
+        assert_eq!(
+            stay_gate(Some("not json"), "account-2"),
+            Err((ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned())))
+        );
+        assert_eq!(
+            stay_gate(
+                Some(r#"{"guestAccountId":"account-2","state":"in_house"}"#),
+                "account-2"
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            stay_gate(
+                Some(r#"{"guestAccountId":"account-2","state":"reserved"}"#),
+                "account-2"
+            ),
+            Ok(())
         );
     }
 
@@ -1023,11 +1565,131 @@ mod tests {
     }
 
     #[test]
+    fn pair_gate_rechecks_state_expiry_and_grant_before_posting() {
+        let current = "a".repeat(64);
+        assert_eq!(
+            pair_gate(Some("active"), Some(3000), 2000, &current, &current),
+            Ok(())
+        );
+        assert_eq!(
+            pair_gate(
+                Some("active"),
+                Some(3000),
+                2000,
+                &"b".repeat(64),
+                &current
+            ),
+            Err("FIELD_SHARING_POLICY_STALE".to_owned())
+        );
+        assert_eq!(
+            pair_gate(Some("revoked"), None, 2000, &current, &current),
+            Err("INSTALLATION_PAIR_REVOKED".to_owned())
+        );
+        assert_eq!(
+            pair_gate(Some("detached"), None, 2000, &current, &current),
+            Err("INSTALLATION_PAIR_DETACHED".to_owned())
+        );
+        assert_eq!(
+            pair_gate(Some("active"), Some(1000), 2000, &current, &current),
+            Err("INSTALLATION_PAIR_EXPIRED".to_owned())
+        );
+        assert_eq!(
+            pair_gate(None, None, 2000, &current, &current),
+            Err("INSTALLATION_PAIR_NOT_FOUND".to_owned())
+        );
+    }
+
+    #[test]
+    fn durable_exact_outcome_survives_revoked_pair_but_miss_still_denies() {
+        assert_eq!(
+            preflight(
+                Some((ReceiptOutcome::Confirmed, None)),
+                Err("INSTALLATION_PAIR_REVOKED".to_owned())
+            ),
+            Ok(Some((ReceiptOutcome::Confirmed, None)))
+        );
+        assert_eq!(
+            preflight(
+                Some((ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned()))),
+                Err("FIELD_SHARING_POLICY_STALE".to_owned())
+            ),
+            Ok(Some((
+                ReceiptOutcome::Conflicted,
+                Some(CONFLICTED.to_owned())
+            )))
+        );
+        assert_eq!(
+            preflight(
+                Some((
+                    ReceiptOutcome::Denied,
+                    Some(cross_company_forbidden().code.to_owned())
+                )),
+                Ok(())
+            ),
+            Ok(Some((
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            )))
+        );
+        assert_eq!(
+            preflight(None, Err("INSTALLATION_PAIR_REVOKED".to_owned())),
+            Err("INSTALLATION_PAIR_REVOKED".to_owned())
+        );
+        assert_eq!(
+            preflight(None, Err(UNAVAILABLE.to_owned())),
+            Err(UNAVAILABLE.to_owned())
+        );
+        assert_eq!(preflight(None, Ok(())), Ok(None));
+        assert_eq!(
+            source_outcome("not json", &bound(), 1500, "cmd-1"),
+            (ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned()))
+        );
+        assert_ne!(UNAVAILABLE, "INSTALLATION_PAIR_REVOKED");
+    }
+
+    #[test]
     fn only_terminal_outcomes_are_cached_for_replay() {
         assert_eq!(stable(ReceiptOutcome::Confirmed), true);
         assert_eq!(stable(ReceiptOutcome::Conflicted), true);
         assert_eq!(stable(ReceiptOutcome::Denied), false);
         assert_eq!(stable(ReceiptOutcome::Partial), false);
+    }
+
+    #[test]
+    fn committed_charge_replays_inside_retry_before_gates() {
+        let data_json = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-1","originalId":""}"#;
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        assert_eq!(
+            committed_outcome(Some(data_json), &same, 1500, "cmd-1"),
+            Some((ReceiptOutcome::Confirmed, None))
+        );
+        assert_eq!(
+            committed_outcome(Some(data_json), &same, 1600, "cmd-1"),
+            Some((ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())))
+        );
+        assert_eq!(
+            committed_outcome(Some("not json"), &same, 1500, "cmd-1"),
+            Some((ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned())))
+        );
+        assert_eq!(committed_outcome(None, &same, 1500, "cmd-1"), None);
+        assert_eq!(
+            stay_gate(
+                Some(r#"{"guestAccountId":"account-2","state":"checked_out"}"#),
+                "account-2"
+            ),
+            Err((
+                ReceiptOutcome::Denied,
+                Some(PAIR_CHARGE_TARGET_MISMATCH.to_owned())
+            ))
+        );
+        assert_eq!(
+            pair_acceptance(Some("revoked"), None, 2000).unwrap_err(),
+            "INSTALLATION_PAIR_REVOKED"
+        );
     }
 
     #[test]
@@ -1063,6 +1725,110 @@ mod tests {
     }
 
     #[test]
+    fn replay_of_foreign_currency_entry_cannot_reuse_original_outcome() {
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        let foreign = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","currency":"USD","sourceKey":"cmd-1","originalId":""}"#;
+        assert_eq!(
+            source_matches(foreign, &same, 1500, "cmd-1").unwrap(),
+            false
+        );
+        assert_eq!(
+            source_outcome(foreign, &same, 1500, "cmd-1"),
+            (
+                ReceiptOutcome::Conflicted,
+                Some(CONFLICTED.to_owned())
+            )
+        );
+        let thb = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","currency":"THB","sourceKey":"cmd-1","originalId":""}"#;
+        assert_eq!(source_matches(thb, &same, 1500, "cmd-1").unwrap(), true);
+        let unset = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","currency":"","sourceKey":"cmd-1","originalId":""}"#;
+        assert_eq!(
+            source_matches(unset, &same, 1500, "cmd-1").unwrap(),
+            true
+        );
+        let null_currency = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","currency":null,"sourceKey":"cmd-1","originalId":""}"#;
+        assert_eq!(
+            source_matches(null_currency, &same, 1500, "cmd-1").unwrap(),
+            false
+        );
+        let numeric_currency = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","currency":0,"sourceKey":"cmd-1","originalId":""}"#;
+        assert_eq!(
+            source_matches(numeric_currency, &same, 1500, "cmd-1").unwrap(),
+            false
+        );
+        assert_eq!(
+            source_outcome(foreign, &same, 1600, "cmd-1"),
+            (
+                ReceiptOutcome::Conflicted,
+                Some(CONFLICTED.to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn padded_remote_key_still_replays_committed_charge() {
+        let explicit = addressed("property-1", "account-2", "stay-2");
+        let mut padded = charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        padded.command_id = "\u{FEFF}cmd-9001\u{FEFF}".to_owned();
+        assert!(padded.validate().is_ok());
+        let plain = charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        assert_eq!(source_key(&padded), source_key(&plain));
+        assert_eq!(
+            sha256_hex(source_key(&padded).as_bytes()),
+            sha256_hex(source_key(&plain).as_bytes())
+        );
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        let stored = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-9001","originalId":""}"#;
+        assert_eq!(
+            source_matches(stored, &same, 1500, &source_key(&padded)).unwrap(),
+            true
+        );
+        assert_eq!(
+            source_matches(stored, &same, 1500, &padded.command_id).unwrap(),
+            false
+        );
+        assert_eq!(
+            durable_source_outcome(
+                "property-1",
+                "company-1",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
+                stored,
+                &same,
+                1500,
+                &source_key(&padded),
+            ),
+            (ReceiptOutcome::Confirmed, None)
+        );
+        let rows = vec![(
+            "property-2".to_owned(),
+            "company-1".to_owned(),
+            "branch-1".to_owned(),
+            stored.to_owned(),
+        )];
+        assert_eq!(
+            fallback_outcome(
+                &rows,
+                "company-1",
+                Some("branch-1"),
+                &same,
+                1500,
+                &source_key(&padded),
+            ),
+            Some((ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())))
+        );
+    }
+
+    #[test]
     fn same_command_in_other_branch_conflicts_without_posting() {
         let data_json = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-1","originalId":""}"#;
         let same = PmsPairChargeTarget {
@@ -1071,11 +1837,31 @@ mod tests {
             ..bound()
         };
         assert_eq!(
-            durable_source_outcome("property-1", data_json, &same, 1500, "cmd-1"),
+            durable_source_outcome(
+                "property-1",
+                "company-1",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
             (ReceiptOutcome::Confirmed, None)
         );
         assert_eq!(
-            durable_source_outcome("property-2", data_json, &same, 1500, "cmd-1"),
+            durable_source_outcome(
+                "property-2",
+                "company-1",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
             (
                 ReceiptOutcome::Conflicted,
                 Some(CONFLICTED.to_owned())
@@ -1088,6 +1874,10 @@ mod tests {
         assert_eq!(
             durable_source_outcome(
                 "property-1",
+                "company-1",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
                 data_json,
                 &other_branch,
                 1600,
@@ -1099,8 +1889,320 @@ mod tests {
             )
         );
         assert_ne!(
-            charge_identity("h", 1500, &same),
-            charge_identity("h", 1500, &other_branch)
+            charge_identity("company-1", Some("branch-1"), "h", 1500, &same),
+            charge_identity("company-1", Some("branch-1"), "h", 1500, &other_branch)
+        );
+    }
+
+    #[test]
+    fn source_in_foreign_property_conflicts_even_when_entry_matches_exactly() {
+        let data_json = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-1","originalId":""}"#;
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        assert_eq!(source_matches(data_json, &same, 1500, "cmd-1").unwrap(), true);
+        assert_eq!(
+            durable_source_outcome(
+                "property-9",
+                "company-1",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (
+                ReceiptOutcome::Conflicted,
+                Some(CONFLICTED.to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn durable_entry_in_foreign_company_denies_even_when_entry_matches_exactly() {
+        let data_json = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-1","originalId":""}"#;
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        assert_eq!(source_matches(data_json, &same, 1500, "cmd-1").unwrap(), true);
+        assert_eq!(
+            durable_source_outcome(
+                "property-1",
+                "company-2",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            )
+        );
+        assert_eq!(
+            durable_source_outcome(
+                "property-9",
+                "company-2",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            )
+        );
+        assert_eq!(
+            durable_source_outcome(
+                "property-1",
+                "company-1",
+                "branch-1",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (ReceiptOutcome::Confirmed, None)
+        );
+    }
+
+    #[test]
+    fn durable_entry_in_foreign_branch_denies_even_when_entry_matches_exactly() {
+        let data_json = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-1","originalId":""}"#;
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        assert_eq!(source_matches(data_json, &same, 1500, "cmd-1").unwrap(), true);
+        assert_eq!(
+            durable_source_outcome(
+                "property-1",
+                "company-1",
+                "branch-2",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (
+                ReceiptOutcome::Denied,
+                Some(NOT_FOUND.to_owned())
+            )
+        );
+        assert_eq!(
+            durable_source_outcome(
+                "property-9",
+                "company-1",
+                "branch-2",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (
+                ReceiptOutcome::Denied,
+                Some(NOT_FOUND.to_owned())
+            )
+        );
+        assert_eq!(
+            durable_source_outcome(
+                "property-1",
+                "company-1",
+                "branch-2",
+                "company-1",
+                None,
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (ReceiptOutcome::Confirmed, None)
+        );
+        assert_eq!(
+            durable_source_outcome(
+                "property-1",
+                "company-2",
+                "branch-2",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            (
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            )
+        );
+        assert_eq!(
+            durable_source_outcome(
+                "property-1",
+                "company-1",
+                "branch-2",
+                "company-1",
+                Some("branch-1"),
+                data_json,
+                &same,
+                1600,
+                "cmd-1"
+            ),
+            (
+                ReceiptOutcome::Denied,
+                Some(NOT_FOUND.to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn fallback_prefers_foreign_company_over_same_company_other_property() {
+        let data_json = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-1","originalId":""}"#;
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        let rows = vec![
+            (
+                "property-2".to_owned(),
+                "company-1".to_owned(),
+                "branch-1".to_owned(),
+                data_json.to_owned(),
+            ),
+            (
+                "property-9".to_owned(),
+                "company-2".to_owned(),
+                "branch-1".to_owned(),
+                data_json.to_owned(),
+            ),
+        ];
+        assert_eq!(
+            fallback_outcome(&rows, "company-1", Some("branch-1"), &same, 1500, "cmd-1"),
+            Some((
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            ))
+        );
+        let mut reversed = rows.clone();
+        reversed.reverse();
+        assert_eq!(
+            fallback_outcome(
+                &reversed,
+                "company-1",
+                Some("branch-1"),
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            Some((
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            ))
+        );
+        assert_eq!(
+            fallback_outcome(&rows[..1], "company-1", Some("branch-1"), &same, 1500, "cmd-1"),
+            Some((ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())))
+        );
+        assert_eq!(
+            fallback_outcome(&[], "company-1", Some("branch-1"), &same, 1500, "cmd-1"),
+            None
+        );
+    }
+
+    #[test]
+    fn fallback_prefers_foreign_branch_over_same_company_other_property() {
+        let data_json = r#"{"guestAccountId":"account-2","stayId":"stay-2","kind":"charge","description":"POS room charge","net":1500,"service":0,"tax":0,"total":1500,"method":"","sourceKey":"cmd-1","originalId":""}"#;
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        let rows = vec![
+            (
+                "property-2".to_owned(),
+                "company-1".to_owned(),
+                "branch-1".to_owned(),
+                data_json.to_owned(),
+            ),
+            (
+                "property-1".to_owned(),
+                "company-1".to_owned(),
+                "branch-2".to_owned(),
+                data_json.to_owned(),
+            ),
+        ];
+        assert_eq!(
+            fallback_outcome(&rows, "company-1", Some("branch-1"), &same, 1500, "cmd-1"),
+            Some((ReceiptOutcome::Denied, Some(NOT_FOUND.to_owned())))
+        );
+        let mut reversed = rows.clone();
+        reversed.reverse();
+        assert_eq!(
+            fallback_outcome(
+                &reversed,
+                "company-1",
+                Some("branch-1"),
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            Some((ReceiptOutcome::Denied, Some(NOT_FOUND.to_owned())))
+        );
+        assert_eq!(
+            fallback_outcome(&rows[..1], "company-1", Some("branch-1"), &same, 1500, "cmd-1"),
+            Some((ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())))
+        );
+        assert_eq!(
+            fallback_outcome(&rows, "company-1", None, &same, 1500, "cmd-1"),
+            Some((ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())))
+        );
+        let foreign_company = vec![
+            (
+                "property-1".to_owned(),
+                "company-1".to_owned(),
+                "branch-2".to_owned(),
+                data_json.to_owned(),
+            ),
+            (
+                "property-9".to_owned(),
+                "company-2".to_owned(),
+                "branch-1".to_owned(),
+                data_json.to_owned(),
+            ),
+        ];
+        assert_eq!(
+            fallback_outcome(
+                &foreign_company,
+                "company-1",
+                Some("branch-1"),
+                &same,
+                1500,
+                "cmd-1"
+            ),
+            Some((
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            ))
         );
     }
 
@@ -1545,5 +2647,122 @@ mod tests {
                 Some(transport_invalid().code.to_owned())
             )
         );
+    }
+
+    #[tokio::test]
+    async fn wrong_package_and_malformed_grant_revision_deny() {
+        let explicit = addressed("property-9", "account-9", "stay-9");
+        let denied = (
+            ReceiptOutcome::Denied,
+            Some(transport_invalid().code.to_owned()),
+        );
+        let mut wrong_package =
+            charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        wrong_package.package_id = "pms".to_owned();
+        wrong_package.payload_hash = charge_payload_hash(
+            &wrong_package.pair_id,
+            &wrong_package.package_id,
+            &wrong_package.kind,
+            &wrong_package.purpose,
+            &wrong_package.fields,
+            Some(&explicit),
+        )
+        .unwrap();
+        assert_eq!(
+            owner()
+                .execute_addressed(&wrong_package, Some(&explicit))
+                .await,
+            denied
+        );
+        let mut malformed_grant =
+            charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        malformed_grant.grant_revision = "not-hex".to_owned();
+        assert_eq!(
+            owner()
+                .execute_addressed(&malformed_grant, Some(&explicit))
+                .await,
+            denied
+        );
+    }
+
+    #[test]
+    fn retryable_transaction_failures_cover_only_transient_sql_states() {
+        use erpx_platform_runtime_server::public::postgres::PersistenceError;
+        assert_eq!(ATTEMPTS, 4);
+        assert_eq!(retryable_state(Some("40001")), true);
+        assert_eq!(retryable_state(Some("40P01")), true);
+        assert_eq!(retryable_state(Some("55P03")), false);
+        assert_eq!(retryable_state(Some("23505")), false);
+        assert_eq!(retryable_state(None), false);
+        assert_eq!(
+            retryable_tx(&PgTransactionError::Persistence(
+                PersistenceError::serialization_failure("TEST_SER")
+            )),
+            true
+        );
+        assert_eq!(
+            retryable_tx(&PgTransactionError::Persistence(PersistenceError::new(
+                "POSTGRES_OPERATION_FAILED"
+            ))),
+            false
+        );
+        assert_eq!(
+            retryable_tx(&PgTransactionError::Business(transport_invalid())),
+            false
+        );
+    }
+
+    #[tokio::test]
+    async fn recorded_returns_cached_receipt_only_for_exact_identity() {
+        let explicit = addressed("property-9", "account-9", "stay-9");
+        let envelope = charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        let owner = owner();
+        let (amount, tenant, resolved) = owner
+            .validate(&envelope, Some(&explicit))
+            .unwrap();
+        let identity = charge_identity(
+            envelope.company_id.as_str(),
+            tenant.actor.board.branch_id.as_deref(),
+            &envelope.payload_hash,
+            amount,
+            &resolved,
+        );
+        {
+            let mut seen = lock(&owner.seen);
+            seen.completed.insert(
+                envelope.command_id.clone(),
+                (identity, ReceiptOutcome::Confirmed, None),
+            );
+            seen.order.push_back(envelope.command_id.clone());
+        }
+        assert_eq!(
+            owner.recorded(&envelope, Some(&explicit)).await,
+            Some((ReceiptOutcome::Confirmed, None))
+        );
+        let mut tampered = charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        tampered.fields[0].value = 1600;
+        tampered.payload_hash = charge_payload_hash(
+            &tampered.pair_id,
+            &tampered.package_id,
+            &tampered.kind,
+            &tampered.purpose,
+            &tampered.fields,
+            Some(&explicit),
+        )
+        .unwrap();
+        assert_eq!(
+            owner.recorded(&tampered, Some(&explicit)).await,
+            Some((
+                ReceiptOutcome::Conflicted,
+                Some(CONFLICTED.to_owned())
+            ))
+        );
+        let foreign = charge_envelope("company-8", "charge_to_room", Some(&explicit));
+        assert_eq!(owner.recorded(&foreign, Some(&explicit)).await, None);
+        let mut bad_hash = charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        bad_hash.payload_hash = "b".repeat(64);
+        assert_eq!(owner.recorded(&bad_hash, Some(&explicit)).await, None);
+        let unknown_kind = charge_envelope("company-9", "other_kind", Some(&explicit));
+        assert_eq!(owner.recorded(&unknown_kind, Some(&explicit)).await, None);
     }
 }

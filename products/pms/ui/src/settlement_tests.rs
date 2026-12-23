@@ -9,7 +9,7 @@ use crate::port::{
     GuestAccount, HttpPmsPort, PmsError, PmsPort, SectionAction, SectionIntent, Shift,
     build_section_command, can_ota_settle,
 };
-use crate::screens::{next_section_intent, ota_settle_terms};
+use crate::screens::{next_section_intent, ota_settle_terms, retryable};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -198,6 +198,7 @@ type Calls = Vec<(String, String, Vec<(String, String)>)>;
 struct RouteRec {
     log: Arc<Mutex<Calls>>,
     get_body: String,
+    get_status: u16,
     post_body: String,
     post_status: u16,
 }
@@ -207,6 +208,7 @@ impl RouteRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             get_body: get_body.to_owned(),
+            get_status: 200,
             post_body: post_body.to_owned(),
             post_status: 200,
         }
@@ -216,6 +218,23 @@ impl RouteRec {
         Self {
             post_status: 403,
             ..Self::new(get_body, r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#)
+        }
+    }
+
+    fn denied_read() -> Self {
+        Self {
+            get_status: 403,
+            ..Self::new(r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#, "{}")
+        }
+    }
+
+    fn stale(get_body: &str) -> Self {
+        Self {
+            post_status: 409,
+            ..Self::new(
+                get_body,
+                r#"{"error":{"code":"PMS_VERSION_CONFLICT","message":"Hotel data changed. Load the latest version and review again."}}"#,
+            )
         }
     }
 
@@ -232,7 +251,7 @@ impl Transport for RouteRec {
             headers.to_vec(),
         ));
         Ok(TransportResponse {
-            status: 200,
+            status: self.get_status,
             body: self.get_body.clone(),
         })
     }
@@ -303,20 +322,69 @@ fn http_ota_settle_posts_facts_and_key() {
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
 
     let rec = RouteRec::denied(&settlement_detail_body());
-    let port = http(rec);
+    let port = http(rec.clone());
     let err = run(port.section_action(&intent(settle(150_000, 22_500, 1_500))))
         .expect_err("must deny");
     assert_eq!(err, PmsError::Forbidden);
+    assert!(!retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].0.contains(r#""operation":"ota.settle""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
 
     let rec = RouteRec::new(&settlement_detail_body(), "{}");
-    let port = http(rec);
-    let err = run(port.section_action(&intent(settle(150_000, 22_500, 1_500))))
-        .expect_err("missing data envelope");
-    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+    let port = http(rec.clone());
+    let want = intent(settle(150_000, 22_500, 1_500));
+    let err = run(port.section_action(&want)).expect_err("acked bad receipt must settle");
+    assert!(
+        matches!(&err, PmsError::Conflict(m) if m.contains("nothing was resent")),
+        "{err:?}"
+    );
+    let retry = run(port.section_action(&want)).expect_err("acked retry must not resend");
+    assert!(
+        matches!(&retry, PmsError::Conflict(m) if m.contains("nothing was resent")),
+        "{retry:?}"
+    );
+    assert_eq!(rec.calls().len(), 2);
 
     let rec = RouteRec::new(&settlement_detail_body(), receipt);
     let port = http(rec.clone());
     let err = run(port.section_action(&intent(settle(0, 0, 0)))).expect_err("validation holds");
     assert!(matches!(err, PmsError::Invalid(_)), "{err:?}");
     assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ota_settle_stale_version_conflicts_once() {
+    let rec = RouteRec::stale(&settlement_detail_body());
+    let port = http(rec.clone());
+    let err = run(port.section_action(&intent(settle(150_000, 22_500, 1_500))))
+        .expect_err("stale version must conflict");
+    assert!(
+        matches!(&err, PmsError::Conflict(m) if m.contains("PMS_VERSION_CONFLICT")),
+        "{err:?}"
+    );
+    assert!(!retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].1.contains("view=detail&id=ga1"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"ota.settle""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_ota_settle_denied_detail_never_posts() {
+    let rec = RouteRec::denied_read();
+    let port = http(rec.clone());
+    let want = intent(settle(150_000, 22_500, 1_500));
+    let err = run(port.section_action(&want)).expect_err("denied detail must deny");
+    assert_eq!(err, PmsError::Forbidden);
+    assert!(!retryable(&err));
+    let err = run(port.section_action(&want)).expect_err("retry must still deny");
+    assert_eq!(err, PmsError::Forbidden);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|call| call.0 == "GET"), "{calls:?}");
+    assert!(calls[0].1.contains("view=detail&id=ga1"), "{}", calls[0].1);
 }

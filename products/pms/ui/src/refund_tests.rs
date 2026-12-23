@@ -246,6 +246,8 @@ struct RouteRec {
     log: Arc<Mutex<Calls>>,
     body_text: String,
     status: u16,
+    post_status: u16,
+    post_body: String,
 }
 
 impl RouteRec {
@@ -258,6 +260,16 @@ impl RouteRec {
             log: Arc::new(Mutex::new(Vec::new())),
             body_text: body_text.to_owned(),
             status,
+            post_status: 200,
+            post_body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+        }
+    }
+
+    fn new_post_status(body_text: &str, post_status: u16, post_body: &str) -> Self {
+        Self {
+            post_status,
+            post_body: post_body.to_owned(),
+            ..Self::new(body_text)
         }
     }
 
@@ -291,8 +303,8 @@ impl Transport for RouteRec {
             headers.to_vec(),
         ));
         Ok(TransportResponse {
-            status: self.status,
-            body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+            status: self.post_status,
+            body: self.post_body.clone(),
         })
     }
 
@@ -439,4 +451,61 @@ fn http_booking_refund_detail_denied_never_posts() {
         assert_eq!(calls[0].0, "GET");
         assert!(calls[0].1.contains("view=detail&id=rf1"), "{}", calls[0].1);
     }
+}
+
+#[test]
+fn http_refund_post_rejections_send_one_mutation_only() {
+    let stale = RouteRec::new_post_status(
+        &refund_detail_body(),
+        409,
+        r#"{"error":{"code":"PMS_STALE_VERSION","message":"stale hotel version"}}"#,
+    );
+    let port = http(stale.clone());
+    let approve = intent(SectionAction::RefundApprove {
+        refund_id: "rf1".to_owned(),
+    });
+    let err = run(port.section_action(&approve)).expect_err("stale approve must deny");
+    assert!(
+        matches!(&err, PmsError::Conflict(message) if message.contains("PMS_STALE_VERSION")),
+        "{err:?}"
+    );
+    let calls = stale.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].0, "GET");
+    assert!(calls[0].1.contains("view=detail&id=rf1"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"refund.approve""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""id":"rf1""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(
+        calls.iter().filter(|call| call.0.starts_with("POST")).count(),
+        1,
+        "{calls:?}"
+    );
+    let denied = RouteRec::new_post_status(
+        &refund_detail_body(),
+        403,
+        r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#,
+    );
+    let port = http(denied.clone());
+    let pay = intent(SectionAction::RefundPay {
+        refund_id: "rf1".to_owned(),
+        method: "cash".to_owned(),
+        reference: String::new(),
+        shift_id: "sh1".to_owned(),
+    });
+    let err = run(port.section_action(&pay)).expect_err("denied pay must deny");
+    assert!(matches!(err, PmsError::Forbidden), "{err:?}");
+    let calls = denied.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].0, "GET");
+    assert!(calls[0].1.contains("view=detail&id=rf1"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"refund.pay""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""method":"cash""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""shiftId":"sh1""#), "{}", calls[1].0);
+    assert_eq!(
+        calls.iter().filter(|call| call.0.starts_with("POST")).count(),
+        1,
+        "{calls:?}"
+    );
 }

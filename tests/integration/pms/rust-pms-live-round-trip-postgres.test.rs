@@ -357,6 +357,66 @@ async fn pms_live_guest_reservation_round_trip_and_denied_role() {
         .unwrap();
         assert_eq!(name, "Live Guest");
 
+        sqlx::query(
+            "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-foreign','other-company','north','Foreign Riverside','2026-11-04','open',$1,1,'maker',1)",
+        )
+        .bind(config())
+        .execute(pool)
+        .await
+        .unwrap();
+        let foreign_body = serde_json::json!({
+            "operation": "guest.save",
+            "propertyId": "property-foreign",
+            "expectedVersion": 1,
+            "input": {"name": "Foreign Guest", "email": "foreign@example.test", "phone": ""}
+        })
+        .to_string();
+        let mut fh = hdrs(&p, "4", Some("pms-live-foreign-guest"));
+        fh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, foreign_denied) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/pms",
+            fh,
+            Some(foreign_body),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_denied}");
+        assert_eq!(
+            foreign_denied["error"]["code"], "PMS_NOT_FOUND",
+            "{foreign_denied}"
+        );
+        let foreign_version: i64 = sqlx::query_scalar(
+            "SELECT version FROM pms_properties WHERE company_id='other-company' AND id='property-foreign'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_version, 1);
+        let foreign_records: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-foreign'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_records, 0);
+        let foreign_guests: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_records WHERE kind='guest' AND data_json::jsonb->>'email'='foreign@example.test'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_guests, 0);
+        let foreign_receipts: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id='pms-live-foreign-guest'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(foreign_receipts, 0);
+
         grant(
             &p,
             3,

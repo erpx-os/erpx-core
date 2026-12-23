@@ -732,6 +732,93 @@ async fn booking_live_guest_round_trip_and_denied_access() {
         .await
         .unwrap();
         assert_eq!(token2_count, 1);
+
+        sqlx::query(
+            "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-foreign','other-company','north','Foreign Riverside','2027-01-15','open',$1,1,'maker',1)",
+        )
+        .bind(config())
+        .execute(pool)
+        .await
+        .unwrap();
+        let cross_body = serde_json::json!({
+            "propertyId": "property-foreign",
+            "guest": {"name": "Cross Booker", "email": "cross@example.test", "phone": "0812345678"},
+            "notes": "",
+            "quoteToken": quote_token
+        })
+        .to_string();
+        let (status, cross_denied) = call(
+            addr,
+            "POST",
+            "/api/public/booking/acme/reservations",
+            post_headers(
+                ORIGIN,
+                None,
+                Some("33333333-4444-4555-8666-777777777777"),
+            ),
+            Some(cross_body),
+        )
+        .await;
+        assert_eq!(status, 422, "{cross_denied}");
+        assert_eq!(
+            cross_denied["error"]["code"], "PMS_QUOTE_INVALID",
+            "{cross_denied}"
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='reservation'"
+            )
+            .await,
+            2
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-foreign'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE kind='guest' AND data_json::jsonb->>'email'='cross@example.test'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_booking_receipts WHERE id='33333333-4444-4555-8666-777777777777'"
+            )
+            .await,
+            0
+        );
+        let foreign_version: i64 = sqlx::query_scalar(
+            "SELECT version FROM pms_properties WHERE company_id='other-company' AND id='property-foreign'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_version, 1);
+        let token_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_booking_tokens WHERE reservation_id=$1",
+        )
+        .bind(&rid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(token_count, 2);
+        let email_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_booking_emails WHERE reservation_id=$1",
+        )
+        .bind(&rid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(email_count, 2);
     })
     .await;
 }

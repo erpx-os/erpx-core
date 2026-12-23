@@ -233,6 +233,7 @@ struct RouteRec {
     log: Arc<Mutex<Calls>>,
     detail_body_text: String,
     post_status: u16,
+    post_error_body: String,
     receipt_id: String,
     receipt_version: i64,
 }
@@ -243,6 +244,7 @@ impl RouteRec {
             log: Arc::new(Mutex::new(Vec::new())),
             detail_body_text: detail_body_text.to_owned(),
             post_status: 200,
+            post_error_body: r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#.to_owned(),
             receipt_id: "rt1".to_owned(),
             receipt_version: 2,
         }
@@ -251,6 +253,15 @@ impl RouteRec {
     fn denied(detail_body_text: &str) -> Self {
         Self {
             post_status: 403,
+            ..Self::new(detail_body_text)
+        }
+    }
+
+    fn stale(detail_body_text: &str) -> Self {
+        Self {
+            post_status: 409,
+            post_error_body: r#"{"error":{"code":"PMS_VERSION_CONFLICT","message":"Hotel data changed. Load the latest version and review again"}}"#
+                .to_owned(),
             ..Self::new(detail_body_text)
         }
     }
@@ -302,7 +313,7 @@ impl Transport for RouteRec {
         }
         Ok(TransportResponse {
             status: self.post_status,
-            body: r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#.to_owned(),
+            body: self.post_error_body.clone(),
         })
     }
 
@@ -392,17 +403,61 @@ fn http_setup_validation_posts_nothing() {
 #[test]
 fn http_setup_denied_maps_to_forbidden() {
     let rec = RouteRec::denied(&setup_body());
-    let port = http(rec);
+    let port = http(rec.clone());
     let err = run(port.section_action(&intent("", room_type_create()))).expect_err("must deny");
     assert_eq!(err, PmsError::Forbidden);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.0.starts_with("POST "))
+            .count(),
+        1
+    );
 }
 
 #[test]
-fn http_setup_bad_receipt_is_unavailable() {
+fn http_setup_stale_version_posts_once() {
+    let rec = RouteRec::stale(&setup_body());
+    let port = http(rec.clone());
+    let err = run(port.section_action(&intent("", room_type_create())))
+        .expect_err("stale version must conflict");
+    assert_eq!(
+        err,
+        PmsError::Conflict(
+            "PMS_VERSION_CONFLICT: Hotel data changed. Load the latest version and review again"
+                .to_owned()
+        )
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].1.contains("view=setup"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"room_type.save""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.0.starts_with("POST "))
+            .count(),
+        1
+    );
+}
+
+fn acked_receipt_conflict() -> PmsError {
+    PmsError::Conflict(
+        "the server accepted this change but the receipt could not be verified; nothing was resent. Reload the record to check whether it landed before trying again."
+            .to_owned(),
+    )
+}
+
+#[test]
+fn http_setup_bad_receipt_is_acked_conflict() {
     let rec = RouteRec::bad_receipt(&setup_body());
     let port = http(rec);
     let err = run(port.section_action(&intent("", room_type_create()))).expect_err("bad receipt");
-    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+    assert_eq!(err, acked_receipt_conflict());
 }
 
 struct RenderPort {
@@ -923,7 +978,7 @@ fn http_booking_settings_parse_and_save() {
     wrong_rec.receipt_id = "other".to_owned();
     let port = http(wrong_rec);
     let err = run(port.section_action(&intent("", booking_save()))).expect_err("bad receipt");
-    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+    assert_eq!(err, acked_receipt_conflict());
 }
 
 fn booking_retry(email_id: &str) -> SectionAction {
@@ -1041,7 +1096,7 @@ fn http_booking_emails_parse_and_retry_posts() {
     let rec = RouteRec::new(&booking_emails_body());
     let port = http(rec);
     let err = run(port.section_action(&intent("em1", booking_retry("em1")))).expect_err("bad receipt");
-    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+    assert_eq!(err, acked_receipt_conflict());
 }
 
 #[test]

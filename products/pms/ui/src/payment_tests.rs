@@ -197,6 +197,8 @@ type Calls = Vec<(String, String, Vec<(String, String)>)>;
 struct RouteRec {
     log: Arc<Mutex<Calls>>,
     detail_body_text: String,
+    post_status: u16,
+    post_body_text: String,
 }
 
 impl RouteRec {
@@ -204,6 +206,16 @@ impl RouteRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             detail_body_text: detail_body_text.to_owned(),
+            post_status: 200,
+            post_body_text: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+        }
+    }
+
+    fn rejecting(detail_body_text: &str, post_status: u16, post_body_text: &str) -> Self {
+        Self {
+            post_status,
+            post_body_text: post_body_text.to_owned(),
+            ..Self::new(detail_body_text)
         }
     }
 
@@ -237,8 +249,8 @@ impl Transport for RouteRec {
             headers.to_vec(),
         ));
         Ok(TransportResponse {
-            status: 200,
-            body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+            status: self.post_status,
+            body: self.post_body_text.clone(),
         })
     }
 
@@ -314,6 +326,62 @@ fn http_payment_validation_posts_nothing() {
     let err = run(port.section_action(&bad)).expect_err("must reject");
     assert!(matches!(err, PmsError::Invalid(_)));
     assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_payment_missing_version_posts_nothing() {
+    for body in [
+        account_detail_body().replace(r#""version":3"#, r#""version":0"#),
+        account_detail_body().replace(r#""version":1,"config""#, r#""version":0,"config""#),
+    ] {
+        let rec = RouteRec::new(&body);
+        let port = http(rec.clone());
+        let err = run(port.section_action(&intent(payment_receive()))).expect_err("must reject");
+        assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "GET");
+    }
+}
+
+#[test]
+fn http_payment_server_conflict_posts_once_only() {
+    let rec = RouteRec::rejecting(
+        &account_detail_body(),
+        409,
+        r#"{"error":{"code":"VERSION_CONFLICT","message":"stale expectedVersion"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.section_action(&intent(payment_receive()))).expect_err("must reject");
+    assert!(matches!(err, PmsError::Conflict(_)), "{err:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[1].0.contains(r#""operation":"payment.receive""#),
+        "{}",
+        calls[1].0
+    );
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+}
+
+#[test]
+fn http_payment_denied_role_posts_once_only() {
+    let rec = RouteRec::rejecting(
+        &account_detail_body(),
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"pms.cashier required"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.section_action(&intent(payment_receive()))).expect_err("must reject");
+    assert!(matches!(err, PmsError::Forbidden), "{err:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].0.starts_with("POST"), "{}", calls[1].0);
+    assert!(
+        calls[1].0.contains(r#""operation":"payment.receive""#),
+        "{}",
+        calls[1].0
+    );
 }
 
 fn shift(id: &str, user_id: &str, date: &str, state: &str) -> Shift {
@@ -506,5 +574,5 @@ fn rendered_guest_accounts_rows_load_with_cashier_shifts() {
     assert!(text.contains("Ada bill"), "{text}");
     assert!(text.contains("Guest accounts"), "{text}");
     let denied = guest_accounts_text(vec!["pms.frontdesk".to_owned()]);
-    assert!(denied.contains("Ada bill"), "{denied}");
+    assert!(denied.contains("Guest accounts"), "{denied}");
 }

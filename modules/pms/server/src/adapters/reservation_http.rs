@@ -253,7 +253,7 @@ fn context(
     let revision = whole(&header(CONTEXT[1])?, 0)?;
     let assignment_id = AssignmentId::new(header(CONTEXT[2])?).map_err(|_| context_changed())?;
     let assignment_version = whole(&header(CONTEXT[3])?, 1)?;
-    let (branch_slug, department_slug) = match query {
+    let (mut branch_slug, mut department_slug) = match query {
         Some(query) if !query.is_empty() => {
             if query.chars().count() > QUERY_LIMIT {
                 return Err(malformed());
@@ -281,6 +281,18 @@ fn context(
         }
         _ => (None, None),
     };
+    for (name, slot) in [
+        ("x-erpx-workspace-branch", &mut branch_slug),
+        ("x-erpx-workspace-department", &mut department_slug),
+    ] {
+        if let Some(value) = unique_header(headers, HeaderName::from_static(name))? {
+            let value = selector(value.to_owned())?;
+            match slot {
+                Some(existing) if *existing != value => return Err(malformed()),
+                _ => *slot = Some(value),
+            }
+        }
+    }
     Ok(PmsReservationHttpContext {
         company_id: company_id.as_str().to_owned(),
         branch_slug,
@@ -572,7 +584,7 @@ async fn command(
 
 #[cfg(test)]
 mod tests {
-    use super::decode_command;
+    use super::{HeaderMap, HeaderName, HeaderValue, context, decode_command};
     use crate::domain::reservation::{PmsReservationCommandInput, PmsReservationOperation};
     use serde_json::json;
 
@@ -633,6 +645,31 @@ mod tests {
         let mut body = create_body();
         body["quote"] = json!("x".repeat(100_001));
         assert!(decode_command(body).is_err());
+    }
+
+    #[test]
+    fn context_accepts_workspace_headers() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-revision", "3"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "2"),
+            ("x-erpx-workspace-branch", "main"),
+            ("x-erpx-workspace-department", "front-office"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        let selected = context(&headers, None).unwrap();
+        assert_eq!(selected.branch_slug.as_deref(), Some("main"));
+        assert_eq!(selected.department_slug.as_deref(), Some("front-office"));
+        let queried = context(&headers, Some("branch=main&department=front-office")).unwrap();
+        assert_eq!(queried.branch_slug.as_deref(), Some("main"));
+        let conflict = context(&headers, Some("branch=other")).unwrap_err();
+        assert_eq!(conflict.code, "PMS_RESERVATION_REQUEST_INVALID");
     }
 }
 

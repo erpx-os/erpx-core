@@ -254,7 +254,7 @@ fn context(
     let revision = whole(&header(CONTEXT[1])?, 0)?;
     let assignment_id = AssignmentId::new(header(CONTEXT[2])?).map_err(|_| context_changed())?;
     let assignment_version = whole(&header(CONTEXT[3])?, 1)?;
-    let (branch_slug, department_slug) = match query {
+    let (mut branch_slug, mut department_slug) = match query {
         Some(query) if !query.is_empty() => {
             if query.chars().count() > QUERY_LIMIT {
                 return Err(malformed());
@@ -282,6 +282,18 @@ fn context(
         }
         _ => (None, None),
     };
+    for (name, slot) in [
+        ("x-erpx-workspace-branch", &mut branch_slug),
+        ("x-erpx-workspace-department", &mut department_slug),
+    ] {
+        if let Some(value) = unique_header(headers, HeaderName::from_static(name))? {
+            let value = selector(value.to_owned())?;
+            match slot {
+                Some(existing) if *existing != value => return Err(malformed()),
+                _ => *slot = Some(value),
+            }
+        }
+    }
     Ok(PmsGuestAccountHttpContext {
         company_id: company_id.as_str().to_owned(),
         branch_slug,
@@ -438,6 +450,7 @@ struct CreditBody {
     operation: String,
     property_id: String,
     expected_version: i64,
+    #[serde(alias = "id")]
     account_id: String,
     credit_id: String,
 }
@@ -449,6 +462,7 @@ struct CloseBody {
     operation: String,
     property_id: String,
     expected_version: i64,
+    #[serde(alias = "id")]
     account_id: String,
 }
 
@@ -459,6 +473,7 @@ struct MergeBody {
     operation: String,
     property_id: String,
     expected_version: i64,
+    #[serde(alias = "id")]
     account_id: String,
     to_guest_account_id: String,
 }
@@ -985,5 +1000,70 @@ mod bare_tests {
         }))
         .unwrap_err();
         assert_eq!(bad.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
+    }
+
+    #[test]
+    fn decodes_exact_lifecycle_id_layouts() {
+        let credit = decode_command(json!({
+            "operation": "guest_account.credit", "propertyId": "prop-1", "expectedVersion": 3,
+            "id": "acct-1", "creditId": "credit-1"
+        }))
+        .unwrap();
+        match credit.input {
+            PmsGuestAccountInput::Credit(input) => assert_eq!(input.account_id, "acct-1"),
+            other => panic!("unexpected input {other:?}"),
+        }
+        let close = decode_command(json!({
+            "operation": "guest_account.close", "propertyId": "prop-1", "expectedVersion": 4,
+            "id": "acct-1"
+        }))
+        .unwrap();
+        match close.input {
+            PmsGuestAccountInput::Close(input) => assert_eq!(input.account_id, "acct-1"),
+            other => panic!("unexpected input {other:?}"),
+        }
+        let merge = decode_command(json!({
+            "operation": "guest_account.merge", "propertyId": "prop-1", "expectedVersion": 5,
+            "id": "acct-1", "toGuestAccountId": "acct-2"
+        }))
+        .unwrap();
+        match merge.input {
+            PmsGuestAccountInput::Merge(input) => {
+                assert_eq!(input.account_id, "acct-1");
+                assert_eq!(input.to_account_id, "acct-2");
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let bad = decode_command(json!({
+            "operation": "guest_account.close", "propertyId": "prop-1", "expectedVersion": 4,
+            "id": "acct-1", "accountId": "acct-2"
+        }))
+        .unwrap_err();
+        assert_eq!(bad.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
+    }
+
+    #[test]
+    fn context_accepts_workspace_branch_headers() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-revision", "3"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "2"),
+            ("x-erpx-workspace-branch", "main"),
+            ("x-erpx-workspace-department", "front-office"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        let selected = context(&headers, None).unwrap();
+        assert_eq!(selected.branch_slug.as_deref(), Some("main"));
+        assert_eq!(selected.department_slug.as_deref(), Some("front-office"));
+        let queried = context(&headers, Some("branch=main&department=front-office")).unwrap();
+        assert_eq!(queried.branch_slug.as_deref(), Some("main"));
+        let conflict = context(&headers, Some("branch=other")).unwrap_err();
+        assert_eq!(conflict.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
     }
 }

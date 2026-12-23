@@ -409,6 +409,7 @@ struct ImportRec {
     log: Arc<Mutex<Calls>>,
     get_body: String,
     post_body: String,
+    post_status: u16,
 }
 
 impl ImportRec {
@@ -417,6 +418,16 @@ impl ImportRec {
             log: Arc::new(Mutex::new(Vec::new())),
             get_body: get_body.to_owned(),
             post_body: post_body.to_owned(),
+            post_status: 200,
+        }
+    }
+
+    fn rejected(status: u16, post_body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            get_body: "{}".to_owned(),
+            post_body: post_body.to_owned(),
+            post_status: status,
         }
     }
 
@@ -450,7 +461,7 @@ impl Transport for ImportRec {
             headers.to_vec(),
         ));
         Ok(TransportResponse {
-            status: 200,
+            status: self.post_status,
             body: self.post_body.clone(),
         })
     }
@@ -572,12 +583,89 @@ fn http_import_list_and_actions_post() {
     })
     .to_string();
     let rec = ImportRec::new("{}", &lying_body);
-    let port = http(rec);
+    let port = http(rec.clone());
     let err = run(port.import_action(&intent(ImportAction::Preview {
         definition: definition(),
     })))
     .expect_err("mismatched receipt must fail");
-    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+    assert!(
+        matches!(&err, PmsError::Conflict(message) if message.contains("nothing was resent")),
+        "{err:?}"
+    );
+    assert_eq!(
+        rec.calls().len(),
+        1,
+        "mismatched receipt must not resend the mutation: {:?}",
+        rec.calls()
+    );
+}
+
+#[test]
+fn http_import_rejections_send_once() {
+    let stale_body =
+        r#"{"error":{"code":"PMS_IMPORT_STALE","message":"Import batch changed. Refresh it."}}"#;
+    let rec = ImportRec::rejected(409, stale_body);
+    let port = http(rec.clone());
+    let err = run(port.import_action(&intent(ImportAction::Apply {
+        id: "batch1".to_owned(),
+        expected_version: 2,
+        property_id: "prop1".to_owned(),
+        property_version: 7,
+    })))
+    .expect_err("stale apply must fail");
+    assert!(
+        matches!(&err, PmsError::Conflict(message) if message.contains("PMS_IMPORT_STALE")),
+        "{err:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "rejected apply must not send a second mutation: {calls:?}"
+    );
+    assert!(calls[0].0.contains(r#""action":"apply""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":2"#),
+        "{}",
+        calls[0].0
+    );
+
+    let denied_body = r#"{"error":{"code":"PMS_IMPORT_INDEPENDENT","message":"Finance approval must be independent of the preparer."}}"#;
+    let rec = ImportRec::rejected(403, denied_body);
+    let port = http(rec.clone());
+    let err = run(port.import_action(&intent(ImportAction::Approve {
+        id: "batch1".to_owned(),
+        expected_version: 1,
+        opening_journal_id: None,
+    })))
+    .expect_err("denied approve must fail");
+    assert!(matches!(err, PmsError::Forbidden), "{err:?}");
+    let calls = rec.calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "denied approve must not send a second mutation: {calls:?}"
+    );
+    assert!(
+        calls[0].0.contains(r#""action":"approve""#),
+        "{}",
+        calls[0].0
+    );
+
+    let rec = ImportRec::new("{}", "{}");
+    let port = http(rec.clone());
+    let err = run(port.import_action(&intent(ImportAction::Approve {
+        id: "batch1".to_owned(),
+        expected_version: 0,
+        opening_journal_id: None,
+    })))
+    .expect_err("locally stale approve must fail");
+    assert!(matches!(err, PmsError::Invalid(_)), "{err:?}");
+    assert!(
+        rec.calls().is_empty(),
+        "locally stale approve must not reach transport: {:?}",
+        rec.calls()
+    );
 }
 
 fn settings_page(permissions: Vec<String>, user_id: &str) -> SettingsPage {

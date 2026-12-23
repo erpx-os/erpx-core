@@ -716,6 +716,93 @@ async fn create_rejects_scope_versions_overlap_and_bounded_reads() {
 }
 
 #[tokio::test]
+async fn concurrent_confirmation_cannot_double_book_last_room() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding, true).await;
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) \
+             VALUES('stay-overlap-last','property-1','stay',$1,1,1)",
+        )
+        .bind(
+            json!({
+                "reservationId": "reservation-overlap-last",
+                "guestId": "guest-1", "typeId": "type-1", "rateId": "rate-1",
+                "roomId": "", "arrival": "2026-11-04", "departure": "2026-11-06",
+                "adults": 1, "state": "reserved", "guestAccountId": "account-overlap-last",
+                "prices": [], "segments": []
+            })
+            .to_string(),
+        )
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        let winner_key = CommandKey::new("reservation-race-win-0001").unwrap();
+        let loser_key = CommandKey::new("reservation-race-lose-0001").unwrap();
+
+        let mut winner = serializable(&holding).await;
+        lock_reservation_sources(&mut winner).await.unwrap();
+        let confirmed = execute(&mut winner, &winner_key, &create(1), 5_000)
+            .await
+            .unwrap();
+        assert_eq!(confirmed.property_id, "property-1");
+        assert_eq!(confirmed.version, 2);
+
+        let mut contended = serializable(&holding).await;
+        let error = execute(&mut contended, &loser_key, &create(1), 5_000)
+            .await
+            .unwrap_err();
+        assert_eq!(persistence(error), "PRE_SNAPSHOT_LOCK_CONTENDED");
+        contended.rollback().await.unwrap();
+        winner.commit().await.unwrap();
+
+        let mut retry = serializable(&holding).await;
+        lock_reservation_sources(&mut retry).await.unwrap();
+        let error = execute(&mut retry, &loser_key, &create(2), 5_001)
+            .await
+            .unwrap_err();
+        assert_eq!(business(error).code, "PMS_SOLD_OUT");
+        retry.rollback().await.unwrap();
+
+        let property_version: i64 =
+            sqlx::query_scalar("SELECT version FROM pms_properties WHERE id='property-1'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(property_version, 2);
+        let stays: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pms_records WHERE property_id='property-1' AND kind='stay' \
+             AND data_json::jsonb->>'state'='reserved'",
+        )
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(stays, 2);
+        let reservations: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pms_records WHERE property_id='property-1' \
+             AND kind='reservation' AND data_json::jsonb->>'state'='confirmed'",
+        )
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(reservations, 1);
+        let receipts: (i64, i64) = (
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(winner_key.as_str())
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(loser_key.as_str())
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(receipts, (1, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn split_create_uses_supplied_party_without_finance_parties_and_denies_missing_scope() {
     fixture::with_database(2, |holding| async move {
         seed(&holding, false).await;

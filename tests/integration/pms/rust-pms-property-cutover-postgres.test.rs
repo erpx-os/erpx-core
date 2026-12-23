@@ -833,3 +833,68 @@ async fn import_finance_opening_port_failure_rolls_back_the_apply() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn stale_property_binding_cannot_serve_data_after_reassignment() {
+    fixture::with_database(2, |holding| async move {
+        migrate(&holding).await;
+        property(
+            &holding,
+            "property-1",
+            "company",
+            "north",
+            config(Some("reviewer")),
+        )
+        .await;
+        let mut tx = holding.raw().begin().await.unwrap();
+        let before = {
+            let mut repo = PgPmsPropertyCutover::new(&mut tx);
+            check_property_cutover("company", "property-1", 3, "2026-11-01", &mut repo)
+                .await
+                .unwrap()
+        };
+        assert_eq!(before.branch_id, "north");
+        assert_eq!(before.property_version, 3);
+        let updated = sqlx::query(
+            "UPDATE pms_properties SET company_id='other-company' WHERE id='property-1'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        let reassigned = {
+            let mut repo = PgPmsPropertyCutover::new(&mut tx);
+            assert!(
+                property_cutover_facts("company", "property-1", &mut repo)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "the stale company binding must not serve facts after reassignment"
+            );
+            match check_property_cutover("company", "property-1", 3, "2026-11-01", &mut repo)
+                .await
+                .unwrap_err()
+            {
+                PgTransactionError::Business(error) => assert_eq!(error.code, "PMS_NOT_FOUND"),
+                other => panic!("unexpected error: {other:?}"),
+            }
+            property_cutover_facts("other-company", "property-1", &mut repo)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(reassigned.branch_id, "north");
+        assert_eq!(reassigned.property_version, 3);
+        let actor = PmsImportActor::new("maker", "assignment", "company", "{}");
+        let mut commands = PgPmsImportCommand::new(&mut tx, &actor);
+        match commands
+            .check_property_cutover("company", "property-1", 3, "2026-11-01")
+            .await
+            .unwrap_err()
+        {
+            PgTransactionError::Business(error) => assert_eq!(error.code, "PMS_NOT_FOUND"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    })
+    .await;
+}

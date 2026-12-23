@@ -12,6 +12,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, RecordId, UserId};
+use sqlx::{PgConnection, Row};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmsScopeFacts {
@@ -113,7 +114,11 @@ fn scope_facts(rows: &[AssignmentRow], admitted: &Admitted) -> Option<PmsScopeFa
     Some(PmsScopeFacts {
         user_id: row.user_id.clone(),
         company_id: row.company_id.clone(),
-        branch_id: row.branch_id.clone(),
+        branch_id: if assignment_scope == WorkScopeKind::Holding {
+            None
+        } else {
+            row.branch_id.clone()
+        },
         department_id: if assignment_scope == WorkScopeKind::Department {
             row.scope_node_id.clone()
         } else {
@@ -186,7 +191,11 @@ fn pms_scope_from_trusted(
     Ok(PmsScopeFacts {
         user_id: trusted.user_id.clone(),
         company_id: trusted.company_id.clone(),
-        branch_id: trusted.branch_id.clone(),
+        branch_id: if trusted.assignment_scope == WorkScopeKind::Holding {
+            None
+        } else {
+            trusted.branch_id.clone()
+        },
         department_id: if trusted.assignment_scope == WorkScopeKind::Department {
             trusted.assignment_scope_node_id.clone()
         } else {
@@ -246,14 +255,8 @@ fn ensure_scope(
         || facts.assignment_scope != admitted.assignment_scope
         || facts.assignment_scope_node_id != admitted.assignment_scope_node_id
         || facts.org_wide != admitted.org_wide
-        || admitted
-            .branch_id
-            .as_deref()
-            .is_some_and(|branch| facts.branch_id.as_deref() != Some(branch))
-        || admitted
-            .department_id
-            .as_deref()
-            .is_some_and(|department| facts.department_id.as_deref() != Some(department))
+        || facts.branch_id != admitted.branch_id
+        || facts.department_id != admitted.department_id
     {
         return Err(record_denied());
     }
@@ -267,7 +270,7 @@ pub struct PmsOwnerQuery {
     scopes: Arc<dyn PmsScopePort>,
 }
 
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 12] = [
     "advance",
     "currency",
     "guestAccountDue",
@@ -275,6 +278,8 @@ const FIELDS: [&str; 10] = [
     "number",
     "paymentState",
     "postedRoomTotal",
+    "propertyId",
+    "reservationId",
     "state",
     "total",
     "version",
@@ -379,10 +384,11 @@ fn position(
     {
         return Err(record_denied());
     }
-    if !admitted.sorts.is_empty() || admitted.offset != 0 {
-        return Err(invalid());
-    }
-    if admitted.limit == 0 || admitted.limit > MAX_LIMIT {
+    if !admitted.sorts.is_empty()
+        || admitted.offset > MAX_OFFSET
+        || admitted.limit == 0
+        || admitted.limit > MAX_LIMIT
+    {
         return Err(invalid());
     }
     if admitted.fields.is_empty() || admitted.fields.len() > MAX_FIELDS {
@@ -480,6 +486,8 @@ fn summary_val(summary: &PmsBookingSummary, field: &str) -> Result<Val, Business
         "advance" => Val::Int(summary.advance),
         "guestAccountDue" => Val::Int(summary.guest_account_due),
         "postedRoomTotal" => Val::Int(summary.posted_room_total),
+        "propertyId" => Val::Text(summary.hotel.id.clone()),
+        "reservationId" => Val::Text(summary.id.clone()),
         _ => return Err(field_denied()),
     })
 }
@@ -497,6 +505,131 @@ fn summary_row(
         row.insert(plan.field.clone(), value);
     }
     Ok(row)
+}
+
+const HEADER_FIELDS: [&str; 7] = [
+    "currency",
+    "id",
+    "number",
+    "propertyId",
+    "reservationId",
+    "state",
+    "version",
+];
+
+fn header_only(fields: &[FieldPlan]) -> bool {
+    fields
+        .iter()
+        .all(|plan| HEADER_FIELDS.contains(&plan.field.as_str()))
+}
+
+fn header_row(
+    property_id: &str,
+    config_json: &str,
+    reservation_id: &str,
+    version: i64,
+    data: &serde_json::Value,
+    fields: &[FieldPlan],
+) -> Result<BTreeMap<String, Val>, BusinessError> {
+    if data.as_object().is_none() {
+        return Err(owner_down());
+    }
+    let mut row = BTreeMap::new();
+    for plan in fields {
+        let value = match plan.field.as_str() {
+            "id" | "reservationId" => Val::Text(reservation_id.to_owned()),
+            "number" => Val::Text(
+                data.get("number")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(owner_down)?
+                    .to_owned(),
+            ),
+            "state" => Val::Text(
+                data.get("state")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(owner_down)?
+                    .to_owned(),
+            ),
+            "version" => Val::Int(version),
+            "currency" => {
+                let config: serde_json::Value =
+                    serde_json::from_str(config_json).map_err(|_| owner_down())?;
+                Val::Text(
+                    config
+                        .get("currency")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(owner_down)?
+                        .to_owned(),
+                )
+            }
+            "propertyId" => Val::Text(property_id.to_owned()),
+            _ => return Err(field_denied()),
+        };
+        if !plan.masked && !value.valid() {
+            return Err(owner_down());
+        }
+        row.insert(plan.field.clone(), value);
+    }
+    Ok(row)
+}
+
+async fn load_header_row(
+    connection: &mut PgConnection,
+    property_id: &str,
+    reservation_id: &str,
+    company_id: &str,
+    assignment_scope: WorkScopeKind,
+    assignment_scope_node_id: Option<&str>,
+    fields: &[FieldPlan],
+) -> Result<BTreeMap<String, Val>, PgTransactionError<BusinessError>> {
+    let property = sqlx::query(
+        "SELECT id,company_id,branch_id,config_json FROM pms_properties WHERE id=$1",
+    )
+    .bind(property_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| PgTransactionError::Business(record_denied()))?;
+    let property_row_id: String = property.try_get("id")?;
+    let property_company: String = property.try_get("company_id")?;
+    let property_branch: String = property.try_get("branch_id")?;
+    let config_json: String = property.try_get("config_json")?;
+    property_in_scope(
+        &property_company,
+        &property_branch,
+        company_id,
+        assignment_scope,
+        assignment_scope_node_id,
+    )
+    .map_err(PgTransactionError::Business)?;
+    if property_row_id != property_id {
+        return Err(PgTransactionError::Business(record_denied()));
+    }
+    let reservation = sqlx::query(
+        "SELECT id,data_json,version FROM pms_records \
+         WHERE property_id=$1 AND id=$2 AND kind='reservation'",
+    )
+    .bind(property_id)
+    .bind(reservation_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| PgTransactionError::Business(record_denied()))?;
+    let reservation_row_id: String = reservation.try_get("id")?;
+    let raw: String = reservation.try_get("data_json")?;
+    let version: i64 = reservation.try_get("version")?;
+    if reservation_row_id != reservation_id {
+        return Err(PgTransactionError::Business(record_denied()));
+    }
+    let data: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|_| PgTransactionError::Business(owner_down()))?;
+    header_row(
+        property_id,
+        &config_json,
+        reservation_id,
+        version,
+        &data,
+        fields,
+    )
+    .map_err(PgTransactionError::Business)
 }
 
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -518,39 +651,73 @@ impl OwnerQuery for PmsOwnerQuery {
             let assignment_scope = admitted.assignment_scope;
             let assignment_scope_node_id = admitted.assignment_scope_node_id.clone();
             let prepared_at = admitted.prepared_at;
-            let summary = PgUnitOfWork::new(pool)
-                .run::<_, BusinessError, _>(
-                    TransactionOptions::default(),
-                    move |connection| {
-                        let company_id = company_id.clone();
-                        let assignment_scope_node_id = assignment_scope_node_id.clone();
-                        let property_id = property_id.clone();
-                        let reservation_id = reservation_id.clone();
-                        Box::pin(async move {
-                            let mut repository =
-                                PgPmsBookingMailRepository::new(&mut *connection);
-                            let facts = repository
-                                .load_mail_facts(&property_id, &reservation_id)
-                                .await?;
-                            property_in_scope(
-                                &facts.property.company_id,
-                                &facts.property.branch_id,
-                                &company_id,
-                                assignment_scope,
-                                assignment_scope_node_id.as_deref(),
-                            )
-                            .map_err(PgTransactionError::Business)?;
-                            facts_bound(&facts, &property_id, &reservation_id)
+            let row = if header_only(&admitted.fields) {
+                let fields = admitted.fields.clone();
+                PgUnitOfWork::new(pool)
+                    .run::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let company_id = company_id.clone();
+                            let assignment_scope_node_id = assignment_scope_node_id.clone();
+                            let property_id = property_id.clone();
+                            let reservation_id = reservation_id.clone();
+                            let fields = fields.clone();
+                            Box::pin(async move {
+                                load_header_row(
+                                    &mut *connection,
+                                    &property_id,
+                                    &reservation_id,
+                                    &company_id,
+                                    assignment_scope,
+                                    assignment_scope_node_id.as_deref(),
+                                    &fields,
+                                )
+                                .await
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(business)?
+            } else {
+                let summary = PgUnitOfWork::new(pool)
+                    .run::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let company_id = company_id.clone();
+                            let assignment_scope_node_id = assignment_scope_node_id.clone();
+                            let property_id = property_id.clone();
+                            let reservation_id = reservation_id.clone();
+                            Box::pin(async move {
+                                let mut repository =
+                                    PgPmsBookingMailRepository::new(&mut *connection);
+                                let facts = repository
+                                    .load_mail_facts(&property_id, &reservation_id)
+                                    .await?;
+                                property_in_scope(
+                                    &facts.property.company_id,
+                                    &facts.property.branch_id,
+                                    &company_id,
+                                    assignment_scope,
+                                    assignment_scope_node_id.as_deref(),
+                                )
                                 .map_err(PgTransactionError::Business)?;
-                            let summary = booking_summary(&facts, prepared_at)
-                                .map_err(PgTransactionError::Business)?;
-                            Ok(summary)
-                        })
-                    },
-                )
-                .await
-                .map_err(business)?;
-            Ok(OwnerReply::Rows(vec![summary_row(&summary, &admitted.fields)?]))
+                                facts_bound(&facts, &property_id, &reservation_id)
+                                    .map_err(PgTransactionError::Business)?;
+                                let summary = booking_summary(&facts, prepared_at)
+                                    .map_err(PgTransactionError::Business)?;
+                                Ok(summary)
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(business)?;
+                summary_row(&summary, &admitted.fields)?
+            };
+            Ok(OwnerReply::Rows(if admitted.offset == 0 {
+                vec![row]
+            } else {
+                Vec::new()
+            }))
         })
     }
 }
@@ -681,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_revision_agg_sorts_offset_and_limit_fail_closed() {
+    fn stale_revision_agg_sorts_and_unbounded_paging_fail_closed() {
         let mut stale = admitted();
         stale.record_version = 0;
         assert_eq!(
@@ -708,7 +875,7 @@ mod tests {
             "WORKSPACE_QUERY_INVALID"
         );
         let mut offset = admitted();
-        offset.offset = 1;
+        offset.offset = MAX_OFFSET + 1;
         assert_eq!(
             position(&offset, "h1", "c1").unwrap_err().code,
             "WORKSPACE_QUERY_INVALID"
@@ -718,6 +885,25 @@ mod tests {
         assert_eq!(
             position(&limited, "h1", "c1").unwrap_err().code,
             "WORKSPACE_QUERY_INVALID"
+        );
+        let mut wide_page = admitted();
+        wide_page.limit = MAX_LIMIT + 1;
+        assert_eq!(
+            position(&wide_page, "h1", "c1").unwrap_err().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut paged = admitted();
+        paged.limit = 2;
+        assert_eq!(
+            position(&paged, "h1", "c1").unwrap(),
+            ("prop1".to_string(), "res1".to_string())
+        );
+        let mut default_page = admitted();
+        default_page.limit = MAX_LIMIT;
+        default_page.offset = 1;
+        assert_eq!(
+            position(&default_page, "h1", "c1").unwrap(),
+            ("prop1".to_string(), "res1".to_string())
         );
     }
 
@@ -1017,6 +1203,12 @@ mod tests {
             ensure_scope(Some(wrong_branch), &admitted).unwrap_err().code,
             "WORKSPACE_QUERY_RECORD_DENIED"
         );
+        let mut wrong_department = scope_facts();
+        wrong_department.department_id = Some("d1".to_string());
+        assert_eq!(
+            ensure_scope(Some(wrong_department), &admitted).unwrap_err().code,
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
         let mut unreadable = scope_facts();
         unreadable.can_read = false;
         assert_eq!(
@@ -1034,10 +1226,19 @@ mod tests {
         wide.assignment_scope = WorkScopeKind::Holding;
         wide.assignment_scope_node_id = None;
         assert!(ensure_scope(Some(holding), &wide).is_ok());
+        let mut anchored = scope_facts();
+        anchored.org_wide = true;
+        anchored.assignment_scope = WorkScopeKind::Holding;
+        anchored.assignment_scope_node_id = None;
+        anchored.branch_id = Some("b2".to_string());
+        assert_eq!(
+            ensure_scope(Some(anchored), &wide).unwrap_err().code,
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
     }
 
     #[test]
-    fn summary_values_map_all_ten_scalars() {
+    fn summary_values_map_all_twelve_scalars() {
         let summary = summary();
         assert_eq!(summary_val(&summary, "id").unwrap(), text("res1"));
         assert_eq!(summary_val(&summary, "number").unwrap(), text("B-100"));
@@ -1059,6 +1260,14 @@ mod tests {
             Val::Int(400)
         );
         assert_eq!(
+            summary_val(&summary, "propertyId").unwrap(),
+            text("prop1")
+        );
+        assert_eq!(
+            summary_val(&summary, "reservationId").unwrap(),
+            text("res1")
+        );
+        assert_eq!(
             summary_val(&summary, "hotel").unwrap_err().code,
             "WORKSPACE_QUERY_FIELD_DENIED"
         );
@@ -1078,6 +1287,28 @@ mod tests {
         .unwrap();
         assert_eq!(row["id"], text("res1"));
         assert_eq!(row["total"], Val::Int(1000));
+    }
+
+    #[test]
+    fn filter_fields_project_position_bound_values() {
+        let mut admitted = admitted();
+        admitted.fields = vec![
+            FieldPlan {
+                field: "propertyId".to_string(),
+                masked: false,
+            },
+            FieldPlan {
+                field: "reservationId".to_string(),
+                masked: false,
+            },
+        ];
+        assert_eq!(
+            position(&admitted, "h1", "c1").unwrap(),
+            ("prop1".to_string(), "res1".to_string())
+        );
+        let row = summary_row(&summary(), &admitted.fields).unwrap();
+        assert_eq!(row["propertyId"], text("prop1"));
+        assert_eq!(row["reservationId"], text("res1"));
     }
 
     fn assignment_row() -> AssignmentRow {
@@ -1151,6 +1382,13 @@ mod tests {
         let facts = super::scope_facts(&[holding], &wide).unwrap();
         assert!(facts.org_wide && facts.can_read);
         assert!(ensure_scope(Some(facts), &wide).is_ok());
+        let mut anchored = assignment_row();
+        anchored.scope_kind = "holding".to_string();
+        anchored.scope_node_id = None;
+        let facts = super::scope_facts(&[anchored], &wide).unwrap();
+        assert_eq!(facts.branch_id, None);
+        assert_eq!(facts.department_id, None);
+        assert!(ensure_scope(Some(facts), &wide).is_ok());
     }
 
     fn trusted_actor() -> TrustedActor {
@@ -1208,6 +1446,19 @@ mod tests {
             .code,
             "WORKSPACE_QUERY_RECORD_DENIED"
         );
+        let mut wide_trusted = trusted_actor();
+        wide_trusted.org_wide = true;
+        wide_trusted.assignment_scope = WorkScopeKind::Holding;
+        wide_trusted.assignment_scope_node_id = None;
+        let facts = pms_scope_from_trusted(&wide_trusted, &modules, &holding, &company).unwrap();
+        assert_eq!(facts.branch_id, None);
+        assert_eq!(facts.department_id, None);
+        let mut wide = admitted();
+        wide.branch_id = None;
+        wide.org_wide = true;
+        wide.assignment_scope = WorkScopeKind::Holding;
+        wide.assignment_scope_node_id = None;
+        assert!(ensure_scope(Some(facts), &wide).is_ok());
     }
 
     #[test]
@@ -1241,6 +1492,226 @@ mod tests {
             pms_scope_from_trusted(&authorized, &modules, &holding, &company).unwrap();
         assert!(facts.can_read);
         assert!(ensure_scope(Some(facts), &admitted()).is_ok());
+    }
+
+    #[test]
+    fn scope_facts_denies_role_company_user_and_assignment_drift() {
+        let admitted = admitted();
+        assert!(super::scope_facts(&[assignment_row()], &admitted).is_some());
+        let mut role_drift = assignment_row();
+        role_drift.role = "manager".to_string();
+        assert!(super::scope_facts(&[role_drift], &admitted).is_none());
+        let mut multi_role = admitted.clone();
+        multi_role.roles = vec!["front_desk".to_string(), "manager".to_string()];
+        assert!(super::scope_facts(&[assignment_row()], &multi_role).is_none());
+        let mut company_drift = assignment_row();
+        company_drift.company_id = "c2".to_string();
+        assert!(super::scope_facts(&[company_drift], &admitted).is_none());
+        let mut user_drift = assignment_row();
+        user_drift.user_id = "u2".to_string();
+        assert!(super::scope_facts(&[user_drift], &admitted).is_none());
+        let mut assignment_drift = assignment_row();
+        assignment_drift.id = "a2".to_string();
+        assert!(super::scope_facts(&[assignment_drift], &admitted).is_none());
+        let mut unknown_scope = assignment_row();
+        unknown_scope.scope_kind = "company".to_string();
+        assert!(super::scope_facts(&[unknown_scope], &admitted).is_none());
+    }
+
+    #[test]
+    fn summary_row_rejects_oversized_unmasked_text_and_passes_masked() {
+        let mut oversized = summary();
+        oversized.number = "x".repeat(MAX_TEXT_LEN + 1);
+        let unmasked = vec![FieldPlan {
+            field: "number".to_string(),
+            masked: false,
+        }];
+        assert_eq!(
+            summary_row(&oversized, &unmasked).unwrap_err().code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        let masked = vec![FieldPlan {
+            field: "number".to_string(),
+            masked: true,
+        }];
+        let row = summary_row(&oversized, &masked).unwrap();
+        assert_eq!(row["number"], text(&oversized.number));
+    }
+
+    #[test]
+    fn header_only_classifies_projection_fields() {
+        let plans = |names: &[&str]| -> Vec<FieldPlan> {
+            names
+                .iter()
+                .map(|field| FieldPlan {
+                    field: field.to_string(),
+                    masked: false,
+                })
+                .collect()
+        };
+        assert!(header_only(&plans(&["id"])));
+        assert!(header_only(&plans(&["number", "state"])));
+        assert!(header_only(&plans(&[
+            "currency",
+            "version",
+            "propertyId",
+            "reservationId"
+        ])));
+        assert!(!header_only(&plans(&["total"])));
+        assert!(!header_only(&plans(&["advance"])));
+        assert!(!header_only(&plans(&["guestAccountDue"])));
+        assert!(!header_only(&plans(&["postedRoomTotal"])));
+        assert!(!header_only(&plans(&["paymentState"])));
+        assert!(!header_only(&plans(&["number", "total"])));
+    }
+
+    #[test]
+    fn header_row_projects_reservation_and_property_without_children() {
+        let data = serde_json::json!({
+            "number": "B-100",
+            "state": "confirmed",
+            "guestId": "g1"
+        });
+        let fields = vec![
+            FieldPlan {
+                field: "id".to_string(),
+                masked: false,
+            },
+            FieldPlan {
+                field: "number".to_string(),
+                masked: false,
+            },
+            FieldPlan {
+                field: "state".to_string(),
+                masked: false,
+            },
+            FieldPlan {
+                field: "version".to_string(),
+                masked: false,
+            },
+            FieldPlan {
+                field: "currency".to_string(),
+                masked: false,
+            },
+            FieldPlan {
+                field: "propertyId".to_string(),
+                masked: false,
+            },
+            FieldPlan {
+                field: "reservationId".to_string(),
+                masked: false,
+            },
+        ];
+        let row = header_row(
+            "prop1",
+            "{\"currency\":\"THB\"}",
+            "res1",
+            3,
+            &data,
+            &fields,
+        )
+        .unwrap();
+        assert_eq!(row["id"], text("res1"));
+        assert_eq!(row["number"], text("B-100"));
+        assert_eq!(row["state"], text("confirmed"));
+        assert_eq!(row["version"], Val::Int(3));
+        assert_eq!(row["currency"], text("THB"));
+        assert_eq!(row["propertyId"], text("prop1"));
+        assert_eq!(row["reservationId"], text("res1"));
+    }
+
+    #[test]
+    fn header_row_fails_closed_on_invalid_projected_record() {
+        let number = vec![FieldPlan {
+            field: "number".to_string(),
+            masked: false,
+        }];
+        assert_eq!(
+            header_row(
+                "prop1",
+                "{}",
+                "res1",
+                3,
+                &serde_json::json!([1, 2]),
+                &number
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(
+            header_row(
+                "prop1",
+                "{}",
+                "res1",
+                3,
+                &serde_json::json!({ "state": "confirmed" }),
+                &number
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(
+            header_row(
+                "prop1",
+                "{}",
+                "res1",
+                3,
+                &serde_json::json!({ "number": 7 }),
+                &number
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        let currency = vec![FieldPlan {
+            field: "currency".to_string(),
+            masked: false,
+        }];
+        assert_eq!(
+            header_row(
+                "prop1",
+                "not-json",
+                "res1",
+                3,
+                &serde_json::json!({}),
+                &currency
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(
+            header_row(
+                "prop1",
+                "{}",
+                "res1",
+                3,
+                &serde_json::json!({}),
+                &currency
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        let state = vec![FieldPlan {
+            field: "state".to_string(),
+            masked: false,
+        }];
+        assert_eq!(
+            header_row(
+                "prop1",
+                "{}",
+                "res1",
+                3,
+                &serde_json::json!({ "number": "B-1" }),
+                &state
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
     }
 }
 

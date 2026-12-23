@@ -41,7 +41,7 @@
 .pms-pager{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px;min-width:0}
 .pms-btn:disabled{opacity:.5;cursor:default}
 .pms-btn:focus-visible,.pms-row:focus-visible,.pms-input:focus-visible{outline:2px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
-@media (max-width:640px){.pms-root{padding:16px 12px 32px}.pms-card{padding:12px}.pms-title{font-size:24px}.pms-input{font-size:16px}.pms-row-amount{white-space:normal;overflow-wrap:anywhere}}
+@media (max-width:640px){.pms-root{padding:16px 12px 32px}.pms-card{padding:12px}.pms-title{font-size:24px}.pms-input{font-size:16px}.pms-row-amount{white-space:normal;overflow-wrap:anywhere}.pms-root div.pms-row{flex-wrap:wrap}.pms-root div.pms-row .pms-btn{flex:1 1 100%}}
 @media (max-width:480px){.pms-row-amount{white-space:normal;overflow-wrap:anywhere}.pms-form-actions .pms-btn{flex:1 1 100%}}
 @media (prefers-reduced-motion:reduce){.pms-root *{transition:none!important;animation:none!important}}
 .pms-actions{margin-top:12px;border-top:1px solid var(--ui-line,#e6ecf2);padding-top:12px}

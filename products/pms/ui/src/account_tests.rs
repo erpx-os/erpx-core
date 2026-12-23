@@ -696,6 +696,13 @@ impl RouteRec {
         }
     }
 
+    fn stale(detail_body_text: &str) -> Self {
+        Self {
+            post_status: 409,
+            ..Self::new(detail_body_text)
+        }
+    }
+
     fn calls(&self) -> Calls {
         self.log.lock().expect("log lock").clone()
     }
@@ -733,7 +740,11 @@ impl Transport for RouteRec {
         }
         Ok(TransportResponse {
             status: self.post_status,
-            body: r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#.to_owned(),
+            body: if self.post_status == 409 {
+                r#"{"error":{"code":"PMS_VERSION_CONFLICT","message":"stale version"}}"#.to_owned()
+            } else {
+                r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#.to_owned()
+            },
         })
     }
 
@@ -844,6 +855,35 @@ fn http_account_denied_maps_to_forbidden() {
     )))
     .expect_err("must deny");
     assert_eq!(err, PmsError::Forbidden);
+}
+
+#[test]
+fn http_account_stale_version_conflicts_once() {
+    let rec = RouteRec::stale(&account_detail_body());
+    let port = http(rec.clone());
+    let err = run(port.section_action(&intent(
+        "ga1",
+        SectionAction::GuestAccountClose {
+            account_id: "ga1".to_owned(),
+        },
+    )))
+    .expect_err("stale version must conflict");
+    assert!(
+        matches!(&err, PmsError::Conflict(message) if message.contains("PMS_VERSION_CONFLICT")),
+        "{err:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("view=detail&id=ga1"), "{}", calls[0].1);
+    assert!(
+        calls[1].0.contains(r#""operation":"guest_account.close""#),
+        "{}",
+        calls[1].0
+    );
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""id":"ga1""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(calls.iter().filter(|call| call.0.starts_with("POST")).count(), 1);
 }
 
 #[test]
@@ -969,7 +1009,10 @@ fn http_correction_bad_receipt_and_validation_hold() {
     );
     let port = http(rec);
     let err = run(port.section_action(&intent("", correction_review(true)))).expect_err("stale receipt must fail");
-    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+    assert!(
+        matches!(&err, PmsError::Conflict(message) if message.contains("receipt could not be verified")),
+        "{err:?}"
+    );
     let rec = RouteRec::new(&corrections_body());
     let port = http(rec.clone());
     let bad = intent(
@@ -1290,7 +1333,7 @@ fn rendered_guest_account_create_form_by_role() {
 
 #[test]
 fn rendered_correction_queue_by_role() {
-    let approver = guest_accounts_text(vec!["pms.approve".to_owned()]);
+    let approver = guest_accounts_text(vec!["pms.cashier".to_owned(), "pms.approve".to_owned()]);
     assert!(approver.contains("Charge corrections"), "{approver}");
     assert!(approver.contains("Wrong minibar charge"), "{approver}");
     assert!(approver.contains("Awaiting independent review"), "{approver}");

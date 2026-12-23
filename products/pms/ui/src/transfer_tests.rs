@@ -477,7 +477,7 @@ fn http_list_transfers_reads_rows_and_evidence() {
 #[test]
 fn http_transfer_actions_use_facts_and_receipts() {
     let pending_receipt =
-        r#"{"data":{"id":"tr1","propertyId":"prop1","version":2,"state":"pending","transferVersion":1},"context":{}}"#;
+        r#"{"data":{"id":"tr1","propertyId":"prop1","version":1,"state":"pending","transferVersion":1},"context":{}}"#;
     let rec = RouteRec::new(&transfers_body(), pending_receipt);
     let port = http(rec.clone());
     let request = intent(SectionAction::PaymentTransferRequest {
@@ -501,7 +501,7 @@ fn http_transfer_actions_use_facts_and_receipts() {
     assert!(calls[1].0.contains(r#""kind":"deposit""#), "{}", calls[1].0);
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
     let cancelled_receipt =
-        r#"{"data":{"id":"tr1","propertyId":"prop1","version":2,"state":"cancelled","transferVersion":2},"context":{}}"#;
+        r#"{"data":{"id":"tr1","propertyId":"prop1","version":1,"state":"cancelled","transferVersion":2},"context":{}}"#;
     let rec = RouteRec::new(&transfers_body(), cancelled_receipt);
     let port = http(rec.clone());
     let cancel = intent(SectionAction::PaymentTransferCancel {
@@ -529,10 +529,21 @@ fn http_transfer_actions_use_facts_and_receipts() {
     assert!(calls[1].0.contains(r#""operation":"payment.verify_transfer""#), "{}", calls[1].0);
     assert!(calls[1].0.contains(r#""bankTransactionId":"bank1""#), "{}", calls[1].0);
     assert!(calls[1].0.contains(r#""bankVersion":4"#), "{}", calls[1].0);
-    let rec = RouteRec::new(&transfers_body(), pending_receipt);
-    let port = http(rec);
+    let stale_receipt =
+        r#"{"data":{"id":"tr1","propertyId":"prop1","version":2,"state":"verified","transferVersion":1,"entryId":"e1","bankTransactionId":"bank1"},"context":{}}"#;
+    let rec = RouteRec::new(&transfers_body(), stale_receipt);
+    let port = http(rec.clone());
     let stale = run(port.section_action(&verify));
-    assert!(matches!(stale, Err(PmsError::Unavailable(_))), "{stale:?}");
+    assert!(matches!(stale, Err(PmsError::Conflict(_))), "{stale:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].0.contains(r#""operation":"payment.verify_transfer""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedTransferVersion":1"#), "{}", calls[1].0);
+    let retry = run(port.section_action(&verify));
+    assert!(matches!(retry, Err(PmsError::Conflict(_))), "{retry:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls.iter().filter(|call| call.0.starts_with("POST")).count(), 1);
 }
 
 #[test]

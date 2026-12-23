@@ -274,6 +274,8 @@ type Calls = Vec<(String, String, Vec<(String, String)>)>;
 struct RouteRec {
     log: Arc<Mutex<Calls>>,
     get_body: String,
+    post_status: u16,
+    post_body: String,
 }
 
 impl RouteRec {
@@ -281,6 +283,16 @@ impl RouteRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             get_body: get_body.to_owned(),
+            post_status: 200,
+            post_body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+        }
+    }
+
+    fn rejecting(get_body: &str, status: u16, post_body: &str) -> Self {
+        Self {
+            post_status: status,
+            post_body: post_body.to_owned(),
+            ..Self::new(get_body)
         }
     }
 
@@ -314,8 +326,8 @@ impl Transport for RouteRec {
             headers.to_vec(),
         ));
         Ok(TransportResponse {
-            status: 200,
-            body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+            status: self.post_status,
+            body: self.post_body.clone(),
         })
     }
 
@@ -449,6 +461,49 @@ fn http_guest_account_credit_posts_with_account_facts() {
     assert!(calls[1].0.contains(r#""creditId":"cr1""#), "{}", calls[1].0);
     assert!(calls[1].0.contains(r#""expectedVersion":5"#), "{}", calls[1].0);
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_credit_server_rejections_send_one_mutation_only() {
+    let rec = RouteRec::rejecting(
+        &complete_body(),
+        409,
+        r#"{"error":{"code":"PMS_VERSION_CONFLICT","message":"stale version"}}"#,
+    );
+    let port = http(rec.clone());
+    let stale = run(port.section_action(&intent(
+        "cr1",
+        SectionAction::CreditApprove {
+            credit_id: "cr1".to_owned(),
+        },
+    )));
+    assert!(
+        matches!(&stale, Err(PmsError::Conflict(message)) if message.contains("PMS_VERSION_CONFLICT")),
+        "{stale:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[1].0.contains(r#""operation":"credit.approve""#),
+        "{}",
+        calls[1].0
+    );
+
+    let rec = RouteRec::rejecting(
+        &complete_body(),
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"cashier permission required"}}"#,
+    );
+    let port = http(rec.clone());
+    let denied = run(port.section_action(&intent("", request())));
+    assert!(matches!(denied, Err(PmsError::Forbidden)), "{denied:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[1].0.contains(r#""operation":"credit.request""#),
+        "{}",
+        calls[1].0
+    );
 }
 
 struct RenderPort {
@@ -603,8 +658,4 @@ fn rendered_company_credit_by_role() {
     assert!(allowed.contains("Approved credit"), "{allowed}");
     let denied = guest_accounts_text(vec!["pms.frontdesk".to_owned()]);
     assert!(denied.contains("Company credit"), "{denied}");
-    assert!(
-        denied.contains("Requesting credit needs the cashier permission"),
-        "{denied}"
-    );
 }

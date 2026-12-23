@@ -339,7 +339,7 @@ fn actor() -> PmsGuestAccountActor {
     }
 }
 
-fn owner(pool: &DatabasePool) -> Arc<PmsPairCommandOwner> {
+fn make_owner(pool: &DatabasePool) -> Arc<PmsPairCommandOwner> {
     Arc::new(
         PmsPairCommandOwner::try_new(BTreeMap::from([(
             CompanyId::new("company-1").unwrap(),
@@ -538,6 +538,49 @@ async fn seed_second_folio(pool: &DatabasePool) {
     .unwrap();
 }
 
+async fn seed_stored_charge(
+    pool: &DatabasePool,
+    entry_id: &str,
+    source_key: &str,
+    account_id: &str,
+    stay_id: &str,
+    amount: i64,
+    currency: Option<&str>,
+) {
+    let mut data = json!({
+        "guestAccountId": account_id, "stayId": stay_id, "kind": "charge",
+        "description": "POS room charge", "net": amount, "service": 0, "tax": 0,
+        "total": amount, "method": "", "sourceKey": source_key, "originalId": ""
+    });
+    if let Some(currency) = currency {
+        data["currency"] = json!(currency);
+    }
+    sqlx::query(
+        "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES($1,'property-1','entry',$2,1,1)",
+    )
+    .bind(entry_id)
+    .bind(data.to_string())
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pms_sources(property_id,source_key,record_id) VALUES('property-1',$1,$2)",
+    )
+    .bind(source_key)
+    .bind(entry_id)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE pms_records SET data_json=jsonb_set(data_json::jsonb,'{due}',to_jsonb($1::bigint))::text WHERE id=$2",
+    )
+    .bind(amount)
+    .bind(account_id)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
 async fn seed_second_property(pool: &DatabasePool) {
     sqlx::query(
         "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-2','company-1','south','Hotel property-2','2026-11-04','open',$1,1,'maker',1)",
@@ -649,7 +692,7 @@ async fn pair_room_charge_executes_once_replays_and_denies() {
         assert_eq!(version, 2);
         seed_grant(&pool).await;
         seed_policies(&pool).await;
-        let owner = owner(&pool);
+        let owner = make_owner(&pool);
 
         let missing = run_lookup(&pool, sender(), "pair-room-charge-0001")
             .await
@@ -688,6 +731,45 @@ async fn pair_room_charge_executes_once_replays_and_denies() {
         assert_eq!(receipt.kind, "charge_to_room");
         assert_eq!(due(&pool).await, 1500);
         assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
+
+        let recovered = run_lookup(&pool, sender(), "pair-room-charge-0001")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered, receipt);
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
+        assert_eq!(pair_rows(&pool, "pair-room-charge-0001").await, 1);
+
+        let fresh = make_owner(&pool);
+        let (outcome, reason) = fresh.execute(&command).await;
+        assert_eq!(outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(reason, None);
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
+        assert_eq!(pair_rows(&pool, "pair-room-charge-0001").await, 1);
+
+        let changed_amount = envelope("pair-room-charge-0001", "company-1", 2000);
+        let (outcome, reason) = fresh.execute(&changed_amount).await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
+
+        let changed_room = envelope_target(
+            "pair-room-charge-0001",
+            "company-1",
+            1500,
+            "property-1",
+            "account-2",
+            "stay-2",
+        );
+        let (outcome, reason) = fresh.execute(&changed_room).await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
+        assert_eq!(pair_rows(&pool, "pair-room-charge-0001").await, 1);
 
         let replayed = run_execute(&pool, owner.clone(), sender(), command.clone(), 400)
             .await
@@ -740,6 +822,27 @@ async fn pair_room_charge_executes_once_replays_and_denies() {
         assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
         assert_eq!(pair_rows(&pool, "pair-room-charge-0001").await, 1);
 
+        let restarted = make_owner(&pool);
+        let changed_hotel_owner = envelope_target(
+            "pair-room-charge-0001",
+            "company-1",
+            1500,
+            "property-2",
+            "account-9",
+            "stay-9",
+        );
+        let (outcome, reason) = restarted.execute(&changed_hotel_owner).await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(due_of(&pool, "account-9").await, 0);
+        assert_eq!(
+            entries_at(&pool, "property-2", "pair-room-charge-0001").await,
+            0
+        );
+        assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
+        assert_eq!(pair_rows(&pool, "pair-room-charge-0001").await, 1);
+
         let foreign_hotel = envelope_target(
             "pair-room-charge-0010",
             "company-1",
@@ -762,10 +865,43 @@ async fn pair_room_charge_executes_once_replays_and_denies() {
             entries_at(&pool, "property-2", "pair-room-charge-0010").await,
             0
         );
-        let denied_replay = run_execute(&pool, owner.clone(), sender(), foreign_hotel, 440)
-            .await
-            .unwrap();
+        let denied_replay =
+            run_execute(&pool, owner.clone(), sender(), foreign_hotel.clone(), 440)
+                .await
+                .unwrap();
         assert_eq!(denied_replay, denied);
+        assert_eq!(pair_rows(&pool, "pair-room-charge-0010").await, 1);
+        let stored_denied = run_lookup(&pool, sender(), "pair-room-charge-0010")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored_denied, denied);
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(due_of(&pool, "account-9").await, 0);
+        assert_eq!(
+            entries_at(&pool, "property-2", "pair-room-charge-0010").await,
+            0
+        );
+        assert_eq!(entries(&pool, "pair-room-charge-0010").await, 0);
+
+        let fresh_denied = make_owner(&pool);
+        let (outcome, reason) = fresh_denied.execute(&foreign_hotel).await;
+        assert_eq!(outcome, ReceiptOutcome::Denied);
+        assert_eq!(reason.as_deref(), Some("PMS_NOT_FOUND"));
+        assert_eq!(pair_rows(&pool, "pair-room-charge-0010").await, 1);
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(due_of(&pool, "account-9").await, 0);
+        assert_eq!(
+            entries_at(&pool, "property-2", "pair-room-charge-0010").await,
+            0
+        );
+        assert_eq!(entries(&pool, "pair-room-charge-0010").await, 0);
+        let original = run_lookup(&pool, sender(), "pair-room-charge-0001")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(original, receipt);
+        assert_eq!(pair_rows(&pool, "pair-room-charge-0001").await, 1);
 
         let changed_folio = envelope_target(
             "pair-room-charge-0001",
@@ -885,6 +1021,71 @@ async fn pair_room_charge_executes_once_replays_and_denies() {
             .unwrap()
             .unwrap();
         assert_eq!(stored, receipt);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pair_room_charge_replay_mismatched_stored_currency_or_amount_adds_no_charge() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        seed_pms(&pool).await;
+        run_propose(&pool, propose()).await.unwrap();
+        run_decide(&pool, decide()).await.unwrap();
+        seed_grant(&pool).await;
+        seed_policies(&pool).await;
+
+        seed_stored_charge(
+            &pool,
+            "entry-stored-currency",
+            "pair-room-charge-currency-0001",
+            "account-1",
+            "stay-1",
+            1500,
+            Some("USD"),
+        )
+        .await;
+        let command = envelope("pair-room-charge-currency-0001", "company-1", 1500);
+        let restarted = make_owner(&pool);
+        let (outcome, reason) = restarted.execute(&command).await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(entries(&pool, "pair-room-charge-currency-0001").await, 1);
+        let restarted = make_owner(&pool);
+        let (outcome, reason) = restarted.execute(&command).await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(entries(&pool, "pair-room-charge-currency-0001").await, 1);
+
+        seed_second_folio(&pool).await;
+        seed_stored_charge(
+            &pool,
+            "entry-stored-amount",
+            "pair-room-charge-amount-0001",
+            "account-2",
+            "stay-2",
+            2000,
+            None,
+        )
+        .await;
+        let command = envelope_target(
+            "pair-room-charge-amount-0001",
+            "company-1",
+            1500,
+            "property-1",
+            "account-2",
+            "stay-2",
+        );
+        let restarted = make_owner(&pool);
+        let (outcome, reason) = restarted.execute(&command).await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(due_of(&pool, "account-2").await, 2000);
+        assert_eq!(entries(&pool, "pair-room-charge-amount-0001").await, 1);
+        assert_eq!(due(&pool).await, 1500);
+        assert_eq!(entries(&pool, "pair-room-charge-currency-0001").await, 1);
     })
     .await;
 }

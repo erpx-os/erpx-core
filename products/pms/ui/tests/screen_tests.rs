@@ -2,11 +2,12 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::{Context, Transport, TransportResponse, WorkContext};
 use erpx_pms_product_ui::port::{
-    ACCOUNT_KEYS, AccountFilter, BookingReadiness, CashierPage, ChannelReport, DayControls, Document, Folio,
+    ACCOUNT_KEYS, AccountFilter, BookingReadiness, CashierPage, ChannelReport, CounterRefund, DayControls, Document, Folio,
     Fut, Guest, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestOption,
-    GuestPage, HousekeepingPage, HttpPmsPort, InventoryFilter, InventoryPage, Item, LostItem,
+    GuestPage, HousekeepingPage, HttpPmsPort, ImportAction, ImportIntent, InventoryFilter,
+    InventoryPage, Item, LostItem,
     MaintenanceBlock, Movement, Night, NightAuditPage, PacePoint, PmsError, PmsPort,
     PropertySettings, RateOption, ReportDay, ReportEntriesFilter, ReportEntry, ReportFilter,
     Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
@@ -33,9 +34,9 @@ use erpx_pms_product_ui::screens::{
     Pick, account_due_line, active_maintenance, block_row, can_open_shift, can_resume_night,
     can_start_night, night_controls_ready,
     channel_row, error_line, filter_tasks, find_guest, find_item, find_refund, find_room, find_shift, find_stay,
-    folio_due_line, group_blocks, guest_rows, item_counts_line, item_rows, linked_stays, lost_rows,
-    money,
-    next_intent, next_section_intent, occupancy_line, open_requests, own_open_shift, pace_line,
+    folio_due_line, group_blocks, guest_rows, import_terms_changed, item_counts_line, item_rows,
+    linked_stays, lost_rows, money, next_import_intent, next_intent, next_section_intent,
+    occupancy_line, open_requests, own_open_shift, pace_line,
     pick_account, pick_guest, pick_item, pick_night, pick_reservation, pick_room, pick_shift,
     pick_stay, pick_task, picked_refund, property_rows, rates_for_type, readiness_line,
     refunds_for_account, report_day_row,
@@ -139,6 +140,7 @@ struct Mock {
     blocks: Vec<MaintenanceBlock>,
     staff: Vec<StaffOption>,
     nights: Vec<Night>,
+    night_permissions: Vec<String>,
     accounts: Vec<GuestAccount>,
     reservations: Vec<Reservation>,
     guests: Vec<GuestOption>,
@@ -149,6 +151,7 @@ struct Mock {
     lost_items: Vec<LostItem>,
     settings: SettingsPage,
     fail: Option<PmsError>,
+    doc_latch: Option<Arc<DocLatch>>,
 }
 
 fn sample_settings() -> SettingsPage {
@@ -300,6 +303,7 @@ impl Mock {
                 state: "completed".to_owned(),
                 message: String::new(),
             }],
+            night_permissions: vec!["pms.audit".to_owned()],
             accounts: vec![GuestAccount {
                 id: "ga1".to_owned(),
                 name: "Ada bill".to_owned(),
@@ -411,6 +415,7 @@ impl Mock {
             }],
             settings: sample_settings(),
             fail: None,
+            doc_latch: None,
         }
     }
 }
@@ -509,7 +514,7 @@ impl PmsPort for Mock {
             business_date: "2026-01-01".to_owned(),
             property_state: "open".to_owned(),
             currency: "THB".to_owned(),
-            permissions: vec!["pms.audit".to_owned()],
+            permissions: self.night_permissions.clone(),
             day_controls: None,
         };
         let fail = self.fail.clone();
@@ -779,7 +784,11 @@ impl PmsPort for Mock {
             .filter(|document| document.id == id)
             .cloned();
         let fail = self.fail.clone();
+        let latch = self.doc_latch.clone();
         Box::pin(async move {
+            if let Some(latch) = latch {
+                latch.wait().await;
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
@@ -2798,7 +2807,7 @@ fn http_list_tasks_parse_page() {
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=list&section=housekeeping"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/rooms?section=housekeeping"
     );
     let bad_task = format!(
         r##"{{"id":"t1","kind":"task","version":1,"updatedAt":100,"data":{{"type":"departure","date":"2026-01-01","state":"pending"}}}}"##
@@ -2855,6 +2864,242 @@ fn http_list_tasks_captured_housekeeping_shape() {
         Err(PmsError::Unavailable(
             "list id missing from PMS records".to_owned()
         ))
+    );
+}
+
+#[test]
+fn http_get_hotel_sources_pins_scoped_front_leg() {
+    fn work() -> WorkContext {
+        WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            Some("North".to_owned()),
+        )
+    }
+    fn body(hotel_id: &str, metric: &str, page: i64, row_data: serde_json::Value) -> String {
+        serde_json::json!({
+            "data": {
+                "hotel": {
+                    "id": hotel_id,
+                    "name": "Hotel",
+                    "branchId": "b1",
+                    "businessDate": "2026-01-01",
+                    "state": "open",
+                    "capacity": 10,
+                    "sold": 5,
+                    "inspected": 2,
+                    "roomCount": 10,
+                    "arrivals": 1,
+                    "departures": 2,
+                    "currency": "THB",
+                    "occupancy": 0.5,
+                    "roomRevenue": 9000,
+                    "adr": 1800.0,
+                    "revpar": 900.0,
+                    "receivable": 100,
+                    "advance": 50,
+                    "deposit": 25
+                },
+                "metric": metric,
+                "rows": [{"id": "e1", "kind": "entry", "version": 3, "data": row_data}],
+                "page": page,
+                "hasNext": true
+            }
+        })
+        .to_string()
+    }
+    fn port(rec: Rec) -> HttpPmsPort<Rec> {
+        HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_work_context(work())
+    }
+    let rec = Rec::new(200, &body("prop1", "occupancy", 1, serde_json::json!({"net": 900})));
+    let page = run(port(rec.clone()).get_hotel_sources("prop1", "occupancy", "2026-01-01", 1))
+        .expect("hotel sources");
+    assert_eq!(page.hotel.id, "prop1");
+    assert_eq!(page.hotel.capacity, 10);
+    assert_eq!(page.hotel.occupancy, Some(0.5));
+    assert_eq!(page.hotel.room_revenue, Some(9000));
+    assert_eq!(page.metric, "occupancy");
+    assert_eq!(page.page, 1);
+    assert!(page.has_next);
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].id, "e1");
+    assert_eq!(page.rows[0].kind, "entry");
+    assert_eq!(page.rows[0].version, 3);
+    assert_eq!(
+        page.rows[0].data.get("net").and_then(serde_json::Value::as_i64),
+        Some(900)
+    );
+    assert_eq!(
+        rec.calls().iter().map(|call| call.1.as_str()).collect::<Vec<_>>(),
+        vec![
+            "http://127.0.0.1:4100/api/v1/front/acme/north/pms/home/hotel-sources/prop1?metric=occupancy&businessDate=2026-01-01&page=1"
+        ]
+    );
+    for reply in [
+        body("prop2", "occupancy", 1, serde_json::json!({"net": 900})),
+        body("prop1", "adr", 1, serde_json::json!({"net": 900})),
+        body("prop1", "occupancy", 2, serde_json::json!({"net": 900})),
+        body("prop1", "occupancy", 1, serde_json::json!({"email": "a@b.c"})),
+    ] {
+        assert!(matches!(
+            run(port(Rec::new(200, &reply)).get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+            Err(PmsError::Unavailable(_))
+        ));
+    }
+    let rec = Rec::new(200, &body("prop1", "occupancy", 1, serde_json::json!({"net": 900})));
+    let bare = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+    assert!(matches!(
+        run(bare.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, &body("prop1", "occupancy", 1, serde_json::json!({"net": 900})));
+    assert!(matches!(
+        run(port(rec.clone()).get_hotel_sources("prop1", "bogus", "2026-01-01", 1)),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let dept = WorkContext::new(
+        true,
+        vec!["pms.read".to_owned()],
+        vec!["pms".to_owned()],
+        None,
+        None,
+        Some("frontdesk".to_owned()),
+        None,
+    )
+    .with_company(
+        Some("company:acme:north".to_owned()),
+        Some("north".to_owned()),
+        Some("North".to_owned()),
+    );
+    let rec = Rec::new(200, &body("prop1", "occupancy", 1, serde_json::json!({"net": 900})));
+    let scoped = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+        .with_work_context(dept);
+    assert_eq!(
+        run(scoped.get_hotel_sources("prop1", "occupancy", "2026-01-01", 1)),
+        Err(PmsError::Forbidden)
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_reports_hotel_sources_record_pins_tenant_metric_and_hotel() {
+    fn work() -> WorkContext {
+        WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:northstar:north".to_owned()),
+            Some("north".to_owned()),
+            Some("North".to_owned()),
+        )
+    }
+    fn body(hotel_id: &str, metric: &str, page: i64) -> String {
+        serde_json::json!({
+            "data": {
+                "hotel": {
+                    "id": hotel_id,
+                    "name": "Hotel",
+                    "branchId": "b1",
+                    "businessDate": "2026-01-01",
+                    "state": "open",
+                    "capacity": 10,
+                    "sold": 5,
+                    "inspected": 2,
+                    "roomCount": 10,
+                    "arrivals": 1,
+                    "departures": 2,
+                    "currency": "THB",
+                    "occupancy": 0.5,
+                    "roomRevenue": 9000,
+                    "adr": 1800.0,
+                    "revpar": 900.0,
+                    "receivable": 100,
+                    "advance": 50,
+                    "deposit": 25
+                },
+                "metric": metric,
+                "rows": [{"id": "e1", "kind": "entry", "version": 3, "data": {"net": 900}}],
+                "page": page,
+                "hasNext": false
+            }
+        })
+        .to_string()
+    }
+    fn port(rec: Rec) -> HttpPmsPort<Rec> {
+        HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "northstar",
+            vec![(
+                "host".to_owned(),
+                "northstar.jesadakorn.com".to_owned(),
+            )],
+            rec,
+        )
+        .with_work_context(work())
+    }
+    let rec = Rec::new(200, &body("prop1", "adr", 2));
+    let page = run(port(rec.clone()).get_hotel_sources("prop1", "adr", "2026-01-01", 2))
+        .expect("reports hotel sources");
+    assert_eq!(page.hotel.id, "prop1");
+    assert_eq!(page.metric, "adr");
+    assert_eq!(page.page, 2);
+    assert!(!page.has_next);
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].id, "e1");
+    assert_eq!(
+        page.rows[0].data.get("net").and_then(serde_json::Value::as_i64),
+        Some(900)
+    );
+    assert_eq!(
+        rec.calls().iter().map(|call| call.1.as_str()).collect::<Vec<_>>(),
+        vec![
+            "http://127.0.0.1:4100/api/v1/front/northstar/north/pms/home/hotel-sources/prop1?metric=adr&businessDate=2026-01-01&page=2"
+        ]
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    assert_eq!(
+        run(port(rec.clone()).get_hotel_sources("prop1", "adr", "2026-01-01", 2)),
+        Err(PmsError::NotFound)
+    );
+    assert_eq!(
+        rec.calls().iter().map(|call| call.1.as_str()).collect::<Vec<_>>(),
+        vec![
+            "http://127.0.0.1:4100/api/v1/front/northstar/north/pms/home/hotel-sources/prop1?metric=adr&businessDate=2026-01-01&page=2"
+        ]
+    );
+    let rec = Rec::new(200, &body("prop1", "adr", 2));
+    assert_eq!(
+        run(port(rec.clone()).get_hotel_sources("prop9", "adr", "2026-01-01", 2)),
+        Err(PmsError::Unavailable(
+            "mismatched hotel id in PMS response".to_owned()
+        ))
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert!(
+        rec.calls()[0].1.contains("/hotel-sources/prop9?metric=adr"),
+        "{}",
+        rec.calls()[0].1
     );
 }
 
@@ -4486,12 +4731,23 @@ fn http_stay_action_preview_checkout_posts_id_and_stay_version() {
     let detail = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"s1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let want = intent(StayAction::PreviewCheckout);
     let data = run(port.stay_action(&want)).expect("preview checkout");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(
+        data.get("id").and_then(|value| value.as_str()),
+        Some("s1")
+    );
+    assert_eq!(
+        data.get("propertyId").and_then(|value| value.as_str()),
+        Some("prop1")
+    );
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(
@@ -4754,11 +5010,36 @@ fn http_section_action_night_start_rejects_bad_receipts() {
         let intent = section_intent("", SectionAction::NightStart);
         let err = run(port.section_action(&intent)).expect_err("bad night start receipt must fail");
         assert!(
-            matches!(err, PmsError::Unavailable(_)),
-            "must be unavailable: {reply}"
+            matches!(err, PmsError::Conflict(_)),
+            "acked bad receipt must conflict: {reply}"
         );
         assert_eq!(rec.calls().len(), 2, "{reply}");
     }
+}
+
+#[test]
+fn http_section_action_acked_bad_receipt_retry_never_resends() {
+    let list_body = section_body(
+        &format!("[{}]", night_json("n1")),
+        &meta(r#"["n1"]"#, false),
+        r#","permissions":["pms.audit"],"userId":"u1""#,
+    );
+    let rec = RouteRec::new(
+        vec![("section=night-audit".to_owned(), ok(200, &list_body))],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let intent = section_intent("", SectionAction::NightStart);
+    assert!(matches!(
+        run(port.section_action(&intent)),
+        Err(PmsError::Conflict(_))
+    ));
+    assert_eq!(rec.calls().len(), 2);
+    assert!(matches!(
+        run(port.section_action(&intent)),
+        Err(PmsError::Conflict(_))
+    ));
+    assert_eq!(rec.calls().len(), 2, "acked intent must never resend");
 }
 
 #[test]
@@ -4786,8 +5067,8 @@ fn http_section_action_night_resume_rejects_bad_receipts() {
         );
         let err = run(port.section_action(&want)).expect_err("bad night resume receipt must fail");
         assert!(
-            matches!(err, PmsError::Unavailable(_)),
-            "must be unavailable: {reply}"
+            matches!(err, PmsError::Conflict(_)),
+            "acked bad receipt must conflict: {reply}"
         );
         assert_eq!(rec.calls().len(), 2, "{reply}");
     }
@@ -4910,6 +5191,71 @@ fn http_section_action_night_start_definitive_reply_refetches_on_retry() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 4, "{calls:?}");
     assert!(calls[2].1.contains("section=night-audit"), "{}", calls[2].1);
+}
+
+#[test]
+fn http_import_apply_uncertain_retry_reuses_pinned_body_and_key() {
+    let want = ImportIntent {
+        action: ImportAction::Apply {
+            id: "batch1".to_owned(),
+            expected_version: 2,
+            property_id: "prop1".to_owned(),
+            property_version: 7,
+        },
+        key: "key-12345678".to_owned(),
+    };
+    assert_eq!(
+        next_import_intent(Some(want.clone()), want.action.clone(), true),
+        Some(want.clone())
+    );
+    let other = ImportAction::Apply {
+        id: "batch2".to_owned(),
+        expected_version: 2,
+        property_id: "prop1".to_owned(),
+        property_version: 7,
+    };
+    assert!(import_terms_changed(Some(&want), &other, true));
+    assert_eq!(
+        next_import_intent(Some(want.clone()), other.clone(), true),
+        None
+    );
+    let fresh =
+        next_import_intent(Some(want.clone()), other, false).expect("certain change mints");
+    assert_ne!(fresh.key, want.key);
+    assert_eq!(fresh.key.len(), 32);
+    assert!(fresh.key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let rec = SeqRec::new(
+        Vec::new(),
+        vec![
+            Err("response lost".to_owned()),
+            ok(
+                200,
+                r#"{"data":{"id":"batch1","version":3,"state":"applied","propertyId":"prop1","propertyVersion":8},"context":{}}"#,
+            ),
+        ],
+    );
+    let port = seq_http(rec.clone());
+    let err = run(port.import_action(&want)).expect_err("lost response must fail");
+    assert!(
+        matches!(err, PmsError::Unavailable(_)),
+        "must be unavailable: {err}"
+    );
+    let data = run(port.import_action(&want)).expect("retry");
+    assert_eq!(data.get("id").and_then(|value| value.as_str()), Some("batch1"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].0, calls[1].0);
+    assert!(calls[0].0.contains(r#""action":"apply""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""id":"batch1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":2"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(calls[0].1.ends_with("/pms/imports"), "{}", calls[0].1);
+    assert!(calls[1].1.ends_with("/pms/imports"), "{}", calls[1].1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
 }
 
 #[test]
@@ -5096,6 +5442,10 @@ fn http_section_action_charge_add_rejects_bad_receipts() {
         r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":3,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
         r#"{"data":{"id":"pms-entry-1","accountId":"ga2","propertyId":"prop1","version":2,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
         r#"{"data":{"accountId":"ga1","propertyId":"prop1","version":2,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":2,"due":25050,"advance":0,"deposit":0},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":2,"state":"open","advance":0,"deposit":0},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":2,"state":"open","due":25050,"deposit":0},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":2,"state":"open","due":25050,"advance":0},"context":{}}"#,
     ];
     for reply in bad_replies {
         let rec = RouteRec::new(
@@ -5113,8 +5463,8 @@ fn http_section_action_charge_add_rejects_bad_receipts() {
         );
         let err = run(port.section_action(&want)).expect_err("bad charge receipt must fail");
         assert!(
-            matches!(err, PmsError::Unavailable(_)),
-            "must be unavailable: {reply}"
+            matches!(err, PmsError::Conflict(_)),
+            "acked bad receipt must conflict: {reply}"
         );
         assert_eq!(rec.calls().len(), 2, "{reply}");
     }
@@ -5768,11 +6118,18 @@ fn rendered_inventory_rows() {
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::{Element, VirtualDom};
 use erpx_pms_product_ui::screens::{
-    Cashier, DocumentRecord, FRONT_CUSTOMIZE_DENIED_TEXT, FRONT_ERP_DENIED_TEXT,
-    FrontAccess as FrontScreen, FrontCompanyChoice, GuestAccounts, Guests, Housekeeping,
-    Inventory, NightAudit, PmsHome, PmsRefundRecord, Reports, ReservationRecord, Reservations,
-    RoomList, RoomRecord, Settings, StayList, StayRecord, Today, authorized_front_companies,
-    fresh_record, night_scope_key, picked_night, picked_record, record_fresh,
+    Cashier, DocumentRecord, DocumentRecordSection, FRONT_CUSTOMIZE_DENIED_TEXT, FRONT_ERP_DENIED_TEXT,
+    FrontAccess as FrontScreen, FrontCompanyChoice, GuestAccountRecordSection, GuestAccounts,
+    Guests,
+    HotelSetupRecordSection, Housekeeping,
+    Inventory, NightAudit, PmsHome, PmsRefundRecord, PmsRefundRecordSection, Reports, ReservationRecord, Reservations, SnapshotEntryRecord,
+    RoomList, RoomRecord, RoomsRecordSection, Settings, StayList, StayRecord, Today, View,
+    authorized_front_companies,
+    fresh_record, front_access_decision, guest_account_record_labels, guest_account_record_target,
+    guest_account_section_ok, history_app_ok, home_error, night_scope_key, can_view_night_audit,
+    picked_night,
+    picked_record, pms_history_denied, record_fresh, stamped, view,
+    GuestAccountRecordKindSection, GuestAccountRecordTarget, History,
 };
 
 #[derive(Clone)]
@@ -5992,6 +6349,43 @@ fn picked_record_gates_stale_none_and_error_on_fetched_id() {
 }
 
 #[test]
+fn home_stale_workspace_and_failed_reload_never_stay_actionable() {
+    let here: Arc<dyn PmsPort> = Arc::new(Mock::sample());
+    let there: Arc<dyn PmsPort> = Arc::new(Mock::sample());
+    let stamp_here = night_scope_key("acme", &here);
+    let stamp_there = night_scope_key("northstar", &there);
+    let page = run(here.list_rooms(None)).expect("rooms");
+    assert_eq!(page.items.len(), 2);
+    let fresh_page = run(here.list_rooms(None)).expect("rooms");
+    let own: (Option<String>, Result<RoomPage, PmsError>) =
+        (Some(stamp_here.clone()), Ok(fresh_page));
+    assert!(stamped(&stamp_here, Some(&own)).is_some());
+    let prior: (Option<String>, Result<RoomPage, PmsError>) = (Some(stamp_there.clone()), Ok(page));
+    let gated = stamped(&stamp_here, Some(&prior));
+    assert!(gated.is_none());
+    assert_eq!(home_error(gated), None);
+    assert!(matches!(view(gated), View::Wait));
+    let expired: (Option<String>, Result<RoomPage, PmsError>) =
+        (Some(stamp_here.clone()), Err(PmsError::Unauthorized));
+    let reloaded = stamped(&stamp_here, Some(&expired));
+    assert_eq!(home_error(reloaded), Some(PmsError::Unauthorized));
+    assert!(matches!(view(reloaded), View::Fail(error) if *error == PmsError::Unauthorized));
+    let denied: (Option<String>, Result<RoomPage, PmsError>) =
+        (Some(stamp_here.clone()), Err(PmsError::Forbidden));
+    let denied_now = stamped(&stamp_here, Some(&denied));
+    assert_eq!(home_error(denied_now), Some(PmsError::Forbidden));
+    assert!(!retryable(&PmsError::Forbidden));
+    assert_eq!(
+        error_line(&PmsError::Forbidden),
+        "Access denied — Your role cannot do this."
+    );
+    let stale_denied: (Option<String>, Result<RoomPage, PmsError>) =
+        (Some(stamp_there), Err(PmsError::Forbidden));
+    assert!(stamped(&stamp_here, Some(&stale_denied)).is_none());
+    assert_eq!(home_error(stamped(&stamp_here, Some(&stale_denied))), None);
+}
+
+#[test]
 fn night_uncertain_blocks_new_pick_but_resends_on_switch_back() {
     let prev = SectionIntent {
         target_id: "n1".to_owned(),
@@ -6202,6 +6596,98 @@ fn rendered_reservation_record_detail() {
     assert!(
         text.contains("101 · in_house"),
         "linked stay missing:\n{text}"
+    );
+}
+
+#[derive(Clone)]
+struct HotelSourceRecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+}
+
+fn hotel_source_record_root(props: HotelSourceRecordProps) -> Element {
+    ReservationRecord(props.port, props.slug, props.id)
+}
+
+fn hotel_source_record_text(port: Arc<dyn PmsPort>, slug: &str, id: &str) -> String {
+    render_text(VirtualDom::new_with_props(
+        hotel_source_record_root,
+        HotelSourceRecordProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+        },
+    ))
+}
+
+fn reservation_hotel_detail_body() -> String {
+    let records = format!(
+        "[{},{},{},{}]",
+        reservation_json("res1"),
+        stay_row(
+            "s1",
+            r#"{"reservationId":"res1","guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"reserved","prices":[]}"#
+        ),
+        guest_row("g1", "Ada"),
+        room_row("r1", room_data())
+    );
+    detail_body(&records, r#"["pms.reservations"]"#)
+}
+
+#[test]
+fn rendered_reservation_record_http_allowed_wrong_tenant_wrong_id() {
+    let rec = Rec::new(200, &reservation_hotel_detail_body());
+    let allowed = hotel_source_record_text(Arc::new(http(rec.clone())), "acme", "res1");
+    assert!(allowed.contains("Reservation"), "title missing:\n{allowed}");
+    assert!(allowed.contains("R-1"), "number missing:\n{allowed}");
+    assert!(allowed.contains("Ada"), "guest missing:\n{allowed}");
+    assert!(allowed.contains("Confirmed"), "state missing:\n{allowed}");
+    assert!(allowed.contains("direct"), "source missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Reservation not found"),
+        "allowed denied:\n{allowed}"
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=res1"
+    );
+    let rec = Rec::new(200, &reservation_hotel_detail_body());
+    let wrong_id = hotel_source_record_text(Arc::new(http(rec.clone())), "acme", "res9");
+    assert!(
+        wrong_id.contains("selected reservation missing from PMS response"),
+        "wrong id not denied:\n{wrong_id}"
+    );
+    assert!(!wrong_id.contains("R-1"), "wrong id leaked:\n{wrong_id}");
+    assert!(!wrong_id.contains("Ada"), "wrong id leaked:\n{wrong_id}");
+    assert_eq!(rec.calls().len(), 1);
+    assert!(
+        rec.calls()[0].1.contains("view=detail&id=res9"),
+        "{}",
+        rec.calls()[0].1
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant = hotel_source_record_text(Arc::new(northstar), "northstar", "res1");
+    assert!(
+        tenant.contains("Reservation not found"),
+        "wrong tenant not denied:\n{tenant}"
+    );
+    assert!(!tenant.contains("R-1"), "wrong tenant leaked:\n{tenant}");
+    assert!(!tenant.contains("Ada"), "wrong tenant leaked:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=detail&id=res1"
     );
 }
 
@@ -6670,6 +7156,585 @@ fn rendered_document_record_bill_foreign_and_empty_navigation() {
     assert!(!empty.contains("Access denied"), "empty id fetched:\n{empty}");
 }
 
+#[derive(Clone)]
+struct HotelRecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+fn hotel_record_root(props: HotelRecordProps) -> Element {
+    HotelSetupRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn hotel_record_text(mock: Mock, id: &str, section: &str) -> String {
+    let port: Arc<dyn PmsPort> = Arc::new(mock);
+    render_text(VirtualDom::new_with_props(
+        hotel_record_root,
+        HotelRecordProps {
+            port,
+            slug: "acme".to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+#[test]
+fn rendered_hotel_record_allowed_wrong_tenant_wrong_id_and_section() {
+    let allowed = hotel_record_text(Mock::sample(), "prop1", "overview");
+    assert!(allowed.contains("Hotel setup"), "title missing:\n{allowed}");
+    assert!(allowed.contains("Seaside Hotel"), "hotel missing:\n{allowed}");
+    assert!(allowed.contains("Asia/Bangkok"), "timezone missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Hotel not found"),
+        "allowed denied:\n{allowed}"
+    );
+    let wrong_id = hotel_record_text(Mock::sample(), "prop9", "overview");
+    assert!(
+        wrong_id.contains("Hotel not found"),
+        "wrong id not denied:\n{wrong_id}"
+    );
+    assert!(
+        !wrong_id.contains("Seaside Hotel"),
+        "wrong id leaked:\n{wrong_id}"
+    );
+    let mut other_tenant = Mock::sample();
+    other_tenant.settings.properties[0].id = "prop2".to_owned();
+    other_tenant.settings.properties[0].name = "Other Hotel".to_owned();
+    let tenant = hotel_record_text(other_tenant, "prop1", "overview");
+    assert!(
+        tenant.contains("Hotel not found"),
+        "wrong tenant not denied:\n{tenant}"
+    );
+    assert!(
+        !tenant.contains("Seaside Hotel"),
+        "wrong tenant leaked:\n{tenant}"
+    );
+    let mut foreign = Mock::sample();
+    let mut summary = foreign.settings.properties[0].clone();
+    summary.id = "prop2".to_owned();
+    summary.name = "Other Hotel".to_owned();
+    foreign.settings.properties.push(summary);
+    let property = foreign.settings.property.as_mut().expect("property");
+    property.id = "prop2".to_owned();
+    property.name = "Foreign Hotel".to_owned();
+    let mismatch = hotel_record_text(foreign, "prop1", "overview");
+    assert!(
+        mismatch.contains("mismatched hotel id in PMS response"),
+        "foreign detail not denied:\n{mismatch}"
+    );
+    assert!(
+        !mismatch.contains("Foreign Hotel"),
+        "foreign detail leaked:\n{mismatch}"
+    );
+    assert!(
+        !mismatch.contains("Seaside Hotel"),
+        "foreign detail leaked:\n{mismatch}"
+    );
+    let section = hotel_record_text(Mock::sample(), "prop1", "history");
+    assert!(
+        section.contains("Hotel not found"),
+        "bad section not denied:\n{section}"
+    );
+    assert!(
+        !section.contains("Seaside Hotel"),
+        "bad section leaked:\n{section}"
+    );
+    let empty = hotel_record_text(Mock::sample(), "", "overview");
+    assert!(
+        empty.contains("Hotel not found"),
+        "empty id not cleared:\n{empty}"
+    );
+    assert!(!empty.contains("Seaside Hotel"), "empty id leaked:\n{empty}");
+}
+
+#[derive(Clone)]
+struct EntryRecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+fn entry_record_root(props: EntryRecordProps) -> Element {
+    RoomsRecordSection(
+        props.port,
+        props.slug,
+        props.id,
+        "pms_entry".to_owned(),
+        props.section,
+    )
+}
+
+fn entry_record_text(port: Arc<dyn PmsPort>, slug: &str, id: &str, section: &str) -> String {
+    render_text(VirtualDom::new_with_props(
+        entry_record_root,
+        EntryRecordProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+fn entry_detail_body() -> String {
+    r#"{"data":{"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"e1","kind":"entry","version":1,"data":{"guestAccountId":"ga1","date":"2026-01-01","description":"Minibar","kind":"charge","reference":"r1","net":900,"service":100,"tax":53,"total":1053,"method":"cash","originalId":""}}]},"defaultDate":"2026-01-01","permissions":["pms.cashier"],"userId":"u1"},"context":{}}"#
+        .to_owned()
+}
+
+#[test]
+fn rendered_reports_entry_record_allowed_wrong_tenant_wrong_id_and_section() {
+    let rec = Rec::new(200, &entry_detail_body());
+    let allowed = entry_record_text(Arc::new(http(rec.clone())), "acme", "e1", "overview");
+    assert!(
+        allowed.contains("Guest account entry"),
+        "title missing:\n{allowed}"
+    );
+    assert!(allowed.contains("Minibar"), "description missing:\n{allowed}");
+    assert!(allowed.contains("2026-01-01"), "date missing:\n{allowed}");
+    assert!(allowed.contains("10.53 THB"), "total missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Entry not found"),
+        "allowed denied:\n{allowed}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=e1"
+    );
+    let rec = Rec::new(200, &entry_detail_body());
+    let wrong_id = entry_record_text(Arc::new(http(rec.clone())), "acme", "e9", "overview");
+    assert!(
+        wrong_id.contains("selected entry missing from PMS response"),
+        "wrong id not denied:\n{wrong_id}"
+    );
+    assert!(!wrong_id.contains("Minibar"), "wrong id leaked:\n{wrong_id}");
+    assert_eq!(rec.calls().len(), 1);
+    assert!(
+        rec.calls()[0].1.contains("view=detail&id=e9"),
+        "{}",
+        rec.calls()[0].1
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant = entry_record_text(Arc::new(northstar), "northstar", "e1", "overview");
+    assert!(
+        tenant.contains("Entry not found"),
+        "wrong tenant not denied:\n{tenant}"
+    );
+    assert!(!tenant.contains("Minibar"), "wrong tenant leaked:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=detail&id=e1"
+    );
+    let rec = Rec::new(200, &entry_detail_body());
+    let section = entry_record_text(Arc::new(http(rec.clone())), "acme", "e1", "history");
+    assert!(
+        section.contains("Entry not found"),
+        "bad section not denied:\n{section}"
+    );
+    assert!(!section.contains("Minibar"), "bad section leaked:\n{section}");
+    assert!(rec.calls().is_empty(), "bad section fetched:\n{section}");
+}
+
+#[derive(Clone)]
+struct SettingsHotelRecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+fn settings_hotel_record_root(props: SettingsHotelRecordProps) -> Element {
+    RoomsRecordSection(
+        props.port,
+        props.slug,
+        props.id,
+        "pms_hotel_record".to_owned(),
+        props.section,
+    )
+}
+
+fn settings_hotel_record_text(port: Arc<dyn PmsPort>, slug: &str, id: &str, section: &str) -> String {
+    render_text(VirtualDom::new_with_props(
+        settings_hotel_record_root,
+        SettingsHotelRecordProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+#[test]
+fn rendered_settings_hotel_record_http_allowed_wrong_tenant_wrong_id_and_section() {
+    let rec = Rec::new(200, &setup_body());
+    let allowed = settings_hotel_record_text(Arc::new(http(rec.clone())), "acme", "prop1", "overview");
+    assert!(
+        allowed.contains("Hotel setup"),
+        "title missing:\n{allowed}"
+    );
+    assert!(allowed.contains("Seaside Hotel"), "hotel missing:\n{allowed}");
+    assert!(allowed.contains("Asia/Bangkok"), "timezone missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Hotel not found"),
+        "allowed denied:\n{allowed}"
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=setup&property=prop1"
+    );
+    let rec = Rec::new(200, &setup_body());
+    let wrong_id = settings_hotel_record_text(Arc::new(http(rec.clone())), "acme", "prop9", "overview");
+    assert!(
+        wrong_id.contains("mismatched hotel id in PMS response"),
+        "wrong id not denied:\n{wrong_id}"
+    );
+    assert!(!wrong_id.contains("Seaside Hotel"), "wrong id leaked:\n{wrong_id}");
+    assert_eq!(rec.calls().len(), 1);
+    assert!(
+        rec.calls()[0].1.contains("view=setup&property=prop9"),
+        "{}",
+        rec.calls()[0].1
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant = settings_hotel_record_text(Arc::new(northstar), "northstar", "prop1", "overview");
+    assert!(
+        tenant.contains("That record was not found."),
+        "wrong tenant not denied:\n{tenant}"
+    );
+    assert!(!tenant.contains("Seaside Hotel"), "wrong tenant leaked:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=setup&property=prop1"
+    );
+    let rec = Rec::new(200, &setup_body());
+    let section = settings_hotel_record_text(Arc::new(http(rec.clone())), "acme", "prop1", "history");
+    assert!(
+        section.contains("Hotel not found"),
+        "bad section not denied:\n{section}"
+    );
+    assert!(!section.contains("Seaside Hotel"), "bad section leaked:\n{section}");
+    assert!(rec.calls().is_empty(), "bad section fetched:\n{section}");
+}
+
+#[derive(Clone)]
+struct CashierHotelRecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+fn cashier_hotel_record_root(props: CashierHotelRecordProps) -> Element {
+    HotelSetupRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn cashier_hotel_record_text(port: Arc<dyn PmsPort>, slug: &str, id: &str, section: &str) -> String {
+    render_text(VirtualDom::new_with_props(
+        cashier_hotel_record_root,
+        CashierHotelRecordProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+#[test]
+fn rendered_cashier_hotel_record_http_allowed_wrong_tenant_wrong_id_and_section() {
+    let rec = Rec::new(200, &setup_body());
+    let allowed =
+        cashier_hotel_record_text(Arc::new(http(rec.clone())), "acme", "prop1", "overview");
+    assert!(allowed.contains("Hotel setup"), "title missing:\n{allowed}");
+    assert!(allowed.contains("Seaside Hotel"), "hotel missing:\n{allowed}");
+    assert!(allowed.contains("Asia/Bangkok"), "timezone missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Hotel not found"),
+        "allowed denied:\n{allowed}"
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=setup&property=prop1"
+    );
+    let rec = Rec::new(200, &setup_body());
+    let wrong_id =
+        cashier_hotel_record_text(Arc::new(http(rec.clone())), "acme", "prop9", "overview");
+    assert!(
+        wrong_id.contains("mismatched hotel id in PMS response"),
+        "wrong id not denied:\n{wrong_id}"
+    );
+    assert!(!wrong_id.contains("Seaside Hotel"), "wrong id leaked:\n{wrong_id}");
+    assert_eq!(rec.calls().len(), 1);
+    assert!(
+        rec.calls()[0].1.contains("view=setup&property=prop9"),
+        "{}",
+        rec.calls()[0].1
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant =
+        cashier_hotel_record_text(Arc::new(northstar), "northstar", "prop1", "overview");
+    assert!(
+        tenant.contains("That record was not found."),
+        "wrong tenant not denied:\n{tenant}"
+    );
+    assert!(!tenant.contains("Seaside Hotel"), "wrong tenant leaked:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=setup&property=prop1"
+    );
+    let rec = Rec::new(200, &setup_body());
+    let section =
+        cashier_hotel_record_text(Arc::new(http(rec.clone())), "acme", "prop1", "history");
+    assert!(
+        section.contains("Hotel not found"),
+        "bad section not denied:\n{section}"
+    );
+    assert!(!section.contains("Seaside Hotel"), "bad section leaked:\n{section}");
+    assert!(rec.calls().is_empty(), "bad section fetched:\n{section}");
+}
+
+#[derive(Clone)]
+struct GuestAccountRecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+fn guest_account_record_root(props: GuestAccountRecordProps) -> Element {
+    GuestAccountRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn guest_account_record_text(port: Arc<dyn PmsPort>, slug: &str, id: &str, section: &str) -> String {
+    render_text(VirtualDom::new_with_props(
+        guest_account_record_root,
+        GuestAccountRecordProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+fn guest_account_detail_body() -> String {
+    let records = format!(
+        "[{},{}]",
+        account_row(
+            "ga1",
+            r#"{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":500,"deposit":200}"#
+        ),
+        entry_json("e1")
+    );
+    detail_body(&records, r#"["pms.cashier"]"#)
+}
+
+#[test]
+fn rendered_guest_accounts_record_http_allowed_wrong_tenant_wrong_id_and_section() {
+    let rec = Rec::new(200, &guest_account_detail_body());
+    let allowed =
+        guest_account_record_text(Arc::new(http(rec.clone())), "acme", "ga1", "overview");
+    assert!(allowed.contains("Guest account"), "title missing:\n{allowed}");
+    assert!(allowed.contains("Ada bill"), "bill name missing:\n{allowed}");
+    assert!(allowed.contains("Open"), "state missing:\n{allowed}");
+    assert!(
+        allowed.contains("Balance due 15.00 THB"),
+        "balance missing:\n{allowed}"
+    );
+    assert!(allowed.contains("Minibar"), "entry missing:\n{allowed}");
+    assert!(
+        allowed.contains("10.53 THB"),
+        "entry total missing:\n{allowed}"
+    );
+    assert!(
+        !allowed.contains("Guest account not found"),
+        "allowed denied:\n{allowed}"
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=ga1"
+    );
+    let rec = Rec::new(200, &guest_account_detail_body());
+    let wrong_id =
+        guest_account_record_text(Arc::new(http(rec.clone())), "acme", "ga9", "overview");
+    assert!(
+        wrong_id.contains("selected guest account missing from PMS response"),
+        "wrong id not denied:\n{wrong_id}"
+    );
+    assert!(!wrong_id.contains("Ada bill"), "wrong id leaked:\n{wrong_id}");
+    assert!(!wrong_id.contains("Minibar"), "wrong id leaked:\n{wrong_id}");
+    assert_eq!(rec.calls().len(), 1);
+    assert!(
+        rec.calls()[0].1.contains("view=detail&id=ga9"),
+        "{}",
+        rec.calls()[0].1
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant =
+        guest_account_record_text(Arc::new(northstar), "northstar", "ga1", "overview");
+    assert!(
+        tenant.contains("Guest account not found"),
+        "wrong tenant not denied:\n{tenant}"
+    );
+    assert!(!tenant.contains("Ada bill"), "wrong tenant leaked:\n{tenant}");
+    assert!(!tenant.contains("Minibar"), "wrong tenant leaked:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=detail&id=ga1"
+    );
+    let rec = Rec::new(200, &guest_account_detail_body());
+    let section =
+        guest_account_record_text(Arc::new(http(rec.clone())), "acme", "ga1", "history");
+    assert!(
+        section.contains("Guest account not found"),
+        "bad section not denied:\n{section}"
+    );
+    assert!(!section.contains("Ada bill"), "bad section leaked:\n{section}");
+    assert!(!section.contains("Minibar"), "bad section leaked:\n{section}");
+    assert!(rec.calls().is_empty(), "bad section fetched:\n{section}");
+}
+
+#[derive(Clone)]
+struct RoomsRoomRecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+fn rooms_room_record_root(props: RoomsRoomRecordProps) -> Element {
+    RoomsRecordSection(
+        props.port,
+        props.slug,
+        props.id,
+        "pms_record".to_owned(),
+        props.section,
+    )
+}
+
+fn rooms_room_record_text(port: Arc<dyn PmsPort>, slug: &str, id: &str, section: &str) -> String {
+    render_text(VirtualDom::new_with_props(
+        rooms_room_record_root,
+        RoomsRoomRecordProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+#[test]
+fn rendered_rooms_room_record_http_allowed_wrong_tenant_wrong_id_and_section() {
+    let rec = Rec::new(200, &room_detail_body());
+    let allowed = rooms_room_record_text(Arc::new(http(rec.clone())), "acme", "r1", "overview");
+    assert!(allowed.contains("Room"), "title missing:\n{allowed}");
+    assert!(allowed.contains("101"), "room number missing:\n{allowed}");
+    assert!(allowed.contains("deluxe"), "room type missing:\n{allowed}");
+    assert!(allowed.contains("Cleanliness"), "cleanliness missing:\n{allowed}");
+    assert!(allowed.contains("Active"), "room status missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Room not found"),
+        "allowed denied:\n{allowed}"
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=r1"
+    );
+    let rec = Rec::new(200, &room_detail_body());
+    let wrong_id = rooms_room_record_text(Arc::new(http(rec.clone())), "acme", "r9", "overview");
+    assert!(
+        wrong_id.contains("selected room missing from PMS response"),
+        "wrong id not denied:\n{wrong_id}"
+    );
+    assert!(!wrong_id.contains("101"), "wrong id leaked:\n{wrong_id}");
+    assert_eq!(rec.calls().len(), 1);
+    assert!(
+        rec.calls()[0].1.contains("view=detail&id=r9"),
+        "{}",
+        rec.calls()[0].1
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant = rooms_room_record_text(Arc::new(northstar), "northstar", "r1", "overview");
+    assert!(
+        tenant.contains("Room not found"),
+        "wrong tenant not denied:\n{tenant}"
+    );
+    assert!(!tenant.contains("101"), "wrong tenant leaked:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=detail&id=r1"
+    );
+    let rec = Rec::new(200, &room_detail_body());
+    let section = rooms_room_record_text(Arc::new(http(rec.clone())), "acme", "r1", "history");
+    assert!(
+        section.contains("Room not found"),
+        "bad section not denied:\n{section}"
+    );
+    assert!(!section.contains("101"), "bad section leaked:\n{section}");
+    assert!(rec.calls().is_empty(), "bad section fetched:\n{section}");
+}
+
 fn full_accounts() -> Vec<(String, String)> {
     ACCOUNT_KEYS
         .iter()
@@ -7014,10 +8079,21 @@ fn http_get_settings_parses_setup_page() {
     );
     let rec = Rec::new(200, &setup_body());
     let port = http(rec.clone());
-    let _ = run(port.get_settings(Some(" prop1 "))).expect("settings by property");
+    let page = run(port.get_settings(Some("prop1"))).expect("settings by property");
+    assert_eq!(page.property.expect("property").id, "prop1");
     assert_eq!(
         rec.calls()[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=setup&property=prop1"
+    );
+    let rec = Rec::new(200, &setup_body());
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.get_settings(Some(" prop1 "))),
+        Err(PmsError::Unavailable(_))
+    ));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=setup&property=%20prop1%20"
     );
     let rec = Rec::new(200, &setup_body());
     let port = http(rec.clone());
@@ -7155,7 +8231,7 @@ fn settings_write_forbidden_replay_and_bad_receipt_hold() {
     let port = route_http(rec.clone());
     assert!(matches!(
         unavailable(run(port.section_action(&want))),
-        PmsError::Unavailable(_)
+        PmsError::Conflict(_)
     ));
     let rec = RouteRec::new(
         vec![("view=setup".to_owned(), ok(200, &body))],
@@ -7164,7 +8240,7 @@ fn settings_write_forbidden_replay_and_bad_receipt_hold() {
     let port = route_http(rec.clone());
     assert!(matches!(
         unavailable(run(port.section_action(&want))),
-        PmsError::Unavailable(_)
+        PmsError::Conflict(_)
     ));
     let changed = SectionAction::PropertySave {
         name: "Other Hotel".to_owned(),
@@ -7544,8 +8620,8 @@ fn block_write_forbidden_replay_and_bad_receipt_hold() {
         );
         let port = route_http(rec);
         assert!(
-            matches!(run(port.section_action(&want)), Err(PmsError::Unavailable(_))),
-            "bad receipt must fail closed: {body}"
+            matches!(run(port.section_action(&want)), Err(PmsError::Conflict(_))),
+            "acked bad receipt must conflict: {body}"
         );
     }
 }
@@ -7681,7 +8757,7 @@ fn http_reservation_change_denied_bad_receipt_and_bad_key_hold() {
     let port = route_http(rec.clone());
     assert!(matches!(
         run(port.reservation_change(&command, "change-key-0001")),
-        Err(PmsError::Invalid(_))
+        Err(PmsError::Conflict(_))
     ));
     let rec = RouteRec::new(vec![], ok(200, "{}"));
     let port = route_http(rec.clone());
@@ -8113,8 +9189,8 @@ fn room_write_forbidden_replay_and_bad_receipt_hold() {
         );
         let port = route_http(rec);
         assert!(
-            matches!(run(port.section_action(&want)), Err(PmsError::Unavailable(_))),
-            "bad receipt must fail closed: {body}"
+            matches!(run(port.section_action(&want)), Err(PmsError::Conflict(_))),
+            "acked bad receipt must conflict: {body}"
         );
     }
 }
@@ -8141,15 +9217,29 @@ fn rendered_housekeeping_rooms_forbidden() {
     let mut mock = Mock::sample();
     mock.hk_permissions = Vec::new();
     let text = screen_text(Housekeeping, mock);
-    assert!(text.contains("Room 101"), "rooms stay readable:\n{text}");
+    assert!(text.contains("Access denied"), "rooms forbidden not denied:\n{text}");
     assert!(
-        text.contains("need the housekeeping permission while the hotel day is open"),
-        "housekeeping denial missing:\n{text}"
+        text.contains("Your role cannot do this"),
+        "denial reason missing:\n{text}"
     );
+    assert!(!text.contains("Room 101"), "forbidden rooms leaked:\n{text}");
+    assert!(!text.contains("Find housekeeping work"), "forbidden find leaked:\n{text}");
     assert!(!text.contains("Turn on do-not-disturb"), "dnd must stay closed:\n{text}");
     assert!(!text.contains("Clear do-not-disturb"), "dnd must stay closed:\n{text}");
     assert!(!text.contains("Looks occupied"), "observe must stay closed:\n{text}");
     assert!(!text.contains("Looks vacant"), "observe must stay closed:\n{text}");
+    let mut inspect_mock = Mock::sample();
+    inspect_mock.hk_permissions = vec!["pms.inspect".to_owned()];
+    let inspect_text = screen_text(Housekeeping, inspect_mock);
+    assert!(inspect_text.contains("Room 101"), "inspect rooms readable:\n{inspect_text}");
+    assert!(
+        inspect_text.contains("need the housekeeping permission while the hotel day is open"),
+        "housekeeping denial missing:\n{inspect_text}"
+    );
+    assert!(!inspect_text.contains("Turn on do-not-disturb"), "dnd must stay closed:\n{inspect_text}");
+    assert!(!inspect_text.contains("Clear do-not-disturb"), "dnd must stay closed:\n{inspect_text}");
+    assert!(!inspect_text.contains("Looks occupied"), "observe must stay closed:\n{inspect_text}");
+    assert!(!inspect_text.contains("Looks vacant"), "observe must stay closed:\n{inspect_text}");
 }
 
 #[test]
@@ -8231,7 +9321,22 @@ fn http_refund_record_detail_retrieval_isolates_accounts() {
         !text.contains("Duplicate row"),
         "duplicate reason leaked:\n{text}"
     );
-    let missing = render("rf9");
+    let company_port = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("company context"));
+    let missing = render_text(VirtualDom::new_with_props(
+        root_record,
+        RecordProps {
+            port: Arc::new(company_port),
+            slug: "acme".to_owned(),
+            id: "rf9".to_owned(),
+            screen: PmsRefundRecord,
+        },
+    ));
     assert!(
         missing.contains("Refund not found"),
         "foreign refund not denied:\n{missing}"
@@ -8247,4 +9352,1283 @@ fn http_refund_record_detail_retrieval_isolates_accounts() {
         "empty id not cleared:\n{empty}"
     );
     assert_eq!(rec.calls().len(), calls_before_render_empty);
+}
+
+#[test]
+fn http_counter_refund_detail_isolates_holding_id_and_kind() {
+    let co_port = |slug: &str, transport: Rec| {
+        HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            slug,
+            vec![("host".to_owned(), format!("{slug}.jesadakorn.com"))],
+            transport,
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, None, None).expect("company context"),
+        )
+    };
+    let body = r#"{"data":{"kind":"pms_counter_refund","refundKind":"counter","row":{"id":"crf1","property_id":"prop1","guest_account_id":"ga1","amount_minor":1500,"refund_amount_minor":1200,"refund_state":"requested","last_error":null,"refund_reason":"Guest left early","payer_email":"ada@example.com","name":"Counter payment refund","currency":"THB"}},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let port = co_port("acme", rec.clone());
+    let got = run(port.get_counter_refund("crf1")).expect("counter refund read");
+    assert_eq!(
+        got,
+        Some(CounterRefund {
+            id: "crf1".to_owned(),
+            property_id: "prop1".to_owned(),
+            guest_account_id: "ga1".to_owned(),
+            amount_minor: 1500,
+            refund_amount_minor: Some(1200),
+            refund_state: "requested".to_owned(),
+            last_error: None,
+            refund_reason: Some("Guest left early".to_owned()),
+            payer_email: Some("ada@example.com".to_owned()),
+        })
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/record-details?kind=pms_counter_refund&id=crf1"
+    );
+    let sparse = r#"{"data":{"kind":"pms_counter_refund","refundKind":"counter","row":{"id":"crf2","property_id":"prop1","guest_account_id":"ga9","amount_minor":700,"refund_amount_minor":null,"refund_state":"failed","last_error":"stripe timeout","refund_reason":null,"payer_email":null,"name":"Counter payment refund","currency":"THB"}},"context":{}}"#;
+    let rec = Rec::new(200, sparse);
+    let port = co_port("acme", rec.clone());
+    let got = run(port.get_counter_refund("crf2")).expect("sparse counter refund read");
+    assert_eq!(
+        got,
+        Some(CounterRefund {
+            id: "crf2".to_owned(),
+            property_id: "prop1".to_owned(),
+            guest_account_id: "ga9".to_owned(),
+            amount_minor: 700,
+            refund_amount_minor: None,
+            refund_state: "failed".to_owned(),
+            last_error: Some("stripe timeout".to_owned()),
+            refund_reason: None,
+            payer_email: None,
+        })
+    );
+    let rec = Rec::new(200, body);
+    let port = co_port("acme", rec.clone());
+    let err = run(port.get_counter_refund("crf9")).expect_err("foreign id must deny");
+    assert!(
+        matches!(&err, PmsError::Unavailable(_)),
+        "foreign id error: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("id mismatch"),
+        "foreign id not denied: {err}"
+    );
+    let booking = r#"{"data":{"kind":"pms_booking_refund","refundKind":"booking","row":{"id":"crf1","property_id":"prop1","guest_account_id":"ga1","amount_minor":1500,"refund_amount_minor":1200,"refund_state":"requested","last_error":null,"refund_reason":"Guest left early","payer_email":"ada@example.com","name":"Online booking refund","currency":"THB"}},"context":{}}"#;
+    let rec = Rec::new(200, booking);
+    let port = co_port("acme", rec.clone());
+    let err = run(port.get_counter_refund("crf1")).expect_err("booking refund must deny");
+    assert!(
+        matches!(err, PmsError::Unavailable(_)),
+        "booking kind error: {err:?}"
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"REFUND_NOT_FOUND","message":"Refund not found in this company."}}"#,
+    );
+    let port = co_port("northstar", rec.clone());
+    assert_eq!(run(port.get_counter_refund("crf1")), Ok(None));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/record-details?kind=pms_counter_refund&id=crf1"
+    );
+    let rec = Rec::new(200, body);
+    let port = co_port("acme", rec.clone());
+    let err = run(port.get_counter_refund("")).expect_err("empty id must deny");
+    assert_eq!(
+        err,
+        PmsError::Invalid("counter refund id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, body);
+    let port = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.get_counter_refund("crf1")).expect_err("branch scope must deny");
+    assert_eq!(err, PmsError::Forbidden);
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_approval_queue_lists_only_pending_decisions() {
+    use erpx_pms_product_ui::port::{can_correction_review, can_credit_decide, can_transfer_verify};
+    use erpx_pms_product_ui::screens::{pending_corrections, pending_transfers, requested_credits, transfers_for_account};
+    let credits_body = r#"{"data":{"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"cr1","kind":"credit","version":1,"updatedAt":100,"data":{"partyId":"party-1","limit":500000,"terms":30,"state":"requested","requestedBy":"u2","approvedBy":""}},{"id":"cr2","kind":"credit","version":2,"updatedAt":101,"data":{"partyId":"party-2","limit":900000,"terms":14,"state":"approved","requestedBy":"u2","approvedBy":"u3"}},{"id":"cr3","kind":"credit","version":1,"updatedAt":102,"data":{"partyId":"party-1","limit":100,"terms":7,"state":"rejected","requestedBy":"u2","approvedBy":"u3"}}]},"permissions":["pms.cashier","pms.approve"],"userId":"u1","parties":[{"id":"party-1","name":"Acme Travel"},{"id":"party-2","name":""}]},"context":{}}"#;
+    let rec = Rec::new(200, credits_body);
+    let port = http(rec.clone());
+    let page = run(port.list_credits()).expect("credit read");
+    assert_eq!(page.items.len(), 3);
+    assert_eq!(page.user_id, "u1");
+    let awaiting = requested_credits(&page);
+    assert_eq!(awaiting.len(), 1);
+    let pending_credit = &awaiting[0];
+    assert_eq!(pending_credit.id, "cr1");
+    assert_eq!(pending_credit.party_id, "party-1");
+    assert_eq!(pending_credit.limit_minor, 500000);
+    assert_eq!(pending_credit.terms, 30);
+    assert_eq!(pending_credit.requested_by, "u2");
+    assert!(can_credit_decide(pending_credit, &page.permissions, &page.user_id));
+    assert!(!can_credit_decide(pending_credit, &page.permissions, &pending_credit.requested_by));
+    let decided = page.items.iter().find(|credit| credit.id == "cr2").expect("cr2");
+    assert!(!can_credit_decide(decided, &page.permissions, &page.user_id));
+    assert!(page.items.iter().find(|credit| credit.id == "cr9").is_none());
+    assert!(page.items.iter().find(|credit| credit.id == "").is_none());
+    assert!(rec.calls().iter().all(|call| call.0 == "GET"));
+    let corrections_body = r#"{"data":{"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[]},"defaultDate":"2026-01-01","permissions":["pms.cashier","pms.approve"],"userId":"u1","chargeCorrections":[{"id":"c1","entry_id":"e1","guest_account_id":"ga1","status":"pending","version":1,"reason":"Charged twice","requested_by":"u2","reviewed_by":null,"review_reason":null,"reversal_entry_id":null,"created_at":100,"entry_kind":"charge","entry_description":"Minibar","entry_total":1053},{"id":"c2","entry_id":"e2","guest_account_id":"ga1","status":"approved","version":2,"reason":"Already reviewed","requested_by":"u2","reviewed_by":"u3","review_reason":"Confirmed","reversal_entry_id":"e9","created_at":101,"entry_kind":"charge","entry_description":"Cola","entry_total":500}]},"context":{}}"#;
+    let rec = Rec::new(200, corrections_body);
+    let port = http(rec.clone());
+    let page = run(port.list_charge_corrections()).expect("correction read");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.property_state, "open");
+    let awaiting = pending_corrections(&page);
+    assert_eq!(awaiting.len(), 1);
+    let pending_correction = &awaiting[0];
+    assert_eq!(pending_correction.id, "c1");
+    assert_eq!(pending_correction.guest_account_id, "ga1");
+    assert_eq!(pending_correction.entry_total_minor, 1053);
+    assert_eq!(pending_correction.requested_by, "u2");
+    assert!(can_correction_review(pending_correction, &page.permissions, &page.property_state, &page.user_id));
+    assert!(!can_correction_review(pending_correction, &page.permissions, &page.property_state, &pending_correction.requested_by));
+    let decided = page.items.iter().find(|correction| correction.id == "c2").expect("c2");
+    assert!(!can_correction_review(decided, &page.permissions, &page.property_state, &page.user_id));
+    assert!(page.items.iter().find(|correction| correction.id == "c9").is_none());
+    assert!(rec.calls().iter().all(|call| call.0 == "GET" && call.1.contains("section=guest-accounts")));
+    let transfers_body = r#"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"ga1","kind":"guest_account","version":3,"updatedAt":100,"data":{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":0,"deposit":0}}]},"defaultDate":"2026-01-01","permissions":["pms.cashier","finance.approve"],"userId":"u1","transferRequests":[{"id":"tr1","guest_account_id":"ga1","shift_id":"sh1","kind":"deposit","business_date":"2026-01-01","currency":"THB","amount_minor":2500,"reference":"bank-ref-9","state":"pending","version":1,"recorded_by":"u2"},{"id":"tr2","guest_account_id":"ga1","shift_id":"sh1","kind":"receipt","business_date":"2026-01-01","currency":"THB","amount_minor":900,"reference":"bank-ref-7","state":"verified","version":2,"recorded_by":"u2"}],"transferBankEvidence":[{"id":"bank1","transaction_date":"2026-01-01","external_id":"bank-ref-9","amount_minor":2500,"currency":"THB","version":4}]},"context":{}}"#;
+    let rec = Rec::new(200, transfers_body);
+    let port = http(rec.clone());
+    let page = run(port.list_transfers()).expect("transfer read");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.business_date, "2026-01-01");
+    let awaiting = pending_transfers(&page);
+    assert_eq!(awaiting.len(), 1);
+    let pending_transfer = &awaiting[0];
+    assert_eq!(pending_transfer.id, "tr1");
+    assert_eq!(pending_transfer.guest_account_id, "ga1");
+    assert_eq!(pending_transfer.amount_minor, 2500);
+    assert_eq!(pending_transfer.reference, "bank-ref-9");
+    assert_eq!(transfers_for_account(&awaiting, "ga1").len(), 1);
+    assert!(transfers_for_account(&awaiting, "ga9").is_empty());
+    assert!(can_transfer_verify(pending_transfer, &page.permissions, &page.property_state, &page.business_date, &page.user_id));
+    assert!(!can_transfer_verify(pending_transfer, &page.permissions, &page.property_state, &page.business_date, &pending_transfer.recorded_by));
+    assert!(!can_transfer_verify(pending_transfer, &page.permissions, &page.property_state, "2026-01-02", &page.user_id));
+    let decided = page.items.iter().find(|transfer| transfer.id == "tr2").expect("tr2");
+    assert!(!can_transfer_verify(decided, &page.permissions, &page.property_state, &page.business_date, &page.user_id));
+    assert!(page.items.iter().find(|transfer| transfer.id == "tr9").is_none());
+    assert!(rec.calls().iter().all(|call| call.0 == "GET" && call.1.contains("section=guest-accounts")));
+}
+
+#[derive(Clone)]
+struct SectionProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+    screen: fn(Arc<dyn PmsPort>, String, String, String) -> Element,
+}
+
+fn root_section(props: SectionProps) -> Element {
+    (props.screen)(props.port, props.slug, props.id, props.section)
+}
+
+fn section_text(
+    screen: fn(Arc<dyn PmsPort>, String, String, String) -> Element,
+    port: Arc<dyn PmsPort>,
+    id: &str,
+    section: &str,
+) -> String {
+    render_text(VirtualDom::new_with_props(
+        root_section,
+        SectionProps {
+            port,
+            slug: "acme".to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+            screen,
+        },
+    ))
+}
+
+#[test]
+fn rendered_document_record_section_overview_wrong_section_and_forbidden() {
+    let port = |mock: Mock| -> Arc<dyn PmsPort> { Arc::new(mock) };
+    let allowed = section_text(DocumentRecordSection, port(Mock::sample()), "doc1", "overview");
+    assert!(allowed.contains("receipt"), "kind missing:\n{allowed}");
+    assert!(allowed.contains("finance-1"), "finance link missing:\n{allowed}");
+    assert!(allowed.contains("journal-1"), "posting missing:\n{allowed}");
+    let blank = section_text(DocumentRecordSection, port(Mock::sample()), "doc1", "");
+    assert!(blank.contains("finance-1"), "blank section must default overview:\n{blank}");
+    let wrong = section_text(DocumentRecordSection, port(Mock::sample()), "doc1", "history");
+    assert!(wrong.contains("Document not found"), "wrong section not denied:\n{wrong}");
+    assert!(!wrong.contains("finance-1"), "wrong section leaked finance:\n{wrong}");
+    assert!(!wrong.contains("journal-1"), "wrong section leaked posting:\n{wrong}");
+    let mut denied = Mock::sample();
+    denied.fail = Some(PmsError::Forbidden);
+    let gated = section_text(DocumentRecordSection, port(denied), "doc1", "history");
+    assert!(gated.contains("Document not found"), "wrong section must gate before fetch:\n{gated}");
+    assert!(!gated.contains("Access denied"), "wrong section fetched:\n{gated}");
+    let mut denied = Mock::sample();
+    denied.fail = Some(PmsError::Forbidden);
+    let refused = section_text(DocumentRecordSection, port(denied), "doc1", "overview");
+    assert!(refused.contains("Access denied"), "forbidden not denied:\n{refused}");
+    assert!(!refused.contains("finance-1"), "forbidden leaked finance:\n{refused}");
+    assert!(!refused.contains("journal-1"), "forbidden leaked posting:\n{refused}");
+    let foreign = section_text(DocumentRecordSection, port(Mock::sample()), "doc-other", "overview");
+    assert!(foreign.contains("Document not found"), "foreign not denied:\n{foreign}");
+    assert!(!foreign.contains("finance-1"), "foreign leaked finance:\n{foreign}");
+}
+
+#[test]
+fn rendered_document_record_forbidden_hides_detail() {
+    let mut denied = Mock::sample();
+    denied.fail = Some(PmsError::Forbidden);
+    let text = record_text(DocumentRecord, denied, "doc1");
+    assert!(text.contains("Access denied"), "forbidden not denied:\n{text}");
+    assert!(
+        text.contains("Your role cannot do this"),
+        "forbidden reason missing:\n{text}"
+    );
+    assert!(!text.contains("finance-1"), "forbidden leaked finance:\n{text}");
+    assert!(!text.contains("journal-1"), "forbidden leaked posting:\n{text}");
+}
+
+#[test]
+fn rendered_refund_record_section_guests_counter_wrong_section_and_forbidden() {
+    let body = r#"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"ga1","kind":"guest_account","version":3,"updatedAt":100,"data":{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":500,"deposit":200}},{"id":"rf1","kind":"refund","version":2,"updatedAt":100,"data":{"guestAccountId":"ga1","amount":300,"pocket":"advance","reason":"Guest left early","state":"requested","requestedBy":"u2","approvedBy":""}}]},"defaultDate":"2026-01-01","permissions":["pms.cashier","pms.approve"],"userId":"u1"},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let allowed = section_text(PmsRefundRecordSection, Arc::new(http(rec.clone())), "rf1", "overview");
+    assert!(allowed.contains("Requested"), "state missing:\n{allowed}");
+    assert!(allowed.contains("advance"), "pocket missing:\n{allowed}");
+    assert!(allowed.contains("Guest left early"), "reason missing:\n{allowed}");
+    assert!(!allowed.contains("Refund not found"), "allowed masked as miss:\n{allowed}");
+    let blank = section_text(PmsRefundRecordSection, Arc::new(http(rec.clone())), "rf1", "");
+    assert!(blank.contains("Guest left early"), "blank section must default overview:\n{blank}");
+    let wrong = section_text(PmsRefundRecordSection, Arc::new(http(rec.clone())), "rf1", "history");
+    assert!(wrong.contains("Refund not found"), "wrong section not denied:\n{wrong}");
+    assert!(!wrong.contains("Guest left early"), "wrong section leaked reason:\n{wrong}");
+    let company = |transport: Rec| {
+        HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            transport,
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("company context"))
+    };
+    let foreign = section_text(PmsRefundRecordSection, Arc::new(company(rec.clone())), "rf9", "overview");
+    assert!(foreign.contains("Refund not found"), "foreign not denied:\n{foreign}");
+    assert!(!foreign.contains("Guest left early"), "foreign leaked reason:\n{foreign}");
+    let denied_body = r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#;
+    let denied_rec = Rec::new(403, denied_body);
+    let gated = section_text(PmsRefundRecordSection, Arc::new(http(denied_rec.clone())), "rf1", "history");
+    assert!(gated.contains("Refund not found"), "wrong section must gate before fetch:\n{gated}");
+    assert!(!gated.contains("Access denied"), "wrong section fetched:\n{gated}");
+    let refused = section_text(PmsRefundRecordSection, Arc::new(http(denied_rec.clone())), "rf1", "overview");
+    assert!(refused.contains("Access denied"), "forbidden not denied:\n{refused}");
+    assert!(!refused.contains("Guest left early"), "forbidden leaked reason:\n{refused}");
+    let counter_body = r#"{"data":{"kind":"pms_counter_refund","refundKind":"counter","row":{"id":"crf1","property_id":"prop1","guest_account_id":"ga1","amount_minor":1500,"refund_amount_minor":1200,"refund_state":"requested","last_error":null,"refund_reason":"Counter guest left early","payer_email":"ada@example.com","name":"Counter payment refund","currency":"THB"}},"context":{}}"#;
+    let counter_rec = Rec::new(200, counter_body);
+    let counter = section_text(PmsRefundRecordSection, Arc::new(company(counter_rec.clone())), "crf1", "overview");
+    assert!(counter.contains("Counter guest left early"), "counter reason missing:\n{counter}");
+    assert!(counter.contains("crf1"), "counter payment missing:\n{counter}");
+    assert!(counter.contains("12.00 THB"), "counter amount missing:\n{counter}");
+    let counter_wrong = section_text(PmsRefundRecordSection, Arc::new(http(counter_rec.clone())), "crf1", "history");
+    assert!(counter_wrong.contains("Refund not found"), "counter wrong section not denied:\n{counter_wrong}");
+    assert!(!counter_wrong.contains("Counter guest left early"), "counter wrong section leaked:\n{counter_wrong}");
+}
+
+#[test]
+fn rendered_snapshot_entry_record_identity_wrong_entry_document_and_forbidden() {
+    let snapshot = r##"{"property":{"name":"Harbor Suites","currency":"THB"},"guest":{"name":"Ben","email":"ben@example.test"},"guestAccount":{"name":"Ben — room 202","due":1800},"amount":5900,"businessDate":"2026-01-02","entries":[{"id":"e-room","data":{"date":"2026-01-02","description":"Room night","kind":"charge","guestAccountId":"ga1","net":4600,"service":500,"tax":800,"total":5900}},{"id":"e-card","data":{"date":"2026-01-02","description":"Card payment","kind":"payment","guestAccountId":"ga1","net":5900,"service":0,"tax":0,"total":5900}}]}"##;
+    let bill_mock = || {
+        let mut mock = Mock::sample();
+        mock.document = Some(Document {
+            id: "doc1".to_owned(),
+            property_id: "prop1".to_owned(),
+            guest_account_id: "ga1".to_owned(),
+            kind: "invoice".to_owned(),
+            finance_id: Some("finance-1".to_owned()),
+            snapshot_json: snapshot.to_owned(),
+            created_at: 1_767_225_600_000,
+        });
+        mock
+    };
+    let port = |mock: Mock| -> Arc<dyn PmsPort> { Arc::new(mock) };
+    let allowed = section_text(SnapshotEntryRecord, port(bill_mock()), "e-room", "doc1");
+    assert!(allowed.contains("Room night"), "description missing:\n{allowed}");
+    assert!(allowed.contains("charge"), "kind missing:\n{allowed}");
+    assert!(allowed.contains("59.00 THB"), "total missing:\n{allowed}");
+    assert!(allowed.contains("Document"), "document label missing:\n{allowed}");
+    assert!(allowed.contains("doc1"), "document id missing:\n{allowed}");
+    assert!(!allowed.contains("Card payment"), "sibling entry leaked:\n{allowed}");
+    let wrong_entry = section_text(SnapshotEntryRecord, port(bill_mock()), "e9", "doc1");
+    assert!(wrong_entry.contains("Entry not found"), "wrong entry not denied:\n{wrong_entry}");
+    assert!(!wrong_entry.contains("Room night"), "wrong entry leaked:\n{wrong_entry}");
+    let wrong_doc = section_text(SnapshotEntryRecord, port(bill_mock()), "e-room", "doc-other");
+    assert!(wrong_doc.contains("Entry not found"), "wrong document not denied:\n{wrong_doc}");
+    assert!(!wrong_doc.contains("Room night"), "wrong document leaked entry:\n{wrong_doc}");
+    let empty = section_text(SnapshotEntryRecord, port(bill_mock()), "", "doc1");
+    assert!(empty.contains("Entry not found"), "empty entry not cleared:\n{empty}");
+    let mut denied = bill_mock();
+    denied.fail = Some(PmsError::Forbidden);
+    let refused = section_text(SnapshotEntryRecord, port(denied), "e-room", "doc1");
+    assert!(refused.contains("Access denied"), "forbidden not denied:\n{refused}");
+    assert!(!refused.contains("Room night"), "forbidden leaked entry:\n{refused}");
+}
+
+struct DocLatch {
+    open: Mutex<bool>,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+struct DocWait {
+    latch: Arc<DocLatch>,
+}
+
+impl DocLatch {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            open: Mutex::new(false),
+            wakers: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn wait(self: &Arc<Self>) -> DocWait {
+        DocWait {
+            latch: self.clone(),
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().expect("doc latch") = true;
+        let wakers = std::mem::take(&mut *self.wakers.lock().expect("doc latch"));
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+impl Future for DocWait {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        if *self.latch.open.lock().expect("doc latch") {
+            return Poll::Ready(());
+        }
+        self.latch
+            .wakers
+            .lock()
+            .expect("doc latch")
+            .push(cx.waker().clone());
+        if *self.latch.open.lock().expect("doc latch") {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+struct DocCell {
+    port: Arc<dyn PmsPort>,
+    id: String,
+}
+
+#[derive(Clone)]
+struct DocSwitchProps {
+    current: Arc<Mutex<DocCell>>,
+}
+
+fn doc_switch_root(props: DocSwitchProps) -> Element {
+    let cell = props.current.lock().expect("doc switch props");
+    DocumentRecord(cell.port.clone(), "acme".to_owned(), cell.id.clone())
+}
+
+fn frame_text(dom: &mut VirtualDom) -> String {
+    let mut out = String::new();
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        out.push_str(&mutation_text(&mutations));
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn rendered_document_record_stale_id_switch_suppresses_prior_document() {
+    let first: Arc<dyn PmsPort> = Arc::new(Mock::sample());
+    let cell = Arc::new(Mutex::new(DocCell {
+        port: first,
+        id: "doc1".to_owned(),
+    }));
+    let mut dom = VirtualDom::new_with_props(
+        doc_switch_root,
+        DocSwitchProps {
+            current: cell.clone(),
+        },
+    );
+    let mut ready = mutation_text(&dom.rebuild_to_vec());
+    ready.push_str(&frame_text(&mut dom));
+    assert!(ready.contains("receipt"), "doc1 kind missing:\n{ready}");
+    assert!(ready.contains("finance-1"), "doc1 finance missing:\n{ready}");
+    assert!(ready.contains("journal-1"), "doc1 posting missing:\n{ready}");
+    let latch = DocLatch::new();
+    let mut second = Mock::sample();
+    second.document = Some(Document {
+        id: "doc2".to_owned(),
+        property_id: "prop1".to_owned(),
+        guest_account_id: "ga1".to_owned(),
+        kind: "credit-note".to_owned(),
+        finance_id: Some("finance-2".to_owned()),
+        snapshot_json: r#"{"total":1500}"#.to_owned(),
+        created_at: 1_767_225_600_000,
+    });
+    second.postings = Some(vec!["journal-2".to_owned()]);
+    second.doc_latch = Some(latch.clone());
+    let held_port: Arc<dyn PmsPort> = Arc::new(second);
+    *cell.lock().expect("doc switch props") = DocCell {
+        port: held_port,
+        id: "doc2".to_owned(),
+    };
+    dom.mark_all_dirty();
+    let _ = frame_text(&mut dom);
+    let held_snapshot = mutation_text(&dom.rebuild_to_vec());
+    assert!(!held_snapshot.contains("receipt"), "stale doc1 kind in snapshot:\n{held_snapshot}");
+    assert!(!held_snapshot.contains("finance-1"), "stale doc1 finance in snapshot:\n{held_snapshot}");
+    assert!(!held_snapshot.contains("journal-1"), "stale doc1 posting in snapshot:\n{held_snapshot}");
+    assert!(!held_snapshot.contains("finance-2"), "doc2 arrived before release:\n{held_snapshot}");
+    let held = frame_text(&mut dom);
+    assert!(!held.contains("receipt"), "stale doc1 kind leaked:\n{held}");
+    assert!(!held.contains("finance-1"), "stale doc1 finance leaked:\n{held}");
+    assert!(!held.contains("journal-1"), "stale doc1 posting leaked:\n{held}");
+    latch.release();
+    let settled = frame_text(&mut dom);
+    assert!(settled.contains("credit-note"), "doc2 kind missing:\n{settled}");
+    assert!(settled.contains("finance-2"), "doc2 finance missing:\n{settled}");
+    assert!(settled.contains("journal-2"), "doc2 posting missing:\n{settled}");
+    assert!(!settled.contains("finance-1"), "stale doc1 finance survived:\n{settled}");
+    assert!(!settled.contains("journal-1"), "stale doc1 posting survived:\n{settled}");
+}
+
+#[test]
+fn rendered_refund_record_no_section_forbidden_and_counter_forbidden() {
+    let denied_body = r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#;
+    let render_refund = |port: Arc<dyn PmsPort>, id: &str| {
+        render_text(VirtualDom::new_with_props(
+            root_record,
+            RecordProps {
+                port,
+                slug: "acme".to_owned(),
+                id: id.to_owned(),
+                screen: PmsRefundRecord,
+            },
+        ))
+    };
+    let denied_rec = Rec::new(403, denied_body);
+    let booking = render_refund(Arc::new(http(denied_rec.clone())), "rf1");
+    assert!(booking.contains("Access denied"), "booking forbidden not denied:\n{booking}");
+    assert!(
+        booking.contains("Your role cannot do this"),
+        "booking forbidden reason missing:\n{booking}"
+    );
+    assert!(!booking.contains("Guest left early"), "booking forbidden leaked:\n{booking}");
+    assert!(!booking.contains("Refund not found"), "booking forbidden masked as miss:\n{booking}");
+    let list_body = r#"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"ga1","kind":"guest_account","version":3,"updatedAt":100,"data":{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":500,"deposit":200}}]},"defaultDate":"2026-01-01","permissions":["pms.cashier","pms.approve"],"userId":"u1"},"context":{}}"#;
+    let seq = SeqRec::new(
+        vec![
+            ("section=guest-accounts".to_owned(), ok(200, list_body)),
+            (
+                "kind=pms_counter_refund".to_owned(),
+                ok(403, denied_body),
+            ),
+        ],
+        Vec::new(),
+    );
+    let seq_log = seq.clone();
+    let counter_port = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        seq,
+    )
+    .with_context(
+        Context::new("co1", "asg1", 7, 3, None, None).expect("company context"),
+    );
+    let counter = render_refund(Arc::new(counter_port), "crf1");
+    assert!(counter.contains("Access denied"), "counter forbidden not denied:\n{counter}");
+    assert!(
+        !counter.contains("Counter guest left early"),
+        "counter forbidden leaked:\n{counter}"
+    );
+    assert!(!counter.contains("12.00 THB"), "counter forbidden amount leaked:\n{counter}");
+    assert!(!counter.contains("Refund not found"), "counter forbidden masked as miss:\n{counter}");
+    assert!(
+        seq_log
+            .calls()
+            .iter()
+            .any(|call| call.1.contains("kind=pms_counter_refund&id=crf1")),
+        "counter fallback not fetched: {:?}",
+        seq_log.calls()
+    );
+}
+
+#[test]
+fn rendered_front_today_branch_department_allow_deny_and_failure() {
+    let north = front_choice("company:acme:north", "North", "north");
+    let south = front_choice("company:acme:south", "South", "south");
+    let locations = ["branches/main"];
+    assert_eq!(
+        front_access_decision(
+            vec![north.clone(), south.clone()],
+            Some("/acme/north/branches/main/today".to_owned()),
+            &locations,
+            false,
+        ),
+        erpx_pms_product_ui::screens::FrontAccess::Redirect(
+            "/acme/north/branches/main/today".to_owned()
+        )
+    );
+    assert_eq!(
+        front_access_decision(
+            vec![north.clone(), south.clone()],
+            Some("/acme/north/branches/other/today".to_owned()),
+            &locations,
+            false,
+        ),
+        erpx_pms_product_ui::screens::FrontAccess::Picker(vec![north.clone(), south.clone()])
+    );
+    assert_eq!(
+        front_access_decision(Vec::new(), None, &locations, false),
+        erpx_pms_product_ui::screens::FrontAccess::Denied
+    );
+    assert_eq!(
+        front_access_decision(
+            vec![north],
+            Some("/acme/north/branches/other/today".to_owned()),
+            &locations,
+            true,
+        ),
+        erpx_pms_product_ui::screens::FrontAccess::Redirect("/acme/north".to_owned())
+    );
+    let allowed = screen_text(Today, Mock::sample());
+    assert!(allowed.contains("Today"), "today title missing:\n{allowed}");
+    assert!(
+        allowed.contains("Arrivals waiting"),
+        "today arrivals missing:\n{allowed}"
+    );
+    assert!(
+        allowed.contains("Rooms to prepare"),
+        "today rooms tile missing:\n{allowed}"
+    );
+    assert!(
+        allowed.contains("Guests in house"),
+        "today guests missing:\n{allowed}"
+    );
+    let mut denied = Mock::sample();
+    denied.fail = Some(PmsError::Forbidden);
+    let forbidden = screen_text(Today, denied);
+    assert!(
+        forbidden.contains("Access denied"),
+        "today forbidden not denied:\n{forbidden}"
+    );
+    assert!(
+        !forbidden.contains("Arrivals waiting"),
+        "today forbidden leaked arrivals:\n{forbidden}"
+    );
+    assert!(
+        !forbidden.contains("Guests in house"),
+        "today forbidden leaked guests:\n{forbidden}"
+    );
+    let mut expired = Mock::sample();
+    expired.fail = Some(PmsError::Unauthorized);
+    let anon = screen_text(Today, expired);
+    assert!(
+        anon.contains("your session has expired"),
+        "today anon not sent to sign-in:\n{anon}"
+    );
+    assert!(
+        !anon.contains("Arrivals waiting"),
+        "today anon leaked arrivals:\n{anon}"
+    );
+}
+
+#[test]
+fn rendered_front_rooms_branch_allow_deny_and_failure() {
+    let north = front_choice("company:acme:north", "North", "north");
+    let locations = ["branches/main", "branches/main/departments/front"];
+    assert_eq!(
+        front_access_decision(
+            vec![north.clone()],
+            Some("/acme/north/branches/main/departments/front/rooms".to_owned()),
+            &locations,
+            false,
+        ),
+        erpx_pms_product_ui::screens::FrontAccess::Redirect(
+            "/acme/north/branches/main/departments/front/rooms".to_owned()
+        )
+    );
+    assert_eq!(
+        front_access_decision(
+            vec![north.clone()],
+            Some("/acme/north/branches/other/rooms".to_owned()),
+            &locations,
+            false,
+        ),
+        erpx_pms_product_ui::screens::FrontAccess::Redirect("/acme/north".to_owned())
+    );
+    assert_eq!(
+        front_access_decision(Vec::new(), None, &locations, false),
+        erpx_pms_product_ui::screens::FrontAccess::Denied
+    );
+    let allowed = screen_text(RoomList, Mock::sample());
+    assert!(allowed.contains("Rooms"), "rooms title missing:\n{allowed}");
+    assert!(allowed.contains("101"), "room 101 missing:\n{allowed}");
+    assert!(allowed.contains("102"), "room 102 missing:\n{allowed}");
+    let mut denied = Mock::sample();
+    denied.fail = Some(PmsError::Forbidden);
+    let forbidden = screen_text(RoomList, denied);
+    assert!(
+        forbidden.contains("Access denied"),
+        "rooms forbidden not denied:\n{forbidden}"
+    );
+    assert!(!forbidden.contains("101"), "rooms forbidden leaked 101:\n{forbidden}");
+    assert!(!forbidden.contains("102"), "rooms forbidden leaked 102:\n{forbidden}");
+    let mut expired = Mock::sample();
+    expired.fail = Some(PmsError::Unauthorized);
+    let anon = screen_text(RoomList, expired);
+    assert!(
+        anon.contains("your session has expired"),
+        "rooms anon not sent to sign-in:\n{anon}"
+    );
+    assert!(!anon.contains("101"), "rooms anon leaked 101:\n{anon}");
+}
+
+#[test]
+fn rendered_front_history_pms_denied_pos_owned() {
+    for app in ["pms", "", "POS", "pos ", "erp", "history"] {
+        assert!(!history_app_ok(app), "{app}");
+        assert!(pms_history_denied(app), "{app}");
+    }
+    assert!(history_app_ok("pos"));
+    assert!(pms_history_denied("pos"));
+    let text = screen_text(History, Mock::sample());
+    assert!(text.contains("History"), "history title missing:\n{text}");
+    assert!(
+        text.contains("may belong to another workspace"),
+        "history not denied as pos-owned:\n{text}"
+    );
+    assert!(!text.contains("101"), "history leaked room:\n{text}");
+    assert!(
+        !text.contains("Arrivals waiting"),
+        "history leaked today data:\n{text}"
+    );
+    assert!(!text.contains("Ada bill"), "history leaked account:\n{text}");
+}
+
+#[derive(Clone)]
+struct GuestEntryProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+fn guest_entry_root(props: GuestEntryProps) -> Element {
+    GuestAccountRecordKindSection(
+        props.port,
+        props.slug,
+        props.id,
+        "pms_entry".to_owned(),
+        props.section,
+    )
+}
+
+fn guest_entry_text(port: Arc<dyn PmsPort>, slug: &str, id: &str, section: &str) -> String {
+    render_text(VirtualDom::new_with_props(
+        guest_entry_root,
+        GuestEntryProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+#[test]
+fn rendered_guest_account_entry_overview_allow_wrong_id_forbidden_and_section() {
+    assert!(guest_account_section_ok("overview"));
+    for section in ["", "history", "entries", "Overview", " overview", "overview "] {
+        assert!(!guest_account_section_ok(section), "{section}");
+    }
+    assert_eq!(
+        guest_account_record_target("pms_entry"),
+        Some(GuestAccountRecordTarget::Entry)
+    );
+    assert_eq!(
+        guest_account_record_labels("pms_entry"),
+        ("Guest account entry", "Entry not found")
+    );
+    let rec = Rec::new(200, &entry_detail_body());
+    let allowed = guest_entry_text(Arc::new(http(rec.clone())), "acme", "e1", "overview");
+    assert!(
+        allowed.contains("Guest account entry"),
+        "entry title missing:\n{allowed}"
+    );
+    assert!(allowed.contains("Minibar"), "entry description missing:\n{allowed}");
+    assert!(allowed.contains("10.53 THB"), "entry total missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Entry not found"),
+        "allowed entry denied:\n{allowed}"
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=e1"
+    );
+    let rec = Rec::new(200, &entry_detail_body());
+    let wrong_id = guest_entry_text(Arc::new(http(rec.clone())), "acme", "e9", "overview");
+    assert!(
+        wrong_id.contains("selected entry missing from PMS response"),
+        "wrong entry id not denied:\n{wrong_id}"
+    );
+    assert!(!wrong_id.contains("Minibar"), "wrong entry id leaked:\n{wrong_id}");
+    assert_eq!(rec.calls().len(), 1);
+    assert!(rec.calls()[0].1.contains("view=detail&id=e9"), "{}", rec.calls()[0].1);
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    );
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant = guest_entry_text(Arc::new(northstar), "northstar", "e1", "overview");
+    assert!(
+        tenant.contains("Entry not found"),
+        "wrong tenant entry not denied:\n{tenant}"
+    );
+    assert!(!tenant.contains("Minibar"), "wrong tenant entry leaked:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=detail&id=e1"
+    );
+    let denied_rec = Rec::new(403, r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#);
+    let refused = guest_entry_text(Arc::new(http(denied_rec.clone())), "acme", "e1", "overview");
+    assert!(
+        refused.contains("Access denied"),
+        "forbidden entry not denied:\n{refused}"
+    );
+    assert!(!refused.contains("Minibar"), "forbidden entry leaked:\n{refused}");
+    for section in ["history", "", "Overview"] {
+        let rec = Rec::new(200, &entry_detail_body());
+        let gated = guest_entry_text(Arc::new(http(rec.clone())), "acme", "e1", section);
+        assert!(
+            gated.contains("Entry not found"),
+            "section {section} not denied:\n{gated}"
+        );
+        assert!(
+            !gated.contains("Minibar"),
+            "section {section} leaked entry:\n{gated}"
+        );
+        assert!(rec.calls().is_empty(), "section {section} fetched:\n{gated}");
+    }
+    let rec = Rec::new(200, &entry_detail_body());
+    let empty = guest_entry_text(Arc::new(http(rec.clone())), "acme", "", "overview");
+    assert!(
+        empty.contains("Entry not found"),
+        "empty entry id not denied:\n{empty}"
+    );
+    assert!(rec.calls().is_empty(), "empty entry id fetched:\n{empty}");
+}
+
+use erpx_pms_product_ui::screens::{
+    HousekeepingRecordSection, HousekeepingRecordTarget, ReservationsRecordSection,
+    ReservationsRecordTarget, front_login_app_ok, housekeeping_record_labels,
+    housekeeping_record_section_ok, housekeeping_record_target, pms_front_login_denied,
+    reservations_record_labels, reservations_record_section_ok, reservations_record_target,
+};
+
+fn front_screen_port_text(
+    screen: fn(Arc<dyn PmsPort>, String) -> Element,
+    port: Arc<dyn PmsPort>,
+    slug: &str,
+) -> String {
+    render_text(VirtualDom::new_with_props(
+        root_screen,
+        RootProps {
+            port,
+            slug: slug.to_owned(),
+            screen,
+        },
+    ))
+}
+
+#[derive(Clone)]
+struct KindSectionProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    kind: String,
+    section: String,
+}
+
+fn hk_section_root(props: KindSectionProps) -> Element {
+    HousekeepingRecordSection(props.port, props.slug, props.id, props.kind, props.section)
+}
+
+fn hk_section_text(
+    port: Arc<dyn PmsPort>,
+    slug: &str,
+    id: &str,
+    kind: &str,
+    section: &str,
+) -> String {
+    render_text(VirtualDom::new_with_props(
+        hk_section_root,
+        KindSectionProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+fn reservations_section_root(props: KindSectionProps) -> Element {
+    ReservationsRecordSection(props.port, props.slug, props.id, props.kind, props.section)
+}
+
+fn reservations_section_text(
+    port: Arc<dyn PmsPort>,
+    slug: &str,
+    id: &str,
+    kind: &str,
+    section: &str,
+) -> String {
+    render_text(VirtualDom::new_with_props(
+        reservations_section_root,
+        KindSectionProps {
+            port,
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            section: section.to_owned(),
+        },
+    ))
+}
+
+#[test]
+fn rendered_front_cashier_allow_deny_failure() {
+    assert!(front_login_app_ok("pms"));
+    assert!(!front_login_app_ok("pos"));
+    assert!(!front_login_app_ok(""));
+    assert!(pms_front_login_denied("pos"));
+    assert!(!pms_front_login_denied("pms"));
+    let allowed = screen_text(Cashier, Mock::sample());
+    assert!(allowed.contains("Cashier shifts"), "title missing:\n{allowed}");
+    assert!(allowed.contains("Morning shift"), "shift missing:\n{allowed}");
+    assert!(allowed.contains("125.00 THB"), "shift cash missing:\n{allowed}");
+    let mut denied_mock = Mock::sample();
+    denied_mock.fail = Some(PmsError::Forbidden);
+    let denied = screen_text(Cashier, denied_mock);
+    assert!(denied.contains("Access denied"), "deny missing:\n{denied}");
+    assert!(!denied.contains("Morning shift"), "deny leaked shift:\n{denied}");
+    let mut anon = Mock::sample();
+    anon.fail = Some(PmsError::Unauthorized);
+    let expired = screen_text(Cashier, anon);
+    assert!(
+        expired.contains("your session has expired"),
+        "anon missing:\n{expired}"
+    );
+    assert!(
+        !expired.contains("Morning shift"),
+        "anon leaked shift:\n{expired}"
+    );
+    let rec = Rec::new(403, r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#);
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant = front_screen_port_text(Cashier, Arc::new(northstar), "northstar");
+    assert!(tenant.contains("Access denied"), "tenant deny missing:\n{tenant}");
+    assert!(!tenant.contains("Morning shift"), "tenant leaked shift:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=list&section=cashier"
+    );
+}
+
+#[test]
+fn rendered_front_holding_reservations_allow_deny_failure() {
+    assert!(front_login_app_ok("pms"));
+    assert!(!front_login_app_ok("erp"));
+    assert!(pms_front_login_denied("erp"));
+    let allowed = screen_text(Reservations, Mock::sample());
+    assert!(allowed.contains("Reservations"), "title missing:\n{allowed}");
+    assert!(allowed.contains("R-1"), "reservation missing:\n{allowed}");
+    let mut denied_mock = Mock::sample();
+    denied_mock.fail = Some(PmsError::Forbidden);
+    let denied = screen_text(Reservations, denied_mock);
+    assert!(denied.contains("Access denied"), "deny missing:\n{denied}");
+    assert!(!denied.contains("R-1"), "deny leaked reservation:\n{denied}");
+    let mut anon = Mock::sample();
+    anon.fail = Some(PmsError::Unauthorized);
+    let expired = screen_text(Reservations, anon);
+    assert!(
+        expired.contains("your session has expired"),
+        "anon missing:\n{expired}"
+    );
+    assert!(
+        !expired.contains("R-1"),
+        "anon leaked reservation:\n{expired}"
+    );
+    let mut unknown = Mock::sample();
+    unknown.fail = Some(PmsError::NotFound);
+    let missing = screen_text(Reservations, unknown);
+    assert!(
+        missing.contains("That record was not found."),
+        "unknown missing:\n{missing}"
+    );
+    assert!(!missing.contains("R-1"), "unknown leaked reservation:\n{missing}");
+    let rec = Rec::new(403, r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#);
+    let northstar = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let tenant = front_screen_port_text(Reservations, Arc::new(northstar), "northstar");
+    assert!(tenant.contains("Access denied"), "tenant deny missing:\n{tenant}");
+    assert!(!tenant.contains("R-1"), "tenant leaked reservation:\n{tenant}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pms?view=list&section=reservations"
+    );
+}
+
+#[test]
+fn rendered_approvals_hotel_sources_overview_allow_deny_failure() {
+    use erpx_pms_product_ui::port::{CashierRecordTarget, can_financial, cashier_record_target};
+    assert_eq!(
+        cashier_record_target("pms", "pms_hotel_sources", "overview"),
+        Ok(CashierRecordTarget::HotelSources)
+    );
+    assert_eq!(
+        cashier_record_target("pos", "pms_hotel_sources", "overview"),
+        Err(PmsError::NotFound)
+    );
+    assert_eq!(
+        cashier_record_target("pms", "pms_hotel_sources", "history"),
+        Err(PmsError::NotFound)
+    );
+    assert_eq!(
+        cashier_record_target("pms", "bogus", "overview"),
+        Err(PmsError::NotFound)
+    );
+    assert!(can_financial(&["pms.cashier".to_owned()]));
+    assert!(can_financial(&["pms.reports".to_owned()]));
+    assert!(!can_financial(&["pms.read".to_owned()]));
+    assert!(!can_financial(&["pms.frontdesk".to_owned()]));
+    assert!(!can_financial(&[]));
+    assert!(reservations_record_section_ok("overview"));
+    for section in ["", "history", "Overview", " overview", "overview "] {
+        assert!(!reservations_record_section_ok(section), "{section}");
+    }
+    assert_eq!(
+        reservations_record_target("pms_hotel_sources"),
+        Some(ReservationsRecordTarget::HotelSources)
+    );
+    assert_eq!(
+        reservations_record_labels("pms_hotel_sources"),
+        ("Hotel sources", "Hotel sources not found")
+    );
+    let allowed = reservations_section_text(
+        Arc::new(Mock::sample()),
+        "acme",
+        "src1",
+        "pms_hotel_sources",
+        "overview",
+    );
+    assert!(allowed.contains("Reservations"), "title missing:\n{allowed}");
+    assert!(allowed.contains("R-1"), "reservation missing:\n{allowed}");
+    assert!(
+        !allowed.contains("Hotel sources not found"),
+        "allowed denied:\n{allowed}"
+    );
+    for section in ["history", ""] {
+        let rec = Rec::new(200, "{}");
+        let gated = reservations_section_text(
+            Arc::new(http(rec.clone())),
+            "acme",
+            "src1",
+            "pms_hotel_sources",
+            section,
+        );
+        assert!(
+            gated.contains("Hotel sources not found"),
+            "section {section} not denied:\n{gated}"
+        );
+        assert!(!gated.contains("R-1"), "section {section} leaked:\n{gated}");
+        assert!(rec.calls().is_empty(), "section {section} fetched:\n{gated}");
+    }
+    let rec = Rec::new(200, "{}");
+    let bogus = reservations_section_text(
+        Arc::new(http(rec.clone())),
+        "acme",
+        "src1",
+        "bogus",
+        "overview",
+    );
+    assert!(bogus.contains("Record not found"), "bogus kind:\n{bogus}");
+    assert!(rec.calls().is_empty(), "bogus kind fetched:\n{bogus}");
+    let empty = reservations_section_text(
+        Arc::new(Mock::sample()),
+        "acme",
+        "",
+        "pms_hotel_sources",
+        "overview",
+    );
+    assert!(
+        empty.contains("Hotel sources not found"),
+        "empty id not denied:\n{empty}"
+    );
+    assert!(!empty.contains("R-1"), "empty id leaked:\n{empty}");
+}
+
+#[test]
+fn rendered_front_housekeeping_record_overview_allow_deny_failure() {
+    assert!(housekeeping_record_section_ok("overview"));
+    for section in ["", "history", "Overview", " overview", "overview "] {
+        assert!(!housekeeping_record_section_ok(section), "{section}");
+    }
+    assert_eq!(
+        housekeeping_record_target("pms_record"),
+        Some(HousekeepingRecordTarget::Task)
+    );
+    assert_eq!(
+        housekeeping_record_target("pms_entry"),
+        Some(HousekeepingRecordTarget::Entry)
+    );
+    assert_eq!(
+        housekeeping_record_target("pms_hotel_record"),
+        Some(HousekeepingRecordTarget::HotelRecord)
+    );
+    assert_eq!(
+        housekeeping_record_target("pms_hotel_sources"),
+        Some(HousekeepingRecordTarget::HotelSources)
+    );
+    assert_eq!(housekeeping_record_target("bogus"), None);
+    assert_eq!(
+        housekeeping_record_labels("pms_hotel_record"),
+        ("Hotel setup", "Hotel not found")
+    );
+    assert_eq!(
+        housekeeping_record_labels("pms_entry"),
+        ("Guest account entry", "Entry not found")
+    );
+    assert_eq!(
+        housekeeping_record_labels("pms_record"),
+        ("Housekeeping task", "Task not found")
+    );
+    assert_eq!(
+        housekeeping_record_labels("pms_hotel_sources"),
+        ("Hotel sources", "Hotel sources not found")
+    );
+    let allowed = hk_section_text(
+        Arc::new(Mock::sample()),
+        "acme",
+        "t1",
+        "pms_record",
+        "overview",
+    );
+    assert!(allowed.contains("Bathroom"), "task detail missing:\n{allowed}");
+    assert!(
+        allowed.contains("Housekeeping actions"),
+        "task actions missing:\n{allowed}"
+    );
+    assert!(!allowed.contains("Access denied"), "allowed denied:\n{allowed}");
+    assert!(!allowed.contains("Task not found"), "allowed masked:\n{allowed}");
+    let rec = Rec::new(200, &entry_detail_body());
+    let entry = hk_section_text(Arc::new(http(rec.clone())), "acme", "e1", "pms_entry", "overview");
+    assert!(
+        entry.contains("Guest account entry"),
+        "entry title missing:\n{entry}"
+    );
+    assert!(entry.contains("Minibar"), "entry detail missing:\n{entry}");
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=e1"
+    );
+    let hotel = hk_section_text(
+        Arc::new(Mock::sample()),
+        "acme",
+        "prop1",
+        "pms_hotel_record",
+        "overview",
+    );
+    assert!(hotel.contains("Hotel setup"), "hotel title missing:\n{hotel}");
+    assert!(hotel.contains("Seaside Hotel"), "hotel missing:\n{hotel}");
+    let sources = hk_section_text(
+        Arc::new(Mock::sample()),
+        "acme",
+        "t1",
+        "pms_hotel_sources",
+        "overview",
+    );
+    assert!(sources.contains("Housekeeping"), "sources board missing:\n{sources}");
+    assert!(
+        sources.contains("Room 101 · After check-out"),
+        "sources task row missing:\n{sources}"
+    );
+    assert!(
+        !sources.contains("Hotel sources not found"),
+        "sources masked:\n{sources}"
+    );
+    assert!(!sources.contains("Task not found"), "sources task-masked:\n{sources}");
+    for kind in ["", "PMS_HOTEL_SOURCES", " pms_hotel_sources", "pms_hotel_sources "] {
+        assert_eq!(housekeeping_record_target(kind), None, "{kind}");
+    }
+    let empty_sources = hk_section_text(
+        Arc::new(Mock::sample()),
+        "acme",
+        "",
+        "pms_hotel_sources",
+        "overview",
+    );
+    assert!(
+        empty_sources.contains("Hotel sources not found"),
+        "empty sources id:\n{empty_sources}"
+    );
+    assert!(
+        !empty_sources.contains("Room 101 · After check-out"),
+        "empty sources id leaked:\n{empty_sources}"
+    );
+    for section in ["history", ""] {
+        let rec = Rec::new(200, "{}");
+        let gated = hk_section_text(
+            Arc::new(http(rec.clone())),
+            "acme",
+            "t1",
+            "pms_hotel_sources",
+            section,
+        );
+        assert!(
+            gated.contains("Hotel sources not found"),
+            "sources section {section}:\n{gated}"
+        );
+        assert!(
+            !gated.contains("Room 101 · After check-out"),
+            "sources section {section} leaked:\n{gated}"
+        );
+        assert!(
+            rec.calls().is_empty(),
+            "sources section {section} fetched:\n{gated}"
+        );
+    }
+    let mut sources_denied_mock = Mock::sample();
+    sources_denied_mock.hk_permissions = vec!["pms.read".to_owned()];
+    let sources_denied = hk_section_text(
+        Arc::new(sources_denied_mock),
+        "acme",
+        "t1",
+        "pms_hotel_sources",
+        "overview",
+    );
+    assert!(
+        sources_denied.contains("Access denied"),
+        "sources deny missing:\n{sources_denied}"
+    );
+    assert!(
+        !sources_denied.contains("Room 101 · After check-out"),
+        "sources deny leaked:\n{sources_denied}"
+    );
+    assert!(
+        !sources_denied.contains("Find housekeeping work"),
+        "sources deny leaked find:\n{sources_denied}"
+    );
+    let mut denied_mock = Mock::sample();
+    denied_mock.hk_permissions = vec!["pms.read".to_owned()];
+    let denied = hk_section_text(
+        Arc::new(denied_mock),
+        "acme",
+        "t1",
+        "pms_record",
+        "overview",
+    );
+    assert!(denied.contains("Access denied"), "deny missing:\n{denied}");
+    assert!(!denied.contains("Bathroom"), "deny leaked task:\n{denied}");
+    let mut anon = Mock::sample();
+    anon.fail = Some(PmsError::Unauthorized);
+    let expired = hk_section_text(Arc::new(anon), "acme", "t1", "pms_record", "overview");
+    assert!(
+        expired.contains("your session has expired"),
+        "anon missing:\n{expired}"
+    );
+    assert!(!expired.contains("Bathroom"), "anon leaked task:\n{expired}");
+    let empty = hk_section_text(
+        Arc::new(Mock::sample()),
+        "acme",
+        "",
+        "pms_record",
+        "overview",
+    );
+    assert!(empty.contains("Task not found"), "empty id:\n{empty}");
+    assert!(!empty.contains("Bathroom"), "empty id leaked:\n{empty}");
+    for (id, kind, section) in [
+        ("t1", "bogus", "overview"),
+        ("t1", "pms_record", "history"),
+    ] {
+        let rec = Rec::new(200, &entry_detail_body());
+        let gated = hk_section_text(Arc::new(http(rec.clone())), "acme", id, kind, section);
+        assert!(
+            gated.contains("Task not found"),
+            "kind {kind} section {section} not denied:\n{gated}"
+        );
+        assert!(
+            !gated.contains("Bathroom"),
+            "kind {kind} section {section} leaked:\n{gated}"
+        );
+        assert!(
+            rec.calls().is_empty(),
+            "kind {kind} section {section} fetched:\n{gated}"
+        );
+    }
+}
+
+#[test]
+fn rendered_night_audit_denied_without_audit_permission() {
+    let mut denied_mock = Mock::sample();
+    denied_mock.night_permissions = vec!["pms.read".to_owned()];
+    let page = run(denied_mock.list_night_audits(None)).expect("nights");
+    assert!(!can_view_night_audit(&page));
+    assert_eq!(pick_night(&page, "n1"), Pick::Show("n1".to_owned()));
+    assert_eq!(pick_night(&page, "gone"), Pick::Missing("gone".to_owned()));
+    let allowed_page = run(Mock::sample().list_night_audits(None)).expect("nights");
+    assert!(can_view_night_audit(&allowed_page));
+    let denied = screen_text(NightAudit, denied_mock);
+    assert!(denied.contains("Access denied"), "deny missing:\n{denied}");
+    assert!(!denied.contains("2025-12-31"), "deny leaked night:\n{denied}");
+    assert!(!denied.contains("Completed"), "deny leaked state:\n{denied}");
 }

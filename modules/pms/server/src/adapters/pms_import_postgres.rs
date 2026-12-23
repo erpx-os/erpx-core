@@ -53,6 +53,7 @@ pub trait PmsImportFinanceOpeningPort: Send {
     ) -> PmsImportCommandFuture<'a, (), Error>;
 }
 
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2 AND authority_json::jsonb->>'companyId'=$3";
 const PARTY_SQL: &str = "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES($1,$2,'customer',$3,$4,'THB','active',$5,$6) ON CONFLICT(id) DO NOTHING";
 const PAYMENT_SQL: &str = "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES($1,$2,$3,'receipt',$4,$5,'THB',$6,0,'settled',$7,$8,$9,$10,$11)";
 
@@ -268,11 +269,11 @@ impl PmsImportCommandRepository for PgPmsImportCommand<'_> {
     ) -> PmsImportCommandFuture<'a, Option<StoredImportReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-            )
-            .bind(key)
-            .fetch_optional(&mut *self.connection)
+            let row = sqlx::query(RECEIPT_SQL)
+                .bind(key)
+                .bind(&self.user_id)
+                .bind(self.company.as_str())
+                .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else {
                 return Ok(None);
@@ -711,6 +712,15 @@ mod tests {
             PAYMENT_SQL,
             "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES($1,$2,$3,'receipt',$4,$5,'THB',$6,0,'settled',$7,$8,$9,$10,$11)"
         );
+    }
+
+    #[test]
+    fn receipt_sql_binds_actor_and_tenant() {
+        assert_eq!(
+            RECEIPT_SQL,
+            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2 AND authority_json::jsonb->>'companyId'=$3"
+        );
+        assert_eq!(ordinals(RECEIPT_SQL), vec![1, 2, 3]);
     }
 
     #[test]

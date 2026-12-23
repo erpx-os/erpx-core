@@ -81,12 +81,12 @@ pub use port::{
     parse_signed_minor, prev_cursor, valid_range,
 };
 pub use screens::{
-    BookingRoomDraft, Cashier, DocumentRecord, DocumentRecordSection, GuestAccounts, Guests, Housekeeping, Import,
+    BookingRoomDraft, Cashier, DocumentRecord, DocumentRecordSection, Documents, FrontAccessLogin, FrontDeskEntryRecord, FrontDeskRecordSection, FrontDeskStayRecord, GuestAccounts, Guests, Housekeeping, Import, SnapshotEntryRecord, SnapshotEntryRecordSection,
     Inventory, batch_row, can_apply_batch, can_approve_batch, import_counts_line,
     import_state_label, import_template, import_totals_line, next_import_intent,
     import_terms_changed,
     NightAudit, PmsHome, PmsRefundRecord, RESERVATION_SOURCES, Reports, ReservationRecord, Reservations, RoomList,
-    RoomRecord, Settings, StayList, StayRecord, Today, approved_credits, booking_email_row, booking_room_content, failed_booking_emails,
+    RoomRecord, Settings, StayList, StayRecord, Today, TodayRecordSection, approved_credits, booking_email_row, booking_room_content, failed_booking_emails,
     booking_room_drafts, credit_row, credit_rows, credit_state_label, party_label, public_rates,
     correctable_entries, correction_row, correction_state_label,
     pending_corrections, document_record_section_ok, refund_row, refund_state_label, refunds_for_account,
@@ -94,7 +94,9 @@ pub use screens::{
     requested_credits, reversible_entries, reversal_components, route_account_label, route_account_options, transferable_entries,
     matching_evidence, ota_settle_terms, pending_transfers, transfer_row, transfer_state_label,
     transfer_request_terms, transfers_for_account,
-    FrontAccess, FrontCompanyChoice, Pick, FRONT_NO_LOCATION_TEXT, authorized_front_companies,
-    front_access_decision, front_company_href, front_remembered_allowed, front_visible_path,
+    ChooseWorkRole, WorkRoleChoices, WorkRoleOption,
+    FrontAccess, FrontCompanyChoice, FrontNotifications, Pick, FRONT_NO_LOCATION_TEXT,
+    FRONT_NOTIFICATIONS_PICKER_TEXT, authorized_front_companies,
+    front_access_decision, front_company_href, front_desk_entry_labels, front_desk_entry_record_ok, front_desk_stay_record_ok, front_notifications_decision, front_remembered_allowed, front_visible_path,
     pick_front_company,
 };

@@ -501,6 +501,11 @@ fn rooms_read_allowed_denied_missing_and_reread() {
             }
             assert!(!kinds.contains("rate"));
             assert!(!kinds.contains("guest"));
+            assert_eq!(first.properties.len(), 1);
+            assert_eq!(first.properties[0].id, "property-1");
+            for foreign_id in ["stay-south", "foreign-room", "foreign-stay"] {
+                assert!(!snap.records.iter().any(|r| r.id == foreign_id));
+            }
             assert_eq!(first.staff.len(), 1);
             assert_eq!(first.staff[0].id, "staff-1");
             let reread = rooms(
@@ -537,6 +542,21 @@ fn rooms_read_allowed_denied_missing_and_reread() {
                 .unwrap();
             assert_eq!(selected(&missing), None);
             assert_eq!(ids(&missing), ["room-1", "room-2", "room-3"]);
+            let mut foreign_pick = room_sel(Some("property-1"));
+            foreign_pick.selected_id = Some("foreign-room".into());
+            let foreign_pick = rooms(&pool, board_actor(), ok_pkgs(), foreign_pick)
+                .await
+                .unwrap();
+            assert_eq!(selected(&foreign_pick), None);
+            assert!(
+                !foreign_pick
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .records
+                    .iter()
+                    .any(|r| r.id == "foreign-room")
+            );
             let mut dirty = room_sel(Some("property-1"));
             dirty.status = "dirty".into();
             assert_eq!(
@@ -656,6 +676,9 @@ fn rooms_read_allowed_denied_missing_and_reread() {
             .await
             .unwrap();
             assert_eq!(foreign.snapshot.as_ref().unwrap().property.id, "property-x");
+            assert_eq!(foreign.properties.len(), 1);
+            assert_eq!(foreign.properties[0].id, "property-x");
+            assert!(foreign.snapshot.as_ref().unwrap().records.is_empty());
             assert!(ids(&foreign).is_empty());
             let ghost = rooms(
                 &pool,
@@ -731,6 +754,10 @@ fn front_desk_read_allowed_denied_missing_and_reread() {
                 assert!(kinds.contains(kind), "missing {kind}");
             }
             assert!(!snap.records.iter().any(|r| r.id == "stay-south"));
+            assert!(!snap.records.iter().any(|r| r.id == "foreign-stay"));
+            assert!(!snap.records.iter().any(|r| r.id == "foreign-room"));
+            assert_eq!(first.properties.len(), 1);
+            assert_eq!(first.properties[0].id, "property-1");
             let lead = snap
                 .records
                 .iter()
@@ -780,6 +807,22 @@ fn front_desk_read_allowed_denied_missing_and_reread() {
             let missing = desk(&pool, desk_actor(), ok_pkgs(), missing).await.unwrap();
             assert_eq!(selected(&missing), None);
             assert_eq!(ids(&missing), ["stay-arrival"]);
+            let mut foreign_pick = desk_sel("arrivals");
+            foreign_pick.selected_id = Some("foreign-stay".into());
+            let foreign_pick = desk(&pool, desk_actor(), ok_pkgs(), foreign_pick)
+                .await
+                .unwrap();
+            assert_eq!(selected(&foreign_pick), None);
+            assert_eq!(ids(&foreign_pick), ["stay-arrival"]);
+            assert!(
+                !foreign_pick
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .records
+                    .iter()
+                    .any(|r| r.id == "foreign-stay")
+            );
             denied(
                 desk(
                     &pool,

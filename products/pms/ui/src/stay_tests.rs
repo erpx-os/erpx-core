@@ -14,7 +14,7 @@ use crate::port::{
     build_stay_command, can_change_dates, can_upgrade,
 };
 use crate::screens::{
-    StayRecord, change_dates_terms, rates_for_type, stay_type_id, upgrade_room_options,
+    StayRecord, change_dates_terms, rates_for_type, retryable, stay_type_id, upgrade_room_options,
     upgrade_terms,
 };
 
@@ -294,6 +294,13 @@ impl StayRec {
         }
     }
 
+    fn stale() -> Self {
+        Self {
+            post_status: 409,
+            ..Self::new()
+        }
+    }
+
     fn calls(&self) -> Calls {
         self.log.lock().expect("log lock").clone()
     }
@@ -332,7 +339,12 @@ impl Transport for StayRec {
         }
         Ok(TransportResponse {
             status: self.post_status,
-            body: r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#.to_owned(),
+            body: if self.post_status == 409 {
+                r#"{"error":{"code":"PMS_STAY_VERSION_CONFLICT","message":"stay version changed; reload"}}"#
+                    .to_owned()
+            } else {
+                r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#.to_owned()
+            },
         })
     }
 
@@ -395,6 +407,61 @@ fn http_stay_change_dates_and_upgrade_post() {
     let port = http(rec);
     let err = run(port.stay_action(&stay_intent(change_dates()))).expect_err("must deny");
     assert_eq!(err, PmsError::Forbidden);
+}
+
+fn posts(calls: &Calls) -> Vec<&(String, String, Vec<(String, String)>)> {
+    calls
+        .iter()
+        .filter(|call| call.0.starts_with("POST "))
+        .collect()
+}
+
+#[test]
+fn http_stay_rejections_post_once_and_stay_non_retryable() {
+    let rec = StayRec::denied();
+    let port = http(rec.clone());
+    let err = run(port.stay_action(&stay_intent(change_dates()))).expect_err("denied role");
+    assert_eq!(err, PmsError::Forbidden);
+    assert!(!retryable(&err), "{err:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].0, "GET");
+    let sent = posts(&calls);
+    assert_eq!(sent.len(), 1, "{calls:?}");
+    assert!(sent[0].0.contains(r#""operation":"stay.change_dates""#), "{}", sent[0].0);
+    assert!(sent[0].0.contains(r#""expectedStayVersion":4"#), "{}", sent[0].0);
+    assert_eq!(header(&sent[0].2, "idempotency-key"), Some("key-12345678"));
+
+    let rec = StayRec::stale();
+    let port = http(rec.clone());
+    let err = run(port.stay_action(&stay_intent(change_dates()))).expect_err("stale version");
+    assert_eq!(
+        err,
+        PmsError::Conflict(
+            "PMS_STAY_VERSION_CONFLICT: stay version changed; reload".to_owned()
+        )
+    );
+    assert!(!retryable(&err), "{err:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].0, "GET");
+    let sent = posts(&calls);
+    assert_eq!(sent.len(), 1, "{calls:?}");
+    assert!(sent[0].0.contains(r#""operation":"stay.change_dates""#), "{}", sent[0].0);
+    assert!(sent[0].0.contains(r#""expectedVersion":7"#), "{}", sent[0].0);
+    assert!(sent[0].0.contains(r#""expectedStayVersion":4"#), "{}", sent[0].0);
+
+    let rec = StayRec::stale();
+    let port = http(rec.clone());
+    let err = run(port.stay_action(&stay_intent(upgrade()))).expect_err("stale upgrade");
+    assert!(matches!(err, PmsError::Conflict(_)), "{err:?}");
+    assert!(!retryable(&err), "{err:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let sent = posts(&calls);
+    assert_eq!(sent.len(), 1, "{calls:?}");
+    assert!(sent[0].0.contains(r#""operation":"stay.upgrade""#), "{}", sent[0].0);
+    assert!(sent[0].0.contains(r#""expectedStayVersion":4"#), "{}", sent[0].0);
 }
 
 #[test]
