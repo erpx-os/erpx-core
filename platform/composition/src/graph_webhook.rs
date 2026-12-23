@@ -1,4 +1,4 @@
-use crate::graph_event::{Delivery, EventSubscription, EventSubscriptions, OwnerEvent};
+use crate::graph_event::{Delivery, EventSubscription, EventSubscriptions, OwnerEvent, plan};
 use erpx_billing_server::public::beta_webhook_http::verify_beta_stripe_signature;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Request, Response, Router, State,
@@ -8,7 +8,8 @@ use erpx_platform_runtime_server::public::postgres::{
     PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind};
-use erpx_workflow_server::public::graph_run::PgGraphRunStore;
+use erpx_workflow_server::public::graph_revision::{GraphRevision, PgGraphRevisionStore};
+use erpx_workflow_server::public::graph_run::{GraphRun, GraphRunScope, PgGraphRunStore};
 use serde_json::json;
 use sqlx::PgConnection;
 use std::{
@@ -61,6 +62,75 @@ fn subscriptions_required() -> BusinessError {
     )
 }
 
+fn revision_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "GRAPH_WEBHOOK_REVISION_MISMATCH",
+        "The delivered graph run is not pinned to an immutable workflow revision in this scope.",
+    )
+}
+
+fn pinned(scope: &GraphRunScope, run: &GraphRun, revision: &GraphRevision) -> bool {
+    run.company == scope.company
+        && run.product == scope.product
+        && run.workflow == scope.workflow
+        && run.run_key == scope.run_key
+        && revision.company == scope.company
+        && revision.product == scope.product
+        && revision.workflow == scope.workflow
+        && revision.version == run.version
+        && run.checkpoint.scope().tenant_id() == scope.company.as_str()
+        && run.checkpoint.scope().run_id() == scope.run_key
+        && run.checkpoint.pin().graph_id() == scope.workflow
+        && u64::try_from(run.version).ok() == Some(run.checkpoint.pin().graph_revision())
+}
+
+fn pinned_replay(scope: &GraphRunScope, run: &GraphRun, revision: &GraphRevision) -> bool {
+    run.company == scope.company
+        && run.product == scope.product
+        && run.run_key == scope.run_key
+        && revision.company == run.company
+        && revision.product == run.product
+        && revision.workflow == run.workflow
+        && revision.version == run.version
+        && run.checkpoint.scope().tenant_id() == run.company.as_str()
+        && run.checkpoint.scope().run_id() == run.run_key
+        && run.checkpoint.pin().graph_id() == run.workflow
+        && u64::try_from(run.version).ok() == Some(run.checkpoint.pin().graph_revision())
+}
+
+async fn require_pinned(
+    connection: &mut PgConnection,
+    subscription: &EventSubscription,
+    event: &OwnerEvent,
+    delivery: &Delivery,
+) -> Result<(), Error> {
+    let scope = plan(subscription, event)?;
+    let (run, replayed) = match delivery {
+        Delivery::Started(run) => (run, false),
+        Delivery::Replayed(run) => (run, true),
+    };
+    let revision = PgGraphRevisionStore::new()
+        .revision(
+            connection,
+            &run.company,
+            &run.product,
+            &run.workflow,
+            run.version,
+        )
+        .await?;
+    let accepted = match &revision {
+        Some(revision) if replayed => pinned_replay(&scope, run, revision),
+        Some(revision) => pinned(&scope, run, revision),
+        None => false,
+    };
+    if accepted {
+        Ok(())
+    } else {
+        Err(revision_mismatch().into())
+    }
+}
+
 pub struct GraphWebhookSecret(String);
 
 impl std::fmt::Debug for GraphWebhookSecret {
@@ -109,15 +179,19 @@ fn signature_invalid() -> BusinessError {
 }
 
 fn timestamp_ms(header: &str) -> Option<i64> {
+    let mut stamp = None;
     for part in header.split(',') {
         if let Some(value) = part.strip_prefix("t=") {
+            if stamp.is_some() {
+                return None;
+            }
             if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
                 return None;
             }
-            return value.parse::<i64>().ok()?.checked_mul(1000);
+            stamp = Some(value.parse::<i64>().ok()?.checked_mul(1000)?);
         }
     }
-    None
+    stamp
 }
 
 #[derive(serde::Deserialize)]
@@ -145,12 +219,22 @@ struct SeenEntry {
     content: (String, String, String),
     generation: u64,
     committed: bool,
+    done: Arc<tokio::sync::Notify>,
+}
+
+type ReplayKey = (String, String, String, String);
+
+fn replay_key(event: &OwnerEvent) -> ReplayKey {
+    let (event_type, company, product) = event_content(event);
+    (event_type, company, product, event.id.clone())
 }
 
 struct Seen {
-    entries: HashMap<String, SeenEntry>,
+    entries: HashMap<ReplayKey, SeenEntry>,
     next: u64,
 }
+
+const MAX_COMMITTED: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Claim {
@@ -239,6 +323,18 @@ impl std::fmt::Debug for GraphWebhook {
     }
 }
 
+struct ClaimGuard<'a> {
+    webhook: &'a GraphWebhook,
+    event: OwnerEvent,
+    claim: Claim,
+}
+
+impl Drop for ClaimGuard<'_> {
+    fn drop(&mut self) {
+        self.webhook.forget(&self.event, self.claim);
+    }
+}
+
 impl GraphWebhook {
     pub fn new(secret: String, subscriptions: EventSubscriptions) -> Result<Self, BusinessError> {
         Self::with_limits(secret, subscriptions, MAX_BODY, SKEW_MS)
@@ -268,8 +364,9 @@ impl GraphWebhook {
 
     fn claim(&self, event: &OwnerEvent) -> Result<Claim, BusinessError> {
         let content = event_content(event);
+        let key = replay_key(event);
         let mut seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(entry) = seen.entries.get(&event.id) {
+        if let Some(entry) = seen.entries.get(&key) {
             if entry.content != content {
                 return Err(event_conflict());
             }
@@ -278,17 +375,27 @@ impl GraphWebhook {
                 owner: false,
             });
         }
+        let source_conflict = seen.entries.iter().any(|(seen_key, entry)| {
+            seen_key.1 == key.1
+                && seen_key.2 == key.2
+                && seen_key.3 == key.3
+                && entry.content.0 != content.0
+        });
+        if source_conflict {
+            return Err(event_conflict());
+        }
         seen.next = seen.next.wrapping_add(1);
         if seen.next == 0 {
             seen.next = 1;
         }
         let generation = seen.next;
         seen.entries.insert(
-            event.id.clone(),
+            key,
             SeenEntry {
                 content,
                 generation,
                 committed: false,
+                done: Arc::new(tokio::sync::Notify::new()),
             },
         );
         Ok(Claim {
@@ -299,14 +406,42 @@ impl GraphWebhook {
 
     fn commit(&self, event: &OwnerEvent, claim: Claim) {
         let content = event_content(event);
-        let mut seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(entry) = seen.entries.get_mut(&event.id) {
-            if entry.generation == claim.generation
-                && entry.content == content
-                && !entry.committed
-            {
-                entry.committed = true;
+        let key = replay_key(event);
+        let done = {
+            let mut seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
+            let done = match seen.entries.get_mut(&key) {
+                Some(entry)
+                    if entry.generation == claim.generation
+                        && entry.content == content
+                        && !entry.committed =>
+                {
+                    entry.committed = true;
+                    Some(entry.done.clone())
+                }
+                _ => None,
+            };
+            let over = seen
+                .entries
+                .values()
+                .filter(|entry| entry.committed)
+                .count()
+                .saturating_sub(MAX_COMMITTED);
+            if over > 0 {
+                let mut committed: Vec<(u64, ReplayKey)> = seen
+                    .entries
+                    .iter()
+                    .filter(|(_, entry)| entry.committed)
+                    .map(|(key, entry)| (entry.generation, key.clone()))
+                    .collect();
+                committed.sort();
+                for (_, key) in committed.into_iter().take(over) {
+                    seen.entries.remove(&key);
+                }
             }
+            done
+        };
+        if let Some(done) = done {
+            done.notify_waiters();
         }
     }
 
@@ -315,15 +450,101 @@ impl GraphWebhook {
             return;
         }
         let content = event_content(event);
-        let mut seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
-        if matches!(
-            seen.entries.get(&event.id),
-            Some(entry)
-                if entry.generation == claim.generation
-                    && entry.content == content
-                    && !entry.committed
-        ) {
-            seen.entries.remove(&event.id);
+        let key = replay_key(event);
+        let done = {
+            let mut seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
+            match seen.entries.get(&key) {
+                Some(entry)
+                    if entry.generation == claim.generation
+                        && entry.content == content
+                        && !entry.committed => {}
+                _ => return,
+            }
+            seen.entries
+                .remove(&key)
+                .map(|entry| entry.done)
+        };
+        if let Some(done) = done {
+            done.notify_waiters();
+        }
+    }
+
+    fn content_conflict(&self, event: &OwnerEvent) -> bool {
+        let content = event_content(event);
+        let seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
+        seen.entries
+            .iter()
+            .any(|(key, entry)| key.3 == event.id && entry.content != content)
+    }
+
+    fn source_conflict(&self, event: &OwnerEvent) -> bool {
+        let content = event_content(event);
+        let seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
+        seen.entries.iter().any(|(key, entry)| {
+            key.1 == content.1
+                && key.2 == content.2
+                && key.3 == event.id
+                && entry.content.0 != content.0
+        })
+    }
+
+    fn authorize(&self, event: &OwnerEvent) -> Result<(), BusinessError> {
+        if self.source_conflict(event) {
+            return Err(event_conflict());
+        }
+        match self.subscriptions.resolve(event) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                if self.content_conflict(event) {
+                    Err(event_conflict())
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    async fn claim_and_wait(&self, event: &OwnerEvent) -> Result<Claim, BusinessError> {
+        loop {
+            let claim = self.claim(event)?;
+            if claim.owner {
+                return Ok(claim);
+            }
+            let content = event_content(event);
+            let key = replay_key(event);
+            let done = {
+                let seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
+                match seen.entries.get(&key) {
+                    Some(entry)
+                        if entry.generation == claim.generation
+                            && entry.content == content =>
+                    {
+                        if entry.committed {
+                            return Ok(claim);
+                        }
+                        entry.done.clone()
+                    }
+                    _ => continue,
+                }
+            };
+            let mut notified = Box::pin(done.clone().notified_owned());
+            notified.as_mut().enable();
+            let settled = {
+                let seen = self.seen.lock().unwrap_or_else(|error| error.into_inner());
+                match seen.entries.get(&key) {
+                    Some(entry)
+                        if entry.generation == claim.generation
+                            && entry.content == content =>
+                    {
+                        entry.committed
+                    }
+                    _ => true,
+                }
+            };
+            if settled {
+                continue;
+            }
+            notified.await;
         }
     }
 
@@ -374,15 +595,30 @@ impl GraphWebhook {
         now_ms: i64,
     ) -> Result<Delivery, Error> {
         let event = self.authenticate(signature, body, now_ms)?;
-        let claim = self.claim(&event)?;
+        self.authorize(&event)?;
+        let subscription = self.subscriptions.resolve(&event)?.clone();
+        let claim = self.claim_and_wait(&event).await?;
+        let _guard = ClaimGuard {
+            webhook: self,
+            event: event.clone(),
+            claim,
+        };
         match self
             .subscriptions
             .deliver(store, connection, &event, now_ms)
             .await
         {
             Ok(delivery) => {
-                self.commit(&event, claim);
-                Ok(delivery)
+                match require_pinned(connection, &subscription, &event, &delivery).await {
+                    Ok(()) => {
+                        self.commit(&event, claim);
+                        Ok(delivery)
+                    }
+                    Err(error) => {
+                        self.forget(&event, claim);
+                        Err(error)
+                    }
+                }
             }
             Err(error) => {
                 self.forget(&event, claim);
@@ -428,16 +664,20 @@ impl GraphWebhookSink for PgGraphWebhookSink {
         let store = self.store;
         let event = event.clone();
         Box::pin(async move {
+            if let Err(error) = webhook.authorize(&event) {
+                return Err(error.into());
+            }
             let claim = match webhook.claim(&event) {
                 Ok(claim) => claim,
                 Err(error) => return Err(error.into()),
             };
-            if let Err(error) = webhook.subscriptions.resolve(&event) {
-                webhook.forget(&event, claim);
-                return Err(error.into());
-            }
             let kept = webhook.clone();
             let seen_event = event.clone();
+            let _guard = ClaimGuard {
+                webhook: &kept,
+                event: seen_event.clone(),
+                claim,
+            };
             let result = unit
                 .run::<GraphWebhookOutcome, BusinessError, _>(
                     TransactionOptions::default(),
@@ -445,14 +685,17 @@ impl GraphWebhookSink for PgGraphWebhookSink {
                         let webhook = webhook.clone();
                         let event = event.clone();
                         Box::pin(async move {
-                            match webhook
+                            let subscription =
+                                webhook.subscriptions.resolve(&event)?.clone();
+                            let delivery = webhook
                                 .subscriptions
                                 .deliver(&store, connection, &event, now_ms)
-                                .await?
-                            {
-                                Delivery::Started(_) => Ok(GraphWebhookOutcome::Started),
-                                Delivery::Replayed(_) => Ok(GraphWebhookOutcome::Replayed),
-                            }
+                                .await?;
+                            require_pinned(connection, &subscription, &event, &delivery).await?;
+                            Ok(match delivery {
+                                Delivery::Started(_) => GraphWebhookOutcome::Started,
+                                Delivery::Replayed(_) => GraphWebhookOutcome::Replayed,
+                            })
                         })
                     },
                 )
@@ -560,11 +803,13 @@ impl GraphWebhookHttpState {
         let signature = signature.to_str().map_err(|_| signature_invalid())?;
         let now_ms = self.clock.now().get();
         let event = self.webhook.authenticate(Some(signature), body, now_ms)?;
-        let claim = self.webhook.claim(&event)?;
-        if let Err(error) = self.webhook.subscriptions.resolve(&event) {
-            self.webhook.forget(&event, claim);
-            return Err(error);
-        }
+        self.webhook.authorize(&event)?;
+        let claim = self.webhook.claim_and_wait(&event).await?;
+        let _guard = ClaimGuard {
+            webhook: &self.webhook,
+            event: event.clone(),
+            claim,
+        };
         let outcome = match self.sink.deliver(&event, now_ms).await {
             Ok(outcome) => {
                 self.webhook.commit(&event, claim);
@@ -605,12 +850,16 @@ pub fn graph_webhook_router(
         }))
 }
 
-pub fn graph_webhook_configured_router(
+pub fn graph_webhook_configured_router<F>(
     config: GraphWebhookConfig,
-    sink: Arc<dyn GraphWebhookSink>,
+    sink: F,
     clock: Arc<dyn Clock + Send + Sync>,
-) -> Result<Router, BusinessError> {
-    Ok(graph_webhook_router(config.into_webhook()?, sink, clock))
+) -> Result<Router, BusinessError>
+where
+    F: FnOnce(Arc<GraphWebhook>) -> Arc<dyn GraphWebhookSink>,
+{
+    let webhook = config.into_webhook()?;
+    Ok(graph_webhook_router(webhook.clone(), sink(webhook), clock))
 }
 
 #[cfg(test)]
@@ -959,10 +1208,39 @@ mod tests {
             "GRAPH_WEBHOOK_SIGNATURE_INVALID"
         );
         let header = sign(SECRET, "1700000000", BODY);
+        let hex = header.split("v1=").nth(1).unwrap();
+        let absent = format!("v1={hex}");
+        assert_eq!(
+            code(webhook().verify(Some(&absent), BODY.as_bytes(), NOW_MS)),
+            "GRAPH_WEBHOOK_SIGNATURE_INVALID"
+        );
         assert_eq!(
             code(webhook().verify(Some(&header), &[0xff, 0xfe], NOW_MS)),
             "GRAPH_WEBHOOK_SIGNATURE_INVALID"
         );
+    }
+
+    #[test]
+    fn duplicate_timestamp_parts_rejected_and_owner_v1_candidates_preserved() {
+        let valid = sign(SECRET, "1700000000", BODY);
+        for header in [
+            format!("{valid},t=1700000000"),
+            format!("{valid},t=1699990000"),
+            format!("{valid},t=1700000300"),
+            format!("{valid},t="),
+            format!("t=1699990000,{valid}"),
+        ] {
+            assert_eq!(
+                code(webhook().verify(Some(&header), BODY.as_bytes(), NOW_MS)),
+                "GRAPH_WEBHOOK_SIGNATURE_INVALID",
+                "header={header}"
+            );
+        }
+        let hex = valid.split("v1=").nth(1).unwrap();
+        let multi = format!("t=1700000000,v1=bad,v1={hex}");
+        assert!(webhook()
+            .verify(Some(&multi), BODY.as_bytes(), NOW_MS)
+            .is_ok());
     }
 
     use axum::body::Body as HttpBody;
@@ -1000,21 +1278,131 @@ mod tests {
         }
 
         fn ids(&self) -> Vec<String> {
-            self.calls.lock().unwrap().clone()
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|call| call.rsplit('\0').next().unwrap().to_owned())
+                .collect()
         }
     }
 
     impl GraphWebhookSink for FakeSink {
         fn deliver<'a>(&'a self, event: &'a OwnerEvent, _now_ms: i64) -> GraphWebhookFuture<'a> {
             Box::pin(async move {
+                let call = format!(
+                    "{}\0{}\0{}\0{}",
+                    event.event_type,
+                    event.company.as_str(),
+                    event.product,
+                    event.id
+                );
                 let mut calls = self.calls.lock().unwrap();
-                let outcome = if calls.iter().any(|id| id == &event.id) {
+                let outcome = if calls.contains(&call) {
+                    GraphWebhookOutcome::Replayed
+                } else {
+                    GraphWebhookOutcome::Started
+                };
+                calls.push(call);
+                Ok(outcome)
+            })
+        }
+    }
+
+    struct GatedSink {
+        calls: std::sync::Mutex<Vec<String>>,
+        entered: Arc<tokio::sync::Notify>,
+        gate: Arc<tokio::sync::Notify>,
+    }
+
+    impl GatedSink {
+        fn new() -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                entered: Arc::new(tokio::sync::Notify::new()),
+                gate: Arc::new(tokio::sync::Notify::new()),
+            }
+        }
+
+        fn ids(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl GraphWebhookSink for GatedSink {
+        fn deliver<'a>(&'a self, event: &'a OwnerEvent, _now_ms: i64) -> GraphWebhookFuture<'a> {
+            Box::pin(async move {
+                let outcome = {
+                    let mut calls = self.calls.lock().unwrap();
+                    calls.push(event.id.clone());
+                    if calls.len() == 1 {
+                        GraphWebhookOutcome::Started
+                    } else {
+                        GraphWebhookOutcome::Replayed
+                    }
+                };
+                if outcome == GraphWebhookOutcome::Started {
+                    self.entered.notify_one();
+                    self.gate.notified().await;
+                }
+                Ok(outcome)
+            })
+        }
+    }
+
+    struct FlakySink {
+        calls: std::sync::Mutex<Vec<String>>,
+        fail_next: std::sync::Mutex<bool>,
+    }
+
+    impl FlakySink {
+        fn new() -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                fail_next: std::sync::Mutex::new(true),
+            }
+        }
+
+        fn ids(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl GraphWebhookSink for FlakySink {
+        fn deliver<'a>(&'a self, event: &'a OwnerEvent, _now_ms: i64) -> GraphWebhookFuture<'a> {
+            Box::pin(async move {
+                let mut fail_next = self.fail_next.lock().unwrap();
+                if *fail_next {
+                    *fail_next = false;
+                    return Err(unavailable().into());
+                }
+                let mut calls = self.calls.lock().unwrap();
+                let outcome = if calls.contains(&event.id) {
                     GraphWebhookOutcome::Replayed
                 } else {
                     GraphWebhookOutcome::Started
                 };
                 calls.push(event.id.clone());
                 Ok(outcome)
+            })
+        }
+    }
+
+    struct SharedProbeSink {
+        webhook: Arc<GraphWebhook>,
+        owners: Arc<std::sync::Mutex<Vec<bool>>>,
+    }
+
+    impl GraphWebhookSink for SharedProbeSink {
+        fn deliver<'a>(&'a self, event: &'a OwnerEvent, _now_ms: i64) -> GraphWebhookFuture<'a> {
+            Box::pin(async move {
+                let claim = match self.webhook.claim(event) {
+                    Ok(claim) => claim,
+                    Err(error) => return Err(error.into()),
+                };
+                self.owners.lock().unwrap().push(claim.owner);
+                self.webhook.commit(event, claim);
+                Ok(GraphWebhookOutcome::Started)
             })
         }
     }
@@ -1145,6 +1533,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_combined_duplicate_timestamp_header_rejected_without_sink() {
+        let clock = Arc::new(MutableClock::new(NOW_MS));
+        let (app, sink) = app(webhook(), clock);
+        let valid = sign(SECRET, "1700000000", BODY);
+        for header in [
+            format!("{valid},t=1700000000"),
+            format!("{valid},t=1699990000"),
+            format!("{valid},{valid}"),
+        ] {
+            let (status, body) =
+                call(app.clone(), &[(SIGNATURE_HEADER, header.clone())], BODY).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "header={header} body={body}");
+            assert!(
+                body.contains("GRAPH_WEBHOOK_SIGNATURE_INVALID"),
+                "body={body}"
+            );
+        }
+        assert!(sink.ids().is_empty());
+    }
+
+    #[tokio::test]
     async fn http_oversize_rejected_before_sink() {
         let clock = Arc::new(MutableClock::new(NOW_MS));
         let limited = GraphWebhook::with_limits(SECRET.into(), registry(), 64, SKEW_MS).unwrap();
@@ -1167,7 +1576,7 @@ mod tests {
             vec![subscription()],
         )
         .unwrap();
-        let app = graph_webhook_configured_router(config, sink_port, clock).unwrap();
+        let app = graph_webhook_configured_router(config, |_| sink_port, clock).unwrap();
         let header = sign(SECRET, "1700000000", BODY);
         let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], BODY).await;
         assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
@@ -1189,7 +1598,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_mutated_replay_rejected_without_enqueue() {
+    async fn http_invalid_tenant_replay_rejected_then_valid_same_id_accepted() {
+        let clock = Arc::new(MutableClock::new(NOW_MS));
+        let (app, sink) = app(webhook(), clock);
+        let foreign = BODY.replace("company-1", "company-2");
+        let foreign_header = sign(SECRET, "1700000000", &foreign);
+        for _ in 0..2 {
+            let (status, body) = call(
+                app.clone(),
+                &[(SIGNATURE_HEADER, foreign_header.clone())],
+                &foreign,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "body={body}");
+            assert!(body.contains("GRAPH_EVENT_SCOPE_MISMATCH"), "body={body}");
+            assert!(sink.ids().is_empty());
+        }
+        let header = sign(SECRET, "1700000000", BODY);
+        let (status, body) = call(
+            app.clone(),
+            &[(SIGNATURE_HEADER, header.clone())],
+            BODY,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+        assert!(body.contains("\"delivery\":\"started\""), "body={body}");
+        let (status, body) = call(app, &[(SIGNATURE_HEADER, header)], BODY).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert!(body.contains("\"delivery\":\"replayed\""), "body={body}");
+        assert_eq!(
+            sink.ids(),
+            vec!["evt-1".to_owned(), "evt-1".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn http_same_id_other_authenticated_trigger_is_not_replay() {
         let clock = Arc::new(MutableClock::new(NOW_MS));
         let mut issued = subscription();
         issued.id = "invoice-issued".into();
@@ -1209,29 +1653,37 @@ mod tests {
         let header = sign(SECRET, "1700000000", BODY);
         let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], BODY).await;
         assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+        assert!(body.contains("\"delivery\":\"started\""), "body={body}");
         assert_eq!(sink.ids(), vec!["evt-1".to_owned()]);
-        for mutated in [
-            r#"{"id":"evt-1","event_type":"finance.invoice.issued","company":"company-1","product":"finance"}"#,
+        let crm = r#"{"id":"evt-1","event_type":"finance.invoice.paid","company":"company-1","product":"crm"}"#;
+        let issued = r#"{"id":"evt-1","event_type":"finance.invoice.issued","company":"company-1","product":"finance"}"#;
+        let header = sign(SECRET, "1700000000", issued);
+        let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], issued).await;
+        assert_eq!(status, StatusCode::CONFLICT, "body={body}");
+        assert!(
+            body.contains("GRAPH_WEBHOOK_EVENT_CONFLICT"),
+            "body={body}"
+        );
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned()]);
+        for other in [
             r#"{"id":"evt-1","event_type":"finance.invoice.paid","company":"company-2","product":"finance"}"#,
-            r#"{"id":"evt-1","event_type":"finance.invoice.paid","company":"company-1","product":"crm"}"#,
+            crm,
         ] {
-            let header = sign(SECRET, "1700000000", mutated);
-            let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], mutated).await;
-            assert_eq!(status, StatusCode::CONFLICT, "body={body}");
-            assert!(
-                body.contains("GRAPH_WEBHOOK_EVENT_CONFLICT"),
-                "body={body}"
-            );
-            assert_eq!(sink.ids(), vec!["evt-1".to_owned()]);
+            let header = sign(SECRET, "1700000000", other);
+            let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], other).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+            assert!(body.contains("\"delivery\":\"started\""), "body={body}");
         }
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned(); 3]);
         let header = sign(SECRET, "1700000000", BODY);
-        let (status, body) = call(app, &[(SIGNATURE_HEADER, header)], BODY).await;
+        let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], BODY).await;
         assert_eq!(status, StatusCode::OK, "body={body}");
         assert!(body.contains("\"delivery\":\"replayed\""), "body={body}");
-        assert_eq!(
-            sink.ids(),
-            vec!["evt-1".to_owned(), "evt-1".to_owned()]
-        );
+        let header = sign(SECRET, "1700000000", crm);
+        let (status, body) = call(app, &[(SIGNATURE_HEADER, header)], crm).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert!(body.contains("\"delivery\":\"replayed\""), "body={body}");
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned(); 5]);
     }
 
     #[tokio::test]
@@ -1304,6 +1756,36 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn http_same_source_changed_type_rejected_without_enqueue() {
+        let clock = Arc::new(MutableClock::new(NOW_MS));
+        let mut issued = subscription();
+        issued.id = "invoice-issued".into();
+        issued.event_type = "finance.invoice.issued".into();
+        issued.workflow = "issue".into();
+        let registry = EventSubscriptions::new(vec![subscription(), issued]).unwrap();
+        let webhook = GraphWebhook::new(SECRET.into(), registry).unwrap();
+        let (app, sink) = app(webhook, clock);
+        let header = sign(SECRET, "1700000000", BODY);
+        let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned()]);
+        let altered = BODY.replace("finance.invoice.paid", "finance.invoice.issued");
+        let header = sign(SECRET, "1700000000", &altered);
+        let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], &altered).await;
+        assert_eq!(status, StatusCode::CONFLICT, "body={body}");
+        assert!(
+            body.contains("GRAPH_WEBHOOK_EVENT_CONFLICT"),
+            "body={body}"
+        );
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned()]);
+        let header = sign(SECRET, "1700000000", BODY);
+        let (status, body) = call(app, &[(SIGNATURE_HEADER, header)], BODY).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert!(body.contains("\"delivery\":\"replayed\""), "body={body}");
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned(); 2]);
+    }
+
     fn owned_event(id: &str, product: &str) -> OwnerEvent {
         OwnerEvent {
             id: id.into(),
@@ -1319,18 +1801,25 @@ mod tests {
         let event = owned_event("evt-commit-1", "finance");
         let mutated = owned_event("evt-commit-1", "crm");
         let claim = webhook.claim(&event).unwrap();
+        let other = webhook.claim(&mutated).unwrap();
+        assert!(other.owner);
+        assert_ne!(other.generation, claim.generation);
         webhook.commit(&mutated, claim);
-        assert_eq!(
-            code(webhook.claim(&mutated)),
-            "GRAPH_WEBHOOK_EVENT_CONFLICT"
-        );
+        webhook.commit(&event, other);
         let duplicate = webhook.claim(&event).unwrap();
         assert!(!duplicate.owner);
-        webhook.commit(&event, duplicate);
-        assert_eq!(
-            code(webhook.claim(&mutated)),
-            "GRAPH_WEBHOOK_EVENT_CONFLICT"
-        );
+        assert_eq!(duplicate.generation, claim.generation);
+        webhook.forget(&event, claim);
+        let reclaimed = webhook.claim(&event).unwrap();
+        assert!(reclaimed.owner);
+        assert_ne!(reclaimed.generation, claim.generation);
+        let other_duplicate = webhook.claim(&mutated).unwrap();
+        assert!(!other_duplicate.owner);
+        assert_eq!(other_duplicate.generation, other.generation);
+        webhook.commit(&mutated, other);
+        let other_settled = webhook.claim(&mutated).unwrap();
+        assert!(!other_settled.owner);
+        assert_eq!(other_settled.generation, other.generation);
     }
 
     #[test]
@@ -1341,6 +1830,9 @@ mod tests {
         let claim = webhook.claim(&event).unwrap();
         webhook.forget(&event, claim);
         webhook.commit(&event, claim);
+        let reclaimed = webhook.claim(&event).unwrap();
+        assert!(reclaimed.owner);
+        assert_ne!(reclaimed.generation, claim.generation);
         assert!(webhook.claim(&mutated).unwrap().owner);
     }
 
@@ -1348,7 +1840,6 @@ mod tests {
     fn concurrent_stale_forget_cannot_erase_successful_retry() {
         let webhook = webhook();
         let event = owned_event("evt-race-1", "finance");
-        let mutated = owned_event("evt-race-1", "crm");
         let owner = webhook.claim(&event).unwrap();
         let duplicate = webhook.claim(&event).unwrap();
         assert!(owner.owner);
@@ -1356,13 +1847,12 @@ mod tests {
         assert_eq!(owner.generation, duplicate.generation);
         webhook.commit(&event, duplicate);
         webhook.forget(&event, owner);
-        assert_eq!(
-            code(webhook.claim(&mutated)),
-            "GRAPH_WEBHOOK_EVENT_CONFLICT"
-        );
+        webhook.forget(&event, duplicate);
+        let settled = webhook.claim(&event).unwrap();
+        assert!(!settled.owner);
+        assert_eq!(settled.generation, owner.generation);
 
         let event = owned_event("evt-race-2", "finance");
-        let mutated = owned_event("evt-race-2", "crm");
         let owner = webhook.claim(&event).unwrap();
         let duplicate = webhook.claim(&event).unwrap();
         webhook.forget(&event, owner);
@@ -1372,47 +1862,45 @@ mod tests {
         webhook.commit(&event, retry);
         webhook.forget(&event, duplicate);
         webhook.forget(&event, owner);
-        assert_eq!(
-            code(webhook.claim(&mutated)),
-            "GRAPH_WEBHOOK_EVENT_CONFLICT"
-        );
-        assert!(webhook.claim(&event).is_ok());
+        let settled = webhook.claim(&event).unwrap();
+        assert!(!settled.owner);
+        assert_eq!(settled.generation, retry.generation);
 
         let event = owned_event("evt-race-3", "finance");
-        let mutated = owned_event("evt-race-3", "crm");
         let owner = webhook.claim(&event).unwrap();
         let duplicate = webhook.claim(&event).unwrap();
         webhook.forget(&event, duplicate);
-        assert_eq!(
-            code(webhook.claim(&mutated)),
-            "GRAPH_WEBHOOK_EVENT_CONFLICT"
-        );
+        let settled = webhook.claim(&event).unwrap();
+        assert!(!settled.owner);
+        assert_eq!(settled.generation, owner.generation);
         webhook.forget(&event, owner);
-        assert!(webhook.claim(&mutated).unwrap().owner);
+        let reclaimed = webhook.claim(&event).unwrap();
+        assert!(reclaimed.owner);
+        assert_ne!(reclaimed.generation, owner.generation);
 
         let event = owned_event("evt-race-4", "finance");
-        let mutated = owned_event("evt-race-4", "crm");
         let owner = webhook.claim(&event).unwrap();
         let duplicate = webhook.claim(&event).unwrap();
         assert!(owner.owner);
         assert!(!duplicate.owner);
         assert_eq!(owner.generation, duplicate.generation);
         webhook.forget(&event, owner);
-        let reclaim = webhook.claim(&mutated).unwrap();
+        let reclaim = webhook.claim(&event).unwrap();
         assert!(reclaim.owner);
         assert_ne!(reclaim.generation, duplicate.generation);
         webhook.commit(&event, duplicate);
-        assert!(webhook.claim(&mutated).is_ok());
-        assert_eq!(
-            code(webhook.claim(&event)),
-            "GRAPH_WEBHOOK_EVENT_CONFLICT"
-        );
-        webhook.commit(&mutated, reclaim);
-        assert!(webhook.claim(&mutated).is_ok());
-        assert_eq!(
-            code(webhook.claim(&event)),
-            "GRAPH_WEBHOOK_EVENT_CONFLICT"
-        );
+        webhook.forget(&event, reclaim);
+        let again = webhook.claim(&event).unwrap();
+        assert!(again.owner);
+        assert_ne!(again.generation, reclaim.generation);
+        assert_ne!(again.generation, duplicate.generation);
+        webhook.commit(&event, again);
+        webhook.forget(&event, duplicate);
+        webhook.forget(&event, owner);
+        webhook.forget(&event, reclaim);
+        let settled = webhook.claim(&event).unwrap();
+        assert!(!settled.owner);
+        assert_eq!(settled.generation, again.generation);
     }
 
     #[test]
@@ -1439,9 +1927,273 @@ mod tests {
             .iter()
             .all(|claim| claim.generation == claims[0].generation));
         let mutated = owned_event("evt-race-threads", "crm");
+        let other = webhook.claim(&mutated).unwrap();
+        assert!(other.owner);
+        assert_ne!(other.generation, claims[0].generation);
+        let settled = webhook.claim(&event).unwrap();
+        assert!(!settled.owner);
+        assert_eq!(settled.generation, claims[0].generation);
+    }
+
+    #[test]
+    fn committed_entries_are_bounded_without_evicting_in_flight() {
+        let webhook = webhook();
+        let pending = owned_event("evt-cap-pending", "finance");
+        let pending_claim = webhook.claim(&pending).unwrap();
+        let mut first = owned_event("evt-cap-0", "finance");
+        for index in 0..=MAX_COMMITTED {
+            let event = owned_event(&format!("evt-cap-{index}"), "finance");
+            if index == 0 {
+                first = event.clone();
+            }
+            let claim = webhook.claim(&event).unwrap();
+            webhook.commit(&event, claim);
+        }
+        assert!(webhook.claim(&first).unwrap().owner);
+        let last = owned_event(&format!("evt-cap-{MAX_COMMITTED}"), "finance");
+        assert!(!webhook.claim(&last).unwrap().owner);
+        let renewed = webhook.claim(&pending).unwrap();
+        assert!(!renewed.owner);
+        assert_eq!(renewed.generation, pending_claim.generation);
+    }
+
+    #[test]
+    fn authorize_conflicts_on_in_flight_mutated_replay() {
+        let webhook = webhook();
+        let event = owned_event("evt-auth-1", "finance");
+        let mut mutated = owned_event("evt-auth-1", "finance");
+        mutated.company = CompanyId::new("company-2").unwrap();
         assert_eq!(
-            code(webhook.claim(&mutated)),
+            code(webhook.authorize(&mutated)),
+            "GRAPH_EVENT_SCOPE_MISMATCH"
+        );
+        let claim = webhook.claim(&event).unwrap();
+        assert_eq!(
+            code(webhook.authorize(&mutated)),
             "GRAPH_WEBHOOK_EVENT_CONFLICT"
+        );
+        assert!(webhook.authorize(&event).is_ok());
+        webhook.commit(&event, claim);
+        assert_eq!(
+            code(webhook.authorize(&mutated)),
+            "GRAPH_WEBHOOK_EVENT_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn pinned_binds_exact_tenant_workflow_and_immutable_revision() {
+        use erpx_platform_shared_server::public::UserId;
+        use erpx_workflow_server::public::graph::{
+            EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind,
+        };
+        use erpx_workflow_server::public::graph_run::{CheckpointScope, CheckpointState};
+
+        fn node(id: &str, kind: NodeKind) -> GraphNode {
+            GraphNode {
+                id: id.into(),
+                kind,
+                label: None,
+                config: None,
+            }
+        }
+
+        fn edge(id: &str, from: &str, to: &str) -> GraphEdge {
+            GraphEdge {
+                id: id.into(),
+                from: from.into(),
+                to: to.into(),
+                kind: EdgeKind::Next,
+                label: None,
+                config: None,
+            }
+        }
+
+        let document = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![edge("e1", "s", "t"), edge("e2", "t", "e")],
+        )
+        .unwrap();
+        let event = owned_event("evt-pin-1", "finance");
+        let bound = subscription();
+        let scope = plan(&bound, &event).unwrap();
+        let checkpoint = CheckpointState::for_document(
+            CheckpointScope::new("company-1", &scope.run_key).unwrap(),
+            "approve",
+            1,
+            &document,
+            "s",
+        )
+        .unwrap();
+        let run = GraphRun {
+            company: scope.company.clone(),
+            product: scope.product.clone(),
+            workflow: scope.workflow.clone(),
+            run_key: scope.run_key.clone(),
+            start_node: "s".into(),
+            version: 1,
+            status: "pending".into(),
+            cursor_node: None,
+            cursor_seq: 0,
+            lease_token: None,
+            lease_fence: 0,
+            lease_until: None,
+            created_at: 1,
+            updated_at: 1,
+            checkpoint,
+        };
+        let revision = GraphRevision {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            version: 1,
+            document,
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 1,
+        };
+        assert!(pinned(&scope, &run, &revision));
+        let mut stale = revision.clone();
+        stale.version = 2;
+        assert!(!pinned(&scope, &run, &stale));
+        let mut foreign_company = revision.clone();
+        foreign_company.company = CompanyId::new("company-2").unwrap();
+        assert!(!pinned(&scope, &run, &foreign_company));
+        let mut foreign_workflow = revision.clone();
+        foreign_workflow.workflow = "settle".into();
+        assert!(!pinned(&scope, &run, &foreign_workflow));
+        let mut foreign_run = run.clone();
+        foreign_run.company = CompanyId::new("company-2").unwrap();
+        assert!(!pinned(&scope, &foreign_run, &revision));
+        let mut wrong_pin = run.clone();
+        wrong_pin.version = 2;
+        assert!(!pinned(&scope, &wrong_pin, &revision));
+        let prior_checkpoint = CheckpointState::for_document(
+            CheckpointScope::new("company-1", &scope.run_key).unwrap(),
+            "ship",
+            1,
+            &revision.document,
+            "s",
+        )
+        .unwrap();
+        let mut prior_run = run.clone();
+        prior_run.workflow = "ship".into();
+        prior_run.checkpoint = prior_checkpoint;
+        let mut prior_revision = revision.clone();
+        prior_revision.workflow = "ship".into();
+        assert!(!pinned(&scope, &prior_run, &prior_revision));
+        assert!(pinned_replay(&scope, &prior_run, &prior_revision));
+        let mut foreign_prior = prior_run.clone();
+        foreign_prior.company = CompanyId::new("company-2").unwrap();
+        assert!(!pinned_replay(&scope, &foreign_prior, &prior_revision));
+        let mut moved_prior = prior_run.clone();
+        moved_prior.run_key = "evt:other".into();
+        assert!(!pinned_replay(&scope, &moved_prior, &prior_revision));
+    }
+
+    #[tokio::test]
+    async fn configured_router_shares_one_webhook_with_sink() {
+        let clock = Arc::new(MutableClock::new(NOW_MS));
+        let owners = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_owners = owners.clone();
+        let config = GraphWebhookConfig::new(
+            GraphWebhookSecret::new(SECRET.into()).unwrap(),
+            vec![subscription()],
+        )
+        .unwrap();
+        let app = graph_webhook_configured_router(
+            config,
+            move |webhook| {
+                let sink: Arc<dyn GraphWebhookSink> = Arc::new(SharedProbeSink {
+                    webhook,
+                    owners: sink_owners,
+                });
+                sink
+            },
+            clock,
+        )
+        .unwrap();
+        let header = sign(SECRET, "1700000000", BODY);
+        let (status, body) = call(app, &[(SIGNATURE_HEADER, header)], BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+        assert_eq!(*owners.lock().unwrap(), vec![false]);
+    }
+
+    #[tokio::test]
+    async fn http_simultaneous_duplicate_waits_for_durable_acceptance() {
+        let clock = Arc::new(MutableClock::new(NOW_MS));
+        let sink = Arc::new(GatedSink::new());
+        let sink_port: Arc<dyn GraphWebhookSink> = sink.clone();
+        let app = graph_webhook_router(Arc::new(webhook()), sink_port, clock);
+        let header = sign(SECRET, "1700000000", BODY);
+        let first_app = app.clone();
+        let first_header = header.clone();
+        let first = tokio::spawn(async move {
+            call(first_app, &[(SIGNATURE_HEADER, first_header)], BODY).await
+        });
+        sink.entered.notified().await;
+        let foreign = BODY.replace("company-1", "company-2");
+        let foreign_header = sign(SECRET, "1700000000", &foreign);
+        let (status, body) = call(
+            app.clone(),
+            &[(SIGNATURE_HEADER, foreign_header)],
+            &foreign,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "body={body}");
+        assert!(
+            body.contains("GRAPH_WEBHOOK_EVENT_CONFLICT"),
+            "body={body}"
+        );
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned()]);
+        let duplicate_app = app.clone();
+        let duplicate_header = header.clone();
+        let duplicate = tokio::spawn(async move {
+            call(duplicate_app, &[(SIGNATURE_HEADER, duplicate_header)], BODY).await
+        });
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!first.is_finished());
+        assert!(!duplicate.is_finished());
+        assert_eq!(sink.ids(), vec!["evt-1".to_owned()]);
+        sink.gate.notify_one();
+        let (status, body) = first.await.unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+        assert!(body.contains("\"delivery\":\"started\""), "body={body}");
+        let (status, body) = duplicate.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert!(body.contains("\"delivery\":\"replayed\""), "body={body}");
+        assert_eq!(
+            sink.ids(),
+            vec!["evt-1".to_owned(), "evt-1".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn http_deferred_retry_after_sink_failure_starts_then_replays() {
+        let clock = Arc::new(MutableClock::new(NOW_MS));
+        let sink = Arc::new(FlakySink::new());
+        let sink_port: Arc<dyn GraphWebhookSink> = sink.clone();
+        let app = graph_webhook_router(Arc::new(webhook()), sink_port, clock.clone());
+        let header = sign(SECRET, "1700000000", BODY);
+        let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, header)], BODY).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body={body}");
+        assert!(body.contains("GRAPH_WEBHOOK_UNAVAILABLE"), "body={body}");
+        assert!(sink.ids().is_empty());
+        clock.set(NOW_MS + 60_000);
+        let retry = sign(SECRET, "1700000060", BODY);
+        let (status, body) = call(app.clone(), &[(SIGNATURE_HEADER, retry.clone())], BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+        assert!(body.contains("\"delivery\":\"started\""), "body={body}");
+        let (status, body) = call(app, &[(SIGNATURE_HEADER, retry)], BODY).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert!(body.contains("\"delivery\":\"replayed\""), "body={body}");
+        assert_eq!(
+            sink.ids(),
+            vec!["evt-1".to_owned(), "evt-1".to_owned()]
         );
     }
 }
