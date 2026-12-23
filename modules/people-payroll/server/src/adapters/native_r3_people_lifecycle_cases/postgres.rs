@@ -13,7 +13,8 @@
 use super::application::{BatchChildPlan, CaseFuture, CaseReads, CaseUnit};
 use super::domain::{
     BatchResult, Binding, CurrentCase, CurrentEmployee, EngagementRow, LegacyCaseRow,
-    OP_BATCH_SUBMIT, OP_SUBMIT, OldGrant, PlannedStatement, PreviewPositionRow, RecommendedLeave,
+    OP_BATCH_SUBMIT, OP_DRAFT, OP_SUBMIT, OldGrant, PlannedStatement, PreviewPositionRow,
+    RecommendedLeave,
     RecommendedPay, SavePlan, SavePosition, SaveResult, SettingsDef, changed, clearance_permission,
     err, parse_settings_def,
 };
@@ -73,8 +74,7 @@ pub const SQL_BATCH_PEOPLE: &str = "SELECT e.id engagement_id,e.person_id,e.stat
 pub const SQL_BATCH_POSITIONS: &str =
     "SELECT id FROM organization_positions WHERE company_id=$1 AND active=1";
 /// Workflow replay read (binds `[key]`).
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json FROM command_receipts WHERE command_id=$1";
 /// Guard `org_guard_organization_graph` (Organization owned,
 /// renumbered; snapshot binds last) — same literal as the writes slice.
 pub const GUARD_ORG_GRAPH: &str = r#"((SELECT jsonb_build_object(
@@ -732,8 +732,32 @@ fn prior_result<T: serde::de::DeserializeOwned>(
     serde_json::from_str(&text).map_err(|_| unavailable())
 }
 
+fn receipt_owner_matches(
+    saved_operation: &str,
+    saved_actor: &str,
+    saved_record: &str,
+    saved_authority: Option<&str>,
+    actor: &LifecycleActor,
+    operation: &str,
+    record_id: &str,
+) -> bool {
+    if saved_operation != operation || saved_actor != actor.user_id || saved_record != record_id {
+        return false;
+    }
+    let Some(saved_authority) = saved_authority else {
+        return false;
+    };
+    let Ok(authority) = serde_json::from_str::<Value>(saved_authority) else {
+        return false;
+    };
+    authority.get("companyId").and_then(Value::as_str) == Some(actor.company_id.as_str())
+}
+
 async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
+    actor: &LifecycleActor,
+    operation: &str,
+    record_id: &str,
     key: &str,
     hash: &str,
 ) -> Result<Option<T>, TxError> {
@@ -747,6 +771,26 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
             let stored: String = row
                 .try_get("request_hash")
                 .map_err(|_| biz(unavailable()))?;
+            let saved_operation: String =
+                row.try_get("operation").map_err(|_| biz(unavailable()))?;
+            let saved_actor: String =
+                row.try_get("actor_id").map_err(|_| biz(unavailable()))?;
+            let saved_record: String =
+                row.try_get("record_id").map_err(|_| biz(unavailable()))?;
+            let saved_authority: Option<String> = row
+                .try_get("authority_json")
+                .map_err(|_| biz(unavailable()))?;
+            if !receipt_owner_matches(
+                &saved_operation,
+                &saved_actor,
+                &saved_record,
+                saved_authority.as_deref(),
+                actor,
+                operation,
+                record_id,
+            ) {
+                return Err(biz(conflict()));
+            }
             let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
             Ok(Some(prior_result(&stored, raw, hash).map_err(biz)?))
         }
@@ -932,7 +976,10 @@ async fn apply_plan(
     hash: &str,
     now_ms: i64,
 ) -> Result<SaveResult, TxError> {
-    if let Some(prior) = replay_in_tx::<SaveResult>(&mut *connection, key, hash).await? {
+    if let Some(prior) =
+        replay_in_tx::<SaveResult>(&mut *connection, actor, plan.operation, &plan.record_id, key, hash)
+            .await?
+    {
         return Ok(prior);
     }
     insert_receipt(
@@ -1282,8 +1329,15 @@ impl CaseUnit for PgCaseWrites {
                 let hash = hash.clone();
                 let children = children.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<BatchResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<BatchResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_BATCH_SUBMIT,
+                        &record_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1352,6 +1406,74 @@ mod tests {
         assert!(SQL_ENGAGEMENT.contains("p.merged_into_id IS NULL"));
         assert_eq!(ALL_STATEMENTS.len(), 41);
         assert!(ALL_STATEMENTS.iter().all(|sql| !sql.contains('?')));
+    }
+
+    #[test]
+    fn receipt_owner_requires_same_user_company_operation_and_record() {
+        let actor = LifecycleActor {
+            company_id: "company-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            assignment_id: "assign-1".to_owned(),
+            permissions: Vec::new(),
+            branch_id: None,
+            department_id: None,
+        };
+        let operation = OP_SUBMIT;
+        let record = "lifecycle-cmd-1";
+        let authority = |company: &str| {
+            serde_json::json!({"companyId": company, "userId": "user-1"}).to_string()
+        };
+        assert!(receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-2",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some(&authority("company-2")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            OP_DRAFT,
+            "user-1",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            "lifecycle-cmd-2",
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation, "user-1", record, None, &actor, operation, record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation, "user-1", record, Some("not-json"), &actor, operation, record,
+        ));
     }
 
     #[test]

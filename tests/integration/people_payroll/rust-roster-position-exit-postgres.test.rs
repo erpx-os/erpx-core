@@ -18,6 +18,12 @@ use erpx_collaboration_server::public::roster_position_notifications::{
     ROSTER_POSITION_REQUEST_MESSAGE, ROSTER_POSITION_WEEK_MESSAGE,
     write_roster_position_exit_request_notices, write_roster_position_exit_week_notices,
 };
+use erpx_organization_server::public::organization_nodes::{
+    OrganizationAuthority, OrganizationCommand, OrganizationCommandActor,
+};
+use erpx_organization_server::public::position::{
+    OrganizationPositionRepository, PgOrganizationPosition, PositionInput,
+};
 use erpx_people_payroll_server::public::roster_position_exit::{
     RosterPositionExitInvalidated, RosterPositionExitLocked, RosterPositionExitReleased,
     roster_position_exit_affected, roster_position_exit_plan,
@@ -28,7 +34,13 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, CompanyId, HoldingId, TimestampMillis, UserId,
+};
+use erpx_workflow_server::public::commands::{
+    CommandActor, CommandField, CommandJson, WorkAuthority, command_fingerprint,
+};
+use serde_json::Value;
 use sqlx::{AssertSqlSafe, Connection};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -504,4 +516,319 @@ fn empty_engagement_planning_is_still_a_no_op() {
         .unwrap()
         .is_none()
     );
+}
+
+const POSITION_SAVE_OPERATION: &str = "organization.position.save";
+const RECEIPT_RECORD: &str = "position-1";
+const RECEIPT_USER_COMMAND: &str = "roster-exit-command-user";
+const RECEIPT_TENANT_COMMAND: &str = "roster-exit-command-tenant";
+
+fn receipt_actor(company: &str, user: &str, assignment: &str) -> OrganizationCommandActor {
+    OrganizationCommandActor {
+        holding_id: HoldingId::new("h001").unwrap(),
+        command: OrganizationCommand {
+            user_id: UserId::new(user).unwrap(),
+            assignment_id: AssignmentId::new(assignment).unwrap(),
+            role: "custom_organization".into(),
+            company_id: CompanyId::new(company).unwrap(),
+            branch_id: None,
+            department_id: None,
+            authority: Some(OrganizationAuthority {
+                session_id: format!("session-{user}"),
+                revision: 7,
+                assignment_version: 1,
+            }),
+            iam_json: serde_json::json!({
+                "principalId": format!("principal-{user}"),
+                "permissions": ["organization.manage"],
+                "grantablePermissions": [],
+                "personId": format!("person-{user}"),
+                "personUserIds": [user],
+                "freshUntil": null
+            })
+            .to_string(),
+            assignment_scope_kind: "holding".into(),
+            assignment_scope_node_id: None,
+        },
+        modules: vec!["people".into()],
+        permissions: vec!["organization.manage".into()],
+    }
+}
+
+fn receipt_command_actor(actor: &OrganizationCommandActor) -> CommandActor {
+    let command = &actor.command;
+    CommandActor {
+        user_id: command.user_id.clone(),
+        assignment_id: command.assignment_id.clone(),
+        role: command.role.clone(),
+        company_id: command.company_id.clone(),
+        branch_id: command
+            .branch_id
+            .as_ref()
+            .map(|value| CommandField::Value(value.clone()))
+            .unwrap_or(CommandField::Null),
+        department_id: command
+            .department_id
+            .as_ref()
+            .map(|value| CommandField::Value(value.clone()))
+            .unwrap_or(CommandField::Null),
+        authority: command
+            .authority
+            .as_ref()
+            .map(|authority| {
+                CommandField::Value(WorkAuthority {
+                    session_id: authority.session_id.clone(),
+                    revision: authority.revision,
+                    assignment_version: authority.assignment_version,
+                })
+            })
+            .unwrap_or(CommandField::Null),
+        iam: CommandField::Value(CommandJson::parse(&command.iam_json).unwrap()),
+        assignment_scope_kind: command.assignment_scope_kind.clone(),
+        assignment_scope_node_id: command.assignment_scope_node_id.clone(),
+    }
+}
+
+fn receipt_input() -> PositionInput {
+    PositionInput {
+        requirements: "Engineer requirements".into(),
+        title: "Engineer".into(),
+        branch_id: Some("branch".into()),
+        department_id: Some("department".into()),
+        level_id: "level-1".into(),
+        reports_to_position_id: None,
+        is_ceo: false,
+        roster_required: Some(false),
+        active: true,
+        expected_version: 2,
+        reason: REASON.to_owned(),
+    }
+}
+
+fn receipt_hash(actor: &OrganizationCommandActor, input: &PositionInput) -> String {
+    command_fingerprint(
+        &receipt_command_actor(actor),
+        POSITION_SAVE_OPERATION,
+        RECEIPT_RECORD,
+        &CommandJson::from_serializable(input).unwrap(),
+    )
+    .unwrap()
+}
+
+fn receipt_authority(actor: &OrganizationCommandActor) -> String {
+    receipt_command_actor(actor)
+        .receipt_authority()
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
+async fn replay_receipt(
+    pool: &DatabasePool,
+    actor: OrganizationCommandActor,
+    command_id: &str,
+    input: PositionInput,
+) -> Result<Option<Value>, PgTransactionError<BusinessError>> {
+    let command_id = command_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run_once(TransactionOptions::default(), move |connection| {
+            Box::pin(async move {
+                PgOrganizationPosition::new(connection)
+                    .replay(
+                        &actor,
+                        &command_id,
+                        POSITION_SAVE_OPERATION,
+                        RECEIPT_RECORD,
+                        &input,
+                    )
+                    .await
+            })
+        })
+        .await
+}
+
+fn receipt_denial(result: Result<Option<Value>, PgTransactionError<BusinessError>>) {
+    match result {
+        Err(PgTransactionError::Business(error)) => {
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT")
+        }
+        Err(PgTransactionError::Persistence(error)) => {
+            panic!("expected idempotency denial, got persistence {error:?}")
+        }
+        Ok(prior) => panic!("cross-scope replay yielded the previous result {prior:?}"),
+    }
+}
+
+async fn seed_receipt(
+    pool: &DatabasePool,
+    command_id: &str,
+    hash: &str,
+    actor_id: &str,
+    authority: &str,
+) {
+    sqlx::query(
+        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(command_id)
+    .bind(POSITION_SAVE_OPERATION)
+    .bind(actor_id)
+    .bind(hash)
+    .bind(RECEIPT_RECORD)
+    .bind(serde_json::json!({"id": RECEIPT_RECORD, "version": 2}).to_string())
+    .bind(NOW)
+    .bind(authority)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+type ReceiptRow = (
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+type ExitEffects = (i64, i32, String, i32, i64, i64, i64, i64);
+
+async fn exit_effects(pool: &DatabasePool) -> ExitEffects {
+    sqlx::query_as(
+        "SELECT (SELECT version FROM people_roster_locks WHERE company_id='company'), \
+         (SELECT version FROM people_roster_weeks WHERE id='w-future'), \
+         (SELECT state FROM people_roster_assignments WHERE id='a-future'), \
+         (SELECT version FROM people_roster_assignments WHERE id='a-future'), \
+         (SELECT count(*) FROM people_roster_history), \
+         (SELECT count(*) FROM people_roster_requests WHERE state='invalidated'), \
+         (SELECT count(*) FROM staff_notifications WHERE record_type='roster_week'), \
+         (SELECT count(*) FROM staff_notifications WHERE record_type='roster_request')",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn stored_receipt(pool: &DatabasePool) -> ReceiptRow {
+    sqlx::query_as(
+        "SELECT operation,request_hash,actor_id,record_id,result_json,authority_json \
+         FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(COMMAND)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn roster_position_exit_receipt_replay_is_scoped_to_tenant_and_user() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let uow = PgUnitOfWork::new(pool.clone());
+        uow.run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+            Box::pin(async move {
+                let plan = roster_position_exit_plan(
+                    &company(),
+                    "owner",
+                    &["e1".to_owned()],
+                    COMMAND,
+                    REASON,
+                    TimestampMillis::new(NOW),
+                )
+                .unwrap()
+                .unwrap();
+                stage_roster_position_exit_lock_and_history(c, &plan).await?;
+                write_roster_position_exit_week_notices(
+                    c,
+                    &plan.company_id,
+                    &plan.engagement_ids,
+                    plan.now.get(),
+                )
+                .await?;
+                stage_roster_position_exit_release_and_history(c, &plan).await?;
+                write_roster_position_exit_request_notices(
+                    c,
+                    &plan.company_id,
+                    &plan.engagement_ids,
+                    plan.now.get(),
+                )
+                .await?;
+                stage_roster_position_exit_invalidate_requests(c, &plan).await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+
+        let owner = receipt_actor("company", "owner", "assignment-owner");
+        let other = receipt_actor("company", "other-owner", "assignment-other");
+        let foreign = receipt_actor("foreign", "foreign-owner", "assignment-foreign");
+        let input = receipt_input();
+        seed_receipt(
+            &pool,
+            COMMAND,
+            &receipt_hash(&owner, &input),
+            "owner",
+            &receipt_authority(&owner),
+        )
+        .await;
+        seed_receipt(
+            &pool,
+            RECEIPT_USER_COMMAND,
+            &receipt_hash(&other, &input),
+            "owner",
+            &receipt_authority(&owner),
+        )
+        .await;
+        seed_receipt(
+            &pool,
+            RECEIPT_TENANT_COMMAND,
+            &receipt_hash(&foreign, &input),
+            "owner",
+            &receipt_authority(&owner),
+        )
+        .await;
+
+        let expected = serde_json::json!({"id": RECEIPT_RECORD, "version": 2});
+        let receipt_before = stored_receipt(&pool).await;
+        let effects_before = exit_effects(&pool).await;
+        assert_eq!(effects_before.0, 2);
+        assert_eq!(effects_before.1, 4);
+        assert_eq!(effects_before.2, "released");
+        assert_eq!(effects_before.3, 2);
+        assert_eq!(effects_before.5, 2);
+        assert_eq!(effects_before.6, 1);
+        assert_eq!(effects_before.7, 3);
+
+        let retried = replay_receipt(&pool, owner.clone(), COMMAND, input.clone())
+            .await
+            .unwrap();
+        assert_eq!(retried, Some(expected.clone()));
+
+        receipt_denial(replay_receipt(&pool, other.clone(), COMMAND, input.clone()).await);
+        receipt_denial(replay_receipt(&pool, foreign.clone(), COMMAND, input.clone()).await);
+        receipt_denial(
+            replay_receipt(&pool, other, RECEIPT_USER_COMMAND, input.clone()).await,
+        );
+        receipt_denial(
+            replay_receipt(&pool, foreign, RECEIPT_TENANT_COMMAND, input.clone()).await,
+        );
+
+        let retried_again = replay_receipt(&pool, owner, COMMAND, input).await.unwrap();
+        assert_eq!(retried_again, Some(expected));
+
+        assert_eq!(stored_receipt(&pool).await, receipt_before);
+        assert_eq!(exit_effects(&pool).await, effects_before);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id IN ($1,$2,$3)",
+        )
+        .bind(COMMAND)
+        .bind(RECEIPT_USER_COMMAND)
+        .bind(RECEIPT_TENANT_COMMAND)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 3);
+    })
+    .await;
 }

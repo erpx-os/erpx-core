@@ -2,7 +2,6 @@
 //! mirrors the retained catch-all POST order: Origin first, then work
 //! context, JSON body, `Idempotency-Key`, DTO validation; writes run in
 //! the platform serializable unit of work, accounting-preview in a
-//! manual serializable transaction that always rolls back.
 
 use super::application::{
     accounting_preview, create_adjustment, decide_correction, edit_adjustment, export_review,
@@ -24,6 +23,7 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
+use sqlx::Connection;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Retained body bound for these small JSON commands.
@@ -510,17 +510,25 @@ async fn accounting_preview_handler(
             .acquire()
             .await
             .map_err(|_| unavailable())?;
-        sqlx::query("BEGIN ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut *connection)
+        let mut tx = connection
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(|_| unavailable())?;
         let outcome = {
-            let mut store = PgRunWriteStore::new(&mut connection);
+            let mut store = PgRunWriteStore::new(&mut tx);
             let job = Job::AccountingPreview { run_id: run_id.clone(), input };
             dispatch(&mut store, &pair.ports, &actor, &job).await
         };
-        let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-        outcome
+        match outcome {
+            Ok(value) => {
+                tx.rollback().await.map_err(|_| unavailable())?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
     }
     .await;
     match result {
@@ -680,6 +688,33 @@ mod tests {
         let (status, body) = http(
             addr,
             post(ROUTE, "acme.example", "https://acme.example", Some("adjust-key-1"), "payroll.prepare", ADJUST_BODY),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            body["error"]["code"],
+            json!("PEOPLE_PAYROLL_RUN_WRITES_UNAVAILABLE")
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn accounting_preview_requires_key_and_maps_pool_failure_to_unavailable() {
+        let (addr, server) = serve(test_router()).await;
+        let route = "/api/v1/holdings/acme/people/payroll/runs/run-1/accounting-preview";
+
+        let (status, body) = http(
+            addr,
+            post(route, "acme.example", "https://acme.example", None, "finance.approve", "{\"expectedVersion\":2}"),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], json!("IDEMPOTENCY_KEY_REQUIRED"));
+
+        let (status, body) = http(
+            addr,
+            post(route, "acme.example", "https://acme.example", Some("preview-key-1"), "finance.approve", "{\"expectedVersion\":2}"),
         )
         .await;
         assert_eq!(status, 503);

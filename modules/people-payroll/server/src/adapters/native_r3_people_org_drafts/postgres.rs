@@ -63,7 +63,7 @@ pub const SQL_SUBMIT: &str = "UPDATE organization_drafts SET state='submitted',v
 pub const SQL_APPLIED_MAPPING: &str = "SELECT snapshot_json FROM organization_node_change_events WHERE change_id=$1 AND action='applied' ORDER BY created_at DESC LIMIT 1";
 /// Workflow replay read (binds `[key]`).
 pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+    "SELECT operation,actor_id,record_id,request_hash,result_json,authority_json FROM command_receipts WHERE command_id=$1";
 /// `org_readrosterpeople` (binds `[companyId]`).
 pub const SQL_ROSTER_PEOPLE: &str = "SELECT p.id person_id,p.user_id,p.legal_name,p.email,p.version person_version,p.status person_status,e.id engagement_id,e.version engagement_version,e.company_id,e.branch_id,e.department_id,e.position_id,e.manager_person_id,e.level_id,l.level_number,l.name level_name,e.status,e.start_date,e.end_date,e.job_title FROM hr_people p JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id LEFT JOIN (SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM staff_levels) l ON l.id=e.level_id AND l.company_id=e.company_id AND l.active=1 WHERE p.company_id=$1 AND p.merged_into_id IS NULL AND p.status!='archived' AND e.worker_type='employee' AND e.status!='ended' ORDER BY p.legal_name,e.id";
 /// `org_readrosterpositions` (binds `[companyId]`).
@@ -118,6 +118,112 @@ fn conflict_existing() -> BusinessError {
 
 fn quoted(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+fn replay_hash(
+    authority: &Value,
+    actor_id: &str,
+    draft_id: &str,
+    payload: &Value,
+) -> Result<String, BusinessError> {
+    let user_id = authority
+        .get("userId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let assignment_id = authority
+        .get("assignmentId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let company_id = authority
+        .get("companyId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if user_id != actor_id || user_id.is_empty() || assignment_id.is_empty() || company_id.is_empty()
+    {
+        return Err(conflict_existing());
+    }
+    let persisted = DraftActor {
+        user_id: user_id.to_owned(),
+        assignment_id: assignment_id.to_owned(),
+        company_id: company_id.to_owned(),
+        ..DraftActor::default()
+    };
+    Ok(submit_hash(&persisted, draft_id, payload))
+}
+
+fn row_replay_hash(
+    row: &sqlx::postgres::PgRow,
+    draft_id: &str,
+    payload: &Value,
+) -> Result<String, BusinessError> {
+    let actor_id: String = row.try_get("actor_id").map_err(|_| {
+        unavailable(
+            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+            "The native People Payroll organization draft service is unavailable.",
+        )
+    })?;
+    let authority_text: String = row.try_get("authority_json").map_err(|_| {
+        unavailable(
+            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+            "The native People Payroll organization draft service is unavailable.",
+        )
+    })?;
+    let authority: Value =
+        serde_json::from_str(&authority_text).map_err(|_| conflict_existing())?;
+    replay_hash(&authority, &actor_id, draft_id, payload)
+}
+
+fn prior_result(
+    operation: &str,
+    record_id: &str,
+    stored: &str,
+    expected: &str,
+    raw: Option<String>,
+    draft_id: &str,
+) -> Result<Value, BusinessError> {
+    if operation != "organization.draft.submit" || record_id != draft_id || stored != expected {
+        return Err(conflict_existing());
+    }
+    let text = raw.ok_or_else(|| {
+        unavailable(
+            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+            "The native People Payroll organization draft service is unavailable.",
+        )
+    })?;
+    let result: Value = serde_json::from_str(&text).map_err(|_| {
+        unavailable(
+            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+            "The native People Payroll organization draft service is unavailable.",
+        )
+    })?;
+    if result.get("id").and_then(Value::as_str) != Some(draft_id)
+        || result.get("state").and_then(Value::as_str) != Some("submitted")
+    {
+        return Err(conflict_existing());
+    }
+    Ok(result)
+}
+
+fn row_prior(
+    row: &sqlx::postgres::PgRow,
+    draft_id: &str,
+    expected: &str,
+) -> Result<Value, BusinessError> {
+    let unavailable_err = || {
+        unavailable(
+            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+            "The native People Payroll organization draft service is unavailable.",
+        )
+    };
+    let operation: String = row.try_get("operation").map_err(|_| unavailable_err())?;
+    let record_id: String = row.try_get("record_id").map_err(|_| unavailable_err())?;
+    let stored: String = row
+        .try_get("request_hash")
+        .map_err(|_| unavailable_err())?;
+    let raw: Option<String> = row
+        .try_get("result_json")
+        .map_err(|_| unavailable_err())?;
+    prior_result(&operation, &record_id, &stored, expected, raw, draft_id)
 }
 
 fn submit_hash(actor: &DraftActor, draft_id: &str, payload: &Value) -> String {
@@ -564,13 +670,10 @@ impl DraftStore for PgOrgDrafts {
         draft_id: &'a str,
         payload: &'a Value,
     ) -> DraftFuture<'a, Option<Value>> {
-        // Actor-free pool replay by key + hash (hash recomputed in
-        // the commit unit with the actor; see `submit_hash`).
         let key = key.to_owned();
         let draft_id = draft_id.to_owned();
         let payload = payload.clone();
         Box::pin(async move {
-            let _ = (&key, &draft_id, &payload);
             let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
                 .bind(key.as_str())
                 .fetch_optional(self.pool.raw())
@@ -583,24 +686,8 @@ impl DraftStore for PgOrgDrafts {
                 })?;
             match row {
                 Some(row) => {
-                    let raw: Option<String> = row.try_get("result_json").map_err(|_| {
-                        unavailable(
-                            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
-                            "The native People Payroll organization draft service is unavailable.",
-                        )
-                    })?;
-                    let text = raw.ok_or_else(|| {
-                        unavailable(
-                            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
-                            "The native People Payroll organization draft service is unavailable.",
-                        )
-                    })?;
-                    Ok(Some(serde_json::from_str(&text).map_err(|_| {
-                        unavailable(
-                            "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
-                            "The native People Payroll organization draft service is unavailable.",
-                        )
-                    })?))
+                    let expected = row_replay_hash(&row, &draft_id, &payload)?;
+                    Ok(Some(row_prior(&row, &draft_id, &expected)?))
                 }
                 None => Ok(None),
             }
@@ -639,19 +726,7 @@ impl DraftStore for PgOrgDrafts {
                         .await
                         .map_err(|_| biz(unavailable("PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE", "The native People Payroll organization draft service is unavailable.")))?;
                     if let Some(row) = &prior {
-                        let stored: String = row
-                            .try_get("request_hash")
-                            .map_err(|_| biz(unavailable("PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE", "The native People Payroll organization draft service is unavailable.")))?;
-                        if stored != hash {
-                            return Err(biz(conflict_existing()));
-                        }
-                        let raw: Option<String> = row
-                            .try_get("result_json")
-                            .map_err(|_| biz(unavailable("PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE", "The native People Payroll organization draft service is unavailable.")))?;
-                        let text = raw.ok_or_else(|| biz(unavailable("PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE", "The native People Payroll organization draft service is unavailable.")))?;
-                        let prior_result: Value = serde_json::from_str(&text)
-                            .map_err(|_| biz(unavailable("PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE", "The native People Payroll organization draft service is unavailable.")))?;
-                        return Ok(prior_result);
+                        return Ok(row_prior(row, &draft_id, &hash).map_err(biz)?);
                     }
                     let updated = sqlx::query(sqlx::AssertSqlSafe(SQL_SUBMIT))
                         .bind(now_ms)
@@ -889,6 +964,94 @@ mod tests {
         assert!(SQL_SAVE.contains("RETURNING *"));
         assert!(SQL_SUBMIT.contains("state='draft' AND version="));
         assert!(SQL_ROSTER_PEOPLE.contains("e.worker_type='employee'"));
+        assert!(SQL_REPLAY.contains("operation,actor_id,record_id,request_hash"));
+        assert!(SQL_REPLAY.contains("authority_json"));
         assert_eq!(ALL_STATEMENTS.len(), 12);
+    }
+
+    #[test]
+    fn replay_binds_persisted_authority_before_decoding() {
+        let draft_id = "org-draft-9f1c2a4e-0000-4000-8000-000000000001";
+        let payload = serde_json::json!({"version": 2, "token": "tok-1"});
+        let authority =
+            serde_json::json!({"userId": "user-1", "assignmentId": "asg-1", "companyId": "co-1"});
+        let stored = replay_hash(&authority, "user-1", draft_id, &payload).unwrap();
+        let raw = Some(
+            serde_json::json!({"id": draft_id, "version": 3, "state": "submitted"}).to_string(),
+        );
+        let valid = prior_result(
+            "organization.draft.submit",
+            draft_id,
+            &stored,
+            &stored,
+            raw.clone(),
+            draft_id,
+        )
+        .unwrap();
+        assert_eq!(valid["id"].as_str(), Some(draft_id));
+        let foreign_authority =
+            serde_json::json!({"userId": "user-1", "assignmentId": "asg-1", "companyId": "co-2"});
+        let foreign_hash = replay_hash(&foreign_authority, "user-1", draft_id, &payload).unwrap();
+        for result in [
+            prior_result(
+                "people.other",
+                draft_id,
+                &stored,
+                &stored,
+                raw.clone(),
+                draft_id,
+            ),
+            prior_result(
+                "organization.draft.submit",
+                "org-draft-other",
+                &stored,
+                &stored,
+                raw.clone(),
+                draft_id,
+            ),
+            prior_result(
+                "organization.draft.submit",
+                draft_id,
+                &foreign_hash,
+                &stored,
+                raw.clone(),
+                draft_id,
+            ),
+            prior_result(
+                "organization.draft.submit",
+                draft_id,
+                &stored,
+                &foreign_hash,
+                raw.clone(),
+                draft_id,
+            ),
+        ] {
+            assert_eq!(result.unwrap_err().code, "IDEMPOTENCY_CONFLICT");
+        }
+        assert_eq!(
+            replay_hash(&authority, "user-2", draft_id, &payload).unwrap_err().code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let wrong_payload = serde_json::json!({"version": 3, "token": "tok-1"});
+        assert_ne!(
+            replay_hash(&authority, "user-1", draft_id, &wrong_payload).unwrap(),
+            stored
+        );
+        let wrong_result = Some(
+            r#"{"id":"org-draft-other","version":3,"state":"submitted"}"#.to_owned(),
+        );
+        assert_eq!(
+            prior_result(
+                "organization.draft.submit",
+                draft_id,
+                &stored,
+                &stored,
+                wrong_result,
+                draft_id,
+            )
+            .unwrap_err()
+            .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
     }
 }

@@ -32,7 +32,7 @@ use erpx_platform_runtime_server::public::http_support::{
     IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PersistenceError, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{json, Value};
@@ -158,6 +158,14 @@ fn map_err(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+fn retry_err(error: PersistenceError) -> PgTransactionError<BusinessError> {
+    if error.retryable() {
+        PgTransactionError::Persistence(error)
+    } else {
+        PgTransactionError::Business(unavailable())
     }
 }
 
@@ -591,30 +599,30 @@ fn lock_sql(kind: LockKind) -> &'static str {
     }
 }
 
-fn guard_condition(kind: GuardKind) -> &'static str {
+fn guard_sql(kind: GuardKind) -> &'static str {
     match kind {
-        GuardKind::UniqueCycle => "NOT EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE company_id=$1 AND kind='cycle' AND id<>$2 AND (payload_json::jsonb->>'year')::integer=$3)",
-        GuardKind::PeriodOverlap => "NOT EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE engagement_id=$1 AND cycle_id=$2 AND period_start<=$3 AND period_end>=$4)",
-        GuardKind::PeriodOverlapUpdate => "NOT EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE engagement_id=$1 AND cycle_id=$2 AND id<>$3 AND period_start<=$4 AND period_end>=$5)",
-        GuardKind::BasisVersion => "COALESCE((SELECT max(version) FROM hr_evaluation_pay_basis WHERE engagement_id=$1),0)=$2",
-        GuardKind::BasisEffective => "(SELECT version FROM hr_evaluation_pay_basis WHERE engagement_id=$1 AND effective_from<=$2 ORDER BY effective_from DESC LIMIT 1)=$3",
-        GuardKind::PolicyConfirmed => "EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND company_id=$2 AND version=$3 AND payload_json::jsonb->>'confirmed'='true')",
-        GuardKind::PreviousWage => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='approved' AND effective_from<$3 AND (effective_to IS NULL OR effective_to>=$4))",
-        GuardKind::ProposedSnapshot => "EXISTS(SELECT 1 FROM hr_compensation_revisions c JOIN hr_evaluation_compensation_drafts d ON d.compensation_id=c.id WHERE d.id=$1 AND c.base_amount_minor=(d.proposed_json::jsonb->>'base_amount_minor')::bigint AND c.hourly_rate_minor=(d.proposed_json::jsonb->>'hourly_rate_minor')::bigint AND c.daily_rate_minor=(d.proposed_json::jsonb->>'daily_rate_minor')::bigint AND c.standard_daily_hours=(d.proposed_json::jsonb->>'standard_daily_hours')::numeric AND c.expected_hours=(d.proposed_json::jsonb->>'expected_hours')::numeric AND c.effective_to IS NOT DISTINCT FROM (d.proposed_json::jsonb->>'effective_to') AND c.components_json=d.proposed_json::jsonb->>'components_json' AND c.currency=d.proposed_json::jsonb->>'currency' AND c.pay_frequency=d.proposed_json::jsonb->>'pay_frequency' AND c.effective_from=d.proposed_json::jsonb->>'effective_from')",
-        GuardKind::NoPublishedPayroll => "NOT EXISTS(SELECT 1 FROM hr_payroll_items i JOIN hr_payroll_runs r ON r.id=i.run_id WHERE i.engagement_id=$1 AND r.period_end>=$2 AND r.status IN ('approved','posted'))",
-        GuardKind::NoOtherWage => "NOT EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE engagement_id=$1 AND id NOT IN ($2,$3) AND status='approved' AND (effective_to IS NULL OR effective_to>=$4))",
-        GuardKind::EngagementVersion => "EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND version=$2)",
-        GuardKind::EngagementCompanyVersion => "EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND company_id=$2 AND version=$3)",
-        GuardKind::ActiveEngagement => "EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND version=$2 AND status='active')",
-        GuardKind::DefOpen => "EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND version=$2 AND payload_json::jsonb->>'status'='open')",
-        GuardKind::AssessmentVersionStatus => "EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE id=$1 AND version=$2 AND status=$3)",
-        GuardKind::DefKindVersion => "EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND company_id=$2 AND kind=$3 AND version=$4)",
-        GuardKind::DraftNotDraft => "NOT EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE assessment_id=$1 AND status='draft')",
-        GuardKind::AssessmentConfirmed => "EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE id=$1 AND version=$2 AND status='confirmed')",
-        GuardKind::CompensationApproved => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='approved')",
-        GuardKind::DraftVersion => "EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE id=$1 AND version=$2 AND status='draft')",
-        GuardKind::CompensationDraft => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='draft')",
-        GuardKind::CompensationUnapproved => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND status='draft')",
+        GuardKind::UniqueCycle => "SELECT (NOT EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE company_id=$1 AND kind='cycle' AND id<>$2 AND (payload_json::jsonb->>'year')::integer=$3)) AS ok",
+        GuardKind::PeriodOverlap => "SELECT (NOT EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE engagement_id=$1 AND cycle_id=$2 AND period_start<=$3 AND period_end>=$4)) AS ok",
+        GuardKind::PeriodOverlapUpdate => "SELECT (NOT EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE engagement_id=$1 AND cycle_id=$2 AND id<>$3 AND period_start<=$4 AND period_end>=$5)) AS ok",
+        GuardKind::BasisVersion => "SELECT (COALESCE((SELECT max(version) FROM hr_evaluation_pay_basis WHERE engagement_id=$1),0)=$2) AS ok",
+        GuardKind::BasisEffective => "SELECT ((SELECT version FROM hr_evaluation_pay_basis WHERE engagement_id=$1 AND effective_from<=$2 ORDER BY effective_from DESC LIMIT 1)=$3) AS ok",
+        GuardKind::PolicyConfirmed => "SELECT (EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND company_id=$2 AND version=$3 AND payload_json::jsonb->>'confirmed'='true')) AS ok",
+        GuardKind::PreviousWage => "SELECT (EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='approved' AND effective_from<$3 AND (effective_to IS NULL OR effective_to>=$4))) AS ok",
+        GuardKind::ProposedSnapshot => "SELECT (EXISTS(SELECT 1 FROM hr_compensation_revisions c JOIN hr_evaluation_compensation_drafts d ON d.compensation_id=c.id WHERE d.id=$1 AND c.base_amount_minor=(d.proposed_json::jsonb->>'base_amount_minor')::bigint AND c.hourly_rate_minor=(d.proposed_json::jsonb->>'hourly_rate_minor')::bigint AND c.daily_rate_minor=(d.proposed_json::jsonb->>'daily_rate_minor')::bigint AND c.standard_daily_hours=(d.proposed_json::jsonb->>'standard_daily_hours')::numeric AND c.expected_hours=(d.proposed_json::jsonb->>'expected_hours')::numeric AND c.effective_to IS NOT DISTINCT FROM (d.proposed_json::jsonb->>'effective_to') AND c.components_json=d.proposed_json::jsonb->>'components_json' AND c.currency=d.proposed_json::jsonb->>'currency' AND c.pay_frequency=d.proposed_json::jsonb->>'pay_frequency' AND c.effective_from=d.proposed_json::jsonb->>'effective_from')) AS ok",
+        GuardKind::NoPublishedPayroll => "SELECT (NOT EXISTS(SELECT 1 FROM hr_payroll_items i JOIN hr_payroll_runs r ON r.id=i.run_id WHERE i.engagement_id=$1 AND r.period_end>=$2 AND r.status IN ('approved','posted'))) AS ok",
+        GuardKind::NoOtherWage => "SELECT (NOT EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE engagement_id=$1 AND id NOT IN ($2,$3) AND status='approved' AND (effective_to IS NULL OR effective_to>=$4))) AS ok",
+        GuardKind::EngagementVersion => "SELECT (EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND version=$2)) AS ok",
+        GuardKind::EngagementCompanyVersion => "SELECT (EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND company_id=$2 AND version=$3)) AS ok",
+        GuardKind::ActiveEngagement => "SELECT (EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND version=$2 AND status='active')) AS ok",
+        GuardKind::DefOpen => "SELECT (EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND version=$2 AND payload_json::jsonb->>'status'='open')) AS ok",
+        GuardKind::AssessmentVersionStatus => "SELECT (EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE id=$1 AND version=$2 AND status=$3)) AS ok",
+        GuardKind::DefKindVersion => "SELECT (EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND company_id=$2 AND kind=$3 AND version=$4)) AS ok",
+        GuardKind::DraftNotDraft => "SELECT (NOT EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE assessment_id=$1 AND status='draft')) AS ok",
+        GuardKind::AssessmentConfirmed => "SELECT (EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE id=$1 AND version=$2 AND status='confirmed')) AS ok",
+        GuardKind::CompensationApproved => "SELECT (EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='approved')) AS ok",
+        GuardKind::DraftVersion => "SELECT (EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE id=$1 AND version=$2 AND status='draft')) AS ok",
+        GuardKind::CompensationDraft => "SELECT (EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='draft')) AS ok",
+        GuardKind::CompensationUnapproved => "SELECT (EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND status='draft')) AS ok",
     }
 }
 
@@ -656,7 +664,56 @@ fn guard_error(code: &'static str) -> BusinessError {
 }
 
 const SQL_RECEIPT_SELECT: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND record_id=$3";
+    "SELECT operation,record_id,actor_id,request_hash,authority_json,result_json FROM command_receipts WHERE command_id=$1";
+const SQL_RECEIPT_SELECT_FOR_UPDATE: &str =
+    "SELECT operation,record_id,actor_id,request_hash,authority_json,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE";
+
+#[derive(Clone, Copy)]
+struct StoredReceipt<'a> {
+    operation: Option<&'a str>,
+    record_id: Option<&'a str>,
+    actor_id: Option<&'a str>,
+    authority: Option<&'a str>,
+    hash: Option<&'a str>,
+    result: Option<&'a str>,
+}
+
+fn receipt_prior(
+    stored: StoredReceipt<'_>,
+    operation: &str,
+    record_id: &str,
+    hash: &str,
+    actor: Option<(&str, &str)>,
+) -> Result<Value, BusinessError> {
+    let conflict = || {
+        err(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_KEY_REUSED",
+            "Use a new Idempotency-Key for a different request.",
+        )
+    };
+    let authority: Value = stored
+        .authority
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or(Value::Null);
+    let persisted_actor = authority["userId"].as_str();
+    let persisted_company = authority["companyId"].as_str();
+    let bound = stored.operation == Some(operation)
+        && stored.record_id == Some(record_id)
+        && stored.hash == Some(hash)
+        && stored.actor_id.is_some()
+        && stored.actor_id == persisted_actor
+        && persisted_company.is_some_and(|company| !company.is_empty());
+    let actor_bound = actor
+        .is_none_or(|(user_id, company_id)| {
+            stored.actor_id == Some(user_id) && persisted_company == Some(company_id)
+        });
+    if !bound || !actor_bound {
+        return Err(conflict());
+    }
+    serde_json::from_str(stored.result.unwrap_or("null")).map_err(|_| unavailable())
+}
+
 const SQL_RECEIPT_INSERT: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING";
 
 pub struct PgEvaluationCommandPort {
@@ -694,32 +751,47 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
                     hash.clone(),
                 );
                 Box::pin(async move {
-                    let row = dyn_query(
-                        SQL_RECEIPT_SELECT,
-                        &[json!(key), json!(operation), json!(record_id)],
-                    )
-                    .fetch_optional(&mut *connection)
-                    .await
-                    .map_err(|_| unavailable())?;
+                    let row = dyn_query(SQL_RECEIPT_SELECT, &[json!(key)])
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
                     match row {
                         None => Ok(None),
                         Some(row) => {
-                            let stored = row
+                            let operation_text: Option<String> = row
+                                .try_get::<Option<String>, _>("operation")
+                                .map_err(|_| unavailable())?;
+                            let record_text: Option<String> = row
+                                .try_get::<Option<String>, _>("record_id")
+                                .map_err(|_| unavailable())?;
+                            let actor_text: Option<String> = row
+                                .try_get::<Option<String>, _>("actor_id")
+                                .map_err(|_| unavailable())?;
+                            let authority_text: Option<String> = row
+                                .try_get::<Option<String>, _>("authority_json")
+                                .map_err(|_| unavailable())?;
+                            let hash_text: Option<String> = row
                                 .try_get::<Option<String>, _>("request_hash")
                                 .map_err(|_| unavailable())?;
-                            if stored.as_deref() != Some(hash.as_str()) {
-                                return Err(PgTransactionError::Business(err(
-                                    FailureKind::Conflict,
-                                    "IDEMPOTENCY_KEY_REUSED",
-                                    "Use a new Idempotency-Key for a different request.",
-                                )));
-                            }
-                            let result = row
+                            let result_text: Option<String> = row
                                 .try_get::<Option<String>, _>("result_json")
                                 .map_err(|_| unavailable())?;
-                            serde_json::from_str(result.as_deref().unwrap_or("null"))
-                                .map(Some)
-                                .map_err(|_| PgTransactionError::Business(unavailable()))
+                            receipt_prior(
+                                StoredReceipt {
+                                    operation: operation_text.as_deref(),
+                                    record_id: record_text.as_deref(),
+                                    actor_id: actor_text.as_deref(),
+                                    authority: authority_text.as_deref(),
+                                    hash: hash_text.as_deref(),
+                                    result: result_text.as_deref(),
+                                },
+                                &operation,
+                                &record_id,
+                                &hash,
+                                None,
+                            )
+                            .map(Some)
+                            .map_err(PgTransactionError::Business)
                         }
                     }
                 })
@@ -758,6 +830,7 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
         })
         .to_string();
         let actor_id = actor.user_id.clone();
+        let actor_company = actor.company_id.clone();
         Box::pin(async move {
             if !valid_command_key(&key) {
                 return Err(invalid(
@@ -767,36 +840,70 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
             }
             let unit = PgUnitOfWork::new(pool);
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let (key, operation, record_id, hash, authority, actor_id) = (
+                let (key, operation, record_id, hash, authority, actor_id, actor_company) = (
                     key.clone(),
                     operation.clone(),
                     record_id.clone(),
                     hash.clone(),
                     authority.clone(),
                     actor_id.clone(),
+                    actor_company.clone(),
                 );
                 let result = result.clone();
                 let effects = effects.clone();
                 Box::pin(async move {
+                    let prior = dyn_query(SQL_RECEIPT_SELECT_FOR_UPDATE, &[json!(key)])
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|error| retry_err(error.into()))?;
+                    if let Some(row) = prior {
+                        let operation_text: Option<String> = row
+                            .try_get::<Option<String>, _>("operation")
+                            .map_err(|_| unavailable())?;
+                        let record_text: Option<String> = row
+                            .try_get::<Option<String>, _>("record_id")
+                            .map_err(|_| unavailable())?;
+                        let actor_text: Option<String> = row
+                            .try_get::<Option<String>, _>("actor_id")
+                            .map_err(|_| unavailable())?;
+                        let authority_text: Option<String> = row
+                            .try_get::<Option<String>, _>("authority_json")
+                            .map_err(|_| unavailable())?;
+                        let hash_text: Option<String> = row
+                            .try_get::<Option<String>, _>("request_hash")
+                            .map_err(|_| unavailable())?;
+                        let result_text: Option<String> = row
+                            .try_get::<Option<String>, _>("result_json")
+                            .map_err(|_| unavailable())?;
+                        return receipt_prior(
+                            StoredReceipt {
+                                operation: operation_text.as_deref(),
+                                record_id: record_text.as_deref(),
+                                actor_id: actor_text.as_deref(),
+                                authority: authority_text.as_deref(),
+                                hash: hash_text.as_deref(),
+                                result: result_text.as_deref(),
+                            },
+                            &operation,
+                            &record_id,
+                            &hash,
+                            Some((&actor_id, &actor_company)),
+                        )
+                        .map_err(PgTransactionError::Business);
+                    }
                     for effect in &effects {
                         match effect {
                             Effect::Lock { kind, binds } => {
                                 dyn_query(lock_sql(*kind), binds)
                                     .fetch_all(&mut *connection)
                                     .await
-                                    .map_err(|_| unavailable())?;
+                                    .map_err(|error| retry_err(error.into()))?;
                             }
                             Effect::Guard { kind, binds, code } => {
-                                // sqlx query text is 'static; guard conditions
-                                // are bounded literals, leaked once per guard.
-                                let sql: &'static str = Box::leak(
-                                    format!("SELECT ({}) AS ok", guard_condition(*kind))
-                                        .into_boxed_str(),
-                                );
-                                let row = dyn_query(sql, binds)
+                                let row = dyn_query(guard_sql(*kind), binds)
                                     .fetch_optional(&mut *connection)
                                     .await
-                                    .map_err(|_| unavailable())?;
+                                    .map_err(|error| retry_err(error.into()))?;
                                 let ok = row
                                     .and_then(|row| {
                                         row.try_get::<Option<bool>, _>("ok").ok().flatten()
@@ -810,13 +917,13 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
                                 dyn_query(statement_sql(*kind), binds)
                                     .execute(&mut *connection)
                                     .await
-                                    .map_err(|_| unavailable())?;
+                                    .map_err(|error| retry_err(error.into()))?;
                             }
                             Effect::Raw { sql, binds } => {
                                 dyn_query(sql, binds)
                                     .execute(&mut *connection)
                                     .await
-                                    .map_err(|_| unavailable())?;
+                                    .map_err(|error| retry_err(error.into()))?;
                             }
                         }
                     }
@@ -836,25 +943,50 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
                     )
                     .execute(&mut *connection)
                     .await
-                    .map_err(|_| unavailable())?;
+                    .map_err(|error| retry_err(error.into()))?;
                     if inserted.rows_affected() == 0 {
-                        let row = dyn_query(
-                            SQL_RECEIPT_SELECT,
-                            &[json!(key), json!(operation), json!(record_id)],
-                        )
-                        .fetch_optional(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable())?;
+                        let row = dyn_query(SQL_RECEIPT_SELECT, &[json!(key)])
+                            .fetch_optional(&mut *connection)
+                            .await
+                            .map_err(|error| retry_err(error.into()))?;
                         if let Some(row) = row {
-                            let stored = row
+                            let operation_text: Option<String> = row
+                                .try_get::<Option<String>, _>("operation")
+                                .map_err(|_| unavailable())?;
+                            let record_text: Option<String> = row
+                                .try_get::<Option<String>, _>("record_id")
+                                .map_err(|_| unavailable())?;
+                            let actor_text: Option<String> = row
+                                .try_get::<Option<String>, _>("actor_id")
+                                .map_err(|_| unavailable())?;
+                            let authority_text: Option<String> = row
+                                .try_get::<Option<String>, _>("authority_json")
+                                .map_err(|_| unavailable())?;
+                            let hash_text: Option<String> = row
+                                .try_get::<Option<String>, _>("request_hash")
+                                .map_err(|_| unavailable())?;
+                            let result_text: Option<String> = row
                                 .try_get::<Option<String>, _>("result_json")
                                 .map_err(|_| unavailable())?;
-                            let prior: Value =
-                                serde_json::from_str(stored.as_deref().unwrap_or("null"))
-                                    .map_err(|_| PgTransactionError::Business(unavailable()))?;
-                            return Ok(prior);
+                            return receipt_prior(
+                                StoredReceipt {
+                                    operation: operation_text.as_deref(),
+                                    record_id: record_text.as_deref(),
+                                    actor_id: actor_text.as_deref(),
+                                    authority: authority_text.as_deref(),
+                                    hash: hash_text.as_deref(),
+                                    result: result_text.as_deref(),
+                                },
+                                &operation,
+                                &record_id,
+                                &hash,
+                                Some((&actor_id, &actor_company)),
+                            )
+                            .map_err(PgTransactionError::Business);
                         }
-                        return Err(PgTransactionError::Business(unavailable()));
+                        return Err(PgTransactionError::Persistence(
+                            PersistenceError::serialization_failure("EVALUATION_RECEIPT_SER"),
+                        ));
                     }
                     Ok(result)
                 })
@@ -2137,5 +2269,118 @@ mod tests {
                 "{subpath} must dispatch into the service (got {code} {body})"
             );
         }
+    }
+
+    #[test]
+    fn receipt_prior_binds_persisted_actor_company_operation_and_hash() {
+        let stored = StoredReceipt {
+            operation: Some("people.evaluation.criteria.save"),
+            record_id: Some("evaluation-skill-test-key-1234"),
+            actor_id: Some("u-1"),
+            authority: Some(r#"{"userId":"u-1","companyId":"co-1"}"#),
+            hash: Some("hash-1"),
+            result: Some(r#"{"id":"evaluation-skill-test-key-1234","version":1}"#),
+        };
+        let valid = receipt_prior(
+            stored,
+            "people.evaluation.criteria.save",
+            "evaluation-skill-test-key-1234",
+            "hash-1",
+            Some(("u-1", "co-1")),
+        )
+        .unwrap();
+        assert_eq!(valid["id"], json!("evaluation-skill-test-key-1234"));
+        assert!(
+            receipt_prior(
+                stored,
+                "people.evaluation.criteria.save",
+                "evaluation-skill-test-key-1234",
+                "hash-1",
+                None,
+            )
+            .is_ok()
+        );
+        for (operation, record_id, hash, actor) in [
+            (
+                "people.evaluation.criteria.save",
+                "evaluation-skill-test-key-1234",
+                "hash-1",
+                Some(("u-2", "co-1")),
+            ),
+            (
+                "people.evaluation.criteria.save",
+                "evaluation-skill-test-key-1234",
+                "hash-1",
+                Some(("u-1", "co-2")),
+            ),
+            (
+                "people.evaluation.assessment.save",
+                "evaluation-skill-test-key-1234",
+                "hash-1",
+                Some(("u-1", "co-1")),
+            ),
+            (
+                "people.evaluation.criteria.save",
+                "evaluation-role-test-key-1234",
+                "hash-1",
+                Some(("u-1", "co-1")),
+            ),
+            (
+                "people.evaluation.criteria.save",
+                "evaluation-skill-test-key-1234",
+                "hash-2",
+                Some(("u-1", "co-1")),
+            ),
+        ] {
+            let error = receipt_prior(stored, operation, record_id, hash, actor).unwrap_err();
+            assert_eq!(error.code, "IDEMPOTENCY_KEY_REUSED", "{operation} {hash}");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+        let forged = StoredReceipt {
+            actor_id: Some("u-2"),
+            ..stored
+        };
+        assert_eq!(
+            receipt_prior(
+                forged,
+                "people.evaluation.criteria.save",
+                "evaluation-skill-test-key-1234",
+                "hash-1",
+                Some(("u-1", "co-1")),
+            )
+            .unwrap_err()
+            .code,
+            "IDEMPOTENCY_KEY_REUSED"
+        );
+    }
+
+    #[test]
+    fn receipt_select_for_update_locks_prior_row() {
+        assert!(SQL_RECEIPT_SELECT_FOR_UPDATE.ends_with("FOR UPDATE"));
+        assert!(!SQL_RECEIPT_SELECT.ends_with("FOR UPDATE"));
+    }
+
+    #[test]
+    fn retry_err_keeps_serialization_failure_retryable() {
+        let error = retry_err(PersistenceError::serialization_failure(
+            "EVALUATION_RECEIPT_SER",
+        ));
+        assert!(
+            matches!(error, PgTransactionError::Persistence(ref e) if e.retryable() && e.sql_state() == Some("40001"))
+        );
+        let error = retry_err(PersistenceError::new("POSTGRES_OPERATION_FAILED"));
+        assert!(
+            matches!(error, PgTransactionError::Business(ref e) if e.code == "PEOPLE_PAYROLL_EVALUATION_UNAVAILABLE" && e.kind == FailureKind::Unavailable)
+        );
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_ok() {
+        assert_eq!(
+            guard_sql(GuardKind::UniqueCycle),
+            "SELECT (NOT EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE company_id=$1 AND kind='cycle' AND id<>$2 AND (payload_json::jsonb->>'year')::integer=$3)) AS ok"
+        );
+        assert!(guard_sql(GuardKind::EngagementVersion).starts_with("SELECT (EXISTS("));
+        assert!(guard_sql(GuardKind::ProposedSnapshot).ends_with(") AS ok"));
     }
 }

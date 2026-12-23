@@ -81,8 +81,9 @@ pub const SQL_BANK_ACCOUNT: &str = "SELECT id FROM finance_accounts WHERE id=$1 
 /// `finance_rd_open_period_ids`.
 pub const SQL_OPEN_PERIODS: &str = "SELECT id FROM finance_periods WHERE company_id=$1 AND state='open' AND start_date<=$2 AND end_date>=$3";
 /// Workflow replay read.
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5 AND authority_json::jsonb->>'assignmentId'=$6 AND authority_json::jsonb->>'userId'=$7";
+const SQL_REPLAY_POOL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND ($3::text IS NULL OR record_id=$3)";
+const SQL_REPLAY_EXISTS: &str = "SELECT 1 FROM command_receipts WHERE command_id=$1";
 /// Run advisory lock (retained native lock effect shape).
 pub const SQL_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 /// Guard `finance_guard_payroll_other_bank_statement_version`.
@@ -563,11 +564,20 @@ fn key_gate(key: &str) -> Result<(), BusinessError> {
 
 async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
+    actor: &RemitActor,
+    operation: &str,
+    record_id: &str,
     key: &str,
     hash: &str,
 ) -> Result<Option<T>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
+        .bind(operation)
+        .bind(&actor.user_id)
+        .bind(record_id)
+        .bind(&actor.company_id)
+        .bind(&actor.assignment_id)
+        .bind(&actor.user_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| biz(unavailable()))?;
@@ -579,7 +589,17 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
             Ok(Some(prior_result(&stored, raw, hash).map_err(biz)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| biz(unavailable()))?;
+            if recalled.is_some() {
+                return Err(biz(conflict()));
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -587,9 +607,13 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
     pool: &DatabasePool,
     key: &str,
     hash: &str,
+    operation: &str,
+    record_id: Option<&str>,
 ) -> Result<Option<T>, BusinessError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
+    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY_POOL))
         .bind(key)
+        .bind(operation)
+        .bind(record_id)
         .fetch_optional(pool.raw())
         .await
         .map_err(|_| unavailable())?;
@@ -599,7 +623,17 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             Ok(Some(prior_result(&stored, raw, hash)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            if recalled.is_some() {
+                return Err(conflict());
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -659,7 +693,16 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<RemitOtherResult>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(
+                &self.pool,
+                &key,
+                &hash,
+                OP_REMIT_OTHER,
+                Some(&format!("payroll-remit-{key}")),
+            )
+            .await
+        })
     }
 
     fn replay_bank_import<'a>(
@@ -668,7 +711,9 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<Value>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &hash, OP_BANK_IMPORT, None).await
+        })
     }
 
     fn replay_bank_ignore<'a>(
@@ -677,7 +722,9 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<Value>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &hash, OP_BANK_IGNORE, None).await
+        })
     }
 
     fn replay_remit_statutory<'a>(
@@ -686,7 +733,16 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<RemitStatutoryResult>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(
+                &self.pool,
+                &key,
+                &hash,
+                OP_REMIT_STATUTORY,
+                Some(&format!("payroll-remit-{key}")),
+            )
+            .await
+        })
     }
 
     fn commit_remit_other<'a>(
@@ -751,8 +807,15 @@ impl RemitUnit for PgOtherRemittances {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<RemitOtherResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<RemitOtherResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_REMIT_OTHER,
+                        &result.id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -903,8 +966,15 @@ impl RemitUnit for PgOtherRemittances {
                 let hash = hash.clone();
                 let public = public.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<Value>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<Value>(
+                        &mut *connection,
+                        &actor,
+                        OP_BANK_IMPORT,
+                        &plan.statement_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         let _ = prior;
                         return Err(biz(changed_bank()));
@@ -1010,8 +1080,15 @@ impl RemitUnit for PgOtherRemittances {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<Value>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<Value>(
+                        &mut *connection,
+                        &actor,
+                        OP_BANK_IGNORE,
+                        &input.bank_transaction_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         let _ = prior;
                         return Err(biz(changed_bank()));
@@ -1129,8 +1206,15 @@ impl RemitUnit for PgOtherRemittances {
                 let journal = journal.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<RemitStatutoryResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<RemitStatutoryResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_REMIT_STATUTORY,
+                        &result.id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1472,5 +1556,40 @@ mod tests {
         assert!(SQL_MATCH_OTHER.contains("payroll_remittance"));
         assert!(SQL_EVIDENCE.contains("__payrollOtherLiabilityBankEvidence"));
         assert_eq!(ALL_STATEMENTS.len(), 27);
+    }
+
+    #[test]
+    fn replay_lookup_binds_persisted_receipt_context() {
+        assert!(SQL_REPLAY.contains("operation=$2"));
+        assert!(SQL_REPLAY.contains("actor_id=$3"));
+        assert!(SQL_REPLAY.contains("record_id=$4"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'companyId'=$5"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'assignmentId'=$6"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'userId'=$7"));
+        assert!(SQL_REPLAY_POOL.contains("operation=$2"));
+        assert!(SQL_REPLAY_POOL.contains("($3::text IS NULL OR record_id=$3)"));
+        assert_eq!(
+            SQL_REPLAY_EXISTS,
+            "SELECT 1 FROM command_receipts WHERE command_id=$1"
+        );
+    }
+
+    #[test]
+    fn prior_result_conflicts_on_digest_mismatch_before_decode() {
+        let err = prior_result::<RemitStatutoryResult>("stored", Some("not-json".to_owned()), "expected")
+            .unwrap_err();
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        let prior: RemitStatutoryResult = prior_result(
+            "digest",
+            Some(
+                "{\"id\":\"payroll-remit-key-1\",\"runId\":\"run-1\",\"kind\":\"withholding_tax\",\"amountMinor\":5,\"journalId\":\"journal-1\",\"remainingMinor\":0}"
+                    .to_owned(),
+            ),
+            "digest",
+        )
+        .unwrap();
+        assert_eq!(prior.id, "payroll-remit-key-1");
+        assert_eq!(prior.run_id, "run-1");
     }
 }

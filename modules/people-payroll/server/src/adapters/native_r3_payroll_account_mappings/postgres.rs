@@ -34,8 +34,7 @@ pub const SQL_ASSIGNMENT: &str = "SELECT a.id,a.engagement_id,a.effective_from,a
 pub const SQL_HISTORY: &str =
     "SELECT 1 FROM staff_organization_history WHERE engagement_id=$1 AND company_id=$2 LIMIT 1";
 /// Workflow replay read.
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json,operation,actor_id,authority_json::text AS authority_json FROM command_receipts WHERE command_id=$1";
 /// Guard `pp_guard_cost_assignment_version`.
 pub const GUARD_COST_VERSION: &str = "EXISTS(SELECT 1 FROM hr_payroll_cost_assignments a JOIN hr_engagements e ON e.id=a.engagement_id AND e.company_id=a.company_id WHERE a.id=$1 AND a.company_id=$2 AND a.status='active' AND a.evidence_status='legacy_unverified' AND a.source='migration' AND a.version=$3 AND a.branch_id IS NOT DISTINCT FROM e.branch_id AND a.department_id IS NOT DISTINCT FROM e.department_id AND NOT EXISTS(SELECT 1 FROM staff_organization_history h WHERE h.engagement_id=a.engagement_id AND h.company_id=a.company_id))";
 /// Guard `pc_payroll_mapping_review` (identity-access control read).
@@ -99,6 +98,28 @@ fn conflict() -> BusinessError {
         "IDEMPOTENCY_CONFLICT",
         "This command key belongs to a different request.",
     )
+}
+
+fn context_bound(
+    operation: &str,
+    actor_id: &str,
+    authority_json: &str,
+    expected_operation: &str,
+    expected_actor: &str,
+    expected_company: &str,
+) -> bool {
+    if operation != expected_operation || actor_id != expected_actor {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(authority_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(serde_json::Value::as_str)
+                .map(|company| company == expected_company)
+        })
+        .unwrap_or(false)
 }
 
 fn prior_result<T: serde::de::DeserializeOwned>(
@@ -314,6 +335,9 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
     key: &str,
     hash: &str,
+    operation: &str,
+    actor_id: &str,
+    company_id: &str,
 ) -> Result<Option<T>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
@@ -322,6 +346,25 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
         .map_err(|_| biz(unavailable()))?;
     match &prior {
         Some(row) => {
+            let stored_operation: String = row
+                .try_get("operation")
+                .map_err(|_| biz(unavailable()))?;
+            let stored_actor: String = row
+                .try_get("actor_id")
+                .map_err(|_| biz(unavailable()))?;
+            let authority: Option<String> = row
+                .try_get("authority_json")
+                .map_err(|_| biz(unavailable()))?;
+            if !context_bound(
+                &stored_operation,
+                &stored_actor,
+                authority.as_deref().unwrap_or_default(),
+                operation,
+                actor_id,
+                company_id,
+            ) {
+                return Err(biz(conflict()));
+            }
             let stored: String = row
                 .try_get("request_hash")
                 .map_err(|_| biz(unavailable()))?;
@@ -336,6 +379,7 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
     pool: &DatabasePool,
     key: &str,
     hash: &str,
+    operation: &str,
 ) -> Result<Option<T>, BusinessError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
@@ -344,6 +388,11 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
         .map_err(|_| unavailable())?;
     match &row {
         Some(row) => {
+            let stored_operation: String =
+                row.try_get("operation").map_err(|_| unavailable())?;
+            if stored_operation != operation {
+                return Err(conflict());
+            }
             let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             Ok(Some(prior_result(&stored, raw, hash)?))
@@ -360,7 +409,7 @@ impl MappingUnit for PgAccountMappings {
     ) -> MappingFuture<'a, Option<SaveResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, &hash, OP_SAVE).await })
     }
 
     fn replay_verify<'a>(
@@ -370,7 +419,7 @@ impl MappingUnit for PgAccountMappings {
     ) -> MappingFuture<'a, Option<VerifyResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, &hash, OP_VERIFY).await })
     }
 
     fn replay_approve<'a>(
@@ -380,7 +429,7 @@ impl MappingUnit for PgAccountMappings {
     ) -> MappingFuture<'a, Option<ApproveResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, &hash, OP_APPROVE).await })
     }
 
     fn commit_save<'a>(
@@ -414,7 +463,15 @@ impl MappingUnit for PgAccountMappings {
                 let result = result.clone();
                 Box::pin(async move {
                     if let Some(prior) =
-                        replay_in_tx::<SaveResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<SaveResult>(
+                            &mut *connection,
+                            &key,
+                            &hash,
+                            OP_SAVE,
+                            &actor.user_id,
+                            &actor.company_id,
+                        )
+                        .await?
                     {
                         return Ok(prior);
                     }
@@ -490,7 +547,15 @@ impl MappingUnit for PgAccountMappings {
                 let result = result.clone();
                 Box::pin(async move {
                     if let Some(prior) =
-                        replay_in_tx::<VerifyResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<VerifyResult>(
+                            &mut *connection,
+                            &key,
+                            &hash,
+                            OP_VERIFY,
+                            &actor.user_id,
+                            &actor.company_id,
+                        )
+                        .await?
                     {
                         return Ok(prior);
                     }
@@ -602,7 +667,15 @@ impl MappingUnit for PgAccountMappings {
                 let result = result.clone();
                 Box::pin(async move {
                     if let Some(prior) =
-                        replay_in_tx::<ApproveResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<ApproveResult>(
+                            &mut *connection,
+                            &key,
+                            &hash,
+                            OP_APPROVE,
+                            &actor.user_id,
+                            &actor.company_id,
+                        )
+                        .await?
                     {
                         return Ok(prior);
                     }
@@ -772,5 +845,60 @@ mod tests {
         assert!(GUARD_MAPPING_REVIEW.contains("iam_same_person"));
         assert!(SQL_COST_REPAIR.contains("set_config"));
         assert_eq!(ALL_STATEMENTS.len(), 15);
+    }
+
+    #[test]
+    fn replay_context_binds_persisted_owner_before_decode() {
+        let authority = r#"{"role":"finance","assignmentId":"asg-1","companyId":"co-1","branchId":null,"departmentId":null,"userId":"user-1"}"#;
+        assert!(context_bound(
+            OP_SAVE,
+            "user-1",
+            authority,
+            OP_SAVE,
+            "user-1",
+            "co-1"
+        ));
+        assert!(!context_bound(
+            OP_SAVE,
+            "user-2",
+            authority,
+            OP_SAVE,
+            "user-1",
+            "co-1"
+        ));
+        assert!(!context_bound(
+            OP_SAVE,
+            "user-1",
+            authority,
+            OP_SAVE,
+            "user-1",
+            "co-2"
+        ));
+        assert!(!context_bound(
+            OP_VERIFY,
+            "user-1",
+            authority,
+            OP_SAVE,
+            "user-1",
+            "co-1"
+        ));
+        assert!(!context_bound(
+            OP_SAVE, "user-1", "not-json", OP_SAVE, "user-1", "co-1"
+        ));
+        assert!(!context_bound(
+            OP_SAVE, "user-1", "", OP_SAVE, "user-1", "co-1"
+        ));
+        assert!(SQL_REPLAY.contains("operation,actor_id,authority_json"));
+        let prior: SaveResult = prior_result(
+            "hash-1",
+            Some(
+                r#"{"id":"payroll-mapping-key-1","payGroupId":"group-1","status":"draft","version":1}"#
+                    .to_owned(),
+            ),
+            "hash-1",
+        )
+        .unwrap();
+        assert_eq!(prior.id, "payroll-mapping-key-1");
+        assert!(prior_result::<SaveResult>("hash-0", Some("{}".to_owned()), "hash-1").is_err());
     }
 }

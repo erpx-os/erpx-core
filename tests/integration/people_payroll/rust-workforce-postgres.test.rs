@@ -231,6 +231,73 @@ async fn directory_person_create_is_atomic_and_idempotent() {
                 .unwrap(),
             1
         );
+        let denied_user = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let mut actor = actor();
+                    actor.user_id = "intruder".into();
+                    let mut command = PgWorkforceCommand::new(connection, &actor);
+                    let mut placement = RecordingPlacement::default();
+                    let mut link = NoPersonAccountLinkPort;
+                    save_person(SavePersonRequest {
+                        actor: &actor,
+                        person_id: None,
+                        raw: &profile("Somchai Jaidee", "somchai@example.com"),
+                        key: &key("person-create-1"),
+                        repository: &mut command,
+                        placement: &mut placement,
+                        account_link: &mut link,
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(business(denied_user).code, "IDEMPOTENCY_CONFLICT");
+        let denied_assignment = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let mut actor = actor();
+                    actor.assignment_id = String::new();
+                    let mut command = PgWorkforceCommand::new(connection, &actor);
+                    let mut placement = RecordingPlacement::default();
+                    let mut link = NoPersonAccountLinkPort;
+                    save_person(SavePersonRequest {
+                        actor: &actor,
+                        person_id: None,
+                        raw: &profile("Somchai Jaidee", "somchai@example.com"),
+                        key: &key("person-create-1"),
+                        repository: &mut command,
+                        placement: &mut placement,
+                        account_link: &mut link,
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(business(denied_assignment).code, "PEOPLE_AUTHORITY_INVALID");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hr_people")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {table}"
+                )))
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+                1,
+                "{table} must not gain rows from denied retries"
+            );
+        }
         // The same key with a different request is a strict conflict.
         let error = uow
             .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {

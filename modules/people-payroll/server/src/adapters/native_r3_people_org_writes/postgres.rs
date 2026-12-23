@@ -49,9 +49,9 @@ pub const SQL_CEO: &str = "SELECT count(*) count FROM organization_positions WHE
 pub const SQL_INCOMPLETE: &str = "SELECT count(*) count FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id LEFT JOIN (SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM staff_levels) l ON l.id=e.level_id AND l.company_id=e.company_id WHERE e.company_id=$1 AND e.status='active' AND p.status='active' AND (l.id IS NULL OR l.active!=1 OR e.position_id IS NULL)";
 /// `acceptance_read_current` (binds `[companyId]`).
 pub const SQL_CURRENT: &str = "SELECT * FROM company_business_acceptance WHERE company_id=$1";
-/// Workflow replay read (binds `[key]`).
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5 AND authority_json::jsonb->>'assignmentId'=$6 AND authority_json::jsonb->>'userId'=$7";
+const SQL_REPLAY_POOL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND record_id=$3";
+const SQL_REPLAY_EXISTS: &str = "SELECT 1 FROM command_receipts WHERE command_id=$1";
 /// `acceptance_submit_version_check` (binds `[companyId, version]`).
 pub const GUARD_SUBMIT: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=$1 AND version=$2 AND status IN ('draft','rejected','revoked'))";
 /// `acceptance_review_version_check` (binds `[companyId, version]`).
@@ -160,11 +160,20 @@ fn prior_result(
 
 async fn replay_in_tx(
     connection: &mut sqlx::PgConnection,
+    actor: &OrgActor,
+    operation: &str,
+    record_id: &str,
     key: &str,
     hash: &str,
 ) -> Result<Option<Value>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
+        .bind(operation)
+        .bind(&actor.user_id)
+        .bind(record_id)
+        .bind(&actor.company_id)
+        .bind(&actor.assignment_id)
+        .bind(&actor.user_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| biz(unavailable()))?;
@@ -176,17 +185,31 @@ async fn replay_in_tx(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
             Ok(Some(prior_result(&stored, raw, hash).map_err(biz)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| biz(unavailable()))?;
+            if recalled.is_some() {
+                return Err(biz(conflict_existing()));
+            }
+            Ok(None)
+        }
     }
 }
 
 async fn replay_pool(
     pool: &DatabasePool,
     key: &str,
+    operation: &str,
+    record_id: &str,
     hash: &str,
 ) -> Result<Option<Value>, BusinessError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
+    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY_POOL))
         .bind(key)
+        .bind(operation)
+        .bind(record_id)
         .fetch_optional(pool.raw())
         .await
         .map_err(|_| unavailable())?;
@@ -196,7 +219,17 @@ async fn replay_pool(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             Ok(Some(prior_result(&stored, raw, hash)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            if recalled.is_some() {
+                return Err(conflict_existing());
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -489,13 +522,17 @@ impl OrgUnit for PgOrgWrites {
     fn replay<'a>(
         &'a self,
         key: &'a str,
-        _operation: &'a str,
-        _record_id: &'a str,
+        operation: &'a str,
+        record_id: &'a str,
         hash: &str,
     ) -> OrgFuture<'a, Option<Value>> {
         let key = key.to_owned();
+        let operation = operation.to_owned();
+        let record_id = record_id.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &operation, &record_id, &hash).await
+        })
     }
 
     fn commit_leave<'a>(&'a self, commit: LeaveCommit<'a>) -> OrgFuture<'a, Value> {
@@ -533,7 +570,16 @@ impl OrgUnit for PgOrgWrites {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) = replay_in_tx(&mut *connection, &key, &hash).await? {
+                    if let Some(prior) = replay_in_tx(
+                        &mut *connection,
+                        &actor,
+                        OP_LEAVE_SAVE,
+                        result["id"].as_str().unwrap_or_default(),
+                        &key,
+                        &hash,
+                    )
+                    .await?
+                    {
                         return Ok(prior);
                     }
                     sqlx::query(sqlx::AssertSqlSafe(SQL_POLICY_INSERT))
@@ -627,7 +673,16 @@ impl OrgUnit for PgOrgWrites {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) = replay_in_tx(&mut *connection, &key, &hash).await? {
+                    if let Some(prior) = replay_in_tx(
+                        &mut *connection,
+                        &actor,
+                        OP_ACCEPT_SUBMIT,
+                        &actor.company_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
+                    {
                         return Ok(prior);
                     }
                     if let Some(current) = current_version
@@ -731,7 +786,16 @@ impl OrgUnit for PgOrgWrites {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) = replay_in_tx(&mut *connection, &key, &hash).await? {
+                    if let Some(prior) = replay_in_tx(
+                        &mut *connection,
+                        &actor,
+                        OP_ACCEPT_REVIEW,
+                        &actor.company_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
+                    {
                         return Ok(prior);
                     }
                     if !guard_bool(
@@ -851,7 +915,16 @@ impl OrgUnit for PgOrgWrites {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) = replay_in_tx(&mut *connection, &key, &hash).await? {
+                    if let Some(prior) = replay_in_tx(
+                        &mut *connection,
+                        &actor,
+                        OP_ACCEPT_REVOKE,
+                        &actor.company_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
+                    {
                         return Ok(prior);
                     }
                     if !guard_bool(
@@ -923,5 +996,33 @@ mod tests {
         assert!(GUARD_INDEPENDENT.contains("iam_same_person"));
         assert!(SQL_NOTIFY_REVIEWER.contains("company-acceptance-notice-"));
         assert_eq!(ALL_STATEMENTS.len(), 21);
+    }
+
+    #[test]
+    fn receipt_replay_is_scoped_to_persisted_actor_company_and_operation() {
+        assert!(SQL_REPLAY.contains("command_receipts"));
+        assert!(SQL_REPLAY.contains("command_id=$1"));
+        assert!(SQL_REPLAY.contains("operation=$2"));
+        assert!(SQL_REPLAY.contains("actor_id=$3"));
+        assert!(SQL_REPLAY.contains("record_id=$4"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'companyId'=$5"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'assignmentId'=$6"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'userId'=$7"));
+        assert!(!SQL_REPLAY.contains('?'));
+        assert!(SQL_REPLAY_POOL.contains("operation=$2"));
+        assert!(SQL_REPLAY_POOL.contains("record_id=$3"));
+    }
+
+    #[test]
+    fn mismatched_digest_conflicts_before_decoding_prior_result() {
+        let err = prior_result("stored", Some("not json".to_owned()), "expected").unwrap_err();
+        assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        let prior = prior_result(
+            "stored",
+            Some("{\"id\":\"level-leave-k\",\"version\":2}".to_owned()),
+            "stored",
+        )
+        .unwrap();
+        assert_eq!(prior["id"], "level-leave-k");
     }
 }

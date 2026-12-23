@@ -443,6 +443,84 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
             .await
             .unwrap_err();
         assert_eq!(business(conflict).code, "IDEMPOTENCY_CONFLICT");
+        let mut foreign = actor();
+        foreign.company_id = CompanyId::new("foreign").unwrap();
+        let foreign_actor = foreign.clone();
+        let tenant_error = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let foreign = foreign_actor.clone();
+                Box::pin(async move {
+                    let mut command = PgLeaveCommand::new(connection, &foreign);
+                    create_leave(CreateLeave {
+                        actor: &foreign,
+                        raw: &create_body(),
+                        key: &key("leave-create-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(business(tenant_error).code, "IDEMPOTENCY_CONFLICT");
+        let mut other = actor();
+        other.user_id = "other-user".into();
+        let other_actor = other.clone();
+        let user_error = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let other = other_actor.clone();
+                Box::pin(async move {
+                    let mut command = PgLeaveCommand::new(connection, &other);
+                    create_leave(CreateLeave {
+                        actor: &other,
+                        raw: &create_body(),
+                        key: &key("leave-create-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(business(user_error).code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(count(&pool, "leave_requests").await, 1);
+        assert_eq!(count(&pool, "employees").await, 1);
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            assert_eq!(count(&pool, table).await, 1, "{table}");
+        }
+        let retry = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let actor = actor();
+                    let mut command = PgLeaveCommand::new(connection, &actor);
+                    create_leave(CreateLeave {
+                        actor: &actor,
+                        raw: &create_body(),
+                        key: &key("leave-create-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(retry.id, created.id);
+        assert_eq!(count(&pool, "leave_requests").await, 1);
     })
     .await;
 }

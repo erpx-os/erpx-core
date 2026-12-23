@@ -335,7 +335,7 @@ mod tests {
     };
     use super::super::domain::{
         CancelResult, CaseRow, LifecycleActor, OldEngagementRow, PositionRow, RehireInput,
-        RehirePlan, RehireResult, SettingsInput, SettingsResult,
+        RehirePlan, RehireResult, SettingsInput, SettingsResult, valid_id,
     };
     use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
@@ -412,23 +412,40 @@ mod tests {
     impl LifecycleUnit for ProbeUnit {
         fn replay_settings<'a>(
             &'a self,
-            _k: &'a str,
-            _h: &str,
+            actor: &'a LifecycleActor,
+            record_id: &'a str,
+            _key: &'a str,
+            hash: &str,
         ) -> LifecycleFuture<'a, Option<SettingsResult>> {
+            assert_eq!(record_id, actor.company_id);
+            assert!(!actor.user_id.is_empty());
+            assert!(!hash.is_empty());
             Box::pin(async move { Ok(None) })
         }
         fn replay_rehire<'a>(
             &'a self,
-            _k: &'a str,
-            _h: &str,
+            actor: &'a LifecycleActor,
+            record_id: &'a str,
+            key: &'a str,
+            hash: &str,
         ) -> LifecycleFuture<'a, Option<RehireResult>> {
+            assert!(!actor.company_id.is_empty());
+            assert!(!actor.user_id.is_empty());
+            assert_eq!(record_id, format!("eng-rehire-{key}"));
+            assert!(!hash.is_empty());
             Box::pin(async move { Ok(None) })
         }
         fn replay_cancel<'a>(
             &'a self,
-            _k: &'a str,
-            _h: &str,
+            actor: &'a LifecycleActor,
+            record_id: &'a str,
+            _key: &'a str,
+            hash: &str,
         ) -> LifecycleFuture<'a, Option<CancelResult>> {
+            assert!(!actor.company_id.is_empty());
+            assert!(!actor.user_id.is_empty());
+            assert!(valid_id(record_id));
+            assert!(!hash.is_empty());
             Box::pin(async move { Ok(None) })
         }
         fn commit_settings<'a>(

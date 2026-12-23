@@ -26,8 +26,7 @@ pub const SQL_ENGAGEMENT: &str = "SELECT e.id,e.company_id,e.currency,e.status,e
 /// `first_deduction_period` cast to text for the sqlx driver).
 pub const SQL_ADVANCE_ROW: &str = "SELECT a.id,a.company_id,a.engagement_id,a.person_id,a.amount_minor,a.installment_count,a.first_deduction_period::text AS first_deduction_period,a.currency,a.reason,a.status,a.version,a.requested_by,a.approved_by,a.review_reason,a.reviewed_at,a.created_at,a.updated_at,p.user_id FROM hr_payroll_advances a JOIN hr_people p ON p.id=a.person_id WHERE a.id=$1 AND a.company_id=$2";
 /// Workflow replay read.
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json,operation,actor_id,authority_json::text AS authority_json FROM command_receipts WHERE command_id=$1";
 /// Guard `pp_guard_advance_engagement`.
 pub const GUARD_ENGAGEMENT: &str = "EXISTS(SELECT 1 FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id WHERE e.id=$1 AND e.company_id=$2 AND e.currency=$3 AND e.status IN ('active','suspended') AND p.status='active')";
 /// Guard `pp_guard_advance_no_pending`.
@@ -89,6 +88,28 @@ fn conflict() -> BusinessError {
 
 fn people_changed(message: &'static str) -> BusinessError {
     err(FailureKind::Conflict, "PEOPLE_CHANGED", message)
+}
+
+fn context_bound(
+    operation: &str,
+    actor_id: &str,
+    authority_json: &str,
+    expected_operation: &str,
+    expected_actor: &str,
+    expected_company: &str,
+) -> bool {
+    if operation != expected_operation || actor_id != expected_actor {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(authority_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(serde_json::Value::as_str)
+                .map(|company| company == expected_company)
+        })
+        .unwrap_or(false)
 }
 
 fn prior_result<T: serde::de::DeserializeOwned>(
@@ -206,6 +227,9 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
     key: &str,
     hash: &str,
+    operation: &str,
+    actor_id: &str,
+    company_id: &str,
 ) -> Result<Option<T>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
@@ -214,6 +238,25 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
         .map_err(|_| biz(unavailable()))?;
     match &prior {
         Some(row) => {
+            let stored_operation: String = row
+                .try_get("operation")
+                .map_err(|_| biz(unavailable()))?;
+            let stored_actor: String = row
+                .try_get("actor_id")
+                .map_err(|_| biz(unavailable()))?;
+            let authority: String = row
+                .try_get("authority_json")
+                .map_err(|_| biz(unavailable()))?;
+            if !context_bound(
+                &stored_operation,
+                &stored_actor,
+                &authority,
+                operation,
+                actor_id,
+                company_id,
+            ) {
+                return Err(biz(conflict()));
+            }
             let stored: String = row
                 .try_get("request_hash")
                 .map_err(|_| biz(unavailable()))?;
@@ -228,6 +271,7 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
     pool: &DatabasePool,
     key: &str,
     hash: &str,
+    operation: Option<&str>,
 ) -> Result<Option<T>, BusinessError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
@@ -236,6 +280,15 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
         .map_err(|_| unavailable())?;
     match &row {
         Some(row) => {
+            let stored_operation: String =
+                row.try_get("operation").map_err(|_| unavailable())?;
+            let bound = match operation {
+                Some(expected) => stored_operation == expected,
+                None => stored_operation != OP_REQUEST,
+            };
+            if !bound {
+                return Err(conflict());
+            }
             let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             Ok(Some(prior_result(&stored, raw, hash)?))
@@ -271,7 +324,7 @@ impl AdvanceUnit for PgAdvances {
     ) -> AdvanceFuture<'a, Option<RequestResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, &hash, Some(OP_REQUEST)).await })
     }
 
     fn replay_decide<'a>(
@@ -281,7 +334,7 @@ impl AdvanceUnit for PgAdvances {
     ) -> AdvanceFuture<'a, Option<DecisionResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, &hash, None).await })
     }
 
     fn commit_request<'a>(
@@ -317,8 +370,15 @@ impl AdvanceUnit for PgAdvances {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<RequestResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<RequestResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        OP_REQUEST,
+                        &actor.user_id,
+                        &actor.company_id,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -445,8 +505,15 @@ impl AdvanceUnit for PgAdvances {
                 let result = result.clone();
                 let operation = operation.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<DecisionResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<DecisionResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        &operation,
+                        &actor.user_id,
+                        &actor.company_id,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -649,5 +716,46 @@ mod tests {
         assert!(SQL_DECIDE.contains("approved_by=CASE"));
         assert!(GUARD_NO_PENDING.contains("status='pending'"));
         assert_eq!(ALL_STATEMENTS.len(), 10);
+    }
+
+    #[test]
+    fn replay_context_binds_persisted_owner_before_decode() {
+        let authority = r#"{"role":"payroll","assignmentId":"asg-1","companyId":"co-1","branchId":null,"departmentId":null,"userId":"user-1"}"#;
+        assert!(context_bound(
+            OP_REQUEST,
+            "user-1",
+            authority,
+            OP_REQUEST,
+            "user-1",
+            "co-1"
+        ));
+        assert!(!context_bound(
+            OP_REQUEST,
+            "user-2",
+            authority,
+            OP_REQUEST,
+            "user-1",
+            "co-1"
+        ));
+        assert!(!context_bound(
+            OP_REQUEST,
+            "user-1",
+            authority,
+            OP_REQUEST,
+            "user-1",
+            "co-2"
+        ));
+        assert!(!context_bound(
+            OP_REQUEST,
+            "user-1",
+            authority,
+            "people.payroll.advance.approve",
+            "user-1",
+            "co-1"
+        ));
+        assert!(!context_bound(
+            OP_REQUEST, "user-1", "not-json", OP_REQUEST, "user-1", "co-1"
+        ));
+        assert!(SQL_REPLAY.contains("operation,actor_id,authority_json"));
     }
 }

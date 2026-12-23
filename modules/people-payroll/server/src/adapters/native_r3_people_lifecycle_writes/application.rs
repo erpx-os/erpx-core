@@ -66,16 +66,22 @@ pub trait OrgGraphGuardPort: Send + Sync {
 pub trait LifecycleUnit: Send + Sync {
     fn replay_settings<'a>(
         &'a self,
+        actor: &'a LifecycleActor,
+        record_id: &'a str,
         key: &'a str,
         hash: &str,
     ) -> LifecycleFuture<'a, Option<SettingsResult>>;
     fn replay_rehire<'a>(
         &'a self,
+        actor: &'a LifecycleActor,
+        record_id: &'a str,
         key: &'a str,
         hash: &str,
     ) -> LifecycleFuture<'a, Option<RehireResult>>;
     fn replay_cancel<'a>(
         &'a self,
+        actor: &'a LifecycleActor,
+        record_id: &'a str,
         key: &'a str,
         hash: &str,
     ) -> LifecycleFuture<'a, Option<CancelResult>>;
@@ -127,7 +133,11 @@ pub async fn save_settings(
         &actor.company_id,
         &settings_input_json(input),
     );
-    if let Some(prior) = ports.unit.replay_settings(key, &hash).await? {
+    if let Some(prior) = ports
+        .unit
+        .replay_settings(actor, &actor.company_id, key, &hash)
+        .await?
+    {
         return Ok(prior);
     }
     ports.unit.commit_settings(actor, input, key, now_ms).await
@@ -151,7 +161,11 @@ pub async fn create_rehire(
         &record_id,
         &rehire_input_json(input),
     );
-    if let Some(prior) = ports.unit.replay_rehire(key, &hash).await? {
+    if let Some(prior) = ports
+        .unit
+        .replay_rehire(actor, &record_id, key, &hash)
+        .await?
+    {
         return Ok(prior);
     }
     let snapshot = ports.org.snapshot(&actor.company_id).await?;
@@ -187,7 +201,11 @@ pub async fn cancel_case(
         expected_version
     );
     let hash = request_hash(actor, super::domain::OP_CANCEL, case_id, &input_json);
-    if let Some(prior) = ports.unit.replay_cancel(key, &hash).await? {
+    if let Some(prior) = ports
+        .unit
+        .replay_cancel(actor, case_id, key, &hash)
+        .await?
+    {
         return Ok(prior);
     }
     let case = ports.reads.case_row(&actor.company_id, case_id).await?;

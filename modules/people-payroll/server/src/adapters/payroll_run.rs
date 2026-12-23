@@ -13,7 +13,7 @@ use crate::domain::payroll_run::{
     PayrollCalculationContext, PayrollCalculationInput, PayrollCompensation, PayrollCostAssignment,
     PayrollEngagement, PayrollHandoff, PayrollMappingFact, PayrollPayee, PayrollPostingBasis,
     PayrollPostingItem, PayrollRun, ThaiPayrollProfile, ThaiPayrollRules, ThaiPriorItem,
-    ThaiStatutoryEvidence, idempotency_conflict, not_found, readback_invalid,
+    ThaiStatutoryEvidence, idempotency_conflict, not_found, readback_invalid, stored_receipt,
 };
 use crate::domain::payroll_run::{PayrollJournalRequest, PayrollPreparedJournal};
 use erpx_benefits_server::public::payroll_source::{
@@ -56,6 +56,33 @@ fn write_error(error: sqlx::Error) -> Error {
     } else {
         error.into()
     }
+}
+
+fn decode_receipt(
+    stored_actor: Option<&str>,
+    stored_company: Option<&str>,
+    request_hash: &str,
+    result_json: Option<&str>,
+    actor_id: &str,
+    company_id: &str,
+) -> Result<StoredPayrollReceipt, Error> {
+    if stored_actor != Some(actor_id) || stored_company != Some(company_id) {
+        return Err(idempotency_conflict().into());
+    }
+    stored_receipt(request_hash).map_err(Error::Business)?;
+    let result = match result_json {
+        None => None,
+        Some(value) => Some(serde_json::from_str(value).map_err(|_| {
+            Error::Business(unavailable(
+                "PAYROLL_RECEIPT_INVALID",
+                "The Payroll command receipt is invalid.",
+            ))
+        })?),
+    };
+    Ok(StoredPayrollReceipt {
+        request_hash: request_hash.to_owned(),
+        result,
+    })
 }
 
 pub struct PgPayrollCommand<'a> {
@@ -425,7 +452,9 @@ impl<'a> PayrollCommandRepository for PgPayrollCommand<'a> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT request_hash,result_json,actor_id,\
+                 authority_json::jsonb->>'companyId' AS company_id \
+                 FROM command_receipts WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -434,19 +463,17 @@ impl<'a> PayrollCommandRepository for PgPayrollCommand<'a> {
                 return Ok(None);
             };
             let request_hash = row.try_get::<String, _>("request_hash")?;
-            let result = match row.try_get::<Option<String>, _>("result_json")? {
-                None => None,
-                Some(value) => Some(serde_json::from_str(&value).map_err(|_| {
-                    Error::Business(unavailable(
-                        "PAYROLL_RECEIPT_INVALID",
-                        "The Payroll command receipt is invalid.",
-                    ))
-                })?),
-            };
-            Ok(Some(StoredPayrollReceipt {
-                request_hash,
-                result,
-            }))
+            let result_json = row.try_get::<Option<String>, _>("result_json")?;
+            let stored_actor = row.try_get::<Option<String>, _>("actor_id")?;
+            let stored_company = row.try_get::<Option<String>, _>("company_id")?;
+            Ok(Some(decode_receipt(
+                stored_actor.as_deref(),
+                stored_company.as_deref(),
+                &request_hash,
+                result_json.as_deref(),
+                &self.user_id,
+                self.company.as_str(),
+            )?))
         })
     }
 
@@ -1601,4 +1628,95 @@ async fn payment_items(
             .map(row_to_json)
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(
+        stored_actor: Option<&str>,
+        stored_company: Option<&str>,
+        result_json: Option<&str>,
+    ) -> Result<StoredPayrollReceipt, Error> {
+        let hash = "a".repeat(64);
+        decode_receipt(
+            stored_actor,
+            stored_company,
+            &hash,
+            result_json,
+            "user-1",
+            "company-1",
+        )
+    }
+
+    fn code(error: Error) -> &'static str {
+        match error {
+            Error::Business(error) => error.code,
+            Error::Persistence(error) => error.code,
+        }
+    }
+
+    #[test]
+    fn receipt_replay_rejects_other_user_before_decode() {
+        let error = call(Some("user-2"), Some("company-1"), Some("not-json")).unwrap_err();
+        assert_eq!(code(error), "IDEMPOTENCY_CONFLICT");
+    }
+
+    #[test]
+    fn receipt_replay_rejects_other_company_before_decode() {
+        let error = call(Some("user-1"), Some("company-2"), Some("not-json")).unwrap_err();
+        assert_eq!(code(error), "IDEMPOTENCY_CONFLICT");
+    }
+
+    #[test]
+    fn receipt_replay_rejects_missing_persisted_context() {
+        let error = call(None, None, Some("{\"id\":\"payrun-1\"}")).unwrap_err();
+        assert_eq!(code(error), "IDEMPOTENCY_CONFLICT");
+    }
+
+    #[test]
+    fn receipt_replay_keeps_valid_result_for_same_actor() {
+        let receipt = call(
+            Some("user-1"),
+            Some("company-1"),
+            Some("{\"id\":\"payrun-1\"}"),
+        )
+        .unwrap();
+        assert_eq!(receipt.request_hash, "a".repeat(64));
+        assert_eq!(
+            receipt
+                .result
+                .as_ref()
+                .and_then(|value| value.get("id"))
+                .and_then(Value::as_str),
+            Some("payrun-1")
+        );
+    }
+
+    #[test]
+    fn receipt_replay_keeps_incomplete_for_same_actor() {
+        let receipt = call(Some("user-1"), Some("company-1"), None).unwrap();
+        assert!(receipt.result.is_none());
+    }
+
+    #[test]
+    fn receipt_replay_rejects_invalid_result_for_same_actor() {
+        let error = call(Some("user-1"), Some("company-1"), Some("not-json")).unwrap_err();
+        assert_eq!(code(error), "PAYROLL_RECEIPT_INVALID");
+    }
+
+    #[test]
+    fn receipt_replay_rejects_malformed_digest_for_same_actor() {
+        let error = decode_receipt(
+            Some("user-1"),
+            Some("company-1"),
+            "bad",
+            Some("{\"id\":\"payrun-1\"}"),
+            "user-1",
+            "company-1",
+        )
+        .unwrap_err();
+        assert_eq!(code(error), "PAYROLL_SOURCE_INVALID");
+    }
 }

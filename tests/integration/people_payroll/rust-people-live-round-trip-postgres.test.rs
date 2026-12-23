@@ -21,16 +21,30 @@ fn hdrs(
     assignment_version: &str,
     key: Option<&str>,
 ) -> Vec<(String, String)> {
+    hdrs_as(
+        p.maker_token.expose(),
+        "finance-fixture-a",
+        assignment_version,
+        key,
+    )
+}
+
+fn hdrs_as(
+    token: &str,
+    assignment: &str,
+    assignment_version: &str,
+    key: Option<&str>,
+) -> Vec<(String, String)> {
     let mut headers = vec![
         ("origin".to_owned(), "https://acme.example.test".to_owned()),
         (
             "cookie".to_owned(),
-            format!("__Host-erpx-product={}", p.maker_token.expose()),
+            format!("__Host-erpx-product={}", token),
         ),
         ("x-erpx-context-company".to_owned(), "company".to_owned()),
         (
             "x-erpx-context-assignment".to_owned(),
-            "finance-fixture-a".to_owned(),
+            assignment.to_owned(),
         ),
         ("x-erpx-context-revision".to_owned(), "7".to_owned()),
         (
@@ -268,6 +282,39 @@ async fn people_live_payroll_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 200, "{replayed}");
         assert_eq!(replayed["data"]["id"], id, "{replayed}");
+
+        let mut fh = hdrs_as(
+            p.reviewer_token.expose(),
+            "finance-fixture-b",
+            "3",
+            Some("people-live-run-create-1"),
+        );
+        fh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, foreign) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/people/payroll/runs",
+            fh,
+            Some(create_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 409, "{foreign}");
+        assert_eq!(foreign["error"]["code"], "IDEMPOTENCY_CONFLICT", "{foreign}");
+        assert!(foreign.get("data").is_none(), "{foreign}");
+
+        let foreign_counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM hr_payroll_runs WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='people-live-run-create-1') \
+             FROM hr_payroll_runs WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_counts, (1, 1));
 
         let mut kh = hdrs(&p, "4", Some("people-live-run-calc-1"));
         kh.push((

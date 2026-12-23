@@ -642,6 +642,61 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
         for table in ["command_receipts", "audit_events", "outbox_events"] {
             assert_eq!(count(&pool, table).await, 1, "{table}");
         }
+        let denied_user = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let actor = WorkforceCommandActor {
+                        user_id: "other".into(),
+                        assignment_id: "other-assignment".into(),
+                        ..owner()
+                    };
+                    let mut command = PgExpenseCommand::new(connection, &actor);
+                    save_expense(
+                        &actor,
+                        None,
+                        &draft_body(),
+                        &key("expense-create-1"),
+                        &mut command,
+                        &mut FakeStaff(staff()),
+                        NOW,
+                    )
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(business(denied_user).code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(count(&pool, "finance_expenses").await, 1);
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            assert_eq!(count(&pool, table).await, 1, "{table}");
+        }
+        let denied_tenant = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let actor = WorkforceCommandActor {
+                        company_id: CompanyId::new("foreign").unwrap(),
+                        ..owner()
+                    };
+                    let mut command = PgExpenseCommand::new(connection, &actor);
+                    save_expense(
+                        &actor,
+                        None,
+                        &draft_body(),
+                        &key("expense-create-1"),
+                        &mut command,
+                        &mut FakeStaff(staff()),
+                        NOW,
+                    )
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(business(denied_tenant).code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(count(&pool, "finance_expenses").await, 1);
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            assert_eq!(count(&pool, table).await, 1, "{table}");
+        }
         let replay = uow
             .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
                 Box::pin(async move {

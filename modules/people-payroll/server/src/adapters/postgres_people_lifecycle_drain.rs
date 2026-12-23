@@ -34,6 +34,10 @@ fn persistence(code: &'static str) -> LifecycleError {
     PersistenceError::new(code).into()
 }
 
+fn claim_prime(has_target: bool, mode: LifecycleClaimMode) -> bool {
+    mode != LifecycleClaimMode::Disabled && !has_target
+}
+
 #[derive(Clone, Debug)]
 pub struct PurchaseStarted {
     pub boundary_key: String,
@@ -399,7 +403,7 @@ impl LifecycleDrainRepository for PgLifecycleRepository<'_> {
             };
             let case = case_row(&row);
             let authorizing = case.authorizing_assignment_id.clone();
-            if mode != LifecycleClaimMode::Disabled {
+            if claim_prime(self.target.is_some(), mode) {
                 let image_sql = read_sql("people_payroll_rd_lifecycle_case_source_image")?;
                 let image_rows = fetch_all(
                     self.connection,
@@ -1349,4 +1353,19 @@ pub async fn drain_people_lifecycle(
     ports: Arc<LifecycleDrainPorts>,
 ) -> Result<u32, BusinessError> {
     PgLifecycleDrain::new(pool, ports).drain(now, mode).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claim_prime_skips_project_worker_target() {
+        assert!(!claim_prime(true, LifecycleClaimMode::Enforced));
+        assert!(!claim_prime(true, LifecycleClaimMode::Shadow));
+        assert!(!claim_prime(true, LifecycleClaimMode::Disabled));
+        assert!(claim_prime(false, LifecycleClaimMode::Enforced));
+        assert!(claim_prime(false, LifecycleClaimMode::Shadow));
+        assert!(!claim_prime(false, LifecycleClaimMode::Disabled));
+    }
 }
