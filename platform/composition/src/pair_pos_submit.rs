@@ -3793,7 +3793,16 @@ mod tests {
     fn fresh_http_transport() -> HttpPairCommandTransport {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let _ = listener.set_nonblocking(true);
+        std::thread::spawn(move || {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::time::Instant::now() < until {
+                match listener.accept() {
+                    Ok((stream, _)) => drop(stream),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                }
+            }
+        });
         HttpPairCommandTransport::new(
             std::collections::BTreeMap::from([(
                 "pair-1".to_owned(),
