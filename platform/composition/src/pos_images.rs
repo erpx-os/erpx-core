@@ -262,13 +262,7 @@ impl PosImageByteReader {
                         .read_verified(key, size, checksum, LIMIT)
                         .await
                         .map(Some)
-                        .or_else(|e| {
-                            if e.code == "FILE_ORIGINAL_STORAGE" {
-                                Ok(None)
-                            } else {
-                                Err(e)
-                            }
-                        });
+                        .map_err(|_| store_failure());
                 }
                 return Ok(None);
             }
@@ -283,13 +277,7 @@ impl PosImageByteReader {
                 .read_verified(key, size, checksum, LIMIT)
                 .await
                 .map(Some)
-                .or_else(|e| {
-                    if e.code == "FILE_ORIGINAL_STORAGE" {
-                        Ok(None)
-                    } else {
-                        Err(e)
-                    }
-                });
+                .map_err(|_| store_failure());
         }
         Err(store_failure())
     }
@@ -413,42 +401,41 @@ fn image_metadata(bytes: &[u8]) -> Result<ImageMetadata, BusinessError> {
             let kind = &bytes[i..i + 4];
             let size = u32::from_le_bytes(bytes[i + 4..i + 8].try_into().unwrap()) as usize;
             let body = i + 8;
-            if kind == b"VP8X" && size >= 10 {
-                let w = (bytes[body + 4] as i64)
-                    | ((bytes[body + 5] as i64) << 8)
-                    | ((bytes[body + 6] as i64) << 16);
-                let h = (bytes[body + 7] as i64)
-                    | ((bytes[body + 8] as i64) << 8)
-                    | ((bytes[body + 9] as i64) << 16);
+            let end = body.checked_add(size).ok_or_else(|| bad())?;
+            let chunk = bytes.get(body..end).ok_or_else(|| bad())?;
+            if kind == b"VP8X" && chunk.len() >= 10 {
+                let w = (chunk[4] as i64)
+                    | ((chunk[5] as i64) << 8)
+                    | ((chunk[6] as i64) << 16);
+                let h = (chunk[7] as i64)
+                    | ((chunk[8] as i64) << 8)
+                    | ((chunk[9] as i64) << 16);
                 return Ok(ImageMetadata {
                     width: Some(w + 1),
                     height: Some(h + 1),
                     pages: animated.then_some(2),
                 });
             }
-            if kind == b"VP8L" && bytes.get(body) == Some(&0x2f) {
-                let v = u32::from_le_bytes([
-                    bytes[body + 1],
-                    bytes[body + 2],
-                    bytes[body + 3],
-                    bytes[body + 4],
-                ]);
+            if kind == b"VP8L" && chunk.len() >= 5 && chunk[0] == 0x2f {
+                let v = u32::from_le_bytes([chunk[1], chunk[2], chunk[3], chunk[4]]);
                 return Ok(ImageMetadata {
                     width: Some(i64::from(v & 0x3fff) + 1),
                     height: Some(i64::from((v >> 14) & 0x3fff) + 1),
                     pages: animated.then_some(2),
                 });
             }
-            if kind == b"VP8 " && size >= 10 && &bytes[body + 3..body + 6] == b"\x9d\x01\x2a" {
-                let w = u16::from_le_bytes([bytes[body + 6], bytes[body + 7]]) & 0x3fff;
-                let h = u16::from_le_bytes([bytes[body + 8], bytes[body + 9]]) & 0x3fff;
+            if kind == b"VP8 " && chunk.len() >= 10 && &chunk[3..6] == b"\x9d\x01\x2a" {
+                let w = u16::from_le_bytes([chunk[6], chunk[7]]) & 0x3fff;
+                let h = u16::from_le_bytes([chunk[8], chunk[9]]) & 0x3fff;
                 return Ok(ImageMetadata {
                     width: Some(i64::from(w)),
                     height: Some(i64::from(h)),
                     pages: animated.then_some(2),
                 });
             }
-            i += 8 + size + (size % 2);
+            i = end
+                .checked_add(size % 2)
+                .ok_or_else(|| bad())?;
         }
         return Err(bad());
     }
@@ -1692,6 +1679,9 @@ impl erpx_identity_access_server::public::effective_authority::HoldingWorkSource
             )
             .await
             .map_err(business)?;
+            erpx_manage_erpx_server::public::lock_beta_policy_sources(connection)
+                .await
+                .map_err(business)?;
             Ok(())
         })
     }
