@@ -30,9 +30,10 @@ use erpx_service_product_ui::screens::{
     initial_assign_ok, initial_assign_open, initial_attachment_ids, initial_lot_total,
     initial_prepare_ok, initial_prepare_open, initial_selection_reviewed, initial_unavailable_text,
     job_rows, minor_label, parts_configure_open, parts_confirm_open, parts_draft_ok,
-    parts_unavailable_text, quantity_milli_of, relation_row, request_draft_ok, request_open,
+    parts_unavailable_text, quantity_milli_of, record_link_of, RecordLink, relation_row,
+    request_draft_ok, request_open,
     request_scheduled_of, reserve_draft_ok, reserve_open, retryable, scope_key, spare_choices,
-    stamp,
+    stamp, visit_replay_held, visit_submit_of, VisitDraft, VisitSubmit,
     warranty_bps_of,
 };
 
@@ -1464,7 +1465,7 @@ fn http_list_exceptions_parse_page() {
 fn http_get_job_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"order":{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#,
+        r#"{"data":{"order":{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{"companyId":"co1"}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_job("job1")).expect("job");
@@ -1855,12 +1856,11 @@ fn mock_reserve_part_uses_detail_stock_and_role_gate() {
     assert_eq!(err, ServiceError::Forbidden);
 }
 
+const JOB_DETAIL_FULL_BODY: &str = r#"{"data":{"order":{"id":"job1","version":4,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[{"warehouse_id":"wh1","warehouse_name":"Main","product_id":"prod1","sku":"VLV-1","product_name":"Valve","unit":"pcs","tracking_mode":"none","available_milli":42000}],"lots":[{"lot_id":"lot1","warehouse_id":"wh1","product_id":"prod1","lot_code":"L7","serial_number":null,"quantity_milli":1000,"version":1,"expiry_date":null}]},"parts":[{"id":"part1","warehouse_id":"wh1","product_id":"prod1","sku":"GSK-1","product_name":"Gasket","quantity_milli":2000,"consumed_milli":500,"released_milli":250}],"consumptions":[{"id":"cons1","product_name":"Gasket","quantity_milli":2000,"currency":"THB","value_minor":1250,"journal_status":"posted","journal_id":"jrnl-1","invoice_id":"inv1"}],"history":[{"id":"hist1","action":"schedule","version":2,"reason":"Booked"}],"canEditVisitFiles":true,"canUseParts":true,"billing":{"id":"bill1","currency":"THB","amount_minor":1500,"status":"open","invoice_id":null}},"context":{"companyId":"co1"}}"#;
+
 #[test]
 fn http_get_job_detail_full_fidelity() {
-    let rec = Rec::new(
-        200,
-        r#"{"data":{"order":{"id":"job1","version":4,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[{"warehouse_id":"wh1","warehouse_name":"Main","product_id":"prod1","sku":"VLV-1","product_name":"Valve","unit":"pcs","tracking_mode":"none","available_milli":42000}],"lots":[{"id":"lot1","lot_code":"L7"}]},"parts":[{"id":"part1","product_name":"Gasket","quantity_milli":2000}],"consumptions":[{"id":"cons1","invoice_id":"inv1"}],"history":[{"id":"hist1","action":"schedule","version":2}],"canEditVisitFiles":true,"billing":{"id":"bill1","status":"open"}},"context":{}}"#,
-    );
+    let rec = Rec::new(200, JOB_DETAIL_FULL_BODY);
     let port = http(rec.clone());
     let detail = run(port.get_job_detail("job1"))
         .expect("job detail")
@@ -1890,6 +1890,71 @@ fn http_get_job_detail_full_fidelity() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_job_detail_finance_read_gates_journal_and_invoice_hrefs() {
+    let base = JOB_DETAIL_FULL_BODY.replace("\"invoice_id\":null", "\"invoice_id\":\"inv-1\"");
+    let denied_body = base.replace(
+        "\"context\":{\"companyId\":\"co1\"}",
+        "\"context\":{\"companyId\":\"co1\",\"permissions\":[\"records.read\"]}",
+    );
+    let denied = run(http(Rec::new(200, &denied_body)).get_job_detail("job1"))
+        .expect("denied detail")
+        .expect("some detail");
+    assert!(denied.consumptions[0].get("journal_id").is_none());
+    assert!(
+        erpx_service_product_ui::port::consumption_of(&denied.consumptions[0]).is_none()
+    );
+    let denied_billing = denied.billing.as_ref().expect("billing");
+    assert!(denied_billing.get("invoice_id").is_none());
+    assert!(erpx_service_product_ui::port::billing_of(denied_billing).is_none());
+    let allowed_body = base.replace(
+        "\"context\":{\"companyId\":\"co1\"}",
+        "\"context\":{\"companyId\":\"co1\",\"permissions\":[\"records.read\",\"finance.read\"]}",
+    );
+    let allowed = run(http(Rec::new(200, &allowed_body)).get_job_detail("job1"))
+        .expect("allowed detail")
+        .expect("some detail");
+    let cost = erpx_service_product_ui::port::consumption_of(&allowed.consumptions[0])
+        .expect("consumption row");
+    assert_eq!(cost.journal_href.as_deref(), Some("/finance/journals/jrnl-1"));
+    let billing = erpx_service_product_ui::port::billing_of(
+        allowed.billing.as_ref().expect("billing"),
+    )
+    .expect("billing row");
+    assert_eq!(billing.invoice_href.as_deref(), Some("/finance/invoices/inv-1"));
+}
+
+#[test]
+fn http_job_detail_scoped_request_and_stale_company_denied() {
+    let rec = Rec::new(200, JOB_DETAIL_FULL_BODY);
+    let detail = run(http(rec.clone()).get_job_detail("job1"))
+        .expect("scoped detail read")
+        .expect("some detail");
+    assert_eq!(detail.job.id, "job1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let stale = JOB_DETAIL_FULL_BODY.replace("\"companyId\":\"co1\"", "\"companyId\":\"co2\"");
+    let err = run(http(Rec::new(200, &stale)).get_job_detail("job1"))
+        .expect_err("foreign company detail must fail closed");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable("malformed job detail".to_owned())
+    );
+    let foreign = JOB_DETAIL_FULL_BODY.replace("\"id\":\"job1\"", "\"id\":\"job2\"");
+    let err = run(http(Rec::new(200, &foreign)).get_job_detail("job1"))
+        .expect_err("mismatched record detail must fail closed");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable("job id mismatch".to_owned())
+    );
 }
 
 #[test]
@@ -2247,7 +2312,7 @@ fn api(suffix: &str) -> String {
     format!("http://127.0.0.1:4100/api/v1/holdings/acme/field-service{suffix}")
 }
 
-const JOB_DETAIL: &str = r#"{"data":{"order":{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#;
+const JOB_DETAIL: &str = r#"{"data":{"order":{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{"companyId":"co1"}}"#;
 const JOB_LIST: &str = r#"{"data":{"orders":[{"id":"job-other","version":1,"status":"open","technician_id":"tech9","scheduled_at":null,"issue":"یخچال خراب","site":"Depot","exception_reason":null}]},"context":{}}"#;
 const EXC_DETAIL: &str = r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1"},"canWrite":true,"canReview":false},"context":{}}"#;
 const EXC_LIST: &str = r#"{"data":{"exceptions":[{"id":"exc-other","title":"Other visit","issue":"Other issue","area":"field_service","priority":"normal","status":"open","source_id":"job9","version":1}],"actorId":"user1"},"context":{}}"#;
@@ -2852,8 +2917,8 @@ fn http_mixed_case_stale_actor_never_sent_without_valid_user() {
         ]
     }
     let list_body = r#"{"data":{"agreements":[],"orders":[],"customers":[],"assets":[],"tickets":[],"people":[],"nodes":[],"referenceScope":{},"workspaceKey":"k","canWrite":true,"canCreateAgreement":false,"canCreateOrder":false,"canUseParts":false,"canUseAssetReferences":false},"context":{}}"#;
-    let post_body = r#"{"data":{},"context":{}}"#;
-    let detail_body = r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#;
+    let post_body = r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#;
+    let detail_body = r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{"companyId":"co1"}}"#;
     let invalid: Vec<Option<String>> = vec![
         None,
         Some(String::new()),
@@ -2986,10 +3051,13 @@ fn http_user_switch_invalid_then_valid_same_builder() {
 #[test]
 fn post_carries_context_headers_and_idempotency_key() {
     let seq = Seq::new(&[
-        (200, r#"{"data":{},"context":{}}"#),
         (
             200,
-            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#,
+            r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#,
+        ),
+        (
+            200,
+            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{"companyId":"co1"}}"#,
         ),
     ]);
     let context = Context::new(
@@ -3269,7 +3337,7 @@ fn seq_http(seq: SeqB) -> HttpServicePort<SeqB> {
     .with_context(ctx())
 }
 
-const COLLAB_BODY: &str = r#"{"data":{"relations":[{"id":"rel1","source_type":"field_service_order","source_id":"job1","target_type":"support_ticket","target_id":"t1","relation":"related","status":"active","version":1}],"cards":[{"id":"card1","source_type":"field_service_order","source_id":"job1","source_title":"Compressor fault","source_href":"/field-service/job1","title":"Confirm site access","owner_id":"tech1","owner_name":"Tech One","owner_eligible":1,"due_at":1800000000000,"status":"open","completion_evidence":null,"version":2}],"people":[{"id":"tech1","name":"Tech One"}],"sourceTypes":["field_service_order","support_ticket"],"fieldOnlyRelations":true,"cardSourceTypes":["field_service_order"],"work":[],"canWrite":true,"canReview":false},"context":{}}"#;
+const COLLAB_BODY: &str = r#"{"data":{"relations":[{"id":"rel1","company_id":"co1","source_type":"field_service_order","source_id":"job1","target_type":"support_ticket","target_id":"t1","relation":"related","status":"active","version":1}],"cards":[{"id":"card1","company_id":"co1","source_type":"field_service_order","source_id":"job1","source_title":"Compressor fault","source_href":"/field-service/job1","title":"Confirm site access","owner_id":"tech1","owner_name":"Tech One","owner_eligible":1,"due_at":1800000000000,"status":"open","completion_evidence":null,"version":2}],"people":[{"id":"tech1","name":"Tech One"}],"sourceTypes":["field_service_order","support_ticket"],"fieldOnlyRelations":true,"cardSourceTypes":["field_service_order"],"work":[],"canWrite":true,"canReview":false},"context":{}}"#;
 
 #[test]
 fn mock_collab_list_rows_and_role_gated_actions() {
@@ -3452,6 +3520,18 @@ const W_GONE_EXC: (u16, &str) = (
     r#"{"error":{"code":"OPERATIONS_EXCEPTION_NOT_FOUND","message":"Exception not found"}}"#,
 );
 const W_ACK: (u16, &str) = (200, r#"{"data":{},"context":{}}"#);
+const W_DISPATCHED: (u16, &str) = (
+    200,
+    r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#,
+);
+const W_SCHEDULED: (u16, &str) = (
+    200,
+    r#"{"data":{"id":"job1","status":"scheduled","version":4},"context":{}}"#,
+);
+const W_COMPLETED: (u16, &str) = (
+    200,
+    r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+);
 
 fn w_rel(id: &str, version: i64) -> String {
     format!(
@@ -3477,7 +3557,7 @@ fn w_page(rels: &str, cards: &str) -> String {
 
 #[test]
 fn http_visit_schedule_posts_then_rereads() {
-    let seq = SeqB::new(&[W_ACK, (200, &w_job("scheduled", 4))]);
+    let seq = SeqB::new(&[W_SCHEDULED, (200, &w_job("scheduled", 4))]);
     let port = seq_http(seq.clone());
     let job = run(port.visit_action(
         "job1",
@@ -3563,7 +3643,7 @@ fn http_visit_forbidden_stops_after_post() {
 
 #[test]
 fn http_visit_result_unknown_when_reread_missing() {
-    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let seq = SeqB::new(&[W_DISPATCHED, W_GONE_JOB]);
     let port = seq_http(seq.clone());
     let err = run(port.visit_action(
         "job1",
@@ -3586,8 +3666,35 @@ fn http_visit_result_unknown_when_reread_missing() {
 }
 
 #[test]
+fn http_visit_action_rejects_wrong_receipt_without_readback() {
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"job2","status":"dispatched","version":4},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.visit_action(
+        "job1",
+        DispatchAction::Dispatch,
+        3,
+        None,
+        None,
+        "Ready now",
+        "kw-receipt-1",
+    ))
+    .expect_err("wrong record receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the job receipt could not be verified. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
 fn http_complete_visit_posts_then_rereads() {
-    let seq = SeqB::new(&[W_ACK, (200, &w_job("completed", 5))]);
+    let seq = SeqB::new(&[W_COMPLETED, (200, &w_job("completed", 5))]);
     let port = seq_http(seq.clone());
     let job = run(port.complete_visit(
         "job1",
@@ -3679,7 +3786,7 @@ fn http_complete_visit_forbidden_stops_after_post() {
 
 #[test]
 fn http_complete_visit_result_unknown_when_reread_missing() {
-    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let seq = SeqB::new(&[W_COMPLETED, W_GONE_JOB]);
     let port = seq_http(seq.clone());
     let err = run(port.complete_visit(
         "job1",
@@ -3699,6 +3806,33 @@ fn http_complete_visit_result_unknown_when_reread_missing() {
     );
     assert!(retryable(&err));
     assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_complete_visit_rejects_partial_receipt_without_readback() {
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"job1","version":5},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.complete_visit(
+        "job1",
+        4,
+        90,
+        "Photo of repaired compressor",
+        "Site manager confirmed by phone",
+        "Work finished and tested",
+        "kcomplete-receipt-1",
+    ))
+    .expect_err("partial receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the job receipt could not be verified. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
 }
 
 #[test]
@@ -3844,7 +3978,7 @@ fn http_report_visit_exception_result_unknown_when_reread_missing() {
 
 #[test]
 fn http_release_billing_posts_then_rereads() {
-    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":{"id":"field-billing-k1","amount_minor":1500}},"context":{}}"#;
+    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"open","invoice_id":null}},"context":{"companyId":"co1"}}"#;
     let seq = SeqB::new(&[W_ACK, (200, detail)]);
     let port = seq_http(seq.clone());
     let job = run(port.release_billing(
@@ -5016,6 +5150,47 @@ fn rendered_job_record_retains_completion_draft_after_denied_close() {
     let (_, all) = rendered(job_record_root, record_props(arc_port(reloaded), &job.id));
     has(&all, "Complete visit");
     has(&all, "Labor minutes");
+}
+
+#[test]
+fn visit_retry_replays_held_draft_without_duplicate_or_permission_replay() {
+    let job = Mock::sample().jobs[0].clone();
+    let draft = VisitDraft {
+        id: job.id.clone(),
+        action: DispatchAction::Schedule,
+        expected_version: job.version,
+        technician_id: Some(job.technician.clone()),
+        scheduled_at: job.scheduled_at,
+        reason: "Customer confirmed the visit window".to_owned(),
+        key: "kvisit-retry-1".to_owned(),
+    };
+    let lost = ServiceError::Unavailable("saved but unread".to_owned());
+    assert!(visit_replay_held(Some(&draft), &job.id, Some(&lost)));
+    assert_eq!(
+        visit_submit_of(Some(&draft), &job.id, Some(&lost), false),
+        VisitSubmit::Replay
+    );
+    assert_eq!(
+        visit_submit_of(Some(&draft), &job.id, None, true),
+        VisitSubmit::Pending
+    );
+    assert!(!visit_replay_held(
+        Some(&draft),
+        &job.id,
+        Some(&ServiceError::Forbidden)
+    ));
+    assert_eq!(
+        visit_submit_of(Some(&draft), &job.id, Some(&ServiceError::Forbidden), false),
+        VisitSubmit::Fresh
+    );
+    assert_eq!(
+        visit_submit_of(Some(&draft), "job2", Some(&lost), false),
+        VisitSubmit::Fresh
+    );
+    assert_eq!(draft.id, job.id);
+    assert_eq!(draft.key, "kvisit-retry-1");
+    assert_eq!(draft.technician_id.as_deref(), Some(job.technician.as_str()));
+    assert_eq!(draft.scheduled_at, job.scheduled_at);
 }
 
 #[test]
@@ -7386,4 +7561,210 @@ fn collab_wire_href_identity_gates_card_source_link() {
     let err = run(http(Rec::new(200, &foreign)).list_collaboration())
         .expect_err("foreign href must fail closed");
     assert!(matches!(err, ServiceError::Unavailable(_)));
+}
+
+#[test]
+fn http_collab_foreign_company_rows_fail_closed() {
+    let page = run(http(Rec::new(200, COLLAB_BODY)).list_collaboration()).expect("own-workspace page");
+    assert_eq!(page.cards.len(), 1);
+    assert_eq!(
+        card_actions(&page.cards[0], page.can_write, page.can_review),
+        vec![CardAct::Complete]
+    );
+    let stale = COLLAB_BODY.replace("\"company_id\":\"co1\"", "\"company_id\":\"co2\"");
+    let err = run(http(Rec::new(200, &stale)).list_collaboration())
+        .expect_err("foreign-workspace rows must fail closed");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable("malformed collaboration workspace".to_owned())
+    );
+    let unscoped = COLLAB_BODY.replace("\"id\":\"card1\",\"company_id\":\"co1\",", "\"id\":\"card1\",");
+    let err = run(http(Rec::new(200, &unscoped)).list_collaboration())
+        .expect_err("rows without a company must fail closed");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable("malformed collaboration workspace".to_owned())
+    );
+}
+
+#[test]
+fn record_alias_maps_at_record_to_regular_job() {
+    let job = Some(RecordLink::Job {
+        id: "job1".to_owned(),
+        section: "overview",
+    });
+    assert_eq!(
+        record_link_of("/holdings/acme/services/field-service/job1", "acme"),
+        job
+    );
+    assert_eq!(
+        record_link_of("/holdings/acme/@record/services/field-service/job1", "acme"),
+        job
+    );
+    assert_eq!(
+        record_link_of(
+            "/holdings/acme/services/field-service/job1/overview",
+            "acme"
+        ),
+        job
+    );
+    assert_eq!(
+        record_link_of(
+            "/holdings/acme/@record/services/field-service/job1/overview",
+            "acme"
+        ),
+        job
+    );
+    for href in [
+        "/holdings/acme/services/field-service/settings/initial-stock",
+        "/holdings/acme/@record/services/field-service/settings/initial-stock",
+        "/holdings/acme/services/field-service/settings/initial-stock/count-1",
+        "/holdings/acme/@record/services/field-service/settings/initial-stock/count-1",
+        "/holdings/acme/services/field-service/settings/parts",
+        "/holdings/acme/@record/services/field-service/settings/parts",
+    ] {
+        assert_eq!(record_link_of(href, "acme"), None, "settings href {href}");
+    }
+}
+
+#[derive(Clone)]
+struct SectionProps {
+    port: Arc<dyn ServicePort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+impl PartialEq for SectionProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.port, &other.port)
+            && self.slug == other.slug
+            && self.id == other.id
+            && self.section == other.section
+    }
+}
+
+fn job_section_root(props: SectionProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::JobRecordSection(
+        props.port,
+        props.slug,
+        props.id,
+        props.section,
+    )
+}
+
+fn section_props(port: Arc<dyn ServicePort>, id: &str, section: &str) -> SectionProps {
+    SectionProps {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    }
+}
+
+#[test]
+fn record_section_overview_visible_and_unknown_not_found() {
+    let (_, all) = rendered(
+        job_section_root,
+        section_props(arc_port(Mock::sample()), "job1", "overview"),
+    );
+    has(&all, "Compressor fault");
+    has(&all, "Plant 2");
+    assert!(!all.contains("Job not found"));
+    let (_, all) = rendered(
+        job_section_root,
+        section_props(arc_port(Mock::sample()), "job1", "parts"),
+    );
+    has(&all, "Job not found");
+    assert!(!all.contains("Compressor fault"));
+}
+
+#[test]
+fn record_forbidden_falls_back_without_identity() {
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    let (_, all) = rendered(
+        job_section_root,
+        section_props(arc_port(denied), "job1", "overview"),
+    );
+    has(&all, "No permission");
+    has(&all, "don't have permission");
+    assert!(!all.contains("Compressor fault"));
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    let (_, all) = rendered(initial_record_root, record_props(arc_port(denied), "count-1"));
+    has(&all, "No permission");
+    has(&all, "don't have permission");
+    assert!(!all.contains("CNT-1"));
+}
+
+#[test]
+fn record_navigation_shows_only_current_identity() {
+    let (_, all) = rendered(
+        job_record_root,
+        record_props(arc_port(Mock::sample()), "job2"),
+    );
+    has(&all, "Depot");
+    has(&all, "tech2");
+    assert!(!all.contains("Compressor fault"));
+    let (_, all) = rendered(
+        job_section_root,
+        section_props(arc_port(Mock::sample()), "gone", "overview"),
+    );
+    has(&all, "Job not found");
+    assert!(!all.contains("Compressor fault"));
+    assert!(!all.contains("Depot"));
+    let (_, all) = rendered(
+        initial_record_root,
+        record_props(arc_port(Mock::sample()), "gone"),
+    );
+    has(&all, "View only");
+    assert!(!all.contains("CNT-1"));
+}
+
+#[test]
+fn settings_parts_at_record_alias_is_regular_setup_not_job() {
+    let regular = record_link_of("/holdings/acme/services/field-service/settings/parts", "acme");
+    let at_record =
+        record_link_of("/holdings/acme/@record/services/field-service/settings/parts", "acme");
+    assert_eq!(regular, None);
+    assert_eq!(at_record, regular);
+    assert_eq!(
+        record_link_of(
+            "/holdings/acme/@record/services/field-service/settings/parts?tab=x",
+            "acme"
+        ),
+        None
+    );
+    assert_eq!(
+        record_link_of("/holdings/acme/@record/services/field-service/settings/parts", "other"),
+        None
+    );
+    let mut mock = Mock::sample();
+    mock.parts_setup.charts[0].name = "Second Chart".to_owned();
+    let (_, all) = rendered(parts_root, list_props(arc_port(mock)));
+    has(&all, "Service parts accounts");
+    has(&all, "Second Chart");
+    has(&all, "Save parts mapping");
+    assert!(!all.contains("Main Chart"));
+    assert!(!all.contains("Job not found"));
+}
+
+#[test]
+fn settings_parts_forbidden_and_navigation_show_no_stale_setup() {
+    let (_, all) = rendered(parts_root, list_props(arc_port(Mock::sample())));
+    has(&all, "Main Chart");
+    let (_, all) = rendered(parts_root, list_props(arc_port(empty_mock())));
+    has(&all, "Service parts accounts");
+    has(&all, "View only");
+    assert!(!all.contains("Main Chart"));
+    assert!(!all.contains("Save parts mapping"));
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    let (_, all) = rendered(parts_root, list_props(arc_port(denied)));
+    has(&all, "No permission");
+    has(&all, "don't have permission");
+    assert!(!all.contains("Main Chart"));
+    assert!(!all.contains("Save parts mapping"));
+    assert!(!all.contains("Second Chart"));
 }

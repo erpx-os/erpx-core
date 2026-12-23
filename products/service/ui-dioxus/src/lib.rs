@@ -1,6 +1,8 @@
 pub mod port;
 pub mod screens;
 
+use dioxus::prelude::*;
+
 pub use port::{
     Agreement, AgreementAsset, AgreementNode, AgreementReceipt, AgreementReviewAction,
     AgreementWorkspace, ApprovedDefaults, Billing, Card, CardAct, CollabPage, CollabReceipt,
@@ -76,3 +78,31 @@ pub use screens::{
     visit_link_row, visit_link_state_text, visit_purpose_of, visit_size_text, visit_withdraw_ok,
     visit_withdraw_replay_held,
 };
+
+const SKIP_CSS: &str = ".svc-skip{position:fixed;left:16px;top:-80px;z-index:200;background:var(--ui-card,#fff);color:var(--ui-ink-strong,#182534);padding:12px;border:2px solid var(--ui-brand,#2f69f5);border-radius:8px}.svc-skip:focus{top:12px}";
+
+#[component]
+pub fn ServiceRoot(children: Element) -> Element {
+    rsx! {
+        style { "{SKIP_CSS}" }
+        a { class: "svc-skip", href: "#workspace-content", "Skip to main content" }
+        main { id: "workspace-content", tabindex: "-1",
+            {children}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    const SOURCE: &str = include_str!("lib.rs");
+
+    #[test]
+    fn service_root_skip_link_targets_main_landmark() {
+        assert!(SOURCE.contains("pub fn ServiceRoot(children: Element)"));
+        assert!(SOURCE.contains("class: \"svc-skip\""));
+        assert!(SOURCE.contains(".svc-skip:focus{top:12px}"));
+        assert!(SOURCE.contains("href: \"#workspace-content\""));
+        assert!(SOURCE.contains("main { id: \"workspace-content\", tabindex: \"-1\""));
+        assert!(SOURCE.contains("\"Skip to main content\""));
+    }
+}

@@ -300,6 +300,7 @@ pub struct WorkRoleOption {
     pub assignment_version: i64,
     pub role: String,
     pub label: String,
+    pub href: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,6 +311,144 @@ pub struct WorkRoleChoices {
     pub selected_id: Option<String>,
     pub selected_version: Option<i64>,
     pub options: Vec<WorkRoleOption>,
+}
+
+fn work_role_href_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.starts_with('/')
+        && !value.starts_with("//")
+        && value
+            .chars()
+            .all(|ch| ch != ' ' && !ch.is_control() && ch != '\\')
+}
+
+pub fn work_role_selected_href(choices: &WorkRoleChoices, company_id: &str) -> Option<String> {
+    if choices.company_id != company_id {
+        return None;
+    }
+    let selected_id = choices.selected_id.as_deref()?;
+    let selected_version = choices.selected_version?;
+    choices
+        .options
+        .iter()
+        .find(|option| {
+            option.assignment_id == selected_id
+                && option.assignment_version == selected_version
+                && work_role_href_ok(&option.href)
+        })
+        .map(|option| option.href.clone())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductEntryChoice {
+    pub product_id: String,
+    pub href: String,
+    pub holding_slug: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductEntryHolding {
+    pub holding_slug: String,
+    pub origin: String,
+}
+
+fn entry_slug_ok(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+}
+
+fn entry_origin(value: &str) -> Option<String> {
+    let rest = value.get(8..).filter(|_| {
+        value
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    })?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let pathname = rest.get(authority.len()..).unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || rest.contains('?')
+        || rest.contains('#')
+        || !matches!(pathname, "" | "/")
+    {
+        return None;
+    }
+    Some(format!("https://{authority}"))
+}
+
+pub fn direct_product_entry_href(
+    host: &str,
+    choices: &[ProductEntryChoice],
+    holding: Option<&ProductEntryHolding>,
+) -> Option<String> {
+    if host.is_empty()
+        || matches!(
+            host,
+            "apps" | "admin" | "account" | "booking" | "portal" | "legal-portal" | "forms"
+        )
+    {
+        return None;
+    }
+    let [choice] = choices else {
+        return None;
+    };
+    if choice.product_id != host || !entry_slug_ok(&choice.holding_slug) {
+        return None;
+    }
+    let expected_origin = match holding {
+        Some(holding) => {
+            if !entry_slug_ok(&holding.holding_slug)
+                || holding.holding_slug != choice.holding_slug
+            {
+                return None;
+            }
+            Some(entry_origin(&holding.origin)?)
+        }
+        None => None,
+    };
+    let href = &choice.href;
+    if href.is_empty()
+        || href.chars().count() > 4096
+        || href.starts_with("//")
+        || href
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '\\' || ch.is_control() || ch == '\u{7f}')
+    {
+        return None;
+    }
+    if let Some(path) = href.strip_prefix('/') {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        if path.is_empty() {
+            return None;
+        }
+        return Some(href.clone());
+    }
+    if let Some(rest) = href.get(8..).filter(|_| {
+        href.get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    }) {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty() || authority.contains('@') {
+            return None;
+        }
+        if let Some(expected) = &expected_origin {
+            if !format!("https://{authority}").eq_ignore_ascii_case(expected) {
+                return None;
+            }
+        } else {
+            return None;
+        }
+        return Some(href.clone());
+    }
+    let head = href.split(['/', '?', '#']).next().unwrap_or_default();
+    if head.contains(':') || expected_origin.is_some() || head.is_empty() {
+        return None;
+    }
+    Some(href.clone())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2393,6 +2532,14 @@ pub trait ServicePort: Send + Sync {
             ))
         })
     }
+
+    fn product_entry_choices<'a>(&'a self) -> Fut<'a, Vec<ProductEntryChoice>> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Product entry read is not available from this client.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 13] = [
@@ -2560,7 +2707,11 @@ impl<T: Transport> HttpServicePort<T> {
             return Err(ServiceError::Invalid("holding slug is required".into()));
         }
         let mut headers = self.send_headers();
-        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company"));
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("x-erpx-requested-company")
+                && !name.eq_ignore_ascii_case(CTX_HEADERS[4])
+                && !name.eq_ignore_ascii_case(CTX_HEADERS[5])
+        });
         headers.push((
             "x-erpx-requested-company".to_owned(),
             company_id.to_owned(),
@@ -2861,8 +3012,18 @@ impl<T: Transport> HttpServicePort<T> {
             ],
         );
         let reservation = self.visit_reserve_now(set_id.as_str(), file, caption, &reserve_key)?;
-        self.visit_upload_now(&reservation, file)?;
-        let page = self.visit_files_now(job_id, purpose)?;
+        after_write(
+            self.visit_upload_now(&reservation, file),
+            ServiceError::Unavailable(
+                "Saved, but the visit files could not be re-read. Refresh the job.".into(),
+            ),
+        )?;
+        let page = after_write(
+            self.visit_files_now(job_id, purpose),
+            ServiceError::Unavailable(
+                "Saved, but the visit files could not be re-read. Refresh the job.".into(),
+            ),
+        )?;
         let appeared = page.items.iter().any(|set| {
             set.links
                 .iter()
@@ -2925,7 +3086,12 @@ impl<T: Transport> HttpServicePort<T> {
             expected_version,
             &link_ids,
         )?;
-        let page = self.visit_files_now(job_id, purpose)?;
+        let page = after_write(
+            self.visit_files_now(job_id, purpose),
+            ServiceError::Unavailable(
+                "Saved, but the visit files could not be re-read. Refresh the job.".into(),
+            ),
+        )?;
         let bound = page.items.iter().any(|item| {
             item.id == set_id.trim()
                 && item.state == "bound"
@@ -2970,7 +3136,12 @@ impl<T: Transport> HttpServicePort<T> {
         {
             return Err(visit_malformed());
         }
-        let page = self.visit_files_now(job_id, purpose)?;
+        let page = after_write(
+            self.visit_files_now(job_id, purpose),
+            ServiceError::Unavailable(
+                "Saved, but the visit files could not be re-read. Refresh the job.".into(),
+            ),
+        )?;
         if !page.available {
             return Err(ServiceError::Unavailable(
                 "Saved, but the visit files could not be re-read. Refresh the job.".into(),
@@ -2996,6 +3167,14 @@ impl<T: Transport> HttpServicePort<T> {
         let Some(reply) = self.get_opt(&suffix, &["FIELD_SERVICE_ORDER_NOT_FOUND"])? else {
             return Ok(None);
         };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        if !agreement_readback_context_ok(
+            &root,
+            self.context.as_ref().map(|context| context.company()),
+        ) {
+            return Err(ServiceError::Unavailable("malformed job detail".into()));
+        }
         let data = data_of(&reply.body)?;
         Ok(Some(job_detail_of(&data, id, finance_read_of(&reply.body))?))
     }
@@ -3008,6 +3187,25 @@ impl<T: Transport> HttpServicePort<T> {
         let reply = self.get_root_company("/assignments/active", company_id)?;
         let data = data_of(&reply.body)?;
         work_role_choices_of(&data, company_id, self.context_user.as_deref())
+    }
+
+    fn product_entry_choices_now(&self) -> Result<Vec<ProductEntryChoice>, ServiceError> {
+        let url = format!("{}/api/v1/account/switcher-context", self.base);
+        let reply = self
+            .transport
+            .get(&url, &self.send_headers())
+            .map_err(|e| FetchError::Transport(e).into_error())?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        let data = data_of(&reply.body)?;
+        product_entry_choices_of(&data, self.context_user.as_deref())
     }
 
     fn saved_job(&self, id: &str, version: i64, status: &str) -> Result<Job, ServiceError> {
@@ -3211,7 +3409,10 @@ impl<T: Transport> HttpServicePort<T> {
     fn collaboration_now(&self) -> Result<CollabPage, ServiceError> {
         let reply = self.get("/collaboration")?;
         let data = data_of(&reply.body)?;
-        collab_page_of(&data)
+        collab_page_of(
+            &data,
+            self.context.as_ref().map(|context| context.company()),
+        )
     }
 
     fn executive_report_now(
@@ -3365,6 +3566,16 @@ impl<T: Transport> HttpServicePort<T> {
 
     fn order_create_source_now(&self) -> Result<OrderCreateSource, ServiceError> {
         let reply = self.get("/workspace")?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        if !agreement_readback_context_ok(
+            &root,
+            self.context.as_ref().map(|context| context.company()),
+        ) {
+            return Err(ServiceError::Unavailable(
+                "malformed service order source".into(),
+            ));
+        }
         let data = data_of(&reply.body)?;
         order_create_source_of(&data)
     }
@@ -3891,7 +4102,7 @@ fn duplicate_id<'a>(ids: impl Iterator<Item = &'a str>) -> bool {
     false
 }
 
-fn collab_page_of(data: &Value) -> Result<CollabPage, ServiceError> {
+fn collab_page_of(data: &Value, company: Option<&str>) -> Result<CollabPage, ServiceError> {
     let malformed = || ServiceError::Unavailable("malformed collaboration workspace".into());
     let text_list = |key: &str| -> Option<Vec<String>> {
         let items = data.get(key)?.as_array()?;
@@ -3917,6 +4128,23 @@ fn collab_page_of(data: &Value) -> Result<CollabPage, ServiceError> {
         .get("canReview")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let mut row_company: Option<String> = None;
+    for key in ["relations", "cards"] {
+        let Some(rows) = data.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for row in rows {
+            let found = req_text(row, "company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?;
+            if company.is_some_and(|expected| expected != found.as_str())
+                || row_company.as_deref().is_some_and(|known| known != found.as_str())
+            {
+                return Err(malformed());
+            }
+            row_company = Some(found);
+        }
+    }
     let relations = data
         .get("relations")
         .and_then(Value::as_array)
@@ -7572,6 +7800,29 @@ fn issue_body(
     Ok(body.to_string())
 }
 
+fn job_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the job receipt could not be verified. Refresh the jobs list.".into(),
+    )
+}
+
+fn check_job_receipt(
+    body: &str,
+    id: &str,
+    status: &str,
+    version: i64,
+) -> Result<(), ServiceError> {
+    let data = data_of(body)?;
+    if data.as_object().map(|object| object.len()) != Some(3)
+        || req_text(&data, "id").as_deref() != Some(id)
+        || req_text(&data, "status").as_deref() != Some(status)
+        || req_int(&data, "version") != Some(version)
+    {
+        return Err(job_receipt_err());
+    }
+    Ok(())
+}
+
 fn issue_receipt_err() -> ServiceError {
     ServiceError::Unavailable(
         "Saved, but the spare-part issue receipt could not be verified. Refresh the job."
@@ -8034,6 +8285,9 @@ fn work_role_choices_of(
         let label = req_text(row, "label")
             .filter(|value| !value.is_empty())
             .ok_or_else(malformed)?;
+        let href = req_text(row, "href")
+            .filter(|value| work_role_href_ok(value))
+            .ok_or_else(malformed)?;
         if req_text(row, "companyId").as_deref() != Some(company_id)
             || options.iter().any(|option: &WorkRoleOption| option.assignment_id == id)
         {
@@ -8044,6 +8298,7 @@ fn work_role_choices_of(
             assignment_version: version,
             role,
             label,
+            href,
         });
     }
     let (selected_id, selected_version) = if valid {
@@ -8079,6 +8334,62 @@ fn work_role_choices_of(
         selected_version,
         options,
     })
+}
+
+fn product_entry_choices_of(
+    data: &Value,
+    user_id: Option<&str>,
+) -> Result<Vec<ProductEntryChoice>, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed product entry choices".into());
+    if user_id.is_some_and(|expected| {
+        data.get("user")
+            .and_then(|user| user.get("id"))
+            .and_then(Value::as_str)
+            != Some(expected)
+    }) {
+        return Err(ServiceError::Unavailable(
+            "product entry user mismatch".into(),
+        ));
+    }
+    let rows = data
+        .get("workspaces")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > 1000 {
+        return Err(malformed());
+    }
+    let mut choices = Vec::new();
+    for row in rows {
+        let product_id = req_text(row, "productId").ok_or_else(malformed)?;
+        if product_id != "service" {
+            continue;
+        }
+        choices.push(ProductEntryChoice {
+            product_id,
+            href: req_text(row, "key").ok_or_else(malformed)?,
+            holding_slug: row
+                .get("scope")
+                .and_then(|scope| scope.get("holdingSlug"))
+                .and_then(Value::as_str)
+                .ok_or_else(malformed)?
+                .to_owned(),
+        });
+    }
+    Ok(choices)
+}
+
+fn after_write<T>(result: Result<T, ServiceError>, saved: ServiceError) -> Result<T, ServiceError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let known = matches!(&error, ServiceError::Unavailable(message) if message.starts_with("Saved,"));
+            if matches!(error, ServiceError::Unauthorized) || known {
+                Err(error)
+            } else {
+                Err(saved)
+            }
+        }
+    }
 }
 
 fn data_of(body: &str) -> Result<Value, ServiceError> {
@@ -8513,7 +8824,80 @@ fn job_detail_of(data: &Value, id: &str, can_read_finance: bool) -> Result<JobDe
     if stock.iter().any(|row| stock_of(row).is_none()) {
         return Err(ServiceError::Unavailable("malformed stock row".into()));
     }
+    let text_ok = |row: &Value, key: &str| req_text(row, key).is_some_and(|v| !v.is_empty());
+    let int_ok = |row: &Value, key: &str, min: i64| {
+        req_int(row, key).is_some_and(|v| v >= min)
+    };
+    let null_or_string = |row: &Value, key: &str| {
+        matches!(row.get(key), Some(Value::Null) | Some(Value::String(_)))
+    };
+    let parts = rows_of(data, "parts")?;
+    if parts.iter().any(|row| {
+        !text_ok(row, "id")
+            || !text_ok(row, "warehouse_id")
+            || !text_ok(row, "product_id")
+            || req_text(row, "sku").is_none()
+            || !int_ok(row, "quantity_milli", 1)
+            || !int_ok(row, "consumed_milli", 0)
+            || !int_ok(row, "released_milli", 0)
+            || match (
+                req_int(row, "consumed_milli"),
+                req_int(row, "released_milli"),
+                req_int(row, "quantity_milli"),
+            ) {
+                (Some(c), Some(r), Some(q)) => c.checked_add(r).is_none_or(|s| s > q),
+                _ => true,
+            }
+    }) {
+        return Err(ServiceError::Unavailable("malformed part row".into()));
+    }
     let mut consumptions = rows_of(data, "consumptions")?;
+    if consumptions.iter().any(|row| {
+        !text_ok(row, "id")
+            || req_text(row, "product_name").is_none()
+            || !int_ok(row, "quantity_milli", 1)
+            || !text_ok(row, "currency")
+            || !int_ok(row, "value_minor", 0)
+            || !text_ok(row, "journal_status")
+            || !text_ok(row, "journal_id")
+    }) {
+        return Err(ServiceError::Unavailable(
+            "malformed consumption row".into(),
+        ));
+    }
+    let history = rows_of(data, "history")?;
+    if history.iter().any(|row| {
+        !text_ok(row, "id")
+            || !int_ok(row, "version", 1)
+            || !text_ok(row, "action")
+            || req_text(row, "reason").is_none()
+    }) {
+        return Err(ServiceError::Unavailable("malformed history row".into()));
+    }
+    let lots = rows_of(spares, "lots")?;
+    if lots.iter().any(|row| {
+        !text_ok(row, "lot_id")
+            || !text_ok(row, "warehouse_id")
+            || !text_ok(row, "product_id")
+            || !null_or_string(row, "lot_code")
+            || !null_or_string(row, "serial_number")
+            || !int_ok(row, "quantity_milli", 1)
+            || !int_ok(row, "version", 1)
+            || !null_or_string(row, "expiry_date")
+    }) {
+        return Err(ServiceError::Unavailable("malformed lot row".into()));
+    }
+    if let Some(row) = &billing {
+        if !text_ok(row, "id")
+            || !text_ok(row, "currency")
+            || !int_ok(row, "amount_minor", 0)
+            || !text_ok(row, "status")
+            || !(matches!(row.get("invoice_id"), Some(Value::Null))
+                || text_ok(row, "invoice_id"))
+        {
+            return Err(ServiceError::Unavailable("malformed billing".into()));
+        }
+    }
     let mut billing = billing;
     if !can_read_finance {
         for row in &mut consumptions {
@@ -8529,11 +8913,11 @@ fn job_detail_of(data: &Value, id: &str, can_read_finance: bool) -> Result<JobDe
         job,
         can_use_parts,
         can_edit_visit_files,
-        parts: rows_of(data, "parts")?,
+        parts,
         consumptions,
-        history: rows_of(data, "history")?,
+        history,
         stock,
-        lots: rows_of(spares, "lots")?,
+        lots,
         billing,
     })
 }
@@ -9064,7 +9448,8 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 scheduled_at,
                 reason,
             )?;
-            self.post("", &body, key.trim())?;
+            let reply = self.post("", &body, key.trim())?;
+            check_job_receipt(&reply.body, id, action.status(), expected_version + 1)?;
             self.saved_job(id, expected_version + 1, action.status())
         })
     }
@@ -9093,7 +9478,8 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 customer_confirmation,
                 reason,
             )?;
-            self.post("", &body, key.trim())?;
+            let reply = self.post("", &body, key.trim())?;
+            check_job_receipt(&reply.body, id, "completed", expected_version + 1)?;
             self.saved_job(id, expected_version + 1, "completed")
         })
     }
@@ -9221,7 +9607,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                         .into(),
                 )
             };
-            let reservation = match self.reservation_now(id, &reservation_id)? {
+            let reservation = match after_write(self.reservation_now(id, &reservation_id), saved_err())? {
                 Some(found)
                     if found.id == reservation_id
                         && found.order_id == id
@@ -9234,7 +9620,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 }
                 _ => return Err(saved_err()),
             };
-            match self.job_detail_now(id)? {
+            match after_write(self.job_detail_now(id), saved_err())? {
                 Some(detail)
                     if detail.job.version == expected_version + 1
                         && matches!(detail.job.status.as_str(), "open" | "scheduled") =>
@@ -9294,7 +9680,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                         .into(),
                 )
             };
-            match self.issue_now(id, trimmed_key, &want)? {
+            match after_write(self.issue_now(id, trimmed_key, &want), saved_err())? {
                 Some(receipt) => Ok(receipt),
                 None => Err(saved_err()),
             }
@@ -9370,7 +9756,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                         .into(),
                 )
             };
-            match self.exception_detail_now(id)? {
+            match after_write(self.exception_detail_now(id), saved_err())? {
                 Some(detail)
                     if detail.exception.id == id
                         && detail.exception.version == expected_version + 1
@@ -9434,7 +9820,13 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             {
                 return Err(receipt_err());
             }
-            match self.exception_detail_now(&new_id)? {
+            match after_write(
+                self.exception_detail_now(&new_id),
+                ServiceError::Unavailable(
+                    "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
+                        .into(),
+                ),
+            )? {
                 Some(detail)
                     if detail.exception.id == expected_id
                         && detail.exception.source_id == job_id
@@ -9491,7 +9883,13 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 1,
                 "active",
             )?;
-            let page = self.collaboration_now()?;
+            let page = after_write(
+                self.collaboration_now(),
+                ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ),
+            )?;
             if page.relations.iter().any(|row| row.id == receipt.id) {
                 Ok(receipt)
             } else {
@@ -9518,7 +9916,13 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let body = relation_remove_body(id, expected_version, reason)?;
             let reply = self.post("/collaboration", &body, key.trim())?;
             let receipt = receipt_of(&reply.body, id, expected_version + 1, "removed")?;
-            let page = self.collaboration_now()?;
+            let page = after_write(
+                self.collaboration_now(),
+                ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ),
+            )?;
             if !page.relations.iter().any(|row| row.id == id) {
                 Ok(receipt)
             } else {
@@ -9549,7 +9953,13 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post("/collaboration", &body, trimmed_key)?;
             let receipt =
                 receipt_of(&reply.body, &format!("action-card-{trimmed_key}"), 1, "open")?;
-            let page = self.collaboration_now()?;
+            let page = after_write(
+                self.collaboration_now(),
+                ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ),
+            )?;
             if page
                 .cards
                 .iter()
@@ -9598,7 +10008,13 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 expected_version + 1,
                 action.receipt_status(),
             )?;
-            let page = self.collaboration_now()?;
+            let page = after_write(
+                self.collaboration_now(),
+                ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ),
+            )?;
             if page.cards.iter().any(|card| {
                 card.id == id
                     && card.version == expected_version + 1
@@ -9647,7 +10063,12 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 before_read_at,
                 before_archived_at,
             )?;
-            let after = self.inbox_now()?;
+            let after = after_write(
+                self.inbox_now(),
+                ServiceError::Unavailable(
+                    "Saved, but the updated inbox could not be re-read. Refresh the inbox.".into(),
+                ),
+            )?;
             let verified = if receipt.archived_at.is_some() {
                 after.items.iter().all(|item| item.id != receipt.id)
             } else {
@@ -9702,7 +10123,10 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post("/customer-preparation", &body, trimmed_key)?;
             let data = data_of(&reply.body)?;
             let id = customer_result_id(&data, &want)?;
-            let confirmed = self.post("/customer-preparation/confirmations", &body, trimmed_key)?;
+            let confirmed = after_write(
+                self.post("/customer-preparation/confirmations", &body, trimmed_key),
+                customer_receipt_err(),
+            )?;
             let data = data_of(&confirmed.body)?;
             customer_confirmation_of(
                 &data,
@@ -9744,7 +10168,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post("/parts-setup", &body, key.trim())?;
             let data = data_of(&reply.body)?;
             let receipt = parts_receipt_of(&data, "configured")?;
-            let saved = self.parts_setup_now()?;
+            let saved = after_write(self.parts_setup_now(), parts_receipt_err())?;
             if receipt.id != saved.company_id
                 || saved.configured != Some(true)
                 || !saved.source_ready
@@ -9771,7 +10195,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post("/parts-setup/existing", &body, key.trim())?;
             let data = data_of(&reply.body)?;
             let receipt = parts_receipt_of(&data, "confirmed-existing")?;
-            let saved = self.parts_setup_now()?;
+            let saved = after_write(self.parts_setup_now(), parts_receipt_err())?;
             if receipt.id != saved.company_id
                 || saved.configured != Some(true)
                 || !saved.source_ready
@@ -9813,7 +10237,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             {
                 return Err(prereq_receipt_err());
             }
-            let saved = self.parts_prerequisites_now()?;
+            let saved = after_write(self.parts_prerequisites_now(), prereq_receipt_err())?;
             if saved.charts.iter().any(|row| {
                 row.id == receipt.id
                     && row.name == receipt.name
@@ -9881,7 +10305,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             {
                 return Err(prereq_receipt_err());
             }
-            let saved = self.parts_prerequisites_now()?;
+            let saved = after_write(self.parts_prerequisites_now(), prereq_receipt_err())?;
             let resolved_currency = match &want_currency {
                 Some(value) => value.clone(),
                 None => saved
@@ -9936,7 +10360,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             {
                 return Err(prereq_receipt_err());
             }
-            let saved = self.parts_prerequisites_now()?;
+            let saved = after_write(self.parts_prerequisites_now(), prereq_receipt_err())?;
             if saved.periods.iter().any(|row| {
                 row.id == receipt.id
                     && row.name == receipt.name
@@ -9975,7 +10399,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             {
                 return Err(prereq_receipt_err());
             }
-            let saved = self.parts_prerequisites_now()?;
+            let saved = after_write(self.parts_prerequisites_now(), prereq_receipt_err())?;
             if saved.rates.iter().any(|row| {
                 row.id == receipt.id
                     && row.currency == receipt.currency
@@ -10042,7 +10466,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post("/initial-physical-stock", &body, trimmed_key)?;
             let data = data_of(&reply.body)?;
             let receipt = initial_count_create_receipt(&data, trimmed_key)?;
-            let saved = self.initial_count_record_now(&receipt.id)?;
+            let saved = after_write(self.initial_count_record_now(&receipt.id), count_receipt_err())?;
             match saved.record {
                 Some(record)
                     if record.id == receipt.id
@@ -10085,7 +10509,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let data = data_of(&reply.body)?;
             let receipt =
                 initial_count_action_receipt(&data, id, action, expected_version)?;
-            let saved = self.initial_count_record_now(id)?;
+            let saved = after_write(self.initial_count_record_now(id), count_receipt_err())?;
             match saved.record {
                 Some(record)
                     if record.id == id
@@ -10128,7 +10552,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let data = data_of(&reply.body)?;
             let receipt =
                 initial_count_assign_receipt(&data, id, expected_version, record_version)?;
-            let saved = self.initial_count_flow_now(id)?;
+            let saved = after_write(self.initial_count_flow_now(id), count_receipt_err())?;
             if saved.record_id == id && saved.version == receipt.version {
                 Ok(receipt)
             } else {
@@ -10170,7 +10594,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post(&suffix, &body, key.trim())?;
             let data = data_of(&reply.body)?;
             let receipt = initial_count_update_receipt(&data, id, expected_version)?;
-            let saved = self.initial_count_record_now(id)?;
+            let saved = after_write(self.initial_count_record_now(id), count_receipt_err())?;
             match saved.record {
                 Some(record)
                     if record.id == receipt.id
@@ -10204,7 +10628,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post("/parts-setup/masters/warehouses", &body, trimmed_key)?;
             let data = data_of(&reply.body)?;
             let receipt = stock_master_receipt(&data, "warehouses", trimmed_key)?;
-            let saved = self.initial_count_now(None, None, None)?;
+            let saved = after_write(self.initial_count_now(None, None, None), stock_receipt_err())?;
             if saved.warehouses.iter().any(|row| {
                 row.id == receipt.id && row.name == name && row.branch_id == branch_id
             }) {
@@ -10236,7 +10660,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let reply = self.post("/parts-setup/masters/products", &body, trimmed_key)?;
             let data = data_of(&reply.body)?;
             let receipt = stock_master_receipt(&data, "products", trimmed_key)?;
-            let saved = self.initial_count_now(None, None, None)?;
+            let saved = after_write(self.initial_count_now(None, None, None), stock_receipt_err())?;
             if saved.products.iter().any(|row| {
                 row.id == receipt.id
                     && row.sku == sku
@@ -10295,7 +10719,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 "draft",
                 1,
             )?;
-            match self.agreement_create_readback_now(trimmed_key, &want)? {
+            match after_write(self.agreement_create_readback_now(trimmed_key, &want), agreement_receipt_err())? {
                 Some(saved) if saved == receipt => Ok(receipt),
                 _ => Err(agreement_receipt_err()),
             }
@@ -10326,12 +10750,15 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 action.receipt_status(),
                 expected_version + 1,
             )?;
-            match self.agreement_review_readback_now(
-                trimmed_key,
-                trimmed_id,
-                action,
-                expected_version,
-                &reason,
+            match after_write(
+                self.agreement_review_readback_now(
+                    trimmed_key,
+                    trimmed_id,
+                    action,
+                    expected_version,
+                    &reason,
+                ),
+                agreement_receipt_err(),
             )? {
                 Some(saved) if saved == receipt => Ok(receipt),
                 _ => Err(agreement_receipt_err()),
@@ -10373,7 +10800,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 &format!("ticket-{trimmed_key}"),
                 want.status,
             )?;
-            match self.request_readback_now(trimmed_key, &want)? {
+            match after_write(self.request_readback_now(trimmed_key, &want), request_receipt_err())? {
                 Some(saved) if saved == receipt => Ok(receipt),
                 _ => Err(request_receipt_err()),
             }
@@ -10423,7 +10850,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 &format!("service-order-{trimmed_key}"),
                 want.status,
             )?;
-            match self.order_create_readback_now(trimmed_key, &want)? {
+            match after_write(self.order_create_readback_now(trimmed_key, &want), order_receipt_err())? {
                 Some(saved) if saved == receipt => Ok(receipt),
                 _ => Err(order_receipt_err()),
             }
@@ -10507,6 +10934,10 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
 
     fn get_work_role_choices<'a>(&'a self, company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
         Box::pin(async move { self.work_role_choices_now(company_id) })
+    }
+
+    fn product_entry_choices<'a>(&'a self) -> Fut<'a, Vec<ProductEntryChoice>> {
+        Box::pin(async move { self.product_entry_choices_now() })
     }
 }
 
@@ -10771,10 +11202,16 @@ mod tests {
             header_value(&calls[0].2, "x-erpx-context-company"),
             Some("co1")
         );
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
         let port = HttpServicePort::new(
             "http://127.0.0.1:4100",
             "acme",
@@ -11086,10 +11523,16 @@ mod tests {
         assert_eq!(values(&calls[0].2, "x-erpx-context-user"), vec!["u-1"]);
         assert_eq!(values(&calls[0].2, "authorization"), vec!["Bearer token"]);
         assert_eq!(values(&calls[0].2, "x-custom"), vec!["keep"]);
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
         let port = HttpServicePort::new(
             "http://127.0.0.1:4100",
             "acme",
@@ -11134,10 +11577,16 @@ mod tests {
         }
         let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
             .expect("context");
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
         let port = HttpServicePort::new(
             "http://127.0.0.1:4100",
             "acme",
@@ -11183,11 +11632,17 @@ mod tests {
 
     #[test]
     fn visit_action_posts_then_rereads_job() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
-        let job = run(port(stub.clone()).visit_action(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
+        let job = run(seq_port(stub.clone()).visit_action(
             "job1",
             DispatchAction::Dispatch,
             3,
@@ -11541,6 +11996,36 @@ mod tests {
     }
 
     #[test]
+    fn exception_action_reread_forbidden_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[
+            (200, exception_body_text()),
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"Denied."}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).exception_action(
+            "exc1",
+            ExceptionAction::Acknowledge,
+            3,
+            None,
+            None,
+            None,
+            "Seen now",
+            "key-9",
+        ))
+        .expect_err("reread forbidden");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
     fn exception_action_conflict_maps() {
         let stub = Stub::new(
             409,
@@ -11658,11 +12143,17 @@ mod tests {
 
     #[test]
     fn complete_visit_posts_then_rereads_job() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"completed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
-        let job = run(port(stub.clone()).complete_visit(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":5,"status":"completed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
+        let job = run(seq_port(stub.clone()).complete_visit(
             "job1",
             4,
             90,
@@ -11694,6 +12185,58 @@ mod tests {
         assert_eq!(sent["laborMinutes"], 90);
         assert_eq!(sent["expectedVersion"], 4);
         assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn visit_action_rejects_wrong_record_receipt_without_readback() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"job2","status":"dispatched","version":4},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-receipt-1",
+        ))
+        .expect_err("wrong record receipt must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the job receipt could not be verified. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn complete_visit_rejects_partial_receipt_without_readback() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"job1","version":5},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).complete_visit(
+            "job1",
+            4,
+            90,
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-receipt-2",
+        ))
+        .expect_err("partial receipt must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the job receipt could not be verified. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
     }
 
     #[test]
@@ -11774,7 +12317,7 @@ mod tests {
     fn resume_visit_posts_then_rereads_job() {
         let stub = Stub::new(
             200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
         );
         let job =
             run(port(stub.clone()).resume_visit("job1", 4, "Access restored", "key-resume-1"))
@@ -11864,7 +12407,7 @@ mod tests {
     fn cancel_visit_posts_then_rereads_job() {
         let stub = Stub::new(
             200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"cancelled","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"cancelled","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{}}"#,
         );
         let job = run(port(stub.clone()).cancel_visit(
             "job1",
@@ -11977,7 +12520,7 @@ mod tests {
     fn visit_exception_posts_then_rereads_job() {
         let stub = Stub::new(
             200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"exception","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":"No access to plant room"},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"exception","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":"No access to plant room"},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{}}"#,
         );
         let job = run(port(stub.clone()).report_visit_exception(
             "job1",
@@ -12096,7 +12639,7 @@ mod tests {
     fn billing_release_posts_then_rereads_job() {
         let stub = Stub::new(
             200,
-            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":{"id":"field-billing-k1","amount_minor":1500}}}"#,
+            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"open","invoice_id":null}},"context":{}}"#,
         );
         let job = run(port(stub.clone()).release_billing(
             "job1",
@@ -12188,11 +12731,17 @@ mod tests {
 
     #[test]
     fn visit_action_stale_reread_is_saved_but_unverified() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":3,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
-        let err = run(port(stub).visit_action(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"dispatched","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":3,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub).visit_action(
             "job1",
             DispatchAction::Dispatch,
             3,
@@ -12213,11 +12762,17 @@ mod tests {
 
     #[test]
     fn complete_visit_wrong_status_reread_is_saved_but_unverified() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
-        let err = run(port(stub).complete_visit(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub).complete_visit(
             "job1",
             4,
             90,
@@ -12233,7 +12788,10 @@ mod tests {
     #[test]
     fn complete_visit_reread_forbidden_is_saved_but_unverified() {
         let stub = StubSeq::new(&[
-            (200, r#"{"data":{}}"#),
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+            ),
             (
                 403,
                 r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
@@ -12261,7 +12819,13 @@ mod tests {
 
     #[test]
     fn complete_visit_reread_unauthorized_stays_sign_in() {
-        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+            ),
+            (401, "{}"),
+        ]);
         let err = run(seq_port(stub.clone()).complete_visit(
             "job1",
             4,
@@ -12279,7 +12843,10 @@ mod tests {
     #[test]
     fn visit_action_reread_forbidden_is_saved_but_unverified() {
         let stub = StubSeq::new(&[
-            (200, r#"{"data":{}}"#),
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"dispatched","version":5},"context":{}}"#,
+            ),
             (
                 403,
                 r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
@@ -12615,9 +13182,9 @@ mod tests {
             "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000i64, "exception_reason": null},
             "spares": {"stock": [], "lots": []},
             "parts": [],
-            "consumptions": [{"id": "cons1", "journal_id": "jrnl-1"}],
+            "consumptions": [{"id": "cons1", "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB", "value_minor": 1250, "journal_status": "posted", "journal_id": "jrnl-1"}],
             "history": [],
-            "canEditVisitFiles": false, "billing": {"id": "bill1", "invoice_id": "inv-1"}
+            "canEditVisitFiles": false, "billing": {"id": "bill1", "currency": "THB", "amount_minor": 1500, "status": "released", "invoice_id": "inv-1"}
         });
         let denied = job_detail_of(&data, "job1", false).expect("denied detail");
         assert!(denied.consumptions[0].get("journal_id").is_none());
@@ -13820,6 +14387,90 @@ mod tests {
         );
     }
 
+    #[test]
+    fn job_detail_malformed_rows_fail_whole_read() {
+        let valid = serde_json::json!({
+            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000i64, "exception_reason": null},
+            "spares": {"stock": [], "lots": [{"lot_id": "lot1", "warehouse_id": "wh1", "product_id": "p1", "lot_code": null, "serial_number": null, "quantity_milli": 1000, "version": 1, "expiry_date": null}]},
+            "parts": [{"id": "part1", "warehouse_id": "wh1", "product_id": "p1", "sku": "VLV-1", "quantity_milli": 2000, "consumed_milli": 500, "released_milli": 250}],
+            "consumptions": [{"id": "cons1", "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB", "value_minor": 1250, "journal_status": "posted", "journal_id": "jrnl-1"}],
+            "history": [{"id": "evt1", "version": 1, "action": "schedule", "reason": "Booked"}],
+            "canEditVisitFiles": false, "billing": {"id": "bill1", "currency": "THB", "amount_minor": 1500, "status": "released", "invoice_id": null}
+        });
+        let detail = job_detail_of(&valid, "job1", false).expect("valid detail");
+        assert_eq!(detail.parts.len(), 1);
+        assert_eq!(detail.lots.len(), 1);
+        let mut bad = valid.clone();
+        bad["parts"][0]
+            .as_object_mut()
+            .expect("part object")
+            .remove("warehouse_id");
+        let err = job_detail_of(&bad, "job1", false).expect_err("part without warehouse");
+        assert_eq!(err, ServiceError::Unavailable("malformed part row".to_owned()));
+        let mut bad = valid.clone();
+        bad["consumptions"][0]["journal_id"] = Value::Null;
+        let err = job_detail_of(&bad, "job1", false).expect_err("consumption without journal");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed consumption row".to_owned())
+        );
+        let mut bad = valid.clone();
+        bad["history"][0]
+            .as_object_mut()
+            .expect("history object")
+            .remove("reason");
+        let err = job_detail_of(&bad, "job1", false).expect_err("history without reason");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed history row".to_owned())
+        );
+        let mut bad = valid.clone();
+        bad["spares"]["lots"][0]["quantity_milli"] = serde_json::json!(0);
+        let err = job_detail_of(&bad, "job1", false).expect_err("zero lot quantity");
+        assert_eq!(err, ServiceError::Unavailable("malformed lot row".to_owned()));
+        let mut bad = valid.clone();
+        bad["billing"]
+            .as_object_mut()
+            .expect("billing object")
+            .remove("invoice_id");
+        let err = job_detail_of(&bad, "job1", false).expect_err("billing without invoice");
+        assert_eq!(err, ServiceError::Unavailable("malformed billing".to_owned()));
+    }
+
+    #[test]
+    fn job_detail_stale_company_context_fails_closed() {
+        let context = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("field".to_owned()),
+        )
+        .expect("context");
+        let matching = reserve_detail_text(2, true)
+            .replace(r#""context":{}"#, r#""context":{"companyId":"co1"}"#);
+        let detail = run(
+            port(Stub::new(200, &matching))
+                .with_context(context.clone())
+                .get_job_detail("job1"),
+        )
+        .expect("matching detail")
+        .expect("some detail");
+        assert_eq!(detail.job.id, "job1");
+        let stale = matching.replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+        let err = run(
+            port(Stub::new(200, &stale))
+                .with_context(context)
+                .get_job_detail("job1"),
+        )
+        .expect_err("stale company");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed job detail".to_owned())
+        );
+    }
+
     fn support_body(
         id: &str,
         company: &str,
@@ -14141,6 +14792,59 @@ mod tests {
                 "{body} gave {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn collab_list_rejects_foreign_company_rows() {
+        let mixed = collab_body(
+            &collab_relation("rel1", 1).replace("\"company_id\":\"co1\"", "\"company_id\":\"co2\""),
+            &collab_card("card1", "open", 1, None),
+        );
+        let err = run(port(Stub::new(200, &mixed)).list_collaboration())
+            .expect_err("mixed company rows must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)), "{err:?}");
+        let context = Context::new("co9", "asg1", 7, 3, None, None).expect("context");
+        let body = collab_body(
+            &collab_relation("rel1", 1),
+            &collab_card("card1", "open", 1, None),
+        );
+        let err = run(
+            port(Stub::new(200, &body))
+                .with_context(context)
+                .list_collaboration(),
+        )
+        .expect_err("rows from another company must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn collab_list_rejects_missing_company_rows() {
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("context");
+        let missing_relation = collab_body(
+            &collab_relation("rel1", 1).replace("\"company_id\":\"co1\",", ""),
+            &collab_card("card1", "open", 1, None),
+        );
+        let err = run(
+            port(Stub::new(200, &missing_relation))
+                .with_context(context)
+                .list_collaboration(),
+        )
+        .expect_err("relation without company must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)), "{err:?}");
+        let missing_card = collab_body(
+            &collab_relation("rel1", 1),
+            &collab_card("card1", "open", 1, None).replace("\"company_id\":\"co1\",", ""),
+        );
+        let err = run(port(Stub::new(200, &missing_card)).list_collaboration())
+            .expect_err("card without company must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)), "{err:?}");
+        let empty_company = collab_body(
+            &collab_relation("rel1", 1).replace("\"company_id\":\"co1\"", "\"company_id\":\"\""),
+            &collab_card("card1", "open", 1, None),
+        );
+        let err = run(port(Stub::new(200, &empty_company)).list_collaboration())
+            .expect_err("empty company must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)), "{err:?}");
     }
 
     #[test]
@@ -14948,6 +15652,38 @@ mod tests {
     }
 
     #[test]
+    fn order_source_stale_company_context_fails_closed() {
+        let context = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("field".to_owned()),
+        )
+        .expect("context");
+        let matching = order_source_text("")
+            .replace(r#""context":{}"#, r#""context":{"companyId":"co1"}"#);
+        run(
+            port(Stub::new(200, &matching))
+                .with_context(context.clone())
+                .order_create_source(),
+        )
+        .expect("matching source");
+        let stale = matching.replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+        let err = run(
+            port(Stub::new(200, &stale))
+                .with_context(context)
+                .order_create_source(),
+        )
+        .expect_err("stale company");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed service order source".to_owned())
+        );
+    }
+
+    #[test]
     fn agreement_workspace_stale_context_fails_closed() {
         let context = Context::new(
             "co1",
@@ -15158,6 +15894,70 @@ mod tests {
         .expect_err("readback missing");
         assert!(matches!(err, ServiceError::Unavailable(_)));
         assert_eq!(missing.calls().len(), 2);
+    }
+
+    #[test]
+    fn create_order_readback_denial_is_saved_but_unverified() {
+        for (status, body) in [
+            (403, r#"{"error":{"code":"FORBIDDEN","message":"Denied."}}"#),
+            (409, r#"{"error":{"code":"CONFLICT","message":"Stale."}}"#),
+        ] {
+            let stub = StubSeq::new(&[
+                (
+                    200,
+                    r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+                ),
+                (status, body),
+            ]);
+            let err = run(seq_port(stub.clone()).create_order(
+                "ticket1",
+                2,
+                "party1",
+                "agr1",
+                2,
+                None,
+                "Compressor fault",
+                "Plant 2",
+                "tech1",
+                None,
+                "k1",
+            ))
+            .expect_err("readback denial");
+            assert_eq!(
+                err,
+                ServiceError::Unavailable(
+                    "Saved, but the service order receipt could not be verified. Refresh the jobs list."
+                        .to_owned()
+                )
+            );
+            assert_eq!(stub.calls().len(), 2);
+        }
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+            ),
+            (
+                401,
+                r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in."}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).create_order(
+            "ticket1",
+            2,
+            "party1",
+            "agr1",
+            2,
+            None,
+            "Compressor fault",
+            "Plant 2",
+            "tech1",
+            None,
+            "k1",
+        ))
+        .expect_err("readback unauthorized");
+        assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(stub.calls().len(), 2);
     }
 
     #[test]
@@ -16564,6 +17364,16 @@ mod tests {
         assert_eq!(choices.options[0].assignment_version, 3);
         assert_eq!(choices.options[0].role, "field_worker");
         assert_eq!(choices.options[0].label, "Field worker");
+        assert_eq!(
+            choices.options[0].href,
+            "/holdings/acme/branches/bkk/departments/field/home"
+        );
+        assert_eq!(choices.options[1].href, "/holdings/acme/home");
+        assert_eq!(
+            work_role_selected_href(&choices, "co1").as_deref(),
+            Some("/holdings/acme/branches/bkk/departments/field/home")
+        );
+        assert_eq!(work_role_selected_href(&choices, "co2"), None);
         let calls = stub.calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "GET");
@@ -16579,6 +17389,60 @@ mod tests {
     }
 
     #[test]
+    fn work_role_choices_drop_stale_workspace_selectors() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"valid":false,"options":[],"revision":7,"assignmentVersion":null,"assignmentId":null,"companyId":"co1","userId":"user1"}}"#,
+        );
+        let context = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("field".to_owned()),
+        )
+        .expect("context");
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("Authorization".to_owned(), "Bearer token".to_owned()),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "stale-branch".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+            ],
+            stub.clone(),
+        )
+        .with_context(context)
+        .with_context_user("user1");
+        run(port.get_work_role_choices("co1")).expect("work role choices");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0].2;
+        assert_eq!(values(sent, "x-erpx-workspace-branch"), Vec::<&str>::new());
+        assert_eq!(
+            values(sent, "x-erpx-workspace-department"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(values(sent, "x-erpx-requested-company"), vec!["co1"]);
+        assert_eq!(values(sent, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(sent, "authorization"), vec!["Bearer token"]);
+    }
+
+    #[test]
     fn work_role_choices_reject_foreign_or_stale_responses() {
         let foreign = r#"{"data":{"valid":false,"options":[],"revision":0,"assignmentVersion":null,"assignmentId":null,"companyId":"co2","userId":"user1"}}"#;
         let err = run(port(Stub::new(200, foreign)).get_work_role_choices("co1"))
@@ -16588,9 +17452,25 @@ mod tests {
         let err = run(port(Stub::new(200, stale)).get_work_role_choices("co1"))
             .expect_err("stale selection response");
         assert!(matches!(err, ServiceError::Unavailable(_)));
+        let mismatched = r#"{"data":{"valid":true,"options":[{"id":"asg1","version":3,"role":"field_worker","companyId":"co1","label":"Field worker","href":"/holdings/acme/home"}],"revision":7,"assignmentVersion":3,"assignmentId":"asg9","companyId":"co1","userId":"user1"}}"#;
+        let err = run(port(Stub::new(200, mismatched)).get_work_role_choices("co1"))
+            .expect_err("mismatched assignment receipt");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
         let ghost = r#"{"data":{"valid":false,"options":[],"revision":0,"assignmentVersion":3,"assignmentId":"asg1","companyId":"co1","userId":"user1"}}"#;
         let err = run(port(Stub::new(200, ghost)).get_work_role_choices("co1"))
             .expect_err("invalid selection carrying an assignment");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        for href in ["https://evil.test/home", "//evil.test/home", "holdings/acme/home", "/holdings/acme/home page"] {
+            let unsafe_body = format!(
+                r#"{{"data":{{"valid":true,"options":[{{"id":"asg1","version":3,"role":"field_worker","companyId":"co1","label":"Field worker","href":{href:?}}}] ,"revision":7,"assignmentVersion":3,"assignmentId":"asg1","companyId":"co1","userId":"user1"}}}}"#
+            );
+            let err = run(port(Stub::new(200, &unsafe_body)).get_work_role_choices("co1"))
+                .expect_err("unsafe workspace href");
+            assert!(matches!(err, ServiceError::Unavailable(_)), "{href}");
+        }
+        let missing_href = r#"{"data":{"valid":true,"options":[{"id":"asg1","version":3,"role":"field_worker","companyId":"co1","label":"Field worker"}],"revision":7,"assignmentVersion":3,"assignmentId":"asg1","companyId":"co1","userId":"user1"}}"#;
+        let err = run(port(Stub::new(200, missing_href)).get_work_role_choices("co1"))
+            .expect_err("missing workspace href");
         assert!(matches!(err, ServiceError::Unavailable(_)));
     }
 
@@ -16626,5 +17506,158 @@ mod tests {
         let err = run(port(Stub::new(200, "{}")).get_work_role_choices(" "))
             .expect_err("company required");
         assert!(matches!(err, ServiceError::Invalid(_)));
+    }
+
+    #[test]
+    fn product_entry_reads_switcher_choices_and_directs_sole_service_workspace() {
+        let href = "https://acme.example.test/launch?companyId=c1&app=service";
+        let body = r#"{"data":{"user":{"id":"user1","name":"User","email":"u@example.test"},"workspaces":[{"key":"https://finance.example.test/launch","kind":"work","productId":"finance","companyId":"c9","target":"/holdings/acme/finance","scope":{"kind":"holding","holdingSlug":"acme"}},{"key":"__HREF__","kind":"work","productId":"service","companyId":"c1","target":"/holdings/acme/services/field-service","scope":{"kind":"holding","holdingSlug":"acme"}},{"key":"https://admin.example.test/launch","kind":"admin","productId":"admin","companyId":"c1","target":"/admin","scope":{"kind":"holding","holdingSlug":"acme"}}],"workspace":null,"roles":[],"revision":0,"provider":null}}"#
+            .replace("__HREF__", href);
+        let stub = Stub::new(200, &body);
+        let choices = run(
+            port(stub.clone())
+                .with_context_user("user1")
+                .product_entry_choices(),
+        )
+        .expect("entry choices");
+        assert_eq!(
+            choices,
+            vec![ProductEntryChoice {
+                product_id: "service".to_owned(),
+                href: href.to_owned(),
+                holding_slug: "acme".to_owned(),
+            }]
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/account/switcher-context"
+        );
+        let holding = ProductEntryHolding {
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+        };
+        assert_eq!(
+            direct_product_entry_href("service", &choices, Some(&holding)),
+            Some(href.to_owned())
+        );
+        assert_eq!(direct_product_entry_href("service", &choices, None), None);
+        let cross = ProductEntryHolding {
+            holding_slug: "northstar".to_owned(),
+            origin: "https://northstar.example.test".to_owned(),
+        };
+        assert_eq!(direct_product_entry_href("service", &choices, Some(&cross)), None);
+        assert_eq!(direct_product_entry_href("apps", &choices, None), None);
+        let mut two = choices.clone();
+        two.push(choices[0].clone());
+        assert_eq!(direct_product_entry_href("service", &two, None), None);
+        assert_eq!(direct_product_entry_href("service", &[], None), None);
+        let foreign_user = run(
+            port(Stub::new(200, &body))
+                .with_context_user("user2")
+                .product_entry_choices(),
+        )
+        .expect_err("foreign user response");
+        assert!(matches!(foreign_user, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn product_entry_direct_rejects_unsafe_hrefs_and_maps_session_errors() {
+        let base = ProductEntryChoice {
+            product_id: "service".to_owned(),
+            href: "/holdings/acme/services/field-service".to_owned(),
+            holding_slug: "acme".to_owned(),
+        };
+        assert_eq!(
+            direct_product_entry_href("service", std::slice::from_ref(&base), None),
+            Some(base.href.clone())
+        );
+        for href in [
+            "javascript:alert(1)",
+            "http://service.example.test/sso",
+            "//evil.example.test/sso",
+            "https://user:secret@service.example.test/sso",
+            "https://evil.example.test/sso",
+            "/",
+            "",
+            "/holdings/acme/services/field-service\nset-cookie: forged",
+        ] {
+            let choice = ProductEntryChoice {
+                href: href.to_owned(),
+                ..base.clone()
+            };
+            assert_eq!(
+                direct_product_entry_href("service", std::slice::from_ref(&choice), None),
+                None,
+                "{href:?}"
+            );
+        }
+        let wrong_product = ProductEntryChoice {
+            product_id: "sales".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            direct_product_entry_href("service", std::slice::from_ref(&wrong_product), None),
+            None
+        );
+        let bad_slug = ProductEntryChoice {
+            holding_slug: "Acme".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            direct_product_entry_href("service", std::slice::from_ref(&bad_slug), None),
+            None
+        );
+        for origin in [
+            "http://acme.example.test",
+            "https://user@acme.example.test",
+            "https://acme.example.test?next=/holdings/acme",
+        ] {
+            let holding = ProductEntryHolding {
+                holding_slug: "acme".to_owned(),
+                origin: origin.to_owned(),
+            };
+            assert_eq!(
+                direct_product_entry_href("service", std::slice::from_ref(&base), Some(&holding)),
+                None,
+                "{origin:?}"
+            );
+        }
+        let bare = ProductEntryChoice {
+            href: "holdings/acme/services/field-service".to_owned(),
+            ..base.clone()
+        };
+        let holding = ProductEntryHolding {
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+        };
+        assert_eq!(
+            direct_product_entry_href("service", std::slice::from_ref(&bare), Some(&holding)),
+            None
+        );
+        assert_eq!(
+            direct_product_entry_href("service", std::slice::from_ref(&bare), None),
+            Some(bare.href.clone())
+        );
+        let signed_out = port(Stub::new(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+        ));
+        assert_eq!(
+            run(signed_out.product_entry_choices()),
+            Err(ServiceError::Unauthorized)
+        );
+        let malformed = port(Stub::new(
+            200,
+            r#"{"data":{"workspaces":[{"kind":"work","productId":"service","scope":{"kind":"holding","holdingSlug":"acme"}}]}}"#,
+        ));
+        assert!(matches!(
+            run(malformed.product_entry_choices()).expect_err("malformed row"),
+            ServiceError::Unavailable(_)
+        ));
+        let empty = port(Stub::new(200, r#"{"data":{"workspaces":[]}}"#));
+        assert_eq!(run(empty.product_entry_choices()).expect("empty"), Vec::new());
     }
 }

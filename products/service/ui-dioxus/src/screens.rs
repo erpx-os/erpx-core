@@ -141,6 +141,26 @@ pub fn exception_rows(page: &ExceptionPage) -> Vec<Row> {
     page.items.iter().map(exception_row).collect()
 }
 
+pub fn exception_summary(page: &ExceptionPage) -> (usize, usize) {
+    let mut active = 0;
+    let mut awaiting_review = 0;
+    for exc in &page.items {
+        if matches!(exc.status.as_str(), "closed" | "cancelled") {
+            continue;
+        }
+        active += 1;
+        if exc.status == "awaiting_review" {
+            awaiting_review += 1;
+        }
+    }
+    (active, awaiting_review)
+}
+
+pub fn exception_summary_line(page: &ExceptionPage) -> String {
+    let (active, awaiting_review) = exception_summary(page);
+    format!("{active} active · {awaiting_review} awaiting independent review")
+}
+
 pub fn support_title(support: &Support) -> String {
     support.title.trim().to_owned()
 }
@@ -245,6 +265,28 @@ pub fn visit_replay_held(
     error: Option<&ServiceError>,
 ) -> bool {
     held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisitSubmit {
+    Replay,
+    Pending,
+    Fresh,
+}
+
+pub fn visit_submit_of(
+    held: Option<&VisitDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+    in_flight: bool,
+) -> VisitSubmit {
+    if visit_replay_held(held, job_id, error) {
+        return VisitSubmit::Replay;
+    }
+    if held.is_some_and(|draft| draft.id == job_id) && in_flight {
+        return VisitSubmit::Pending;
+    }
+    VisitSubmit::Fresh
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1642,12 +1684,13 @@ pub fn initial_update_replay_held(
 
 pub fn stock_warehouse_open(workspace: &InitialCountWorkspace) -> bool {
     workspace.available
+        && workspace.record.is_none()
         && workspace.can_create_warehouse
         && !workspace.branches.is_empty()
 }
 
 pub fn stock_product_open(workspace: &InitialCountWorkspace) -> bool {
-    workspace.available && workspace.can_create_product
+    workspace.available && workspace.record.is_none() && workspace.can_create_product
 }
 
 pub fn stock_branch_preparation_needed(workspace: &InitialCountWorkspace) -> bool {
@@ -2202,6 +2245,17 @@ pub fn visit_withdraw_replay_held(
     held.is_some_and(|draft| draft.link_id == link_id) && error.is_some_and(retryable)
 }
 
+pub fn visit_purpose_change_locked(
+    locked_add: bool,
+    locked_bind: bool,
+    locked_withdraw: bool,
+    saving_add: bool,
+    saving_bind: bool,
+    saving_withdraw: bool,
+) -> bool {
+    locked_add || locked_bind || locked_withdraw || saving_add || saving_bind || saving_withdraw
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExceptionDraft {
     pub id: String,
@@ -2446,10 +2500,17 @@ pub fn card_row(card: &Card) -> Row {
 pub fn card_source_href(card: &Card) -> Option<&str> {
     let href = card.source_href.trim();
     let rest = href.strip_prefix("/field-service/")?;
-    if rest.is_empty() || rest.contains('/') || rest.contains('\\') {
-        None
-    } else {
+    let mut parts = rest.split('/');
+    let id = parts.next()?;
+    let valid_id = !id.is_empty() && !id.contains('\\');
+    let valid_tail = match parts.next() {
+        None => true,
+        Some(section) => parts.next().is_none() && job_record_section_supported(section),
+    };
+    if valid_id && valid_tail {
         Some(href)
+    } else {
+        None
     }
 }
 
@@ -2875,6 +2936,47 @@ fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
         View::Fail(error) => ("!".to_owned(), error_line(error)),
         View::Ready(page) => (of(page).to_string(), "First page".to_owned()),
+    }
+}
+
+fn home_failed<'a>(
+    jobs: Option<&'a Result<JobPage, ServiceError>>,
+    exceptions: Option<&'a Result<ExceptionPage, ServiceError>>,
+) -> (Option<&'a ServiceError>, Option<&'a ServiceError>) {
+    let jobs_error = match view(jobs) {
+        View::Fail(error) => Some(error),
+        _ => None,
+    };
+    let exceptions_error = match view(exceptions) {
+        View::Fail(error) => Some(error),
+        _ => None,
+    };
+    (jobs_error, exceptions_error)
+}
+
+fn home_queue(jobs: Option<&Result<JobPage, ServiceError>>) -> [(String, String); 3] {
+    match view(jobs) {
+        View::Ready(page) => {
+            let (open, scheduled, dispatched) = queue_counts(page);
+            [
+                (open.to_string(), "Open jobs".to_owned()),
+                (scheduled.to_string(), "Scheduled jobs".to_owned()),
+                (dispatched.to_string(), "On the way".to_owned()),
+            ]
+        }
+        View::Fail(error) => {
+            let line = error_line(error);
+            [
+                ("!".to_owned(), line.clone()),
+                ("!".to_owned(), line.clone()),
+                ("!".to_owned(), line),
+            ]
+        }
+        View::Wait => [
+            ("…".to_owned(), "Loading".to_owned()),
+            ("…".to_owned(), "Loading".to_owned()),
+            ("…".to_owned(), "Loading".to_owned()),
+        ],
     }
 }
 
@@ -4559,6 +4661,14 @@ pub fn VisitFilesPanel(
         bind_draft.read().is_some() && *bind_write.state().read() == UseResourceState::Pending;
     let saving_withdraw = withdraw_draft.read().is_some()
         && *withdraw_write.state().read() == UseResourceState::Pending;
+    let purpose_locked = visit_purpose_change_locked(
+        locked_add,
+        locked_bind,
+        locked_withdraw,
+        saving_add,
+        saving_bind,
+        saving_withdraw,
+    );
     let key_error_now = key_error.read().clone();
     let job_for_actions = job_id.clone();
     let submit_add = {
@@ -4683,6 +4793,9 @@ pub fn VisitFilesPanel(
         r.restart();
     });
     let refresh_files = Callback::new(move |_: ()| {
+        if purpose_locked {
+            return;
+        }
         add_draft.set(None);
         bind_draft.set(None);
         withdraw_draft.set(None);
@@ -4695,6 +4808,9 @@ pub fn VisitFilesPanel(
         r.restart();
     });
     let refresh_job = Callback::new(move |_: ()| {
+        if purpose_locked {
+            return;
+        }
         add_draft.set(None);
         bind_draft.set(None);
         withdraw_draft.set(None);
@@ -4706,6 +4822,9 @@ pub fn VisitFilesPanel(
         refresh.call(());
     });
     let purpose_change = Callback::new(move |value: String| {
+        if purpose_locked {
+            return;
+        }
         purpose.set(visit_purpose_of(&value).unwrap_or(VisitPurpose::SitePhoto));
         picked.set(None);
         caption_text.set(String::new());
@@ -4739,6 +4858,7 @@ pub fn VisitFilesPanel(
                         id: "svc-visit-purpose",
                         class: "svc-input",
                         value: "{purpose_now.wire()}",
+                        disabled: purpose_locked,
                         onchange: move |event| purpose_change.call(event.value()),
                         for item in VisitPurpose::ALL {
                             option { key: "{item.wire()}", value: "{item.wire()}", selected: item == purpose_now, "{item.label()}" }
@@ -4792,7 +4912,7 @@ pub fn VisitFilesPanel(
                                                         }
                                                         button {
                                                             class: "svc-btn svc-btn-ghost",
-                                                            disabled: saving_withdraw,
+                                                            disabled: saving_withdraw || locked_withdraw,
                                                             onclick: move |_| {
                                                                 withdraw_link.set(None);
                                                                 withdraw_reason.set(String::new());
@@ -4837,7 +4957,7 @@ pub fn VisitFilesPanel(
                         p { class: "svc-notice-title", "Saved" }
                         p { class: "svc-muted", "File added. Refresh to reload visit files." }
                         div { class: "svc-actions",
-                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_files.call(()), "Refresh visit files" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: purpose_locked, onclick: move |_| refresh_files.call(()), "Refresh visit files" }
                             button { class: "svc-btn svc-btn-ghost", onclick: move |_| dismiss_add.call(()), "Dismiss" }
                         }
                     }
@@ -4847,7 +4967,7 @@ pub fn VisitFilesPanel(
                         p { class: "svc-notice-title", "Saved" }
                         p { class: "svc-muted", "Files bound to this visit. Refresh the job to reload its new version." }
                         div { class: "svc-actions",
-                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: purpose_locked, onclick: move |_| refresh_job.call(()), "Refresh job" }
                             button { class: "svc-btn svc-btn-ghost", onclick: move |_| dismiss_bind.call(()), "Dismiss" }
                         }
                     }
@@ -4857,7 +4977,7 @@ pub fn VisitFilesPanel(
                         p { class: "svc-notice-title", "Saved" }
                         p { class: "svc-muted", "File withdrawn. Refresh to reload visit files." }
                         div { class: "svc-actions",
-                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_files.call(()), "Refresh visit files" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: purpose_locked, onclick: move |_| refresh_files.call(()), "Refresh visit files" }
                             button { class: "svc-btn svc-btn-ghost", onclick: move |_| dismiss_withdraw.call(()), "Dismiss" }
                         }
                     }
@@ -4874,7 +4994,7 @@ pub fn VisitFilesPanel(
                     if job_reload(error) {
                         div { class: "svc-load-error",
                             p { class: "svc-error", role: "alert", "{error_line(error)}" }
-                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: purpose_locked, onclick: move |_| refresh_job.call(()), "Refresh job" }
                         }
                     } else {
                         {fail_block(error, retry_add)}
@@ -4892,7 +5012,7 @@ pub fn VisitFilesPanel(
                     if job_reload(error) {
                         div { class: "svc-load-error",
                             p { class: "svc-error", role: "alert", "{error_line(error)}" }
-                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: purpose_locked, onclick: move |_| refresh_job.call(()), "Refresh job" }
                         }
                     } else {
                         {fail_block(error, retry_bind)}
@@ -4910,7 +5030,7 @@ pub fn VisitFilesPanel(
                     if job_reload(error) {
                         div { class: "svc-load-error",
                             p { class: "svc-error", role: "alert", "{error_line(error)}" }
-                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: purpose_locked, onclick: move |_| refresh_job.call(()), "Refresh job" }
                         }
                     } else {
                         {fail_block(error, retry_withdraw)}
@@ -5558,6 +5678,7 @@ fn link_view(
             } else if saved.is_some() {
                 p { class: "svc-muted", "These records have been linked. Refresh to reload the collaboration list." }
             } else {
+                p { class: "svc-muted", "Relations must include a Field Service order. Support sources keep their own access rules." }
                 div { class: "svc-form",
                     div { class: "svc-filter",
                         label { class: "svc-label", r#for: "svc-link-source-type", "Source type" }
@@ -6022,11 +6143,17 @@ fn service_home_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         tile(view((*got_exceptions).as_ref()), |page: &ExceptionPage| {
             page.items.len()
         });
-    let (open_n, scheduled_n, dispatched_n) = match view((*got_jobs).as_ref()) {
-        View::Ready(page) => queue_counts(page),
-        View::Fail(_) => (0, 0, 0),
-        View::Wait => (0, 0, 0),
-    };
+    let (jobs_error, exceptions_error) =
+        home_failed((*got_jobs).as_ref(), (*got_exceptions).as_ref());
+    let queue = home_queue((*got_jobs).as_ref());
+    let retry_jobs = Callback::new(move |_: ()| {
+        let mut r = jobs;
+        r.restart();
+    });
+    let retry_exceptions = Callback::new(move |_: ()| {
+        let mut r = exceptions;
+        r.restart();
+    });
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -6044,19 +6171,25 @@ fn service_home_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                 }
                 div { class: "svc-tile",
                     span { class: "svc-tile-label", "Awaiting scheduling" }
-                    span { class: "svc-tile-value", "{open_n}" }
-                    span { class: "svc-tile-caption", "Open jobs" }
+                    span { class: "svc-tile-value", "{queue[0].0}" }
+                    span { class: "svc-tile-caption", "{queue[0].1}" }
                 }
                 div { class: "svc-tile",
                     span { class: "svc-tile-label", "Ready to dispatch" }
-                    span { class: "svc-tile-value", "{scheduled_n}" }
-                    span { class: "svc-tile-caption", "Scheduled jobs" }
+                    span { class: "svc-tile-value", "{queue[1].0}" }
+                    span { class: "svc-tile-caption", "{queue[1].1}" }
                 }
                 div { class: "svc-tile",
                     span { class: "svc-tile-label", "Dispatched" }
-                    span { class: "svc-tile-value", "{dispatched_n}" }
-                    span { class: "svc-tile-caption", "On the way" }
+                    span { class: "svc-tile-value", "{queue[2].0}" }
+                    span { class: "svc-tile-caption", "{queue[2].1}" }
                 }
+            }
+            if let Some(error) = jobs_error {
+                {fail_block(error, retry_jobs)}
+            }
+            if let Some(error) = exceptions_error {
+                {fail_block(error, retry_exceptions)}
             }
         }
     }
@@ -6583,6 +6716,14 @@ fn job_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             want.as_deref().unwrap_or_default(),
         )
     };
+    let keep_completion_on_refresh = {
+        let held = complete_draft.read().clone();
+        work_order_draft_survives_reload(
+            complete_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            want.as_deref().unwrap_or_default(),
+        )
+    };
     let refresh = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -6595,11 +6736,13 @@ fn job_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             reason.set(String::new());
         }
         visit_key_error.set(None);
-        labor_text.set(String::new());
-        evidence_text.set(String::new());
-        confirmation_text.set(String::new());
-        complete_reason.set(String::new());
-        complete_draft.set(None);
+        if !keep_completion_on_refresh {
+            labor_text.set(String::new());
+            evidence_text.set(String::new());
+            confirmation_text.set(String::new());
+            complete_reason.set(String::new());
+            complete_draft.set(None);
+        }
         complete_key_error.set(None);
         if !keep_resume_on_refresh {
             resume_reason.set(String::new());
@@ -6639,24 +6782,42 @@ fn job_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             let job_for_submit = shown_job.clone();
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
-            let replay_for_submit = visit_replay_held_now;
             let visit_for_submit = visit;
             let roster_can_write = match view((*got_roster).as_ref()) {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
             };
             Callback::new(move |_: ()| {
+                let held_now = draft.read().clone();
+                let resource_now = (*visit_for_submit.read()).clone();
+                let error_now = match &resource_now {
+                    Some(Err(error)) => Some(error.clone()),
+                    _ => None,
+                };
+                let job_id_now = job_for_submit
+                    .as_ref()
+                    .map(|job| job.id.clone())
+                    .or_else(|| held_now.as_ref().map(|draft| draft.id.clone()))
+                    .unwrap_or_default();
+                match visit_submit_of(
+                    held_now.as_ref(),
+                    &job_id_now,
+                    error_now.as_ref(),
+                    visit_for_submit.pending(),
+                ) {
+                    VisitSubmit::Replay => {
+                        visit_key_error.set(None);
+                        let mut r = visit_for_submit;
+                        r.restart();
+                        return;
+                    }
+                    VisitSubmit::Pending => return,
+                    VisitSubmit::Fresh => {}
+                }
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if draft.read().is_some() && visit_for_submit.pending() {
-                    return;
-                }
-                if !roster_can_write
-                    || !job.can_work
-                    || !actions_for(&job).contains(&action_now)
-                    || replay_for_submit
-                {
+                if !roster_can_write || !job.can_work || !actions_for(&job).contains(&action_now) {
                     return;
                 }
                 let text = reason.read().clone();
@@ -7239,8 +7400,87 @@ pub fn job_record_section_or_default(section: Option<&str>) -> Option<&'static s
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordLink {
+    Job { id: String, section: &'static str },
+    Exception(String),
+}
+
+fn link_id_ok(id: &str) -> bool {
+    id.trim() == id
+        && !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id.chars().count() <= 100
+        && !id.contains('%')
+        && !id.contains('\\')
+        && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+pub fn record_link_of(href: &str, slug: &str) -> Option<RecordLink> {
+    if slug.is_empty() {
+        return None;
+    }
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.first() != Some(&"holdings") || parts.get(1) != Some(&slug) {
+        return None;
+    }
+    let recorded = parts.get(2) == Some(&"@record");
+    let start = if recorded { 3 } else { 2 };
+    let rest = &parts[start..];
+    if rest.first() != Some(&"services") || rest.get(1) != Some(&"field-service") {
+        return None;
+    }
+    let tail = &rest[2..];
+    if tail.first() == Some(&"operations") {
+        if recorded || tail.len() != 2 || !link_id_ok(tail[1]) {
+            return None;
+        }
+        return Some(RecordLink::Exception(tail[1].to_owned()));
+    }
+    let (id, section) = match tail.len() {
+        1 => (tail[0], None),
+        2 => (tail[0], Some(tail[1])),
+        _ => return None,
+    };
+    if id == "settings" || !link_id_ok(id) {
+        return None;
+    }
+    let section = job_record_section_or_default(section)?;
+    Some(RecordLink::Job {
+        id: id.to_owned(),
+        section,
+    })
+}
+
 #[allow(non_snake_case)]
 pub fn JobRecordSection(
+    port: Arc<dyn ServicePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}job-section\u{1f}{id}\u{1f}{section}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        JobRecordSectionBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug, id: id, section: section }
+    }
+}
+
+#[component]
+fn JobRecordSectionBodyView(
+    port: SvcPort,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    job_record_section_body(port.0, holding_slug, id, section)
+}
+
+fn job_record_section_body(
     port: Arc<dyn ServicePort>,
     holding_slug: String,
     id: String,
@@ -7887,24 +8127,42 @@ fn job_record_body(port: Arc<dyn ServicePort>, holding_slug: String, id: String)
             let job_for_submit = shown_job.clone();
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
-            let replay_for_submit = visit_replay_held_now;
             let visit_for_submit = visit;
             let roster_can_write = match view((*got_roster).as_ref()) {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
             };
             Callback::new(move |_: ()| {
+                let held_now = draft.read().clone();
+                let resource_now = (*visit_for_submit.read()).clone();
+                let error_now = match &resource_now {
+                    Some(Err(error)) => Some(error.clone()),
+                    _ => None,
+                };
+                let job_id_now = job_for_submit
+                    .as_ref()
+                    .map(|job| job.id.clone())
+                    .or_else(|| held_now.as_ref().map(|draft| draft.id.clone()))
+                    .unwrap_or_default();
+                match visit_submit_of(
+                    held_now.as_ref(),
+                    &job_id_now,
+                    error_now.as_ref(),
+                    visit_for_submit.pending(),
+                ) {
+                    VisitSubmit::Replay => {
+                        visit_key_error.set(None);
+                        let mut r = visit_for_submit;
+                        r.restart();
+                        return;
+                    }
+                    VisitSubmit::Pending => return,
+                    VisitSubmit::Fresh => {}
+                }
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if draft.read().is_some() && visit_for_submit.pending() {
-                    return;
-                }
-                if !roster_can_write
-                    || !job.can_work
-                    || !actions_for(&job).contains(&action_now)
-                    || replay_for_submit
-                {
+                if !roster_can_write || !job.can_work || !actions_for(&job).contains(&action_now) {
                     return;
                 }
                 let text = reason.read().clone();
@@ -8508,10 +8766,14 @@ fn exception_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (exception_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, summary_line) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            exception_rows(page),
+            None,
+            Some(exception_summary_line(page)),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -8725,6 +8987,9 @@ fn exception_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
             {head("Exceptions", &holding_slug)}
             section { class: "svc-card", aria_label: "Exceptions",
                 h2 { class: "svc-h2", "Exceptions" }
+                if let Some(line) = &summary_line {
+                    p { class: "svc-muted", "{line}" }
+                }
                 if waiting {
                     p { class: "svc-muted", "Loading…" }
                 }
@@ -11331,7 +11596,7 @@ fn parts_setup_view(
     let (approved_block, mapping_block, role_choices) = match &setup_view {
         View::Ready(current) => {
             let approved = match &current.approved_sales_defaults {
-                Some(defaults) if current.configured != Some(true) => {
+                Some(defaults) if current.available && current.configured != Some(true) => {
                     let chart_name = current
                         .charts
                         .iter()
@@ -11357,7 +11622,7 @@ fn parts_setup_view(
                 _ => rsx! {},
             };
             let mapping = match &current.configuration {
-                Some(saved_mapping) => {
+                Some(saved_mapping) if current.available => {
                     let ids = saved_mapping.account_ids();
                     rsx! {
                         div { class: "svc-notice",
@@ -11940,6 +12205,9 @@ impl PrereqSaved {
 }
 
 fn prereq_lists(prereqs: &PartsPrerequisites) -> Element {
+    if !prereqs.available {
+        return rsx! {};
+    }
     rsx! {
         div { class: "svc-notice",
             p { class: "svc-notice-title", "Charts, accounts, periods and rates" }
@@ -13040,35 +13308,6 @@ fn initial_count_view(
                                     p { class: "svc-muted", "{notice}" }
                                 }
                             }
-                            if stock_warehouse_open(workspace)
-                                || stock_product_open(workspace)
-                                || stock_branch_preparation_needed(workspace)
-                            {
-                                {stock_master_view(
-                                    workspace,
-                                    master_fields,
-                                    master_saving,
-                                    warehouse_locked,
-                                    product_locked,
-                                    master_saved,
-                                    master_error,
-                                    master_key_error,
-                                    h.stock_branch,
-                                    h.stock_warehouse_code,
-                                    h.stock_warehouse_name,
-                                    h.stock_submit_warehouse,
-                                    h.stock_sku,
-                                    h.stock_name,
-                                    h.stock_unit,
-                                    h.stock_tracking,
-                                    h.stock_price,
-                                    h.stock_tax,
-                                    h.stock_submit_product,
-                                    h.stock_retry,
-                                    h.stock_dismiss,
-                                    h.refresh,
-                                )}
-                            }
                         }
                     } else {
                         let reviewed = initial_selection_reviewed(workspace, warehouse, product, count_date);
@@ -13772,7 +14011,9 @@ fn initial_count_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Eleme
                 };
                 let code = stock_wh_code_text.read().clone();
                 let name = stock_wh_name_text.read().clone();
-                if !stock_warehouse_draft_ok(&current, &branch_now, &code, &name) {
+                if !stock_warehouse_open(&current)
+                    || !stock_warehouse_draft_ok(&current, &branch_now, &code, &name)
+                {
                     return;
                 }
                 let Some(key) = intent_key() else {
@@ -18075,6 +18316,67 @@ mod tests {
     }
 
     #[test]
+    fn visit_submit_replays_same_job_only_and_blocks_in_flight_overwrite() {
+        let lost =
+            ServiceError::Unavailable("Saved, but the updated job could not be re-read.".into());
+        let conflict = ServiceError::Conflict("Refresh".into(), None);
+        let visit = VisitDraft {
+            id: "j1".to_owned(),
+            action: DispatchAction::Schedule,
+            expected_version: 3,
+            technician_id: Some("t1".to_owned()),
+            scheduled_at: Some(1_700_000_000_000),
+            reason: "Customer confirmed the visit window".to_owned(),
+            key: "k1".to_owned(),
+        };
+        assert_eq!(
+            visit_submit_of(Some(&visit), "j1", Some(&lost), false),
+            VisitSubmit::Replay
+        );
+        assert_eq!(
+            visit_submit_of(
+                Some(&visit),
+                "j1",
+                Some(&ServiceError::Unauthorized),
+                false
+            ),
+            VisitSubmit::Replay
+        );
+        assert_eq!(
+            visit_submit_of(Some(&visit), "j1", Some(&lost), true),
+            VisitSubmit::Replay
+        );
+        assert_eq!(
+            visit_submit_of(Some(&visit), "j2", Some(&lost), false),
+            VisitSubmit::Fresh
+        );
+        assert_eq!(
+            visit_submit_of(Some(&visit), "j1", Some(&conflict), false),
+            VisitSubmit::Fresh
+        );
+        assert_eq!(
+            visit_submit_of(Some(&visit), "j1", None, true),
+            VisitSubmit::Pending
+        );
+        assert_eq!(
+            visit_submit_of(Some(&visit), "j2", None, true),
+            VisitSubmit::Fresh
+        );
+        assert_eq!(
+            visit_submit_of(Some(&visit), "j1", None, false),
+            VisitSubmit::Fresh
+        );
+        assert_eq!(
+            visit_submit_of(None, "j1", Some(&lost), false),
+            VisitSubmit::Fresh
+        );
+        assert_eq!(
+            visit_submit_of(None, "j1", None, false),
+            VisitSubmit::Fresh
+        );
+    }
+
+    #[test]
     fn reserve_open_needs_parts_role_and_open_states() {
         assert!(reserve_open(&job("j1", "open"), true));
         assert!(reserve_open(&job("j1", "scheduled"), true));
@@ -18604,6 +18906,15 @@ mod tests {
         let mut blank = card("open", true);
         blank.source_href = "/field-service/".to_owned();
         assert_eq!(card_source_href(&blank), None);
+        let mut overview = card("open", true);
+        overview.source_href = "/field-service/job1/overview".to_owned();
+        assert_eq!(
+            card_source_href(&overview),
+            Some("/field-service/job1/overview")
+        );
+        let mut deep = card("open", true);
+        deep.source_href = "/field-service/job1/overview/extra".to_owned();
+        assert_eq!(card_source_href(&deep), None);
     }
 
     #[test]
@@ -18772,6 +19083,41 @@ mod tests {
         assert!(!stock_warehouse_open(&ws));
         ws.available = false;
         ws.can_create_product = true;
+        assert!(!stock_product_open(&ws));
+        ws.available = true;
+        ws.can_create_warehouse = true;
+        ws.can_create_product = true;
+        ws.branches = vec![InitialCountBranch {
+            id: "br1".to_owned(),
+            name: "Bangkok".to_owned(),
+        }];
+        ws.record = Some(InitialCountRecord {
+            id: "count-1".to_owned(),
+            number: "CNT-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            count_date: "2026-01-15".to_owned(),
+            reason: "First count".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            product_id: "p1".to_owned(),
+            sku: "VLV-1".to_owned(),
+            product_name: "Valve".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            counted_quantity: "12.500".to_owned(),
+            counted_value: "12500".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+            lots: Vec::new(),
+            journal_id: None,
+            can_submit: true,
+            can_approve: false,
+            can_post: false,
+            can_reject: false,
+            can_cancel: true,
+            decisions: Vec::new(),
+        });
+        assert!(!stock_warehouse_open(&ws));
         assert!(!stock_product_open(&ws));
     }
 
@@ -20056,6 +20402,78 @@ mod tests {
         assert!(!visit_withdraw_replay_held(None, "link-1", Some(&err)));
     }
 
+    #[test]
+    fn visit_purpose_change_blocked_while_any_file_write_awaits_confirmation() {
+        let err = ServiceError::Unavailable(
+            "Saved, but the visit files could not be re-read. Refresh the job.".to_owned(),
+        );
+        let file = UploadFile::new("site.jpg".to_owned(), "image/jpeg".to_owned(), b"bytes".to_vec())
+            .expect("visit file");
+        let add = VisitAddDraft {
+            job_id: "job1".to_owned(),
+            purpose: VisitPurpose::SitePhoto,
+            expected_version: 3,
+            file,
+            caption: None,
+            key: "k1".to_owned(),
+        };
+        let locked_add =
+            visit_add_replay_held(Some(&add), "job1", VisitPurpose::SitePhoto, Some(&err));
+        assert!(locked_add);
+        assert!(visit_purpose_change_locked(
+            locked_add, false, false, false, false, false
+        ));
+        assert!(visit_purpose_change_locked(
+            false, true, false, false, false, false
+        ));
+        assert!(visit_purpose_change_locked(
+            false, false, true, false, false, false
+        ));
+        assert!(visit_purpose_change_locked(
+            false, false, false, true, false, false
+        ));
+        assert!(visit_purpose_change_locked(
+            false, false, false, false, true, false
+        ));
+        assert!(visit_purpose_change_locked(
+            false, false, false, false, false, true
+        ));
+        assert!(!visit_purpose_change_locked(
+            false, false, false, false, false, false
+        ));
+        let rejected_add = visit_add_replay_held(
+            Some(&add),
+            "job1",
+            VisitPurpose::SitePhoto,
+            Some(&ServiceError::Forbidden),
+        );
+        assert!(!rejected_add);
+        assert!(!visit_purpose_change_locked(
+            rejected_add, false, false, false, false, false
+        ));
+        let source = include_str!("screens.rs");
+        assert_eq!(
+            source.matches(concat!("disabled: purpose_", "locked,")).count(),
+            7
+        );
+        assert_eq!(
+            source.matches(concat!("if purpose_", "locked {")).count(),
+            3
+        );
+        assert_eq!(
+            source
+                .matches(concat!(
+                    "disabled: saving_withdraw || locked_",
+                    "withdraw,"
+                ))
+                .count(),
+            3
+        );
+        assert!(source.contains(
+            "    let purpose_locked = visit_purpose_change_locked(\n        locked_add,\n        locked_bind,\n        locked_withdraw,\n        saving_add,\n        saving_bind,\n        saving_withdraw,\n    );"
+        ));
+    }
+
     use crate::port::{CollabPage, Fut};
     use dioxus::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20182,5 +20600,924 @@ mod tests {
             );
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn record_link_of_resolves_job_detail_and_exception_links() {
+        let job = Some(RecordLink::Job {
+            id: "job1".to_owned(),
+            section: "overview",
+        });
+        assert_eq!(
+            record_link_of("/holdings/acme/services/field-service/job1", "acme"),
+            job
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/@record/services/field-service/job1/overview",
+                "acme"
+            ),
+            job
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/services/field-service/job1/overview?tab=visits#top",
+                "acme"
+            ),
+            job
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/services/field-service/operations/exc1",
+                "acme"
+            ),
+            Some(RecordLink::Exception("exc1".to_owned()))
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/@record/services/field-service/operations/exc1",
+                "acme"
+            ),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/other/services/field-service/job1", "acme"),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/services/field-service/job1/parts", "acme"),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/services/field-service/settings", "acme"),
+            None
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/services/field-service/job%31",
+                "acme"
+            ),
+            None
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/services/field-service/operations",
+                "acme"
+            ),
+            None
+        );
+        assert_eq!(record_link_of("/field-service/job1", "acme"), None);
+        assert_eq!(
+            record_link_of("/holdings/acme/services/field-service/job1", ""),
+            None
+        );
+    }
+
+    #[test]
+    fn job_record_section_overview_fetches_detail() {
+        use dioxus::dioxus_vdom::Mutation;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn ServicePort> = Arc::new(Denied(calls.clone()));
+        let props = DeniedProps {
+            port: SvcPort(port),
+            holding_slug: "acme".to_owned(),
+            id: "job1".to_owned(),
+            section: "overview".to_owned(),
+        };
+        let mut dom = VirtualDom::new_with_props(denied_root, props);
+        let mut texts: Vec<String> = Vec::new();
+        let mut mutations = dom.rebuild_to_vec();
+        for _ in 0..48 {
+            texts.extend(mutations.edits.iter().filter_map(|edit| match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    Some(value.clone())
+                }
+                _ => None,
+            }));
+            dom.process_events();
+            mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            texts.iter().any(|text| text.contains("denied")),
+            "overview section without fetch rendered {texts:?}"
+        );
+        assert!(calls.load(Ordering::SeqCst) > 0);
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct HomeProps {
+        port: SvcPort,
+        holding_slug: String,
+    }
+
+    fn home_root(props: HomeProps) -> Element {
+        ServiceHome(props.port.0, props.holding_slug)
+    }
+
+    #[test]
+    fn service_home_failed_loads_offer_retry_without_false_zeroes() {
+        use dioxus::dioxus_vdom::Mutation;
+        let empty_jobs = JobPage {
+            items: Vec::new(),
+        };
+        assert_eq!(
+            home_queue(Some(&Ok(empty_jobs)))[0],
+            ("0".to_owned(), "Open jobs".to_owned())
+        );
+        assert_eq!(home_queue(Some(&Err(ServiceError::Forbidden)))[0].0, "!");
+        assert_eq!(home_queue(None)[0].0, "…");
+        let jobs_error = Err(denied_err());
+        let (jobs_failed, exceptions_failed) = home_failed(Some(&jobs_error), None);
+        assert_eq!(jobs_failed, Some(&ServiceError::Unavailable("denied".to_owned())));
+        assert_eq!(exceptions_failed, None);
+        let port: Arc<dyn ServicePort> = Arc::new(Denied(Arc::new(AtomicUsize::new(0))));
+        let mut dom = VirtualDom::new_with_props(
+            home_root,
+            HomeProps {
+                port: SvcPort(port),
+                holding_slug: "acme".to_owned(),
+            },
+        );
+        let mut texts: Vec<String> = Vec::new();
+        let mut mutations = dom.rebuild_to_vec();
+        for _ in 0..48 {
+            texts.extend(mutations.edits.iter().filter_map(|edit| match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    Some(value.clone())
+                }
+                _ => None,
+            }));
+            dom.process_events();
+            mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            texts.iter().any(|text| text.contains("Try again")),
+            "home without retry rendered {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("denied")),
+            "home without error rendered {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "First page"),
+            "home claimed a loaded page {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "0"),
+            "home showed false zeroes {texts:?}"
+        );
+    }
+
+    #[test]
+    fn exception_summary_counts_active_and_awaiting_review() {
+        fn exc(status: &str) -> Exception {
+            Exception {
+                id: format!("exc-{status}"),
+                title: "Missed visit".to_owned(),
+                issue: "No answer".to_owned(),
+                status: status.to_owned(),
+                priority: "normal".to_owned(),
+                area: "field".to_owned(),
+                source_id: "job1".to_owned(),
+                version: 1,
+                resolved_by: None,
+            }
+        }
+        let page = ExceptionPage {
+            items: vec![
+                exc("open"),
+                exc("awaiting_review"),
+                exc("escalated"),
+                exc("closed"),
+                exc("cancelled"),
+            ],
+        };
+        assert_eq!(exception_summary(&page), (3, 1));
+        assert_eq!(
+            exception_summary_line(&page),
+            "3 active · 1 awaiting independent review"
+        );
+        assert_eq!(
+            exception_summary_line(&ExceptionPage { items: Vec::new() }),
+            "0 active · 0 awaiting independent review"
+        );
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ExceptionsProps {
+        port: SvcPort,
+        holding_slug: String,
+    }
+
+    fn exceptions_root(props: ExceptionsProps) -> Element {
+        ExceptionList(props.port.0, props.holding_slug)
+    }
+
+    #[test]
+    fn exception_list_denied_shows_error_without_rows_or_summary() {
+        use dioxus::dioxus_vdom::Mutation;
+        let port: Arc<dyn ServicePort> = Arc::new(Denied(Arc::new(AtomicUsize::new(0))));
+        let mut dom = VirtualDom::new_with_props(
+            exceptions_root,
+            ExceptionsProps {
+                port: SvcPort(port),
+                holding_slug: "acme".to_owned(),
+            },
+        );
+        let mut texts: Vec<String> = Vec::new();
+        let mut mutations = dom.rebuild_to_vec();
+        for _ in 0..48 {
+            texts.extend(mutations.edits.iter().filter_map(|edit| match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    Some(value.clone())
+                }
+                _ => None,
+            }));
+            dom.process_events();
+            mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            texts.iter().any(|text| text.contains("denied")),
+            "exceptions without error rendered {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Try again")),
+            "exceptions without retry rendered {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("awaiting independent review")),
+            "exceptions showed a summary while denied {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("No exceptions yet")),
+            "exceptions claimed an empty loaded page while denied {texts:?}"
+        );
+    }
+
+    struct SettingsDenied(Arc<AtomicUsize>);
+
+    impl ServicePort for SettingsDenied {
+        fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_job<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Job>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_exception<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Exception>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_job_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<JobDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_exception_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<ExceptionDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_support<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SupportDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_parts_setup<'a>(&'a self) -> Fut<'a, PartsSetup> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_parts_prerequisites<'a>(&'a self) -> Fut<'a, PartsPrerequisites> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+
+        fn get_initial_count<'a>(
+            &'a self,
+            _warehouse_id: Option<&'a str>,
+            _product_id: Option<&'a str>,
+            _count_date: Option<&'a str>,
+        ) -> Fut<'a, InitialCountWorkspace> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(ServiceError::Forbidden) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SettingsProps {
+        port: SvcPort,
+        holding_slug: String,
+    }
+
+    fn settings_root(props: SettingsProps) -> Element {
+        ServiceSettingsScreen(props.port.0, props.holding_slug)
+    }
+
+    #[test]
+    fn service_settings_denied_shows_error_without_settings_values() {
+        use dioxus::dioxus_vdom::Mutation;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn ServicePort> = Arc::new(SettingsDenied(calls.clone()));
+        let mut dom = VirtualDom::new_with_props(
+            settings_root,
+            SettingsProps {
+                port: SvcPort(port),
+                holding_slug: "acme".to_owned(),
+            },
+        );
+        let mut texts: Vec<String> = Vec::new();
+        let mut mutations = dom.rebuild_to_vec();
+        for _ in 0..48 {
+            texts.extend(mutations.edits.iter().filter_map(|edit| match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    Some(value.clone())
+                }
+                _ => None,
+            }));
+            dom.process_events();
+            mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            calls.load(Ordering::SeqCst) >= 3,
+            "settings loads not attempted, calls {}",
+            calls.load(Ordering::SeqCst)
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("No permission")),
+            "settings without permission notice rendered {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("don't have permission")),
+            "settings without denial rendered {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Try again")),
+            "settings without retry rendered {texts:?}"
+        );
+        for leaked in [
+            "Saved mapping",
+            "Independently approved Sales defaults",
+            "Create chart",
+            "Create account",
+            "Create period",
+            "Confirm rate",
+            "Save parts mapping",
+            "Confirm existing mapping",
+            "Record counted quantity",
+            "Create warehouse",
+            "Create stock item",
+            "View only",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text.contains(leaked)),
+                "settings leaked {leaked:?} while denied {texts:?}"
+            );
+        }
+    }
+
+    struct SettingsPopulated {
+        setup: PartsSetup,
+        prereqs: PartsPrerequisites,
+        ws: InitialCountWorkspace,
+    }
+
+    impl ServicePort for SettingsPopulated {
+        fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_job<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Job>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_exception<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Exception>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_job_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<JobDetail>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_exception_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<ExceptionDetail>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_support<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SupportDetail>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_parts_setup<'a>(&'a self) -> Fut<'a, PartsSetup> {
+            Box::pin(async move { Ok(self.setup.clone()) })
+        }
+
+        fn get_parts_prerequisites<'a>(&'a self) -> Fut<'a, PartsPrerequisites> {
+            Box::pin(async move { Ok(self.prereqs.clone()) })
+        }
+
+        fn get_initial_count<'a>(
+            &'a self,
+            _warehouse_id: Option<&'a str>,
+            _product_id: Option<&'a str>,
+            _count_date: Option<&'a str>,
+        ) -> Fut<'a, InitialCountWorkspace> {
+            Box::pin(async move { Ok(self.ws.clone()) })
+        }
+    }
+
+    fn settings_texts(port: Arc<dyn ServicePort>) -> Vec<String> {
+        use dioxus::dioxus_vdom::Mutation;
+        let mut dom = VirtualDom::new_with_props(
+            settings_root,
+            SettingsProps {
+                port: SvcPort(port),
+                holding_slug: "acme".to_owned(),
+            },
+        );
+        let mut texts: Vec<String> = Vec::new();
+        let mut mutations = dom.rebuild_to_vec();
+        for _ in 0..48 {
+            texts.extend(mutations.edits.iter().filter_map(|edit| match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    Some(value.clone())
+                }
+                _ => None,
+            }));
+            dom.process_events();
+            mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn service_settings_unavailable_hides_populated_values() {
+        use crate::port::{ApprovedDefaults, SalesIdentity};
+        let account = PartsAccount {
+            id: "acct-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            code: "1100".to_owned(),
+            name: "Hidden Receivables".to_owned(),
+            category: "asset".to_owned(),
+            currency: "THB".to_owned(),
+            control_kind: "receivable".to_owned(),
+        };
+        let mapping = PartsMapping {
+            chart_id: "chart-1".to_owned(),
+            currency: "THB".to_owned(),
+            receivable_account_id: "acct-1".to_owned(),
+            payable_account_id: "acct-1".to_owned(),
+            revenue_account_id: "acct-1".to_owned(),
+            inventory_account_id: "acct-1".to_owned(),
+            clearing_account_id: "acct-1".to_owned(),
+            cogs_account_id: "acct-1".to_owned(),
+            input_tax_account_id: "acct-1".to_owned(),
+            output_tax_account_id: "acct-1".to_owned(),
+            cash_account_id: "acct-1".to_owned(),
+        };
+        let setup = PartsSetup {
+            company_id: "co1".to_owned(),
+            available: true,
+            schema_available: true,
+            configured: Some(true),
+            source_ready: true,
+            version: Some(1),
+            can_configure: false,
+            can_confirm_existing: false,
+            context_key: None,
+            configuration: Some(mapping),
+            charts: vec![crate::port::PartsChart {
+                id: "chart-1".to_owned(),
+                name: "Hidden Chart".to_owned(),
+                base_currency: "THB".to_owned(),
+            }],
+            accounts: vec![account],
+            expected_sales_defaults: Some(SalesIdentity {
+                id: "sales-hidden-1".to_owned(),
+                version: 1,
+            }),
+            approved_sales_defaults: Some(ApprovedDefaults {
+                id: "sales-hidden-1".to_owned(),
+                version: 1,
+                chart_id: "chart-1".to_owned(),
+                currency: "THB".to_owned(),
+                receivable_account_id: "acct-1".to_owned(),
+                revenue_account_id: "acct-1".to_owned(),
+                tax_account_id: Some("acct-1".to_owned()),
+            }),
+            unavailable_reason: None,
+        };
+        let mut prereqs = prereq_sample();
+        prereqs.charts[0].name = "Hidden Chart".to_owned();
+        prereqs.accounts[0].name = "Hidden Account".to_owned();
+        prereqs.periods[0].name = "Hidden Period".to_owned();
+        let ws = count_workspace();
+        let shown: Arc<dyn ServicePort> = Arc::new(SettingsPopulated {
+            setup: setup.clone(),
+            prereqs: prereqs.clone(),
+            ws: ws.clone(),
+        });
+        let texts = settings_texts(shown);
+        for wanted in ["Saved mapping", "Hidden Receivables", "Hidden Chart"] {
+            assert!(
+                texts.iter().any(|text| text.contains(wanted)),
+                "settings hid {wanted:?} while available {texts:?}"
+            );
+        }
+        let mut denied_setup = setup;
+        denied_setup.available = false;
+        denied_setup.unavailable_reason = Some("authority-required".to_owned());
+        let mut denied_prereqs = prereqs;
+        denied_prereqs.available = false;
+        denied_prereqs.can_create_chart = false;
+        denied_prereqs.can_create_account = false;
+        denied_prereqs.can_create_period = false;
+        denied_prereqs.can_confirm_rate = false;
+        denied_prereqs.context_key = None;
+        denied_prereqs.unavailable_reason = Some("authority-required".to_owned());
+        let denied: Arc<dyn ServicePort> = Arc::new(SettingsPopulated {
+            setup: denied_setup,
+            prereqs: denied_prereqs,
+            ws,
+        });
+        let texts = settings_texts(denied);
+        assert!(
+            texts.iter().any(|text| text.contains("View only")),
+            "settings without view-only notice rendered {texts:?}"
+        );
+        for leaked in [
+            "Saved mapping",
+            "Independently approved Sales defaults",
+            "Hidden Chart",
+            "Hidden Receivables",
+            "Hidden Account",
+            "Hidden Period",
+            "sales-hidden-1",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text.contains(leaked)),
+                "settings leaked {leaked:?} while unavailable {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn initial_record_hides_stock_master_creation() {
+        let mut ws = count_workspace();
+        ws.can_create_warehouse = true;
+        ws.can_create_product = true;
+        ws.record = Some(InitialCountRecord {
+            id: "count-1".to_owned(),
+            number: "CNT-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            count_date: "2026-01-15".to_owned(),
+            reason: "First count".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            product_id: "p1".to_owned(),
+            sku: "VLV-1".to_owned(),
+            product_name: "Valve".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            counted_quantity: "12.500".to_owned(),
+            counted_value: "12500".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+            lots: Vec::new(),
+            journal_id: None,
+            can_submit: true,
+            can_approve: false,
+            can_post: false,
+            can_reject: false,
+            can_cancel: true,
+            decisions: Vec::new(),
+        });
+        let setup = PartsSetup {
+            company_id: "co1".to_owned(),
+            available: false,
+            schema_available: false,
+            configured: None,
+            source_ready: false,
+            version: None,
+            can_configure: false,
+            can_confirm_existing: false,
+            context_key: None,
+            configuration: None,
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            expected_sales_defaults: None,
+            approved_sales_defaults: None,
+            unavailable_reason: Some("authority-required".to_owned()),
+        };
+        let port: Arc<dyn ServicePort> = Arc::new(SettingsPopulated {
+            setup,
+            prereqs: prereq_sample(),
+            ws,
+        });
+        let texts = settings_texts(port);
+        assert!(
+            texts.iter().any(|text| text.contains("CNT-1")),
+            "settings hid the existing count record {texts:?}"
+        );
+        for leaked in [
+            "Create warehouse",
+            "Create stock item",
+            "Warehouse or stock item missing?",
+            "Record counted quantity",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text.contains(leaked)),
+                "settings offered {leaked:?} for an existing count {texts:?}"
+            );
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct JobsProps {
+        port: SvcPort,
+        holding_slug: String,
+    }
+
+    fn jobs_root(props: JobsProps) -> Element {
+        JobList(props.port.0, props.holding_slug)
+    }
+
+    #[test]
+    fn job_list_denied_shows_error_without_rows_or_empty_state() {
+        use dioxus::dioxus_vdom::Mutation;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn ServicePort> = Arc::new(Denied(calls.clone()));
+        let mut dom = VirtualDom::new_with_props(
+            jobs_root,
+            JobsProps {
+                port: SvcPort(port),
+                holding_slug: "acme".to_owned(),
+            },
+        );
+        let mut texts: Vec<String> = Vec::new();
+        let mut mutations = dom.rebuild_to_vec();
+        for _ in 0..48 {
+            texts.extend(mutations.edits.iter().filter_map(|edit| match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    Some(value.clone())
+                }
+                _ => None,
+            }));
+            dom.process_events();
+            mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            calls.load(Ordering::SeqCst) > 0,
+            "jobs loads not attempted, calls {}",
+            calls.load(Ordering::SeqCst)
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("denied")),
+            "jobs without error rendered {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Try again")),
+            "jobs without retry rendered {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("No jobs yet")),
+            "jobs claimed an empty loaded page while denied {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("No jobs match your search")),
+            "jobs claimed a filtered page while denied {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("of 0 jobs")),
+            "jobs showed a count while denied {texts:?}"
+        );
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct CollabProps {
+        port: SvcPort,
+        holding_slug: String,
+    }
+
+    fn collab_root(props: CollabProps) -> Element {
+        CollaborationList(props.port.0, props.holding_slug)
+    }
+
+    fn collab_texts(port: Arc<dyn ServicePort>) -> Vec<String> {
+        use dioxus::dioxus_vdom::Mutation;
+        let mut dom = VirtualDom::new_with_props(
+            collab_root,
+            CollabProps {
+                port: SvcPort(port),
+                holding_slug: "acme".to_owned(),
+            },
+        );
+        let mut texts: Vec<String> = Vec::new();
+        let mut mutations = dom.rebuild_to_vec();
+        for _ in 0..48 {
+            texts.extend(mutations.edits.iter().filter_map(|edit| match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    Some(value.clone())
+                }
+                _ => None,
+            }));
+            dom.process_events();
+            mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn collaboration_list_denied_shows_error_without_forms_or_empty_states() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn ServicePort> = Arc::new(Denied(calls.clone()));
+        let texts = collab_texts(port);
+        assert!(
+            calls.load(Ordering::SeqCst) > 0,
+            "collaboration loads not attempted, calls {}",
+            calls.load(Ordering::SeqCst)
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("denied")),
+            "collaboration without error rendered {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Try again")),
+            "collaboration without retry rendered {texts:?}"
+        );
+        for leaked in [
+            "No links yet",
+            "No action cards yet",
+            "Link records",
+            "Create link",
+            "Create action card",
+            "View only",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text.contains(leaked)),
+                "collaboration leaked {leaked:?} while denied {texts:?}"
+            );
+        }
+    }
+
+    struct CollabReadOnly;
+
+    impl ServicePort for CollabReadOnly {
+        fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_job<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Job>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_exception<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Exception>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_job_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<JobDetail>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_exception_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<ExceptionDetail>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_support<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SupportDetail>> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage> {
+            Box::pin(async move {
+                Ok(CollabPage {
+                    relations: vec![Relation {
+                        id: "rel1".to_owned(),
+                        source_type: "field_service_order".to_owned(),
+                        source_id: "job1".to_owned(),
+                        target_type: "support_ticket".to_owned(),
+                        target_id: "t1".to_owned(),
+                        relation: "related".to_owned(),
+                        status: "active".to_owned(),
+                        version: 1,
+                    }],
+                    cards: vec![card("open", true)],
+                    people: vec![Person {
+                        id: "tech1".to_owned(),
+                        name: "Tech One".to_owned(),
+                    }],
+                    can_write: false,
+                    can_review: false,
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn collaboration_list_read_only_shows_view_only_without_submit_forms() {
+        let port: Arc<dyn ServicePort> = Arc::new(CollabReadOnly);
+        let texts = collab_texts(port);
+        assert!(
+            texts.iter().any(|text| text.contains(
+                "field_service_order · job1 · related · support_ticket · t1"
+            )),
+            "collaboration hid loaded relations while read-only {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("View only")),
+            "collaboration without view-only notice rendered {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("You do not have write access")),
+            "collaboration without denial reason rendered {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("Create link")),
+            "collaboration offered a write submit while read-only {texts:?}"
+        );
     }
 }

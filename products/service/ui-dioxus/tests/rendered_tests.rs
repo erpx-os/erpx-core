@@ -17,13 +17,13 @@ use dioxus::html::{
 };
 use dioxus::prelude::*;
 use erpx_service_product_ui::port::{
-    Card, CollabPage, DispatchRoster, Exception, ExceptionDetail, ExceptionPage, Fut, Job,
-    JobDetail, JobPage, OpenContext, Person, Policy, Relation, ServiceError, ServicePort,
-    Support, SupportDetail,
+    Card, CollabPage, DispatchAction, DispatchRoster, Exception, ExceptionDetail, ExceptionPage,
+    Fut, Job, JobDetail, JobPage, OpenContext, Person, Policy, Relation, ServiceError,
+    ServicePort, Support, SupportDetail,
 };
 use erpx_service_product_ui::screens::{
-    CollaborationList, ExceptionList, ExceptionRecord, JobList, JobRecord, ServiceHome,
-    SupportRecord,
+    CollaborationList, ExceptionList, ExceptionRecord, JobList, JobRecord, JobRecordSection,
+    ServiceHome, SupportRecord,
 };
 
 #[derive(Clone)]
@@ -88,6 +88,40 @@ fn switchable_job_record_root(props: SwitchProps) -> Element {
     rsx! {
         button { key: "{switch_key}", onclick: move |_| current.set(second.clone()), "switch session" }
         {JobRecord(port, slug, id)}
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SectionProps {
+    port: Port,
+    holding_slug: String,
+    id: String,
+    section: String,
+}
+
+fn job_record_section_root(props: SectionProps) -> Element {
+    JobRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SwitchSectionProps {
+    first: SectionProps,
+    second: SectionProps,
+}
+
+fn switchable_job_section_root(props: SwitchSectionProps) -> Element {
+    let first = props.first.clone();
+    let mut current = use_signal(move || first.clone());
+    let second = props.second.clone();
+    let now = current.read().clone();
+    let port = now.port.0.clone();
+    let slug = now.holding_slug.clone();
+    let id = now.id.clone();
+    let section = now.section.clone();
+    let switch_key = "switch-section-session";
+    rsx! {
+        button { key: "{switch_key}", onclick: move |_| current.set(second.clone()), "switch section" }
+        {JobRecordSection(port, slug, id, section)}
     }
 }
 
@@ -166,6 +200,15 @@ fn props(fake: Fake, id: &str) -> RootProps {
         port: Port(Arc::new(fake)),
         holding_slug: "acme".to_owned(),
         id: id.to_owned(),
+    }
+}
+
+fn section_props(fake: Fake, id: &str, section: &str) -> SectionProps {
+    SectionProps {
+        port: Port(Arc::new(fake)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
     }
 }
 
@@ -257,6 +300,10 @@ struct Fake {
     submit_error: Option<ServiceError>,
     submit_pending: bool,
     detail_gate: Option<Arc<Gate>>,
+    list_gate: Option<Arc<Gate>>,
+    detail_calls: Arc<AtomicUsize>,
+    consumptions: Vec<serde_json::Value>,
+    billing: Option<serde_json::Value>,
 }
 
 impl Fake {
@@ -332,6 +379,10 @@ impl Fake {
             submit_error: None,
             submit_pending: false,
             detail_gate: None,
+            list_gate: None,
+            detail_calls: Arc::new(AtomicUsize::new(0)),
+            consumptions: Vec::new(),
+            billing: None,
         }
     }
 
@@ -358,6 +409,20 @@ impl Fake {
         fake
     }
 
+    fn finance_links() -> Self {
+        let mut fake = Self::sample();
+        fake.consumptions = vec![serde_json::json!({"id": "cons1", "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB", "value_minor": 1250, "journal_status": "posted", "journal_id": "jrnl-1"})];
+        fake.billing = Some(serde_json::json!({"id": "bill1", "currency": "THB", "amount_minor": 1500, "status": "released", "invoice_id": "inv-1"}));
+        fake
+    }
+
+    fn finance_no_links() -> Self {
+        let mut fake = Self::sample();
+        fake.consumptions = vec![serde_json::json!({"id": "cons1", "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB", "value_minor": 1250, "journal_status": "posted"})];
+        fake.billing = Some(serde_json::json!({"id": "bill1", "currency": "THB", "amount_minor": 1500, "status": "released"}));
+        fake
+    }
+
     fn visit_exception_pending() -> Self {
         let mut fake = Self::sample();
         fake.submit_pending = true;
@@ -372,9 +437,43 @@ impl Fake {
         fake
     }
 
+    fn visit_pending() -> Self {
+        let mut fake = Self::sample();
+        fake.submit_pending = true;
+        fake
+    }
+
+    fn visit_unavailable() -> Self {
+        let mut fake = Self::sample();
+        fake.submit_error = Some(ServiceError::Unavailable(
+            "dispatch store unreachable".to_owned(),
+        ));
+        fake
+    }
+
+    fn visit_forbidden() -> Self {
+        let mut fake = Self::sample();
+        fake.submit_error = Some(ServiceError::Forbidden);
+        fake
+    }
+
     fn ready<'a, T: std::marker::Send + 'a>(&'a self, value: T) -> Fut<'a, T> {
         let fail = self.fail.clone();
         Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(value),
+            }
+        })
+    }
+
+    fn ready_gated<'a, T: std::marker::Send + 'a>(&'a self, value: T) -> Fut<'a, T> {
+        let gate = self.list_gate.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(value),
@@ -385,7 +484,7 @@ impl Fake {
 
 impl ServicePort for Fake {
     fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
-        self.ready(JobPage {
+        self.ready_gated(JobPage {
             items: self.jobs.clone(),
         })
     }
@@ -396,7 +495,7 @@ impl ServicePort for Fake {
     }
 
     fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
-        self.ready(ExceptionPage {
+        self.ready_gated(ExceptionPage {
             items: self.exceptions.clone(),
         })
     }
@@ -407,9 +506,12 @@ impl ServicePort for Fake {
     }
 
     fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>> {
+        self.detail_calls.fetch_add(1, Ordering::SeqCst);
         let found = self.jobs.iter().find(|job| job.id == id).cloned();
         let gate = self.detail_gate.clone();
         let fail = self.fail.clone();
+        let consumptions = self.consumptions.clone();
+        let billing = self.billing.clone();
         Box::pin(async move {
             if let Some(gate) = gate {
                 gate.wait().await;
@@ -421,7 +523,7 @@ impl ServicePort for Fake {
                     can_use_parts: true,
                     can_edit_visit_files: false,
                     parts: vec![serde_json::json!({"title": "Valve kit", "status": "reserved"})],
-                    consumptions: Vec::new(),
+                    consumptions,
                     history: vec![serde_json::json!({"action": "opened", "id": "h1"})],
                     stock: vec![serde_json::json!({
                         "warehouse_id": "wh1",
@@ -433,7 +535,7 @@ impl ServicePort for Fake {
                         "available_milli": 2500
                     })],
                     lots: Vec::new(),
-                    billing: None,
+                    billing,
                 })),
             }
         })
@@ -523,6 +625,40 @@ impl ServicePort for Fake {
             }
         })
     }
+
+    fn visit_action<'a>(
+        &'a self,
+        id: &'a str,
+        _action: DispatchAction,
+        _expected_version: i64,
+        _technician_id: Option<&'a str>,
+        _scheduled_at: Option<i64>,
+        _reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Job> {
+        self.submit_calls.fetch_add(1, Ordering::SeqCst);
+        self.submit_keys
+            .lock()
+            .expect("submit keys")
+            .push(key.to_owned());
+        let pending = self.submit_pending;
+        let error = self.submit_error.clone();
+        let found = self
+            .jobs
+            .iter()
+            .find(|job| job.id == id)
+            .cloned()
+            .expect("submitted job");
+        Box::pin(async move {
+            if pending {
+                std::future::pending::<()>().await;
+            }
+            match error {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
 }
 
 #[test]
@@ -574,6 +710,52 @@ fn service_home_unauthorized_shows_sign_in_tile() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "First page");
+}
+
+#[test]
+fn service_home_forbidden_shows_error_tiles_retry_and_no_false_zeroes() {
+    let rendered = render(
+        home_root,
+        props(Fake::failing(ServiceError::Forbidden), ""),
+    );
+    assert_has(&rendered, "No permission");
+    assert_has(&rendered, "don't have permission to do this in this workspace");
+    assert_has(&rendered, "Try again");
+    assert!(
+        rendered.texts.iter().any(|text| text == "!"),
+        "home tiles without error marker in texts {:?}",
+        rendered.short_texts()
+    );
+    assert!(
+        !rendered.texts.iter().any(|text| text == "0"),
+        "home showed false zeroes in texts {:?}",
+        rendered.short_texts()
+    );
+    assert_lacks(&rendered, "First page");
+    assert_lacks(&rendered, "Open jobs");
+    assert_lacks(&rendered, "Scheduled jobs");
+    assert_lacks(&rendered, "On the way");
+}
+
+#[test]
+fn service_home_loading_shows_ellipsis_tiles_without_zeroes() {
+    let mut fake = Fake::sample();
+    fake.list_gate = Some(Gate::closed());
+    let gate = fake.list_gate.clone().expect("list gate");
+    let mut live = Live::start_rendered(home_root, props(fake, ""));
+    assert!(gate.waiting() > 0, "home list futures must be in flight");
+    assert!(live.showing("Loading"), "home tiles without loading");
+    assert!(live.showing("…"), "home tiles without ellipsis");
+    assert!(
+        live.tree.els.iter().all(|el| el.text != "0"),
+        "home showed false zeroes while loading"
+    );
+    assert!(!live.showing("First page"), "home claimed a loaded page");
+    assert!(!live.showing("Open jobs"), "home claimed loaded queue");
+    gate.release();
+    live.settle();
+    assert!(live.showing("First page"), "home never loaded after release");
+    assert!(live.showing("Open jobs"), "home queue never loaded");
 }
 
 #[test]
@@ -673,6 +855,32 @@ fn job_record_renders_detail_dispatch_reserve_and_open() {
     assert_has(&rendered, "Queue policy");
     assert_has(&rendered, "Field response · field");
     assert_has(&rendered, "Choose person");
+}
+
+#[test]
+fn job_record_with_finance_read_shows_journal_and_invoice_links() {
+    let rendered = render(job_record_root, props(Fake::finance_links(), "job1"));
+    assert_has(&rendered, "Consumptions (1)");
+    assert_has(&rendered, "Gasket");
+    assert_has(&rendered, "Review accounting");
+    assert_has(&rendered, "/finance/journals/jrnl-1");
+    assert_has(&rendered, "Billing (1)");
+    assert_has(&rendered, "Review the source invoice");
+    assert_has(&rendered, "/finance/invoices/inv-1");
+}
+
+#[test]
+fn job_record_without_finance_read_shows_no_finance_links() {
+    let rendered = render(job_record_root, props(Fake::finance_no_links(), "job1"));
+    assert_has(&rendered, "Compressor fault");
+    assert_has(&rendered, "Consumptions (1)");
+    assert_has(&rendered, "Gasket");
+    assert_has(&rendered, "Gasket · cons1");
+    assert_lacks(&rendered, "Review accounting");
+    assert_lacks(&rendered, "/finance/journals/");
+    assert_has(&rendered, "Billing (1)");
+    assert_lacks(&rendered, "Review the source invoice");
+    assert_lacks(&rendered, "/finance/invoices/");
 }
 
 #[test]
@@ -782,6 +990,73 @@ fn exception_list_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Visit overdue");
+}
+
+#[test]
+fn exception_list_renders_active_summary_excluding_closed_and_cancelled() {
+    let mut fake = Fake::sample();
+    fake.exceptions = ["open", "awaiting_review", "escalated", "closed", "cancelled"]
+        .iter()
+        .enumerate()
+        .map(|(index, status)| Exception {
+            id: format!("exc{}", index + 1),
+            title: format!("Exception {status}"),
+            issue: "No visit recorded".to_owned(),
+            status: status.to_string(),
+            priority: "normal".to_owned(),
+            area: "field_service".to_owned(),
+            source_id: "job1".to_owned(),
+            version: 1,
+            resolved_by: None,
+        })
+        .collect();
+    let rendered = render(exception_list_root, props(fake, ""));
+    assert_has(&rendered, "3 active · 1 awaiting independent review");
+    assert_has(&rendered, "Exception closed");
+    assert_has(&rendered, "Exception cancelled");
+    assert_has(&rendered, "Exception awaiting_review");
+}
+
+#[test]
+fn exception_list_forbidden_shows_permission_without_summary_or_empty_state() {
+    let rendered = render(
+        exception_list_root,
+        props(Fake::failing(ServiceError::Forbidden), ""),
+    );
+    assert_has(&rendered, "No permission");
+    assert_has(&rendered, "don't have permission to do this in this workspace");
+    assert_has(&rendered, "Try again");
+    assert_lacks(&rendered, "awaiting independent review");
+    assert_lacks(&rendered, "No exceptions yet");
+    assert_lacks(&rendered, "Visit overdue");
+}
+
+#[test]
+fn exception_list_loading_shows_loading_without_summary() {
+    let mut fake = Fake::sample();
+    fake.list_gate = Some(Gate::closed());
+    let gate = fake.list_gate.clone().expect("list gate");
+    let mut live = Live::start_rendered(exception_list_root, props(fake, ""));
+    assert!(
+        gate.waiting() > 0,
+        "exception list future must be in flight"
+    );
+    assert!(live.showing("Loading…"), "exceptions without loading");
+    assert!(
+        !live.showing("awaiting independent review"),
+        "exceptions showed a summary while loading"
+    );
+    assert!(
+        !live.showing("No exceptions yet"),
+        "exceptions claimed an empty loaded page while loading"
+    );
+    gate.release();
+    live.settle();
+    assert!(
+        live.showing("1 active · 0 awaiting independent review"),
+        "exceptions summary never loaded"
+    );
+    assert!(live.showing("Visit overdue"), "exception row never loaded");
 }
 
 #[test]
@@ -928,6 +1203,25 @@ fn support_record_unauthorized_shows_sign_in() {
 }
 
 #[test]
+fn support_record_forbidden_shows_no_permission_final_dom() {
+    let supported = Live::start_rendered(support_record_root, props(Fake::sample(), "t1"));
+    assert!(supported.showing("Gate locked"));
+    assert!(supported.showing("Gate locked on arrival"));
+    let forbidden = Live::start_rendered(
+        support_record_root,
+        props(Fake::failing(ServiceError::Forbidden), "t1"),
+    );
+    assert!(forbidden.showing("No permission"));
+    assert!(forbidden.showing(
+        "don't have permission to do this in this workspace"
+    ));
+    assert!(forbidden.showing("Try again"));
+    assert!(!forbidden.showing("Gate locked"));
+    assert!(!forbidden.showing("Gate locked on arrival"));
+    assert!(!forbidden.showing("Support case not found"));
+}
+
+#[test]
 fn collaboration_list_renders_links_cards_and_forms() {
     let rendered = render(collaboration_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Service · acme");
@@ -997,6 +1291,37 @@ fn collaboration_list_read_only_shows_view_only() {
     assert_lacks(&rendered, "Service order id");
     assert_lacks(&rendered, "What must be done?");
     assert_lacks(&rendered, "Choose owner");
+}
+
+#[test]
+fn collaboration_rows_offer_submit_only_when_writable() {
+    let submits = |live: &Live, section: &str, label: &str| {
+        section_buttons(&live.tree, section_node(&live.tree, section), label).len()
+    };
+
+    let mut writable = Live::start_collaboration(Fake::sample());
+    assert_eq!(submits(&writable, "Link records", "Create link"), 1);
+    assert_eq!(
+        submits(&writable, "Create action card", "Create action card"),
+        1
+    );
+    writable.click_containing("field_service_order · job1");
+    assert_eq!(submits(&writable, "Remove link", "Remove link"), 1);
+    writable.click_containing("Confirm site access");
+    assert_eq!(submits(&writable, "Action card", "Complete card"), 1);
+
+    let mut read_only = Live::start_collaboration(Fake::read_only());
+    assert_eq!(submits(&read_only, "Link records", "Create link"), 0);
+    assert_eq!(
+        submits(&read_only, "Create action card", "Create action card"),
+        0
+    );
+    read_only.click_containing("field_service_order · job1");
+    assert!(read_only.showing("this link cannot be removed here"));
+    assert_eq!(submits(&read_only, "Remove link", "Remove link"), 0);
+    read_only.click_containing("Confirm site access");
+    assert!(read_only.showing("this action card cannot be changed here"));
+    assert_eq!(submits(&read_only, "Action card", "Complete card"), 0);
 }
 
 #[test]
@@ -1603,10 +1928,37 @@ impl Live {
         Self::start_switchable(props(first, "job3"), props(second, "job3"))
     }
 
+    fn start_switchable_section(first: SectionProps, second: SectionProps) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                switchable_job_section_root,
+                SwitchSectionProps { first, second },
+            ),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
     fn start_collaboration(fake: Fake) -> Self {
         install_converter();
         let mut live = Self {
             dom: VirtualDom::new_with_props(collaboration_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_rendered<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(root, props),
             tree: Tree::new(),
         };
         let mutations = live.dom.rebuild_to_vec();
@@ -1764,6 +2116,94 @@ fn job_record_visit_exception_unavailable_locks_and_replays_same_key() {
     assert_eq!(live.tree.attr(buttons[0], "disabled"), Some("true"));
 }
 
+fn arm_dispatch(live: &mut Live) {
+    live.click("Dispatch technician");
+    live.fill("svc-reason", "Customer confirmed the visit window");
+    let section = section_node(&live.tree, "Dispatch");
+    let buttons = section_buttons(&live.tree, section, "Dispatch technician");
+    assert_eq!(buttons.len(), 2, "dispatch chip and submit buttons");
+    assert_ne!(live.tree.attr(buttons[1], "disabled"), Some("true"));
+}
+
+fn submit_dispatch(live: &mut Live) {
+    let section = section_node(&live.tree, "Dispatch");
+    let buttons = section_buttons(&live.tree, section, "Dispatch technician");
+    assert_eq!(buttons.len(), 2, "dispatch chip and submit buttons");
+    let submit_id = live.tree.id_of(buttons[1]);
+    live.click_id(submit_id);
+}
+
+#[test]
+fn job_record_dispatch_pending_blocks_second_submit() {
+    let fake = Fake::visit_pending();
+    let calls = fake.submit_calls.clone();
+    let keys = fake.submit_keys.clone();
+    let mut live = Live::start_rendered(job_record_root, props(fake, "job2"));
+    arm_dispatch(&mut live);
+    submit_dispatch(&mut live);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live.showing("Saving…"));
+    assert!(button_disabled(&live.tree, "Saving…"));
+    assert!(!live.click_if_enabled("Saving…"));
+    let save_id = live.tree.id_of(button_node(&live.tree, "Saving…"));
+    live.press_enter(save_id);
+    let save_id = live.tree.id_of(button_node(&live.tree, "Saving…"));
+    live.click_id(save_id);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(keys.lock().expect("submit keys").len(), 1);
+}
+
+#[test]
+fn job_record_dispatch_forbidden_resubmit_mints_new_key() {
+    let fake = Fake::visit_forbidden();
+    let calls = fake.submit_calls.clone();
+    let keys = fake.submit_keys.clone();
+    let mut live = Live::start_rendered(job_record_root, props(fake, "job2"));
+    arm_dispatch(&mut live);
+    submit_dispatch(&mut live);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live.showing("You don't have permission to do this in this workspace"));
+    assert!(!field_disabled(&live.tree, "svc-reason"));
+    let section = section_node(&live.tree, "Dispatch");
+    let buttons = section_buttons(&live.tree, section, "Dispatch technician");
+    assert_eq!(buttons.len(), 2);
+    assert_ne!(live.tree.attr(buttons[1], "disabled"), Some("true"));
+    submit_dispatch(&mut live);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let recorded = keys.lock().expect("submit keys").clone();
+    assert_eq!(recorded.len(), 2);
+    assert_ne!(recorded[0], recorded[1]);
+}
+
+#[test]
+fn job_list_dispatch_unavailable_replays_same_key() {
+    let fake = Fake::visit_unavailable();
+    let calls = fake.submit_calls.clone();
+    let keys = fake.submit_keys.clone();
+    let mut live = Live::start_rendered(job_list_root, props(fake, ""));
+    live.click_containing("Pump leak");
+    arm_dispatch(&mut live);
+    submit_dispatch(&mut live);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live.showing("dispatch store unreachable"));
+    let section = section_node(&live.tree, "Dispatch");
+    let buttons = section_buttons(&live.tree, section, "Try again");
+    assert_eq!(buttons.len(), 2);
+    assert_eq!(live.tree.attr(buttons[0], "disabled"), Some("true"));
+    assert_eq!(live.tree.attr(buttons[1], "disabled"), None);
+    assert!(field_disabled(&live.tree, "svc-reason"));
+    let locked_id = live.tree.id_of(buttons[0]);
+    live.click_id(locked_id);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let recorded = keys.lock().expect("submit keys").clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0], recorded[1]);
+    let section = section_node(&live.tree, "Dispatch");
+    let buttons = section_buttons(&live.tree, section, "Try again");
+    assert_eq!(buttons.len(), 2);
+    assert_eq!(live.tree.attr(buttons[0], "disabled"), Some("true"));
+}
+
 struct SwitchRun {
     live: Live,
     gate: Arc<Gate>,
@@ -1863,6 +2303,146 @@ fn job_record_switch_to_forbidden_clears_previous_detail() {
             "previous job detail leaked after denial: {needle}"
         );
     }
+}
+
+#[test]
+fn job_record_section_denied_renders_not_found_final_dom_without_fetch() {
+    for section in ["parts", "history", "billing", "", "Overview"] {
+        let fake = Fake::sample();
+        let calls = fake.detail_calls.clone();
+        let mut live = Live::start_rendered(
+            job_record_section_root,
+            section_props(fake, "job1", section),
+        );
+        assert!(
+            live.showing("Job not found"),
+            "section {section:?} without not-found in final DOM"
+        );
+        assert!(
+            live.showing("It may belong to another workspace"),
+            "section {section:?} without workspace text in final DOM"
+        );
+        assert!(
+            !live.showing("Compressor fault"),
+            "section {section:?} leaked detail in final DOM"
+        );
+        assert!(
+            !live.showing("Valve kit"),
+            "section {section:?} leaked parts in final DOM"
+        );
+        assert!(
+            !live.showing("Schedule visit"),
+            "section {section:?} leaked dispatch in final DOM"
+        );
+        assert!(
+            !live.showing("Try again"),
+            "section {section:?} offered retry in final DOM"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "section {section:?} fetched detail"
+        );
+        live.settle();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "section {section:?} fetched detail after settle"
+        );
+    }
+}
+
+#[test]
+fn job_record_section_overview_renders_detail_final_dom() {
+    let fake = Fake::sample();
+    let calls = fake.detail_calls.clone();
+    let live = Live::start_rendered(
+        job_record_section_root,
+        section_props(fake, "job1", "overview"),
+    );
+    assert!(live.showing("Service · acme"));
+    assert!(live.showing("Compressor fault"));
+    assert!(live.showing("Plant 2"));
+    assert!(live.showing("Valve kit"));
+    assert!(live.showing("Schedule visit"));
+    assert!(live.showing("Reserve parts"));
+    assert!(!live.showing("Job not found"));
+    assert!(calls.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn job_record_section_overview_fetch_failures_fail_closed_final_dom() {
+    let unauthorized = Live::start_rendered(
+        job_record_section_root,
+        section_props(
+            Fake::failing(ServiceError::Unauthorized),
+            "job1",
+            "overview",
+        ),
+    );
+    assert!(unauthorized.showing("Sign-in required"));
+    assert!(unauthorized.showing("session has expired"));
+    assert!(!unauthorized.showing("Compressor fault"));
+    assert!(!unauthorized.showing("Valve kit"));
+
+    let forbidden = Live::start_rendered(
+        job_record_section_root,
+        section_props(Fake::failing(ServiceError::Forbidden), "job1", "overview"),
+    );
+    assert!(forbidden.showing("No permission"));
+    assert!(forbidden.showing(
+        "don't have permission to do this in this workspace"
+    ));
+    assert!(forbidden.showing("Try again"));
+    assert!(!forbidden.showing("Compressor fault"));
+    assert!(!forbidden.showing("Valve kit"));
+
+    let missing = Live::start_rendered(
+        job_record_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert!(missing.showing("Job not found"));
+    assert!(!missing.showing("Compressor fault"));
+
+    let not_found = Live::start_rendered(
+        job_record_section_root,
+        section_props(
+            Fake::failing(ServiceError::NotFound),
+            "job1",
+            "overview",
+        ),
+    );
+    assert!(not_found.showing("That record was not found."));
+    assert!(!not_found.showing("Compressor fault"));
+    assert!(!not_found.showing("Valve kit"));
+}
+
+#[test]
+fn job_record_section_denied_then_overview_recovers_final_dom() {
+    let mut live = Live::start_switchable_section(
+        section_props(Fake::sample(), "job1", "parts"),
+        section_props(Fake::sample(), "job1", "overview"),
+    );
+    assert!(live.showing("Job not found"));
+    assert!(!live.showing("Compressor fault"));
+    live.click("switch section");
+    assert!(live.showing("Compressor fault"));
+    assert!(live.showing("Valve kit"));
+    assert!(!live.showing("Job not found"));
+}
+
+#[test]
+fn job_record_section_forbidden_then_authorized_recovers_final_dom() {
+    let mut live = Live::start_switchable_section(
+        section_props(Fake::failing(ServiceError::Forbidden), "job1", "overview"),
+        section_props(Fake::sample(), "job1", "overview"),
+    );
+    assert!(live.showing("No permission"));
+    assert!(!live.showing("Compressor fault"));
+    live.click("switch section");
+    assert!(live.showing("Compressor fault"));
+    assert!(live.showing("Schedule visit"));
+    assert!(!live.showing("No permission"));
 }
 
 #[test]

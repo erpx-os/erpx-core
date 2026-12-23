@@ -47,5 +47,5 @@
 .svc-notice{border:1px solid var(--ui-line-strong,#b9c4d1);background:var(--ui-brand-soft,#eaf0ff);border-radius:8px;padding:12px 16px;margin:0 0 12px}
 .svc-notice-title{font-weight:650;margin:0 0 4px;overflow-wrap:anywhere}
 .svc-root a:focus-visible,.svc-root button:focus-visible,.svc-root input:focus-visible,.svc-root select:focus-visible{outline:3px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
-@media (max-width:640px){.svc-root{padding:24px 12px 40px}.svc-card{padding:12px}.svc-input{font-size:16px}.svc-actions .svc-btn{flex:1 1 140px;min-width:0}.svc-filters,.svc-form{flex-direction:column;align-items:stretch}.svc-field{flex-direction:column;gap:2px}.svc-field dd{text-align:left}.svc-row-tag{white-space:normal;text-align:right}}
+@media (max-width:640px){.svc-root{padding:24px 12px 40px}.svc-card{padding:12px}.svc-input{font-size:16px}.svc-actions .svc-btn{flex:1 1 140px;min-width:0}.svc-filters,.svc-form{flex-direction:column;align-items:stretch}.svc-field{flex-direction:column;gap:2px}.svc-field dd{text-align:left}.svc-row-tag{white-space:normal;text-align:right}.svc-filter{flex-basis:auto}}
 @media (prefers-reduced-motion:reduce){.svc-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
