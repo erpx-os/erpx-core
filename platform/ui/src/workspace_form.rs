@@ -19,6 +19,7 @@ pub struct FormField {
     pub label: String,
     pub kind: FormFieldKind,
     pub required: bool,
+    pub read_only: bool,
     pub hint: Option<String>,
 }
 
@@ -29,12 +30,18 @@ impl FormField {
             label: label.into(),
             kind,
             required: false,
+            read_only: false,
             hint: None,
         }
     }
 
     pub fn required(mut self, required: bool) -> Self {
         self.required = required;
+        self
+    }
+
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 
@@ -53,6 +60,7 @@ pub enum FormError {
     Required,
     NotNumber,
     TooLong,
+    ReadOnly,
 }
 
 impl fmt::Display for FormError {
@@ -66,12 +74,19 @@ impl std::error::Error for FormError {}
 pub fn form_error_copy(error: &FormError) -> String {
     match error {
         FormError::Schema(message) => message.clone(),
-        FormError::Unknown(id) => format!("Unknown field: {id}."),
-        FormError::Mismatch(id) => format!("Field {id} has the wrong value type."),
+        FormError::Unknown(id) => match shown_id(id) {
+            Some(id) => format!("Unknown field: {id}."),
+            None => "Unknown field.".to_owned(),
+        },
+        FormError::Mismatch(id) => match shown_id(id) {
+            Some(id) => format!("Field {id} has the wrong value type."),
+            None => "This field has the wrong value type.".to_owned(),
+        },
         FormError::Busy => "Wait for the current save to finish.".to_owned(),
         FormError::Required => "This field is required.".to_owned(),
         FormError::NotNumber => "Enter a whole number.".to_owned(),
         FormError::TooLong => format!("Use at most {MAX_TEXT_CHARS} characters."),
+        FormError::ReadOnly => "This field is read-only.".to_owned(),
     }
 }
 
@@ -95,13 +110,14 @@ pub enum FormPresentation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Draft {
     Raw(String),
-    Bool(bool),
+    Bool(Option<bool>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormSubmission {
     pub key: String,
     pub values: Vec<(String, FieldValueView)>,
+    pub cleared: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +135,15 @@ pub trait FormPort: Send + Sync {
             Ok(()) => SubmitOutcome::Delivered,
             Err(message) => SubmitOutcome::Rejected(message),
         }
+    }
+
+    fn submit_widget(
+        &self,
+        _widget: &str,
+        submission: &FormSubmission,
+        complete: Box<dyn FnOnce(SubmitOutcome)>,
+    ) {
+        complete(self.submit_outcome(submission));
     }
 }
 
@@ -148,6 +173,10 @@ fn bounded(value: &str, max: usize) -> bool {
         && !value
             .chars()
             .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+fn shown_id(value: &str) -> Option<&str> {
+    id_ok(value).then_some(value)
 }
 
 fn id_ok(value: &str) -> bool {
@@ -186,7 +215,7 @@ fn schema_error(
     if !seed_ok(seed) {
         return Some(FormError::Schema("Form key seed is invalid.".to_owned()));
     }
-    if fields.is_empty() {
+    if !fields.iter().any(|field| !field.read_only) {
         return Some(FormError::Schema("Form has no writable fields.".to_owned()));
     }
     if fields.len() > 512 {
@@ -195,10 +224,7 @@ fn schema_error(
     let mut seen: Vec<&str> = Vec::with_capacity(fields.len());
     for field in fields {
         if !id_ok(&field.id) {
-            return Some(FormError::Schema(format!(
-                "Field id is invalid: {}.",
-                field.id
-            )));
+            return Some(FormError::Schema("Field id is invalid.".to_owned()));
         }
         if seen.contains(&field.id.as_str()) {
             return Some(FormError::Schema(format!(
@@ -225,7 +251,10 @@ fn schema_error(
     let mut initial_seen: Vec<&str> = Vec::with_capacity(initial.len());
     for (id, value) in initial {
         let Some(field) = fields.iter().find(|field| &field.id == id) else {
-            return Some(FormError::Schema(format!("Unknown field: {id}.")));
+            return Some(FormError::Schema(match shown_id(id) {
+                Some(id) => format!("Unknown field: {id}."),
+                None => "Unknown field.".to_owned(),
+            }));
         };
         if initial_seen.contains(&id.as_str()) {
             return Some(FormError::Schema(format!("Duplicate field id: {id}.")));
@@ -256,8 +285,8 @@ fn schema_error(
 fn draft_from(kind: FormFieldKind, value: &Option<FieldValueView>) -> Draft {
     match kind {
         FormFieldKind::Boolean => match value {
-            Some(FieldValueView::Boolean(current)) => Draft::Bool(*current),
-            _ => Draft::Bool(false),
+            Some(FieldValueView::Boolean(current)) => Draft::Bool(Some(*current)),
+            _ => Draft::Bool(None),
         },
         FormFieldKind::Text => match value {
             Some(FieldValueView::Text(current)) => Draft::Raw(current.clone()),
@@ -312,7 +341,14 @@ fn parse_draft(field: &FormField, draft: &Draft) -> Result<Option<FieldValueView
             Draft::Bool(_) => Err(FormError::Mismatch(field.id.clone())),
         },
         FormFieldKind::Boolean => match draft {
-            Draft::Bool(current) => Ok(Some(FieldValueView::Boolean(*current))),
+            Draft::Bool(Some(current)) => Ok(Some(FieldValueView::Boolean(*current))),
+            Draft::Bool(None) => {
+                if field.required {
+                    Err(FormError::Required)
+                } else {
+                    Ok(None)
+                }
+            }
             Draft::Raw(_) => Err(FormError::Mismatch(field.id.clone())),
         },
     }
@@ -375,6 +411,7 @@ pub struct FormState {
     seed: String,
     attempt: u64,
     sent: Option<Vec<(String, FieldValueView)>>,
+    sent_cleared: Option<Vec<String>>,
     delivered: Option<Vec<(String, FieldValueView)>>,
     pending: Option<Vec<Option<FieldValueView>>>,
     pending_key: Option<String>,
@@ -417,6 +454,7 @@ impl FormState {
             seed,
             attempt: 0,
             sent: None,
+            sent_cleared: None,
             delivered: None,
             pending: None,
             pending_key: None,
@@ -449,9 +487,37 @@ impl FormState {
         let attempt = self.attempt.saturating_add(u64::from(
             self.sent.is_some() || self.pending_key.is_some(),
         ));
+        let kept: Vec<Option<Draft>> = fields
+            .iter()
+            .map(|field| {
+                if self.seed != seed || self.schema.is_some() || field.read_only {
+                    return None;
+                }
+                let index = self.index(&field.id)?;
+                let old = &self.fields[index];
+                if old.kind != field.kind || old.read_only != field.read_only {
+                    return None;
+                }
+                let base = initial
+                    .iter()
+                    .find(|(id, _)| id == &field.id)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default();
+                (self.base[index] == base).then(|| self.draft[index].clone())
+            })
+            .collect();
         *self = Self::new(fields, initial, seed);
         self.source.epoch = epoch;
         self.attempt = attempt;
+        if self.schema.is_none() {
+            for (index, draft) in kept.into_iter().enumerate() {
+                if let Some(draft) = draft {
+                    let error = parse_draft(&self.fields[index], &draft).err();
+                    self.draft[index] = draft;
+                    self.errors[index] = error;
+                }
+            }
+        }
         true
     }
 
@@ -525,15 +591,14 @@ impl FormState {
     pub fn boolean(&self, id: &str) -> Option<bool> {
         let index = self.index(id)?;
         match self.draft.get(index) {
-            Some(Draft::Bool(current)) => Some(*current),
+            Some(Draft::Bool(current)) => *current,
             _ => None,
         }
     }
 
     pub fn is_dirty(&self) -> bool {
         self.fields.iter().enumerate().any(|(index, field)| {
-            let from_base = draft_from(field.kind, &self.base[index]);
-            self.draft[index] != from_base
+            !field.read_only && self.draft[index] != draft_from(field.kind, &self.base[index])
         })
     }
 
@@ -541,6 +606,9 @@ impl FormState {
         let mut values = Vec::with_capacity(self.fields.len());
         let mut failures = Vec::new();
         for (index, field) in self.fields.iter().enumerate() {
+            if field.read_only {
+                continue;
+            }
             match parse_draft(field, &self.draft[index]) {
                 Ok(Some(value)) => values.push((field.id.clone(), value)),
                 Ok(None) => {}
@@ -566,9 +634,9 @@ impl FormState {
 
     pub fn set_bool(&mut self, id: &str, value: bool) -> Result<bool, FormError> {
         let index = self.guard(id, FormFieldKind::Boolean)?;
-        let changed = self.draft[index] != Draft::Bool(value);
+        let changed = self.draft[index] != Draft::Bool(Some(value));
         if changed {
-            self.draft[index] = Draft::Bool(value);
+            self.draft[index] = Draft::Bool(Some(value));
             self.touch(index);
         }
         Ok(changed)
@@ -602,6 +670,10 @@ impl FormState {
         }
         let mut valid = true;
         for (index, field) in self.fields.iter().enumerate() {
+            if field.read_only {
+                self.errors[index] = None;
+                continue;
+            }
             match parse_draft(field, &self.draft[index]) {
                 Ok(_) => self.errors[index] = None,
                 Err(error) => {
@@ -645,9 +717,17 @@ impl FormState {
             .fields
             .iter()
             .enumerate()
-            .map(|(index, field)| parse_draft(field, &self.draft[index]).ok().flatten())
+            .map(|(index, field)| {
+                if field.read_only {
+                    self.base[index].clone()
+                } else {
+                    parse_draft(field, &self.draft[index]).ok().flatten()
+                }
+            })
             .collect();
+        let cleared = self.cleared_now();
         self.sent = Some(values.clone());
+        self.sent_cleared = Some(cleared.clone());
         self.pending = Some(pending);
         self.pending_key = Some(self.key());
         self.status = FormStatus::Submitting;
@@ -655,6 +735,7 @@ impl FormState {
         Some(FormSubmission {
             key: self.key(),
             values,
+            cleared,
         })
     }
 
@@ -739,6 +820,12 @@ impl FormState {
         }
         if let Some(pending) = self.pending.take() {
             self.base = pending;
+            self.draft = self
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| draft_from(field.kind, &self.base[index]))
+                .collect();
         }
         self.delivered = self.sent.clone();
         for slot in self.errors.iter_mut() {
@@ -756,9 +843,14 @@ impl FormState {
         }
         let key = self.pending_key.clone()?;
         let values = self.sent.clone()?;
+        let cleared = self.sent_cleared.clone().unwrap_or_default();
         self.form_error = None;
         self.status = FormStatus::Submitting;
-        Some(FormSubmission { key, values })
+        Some(FormSubmission {
+            key,
+            values,
+            cleared,
+        })
     }
 
     fn retry_uncertain_if_current(&mut self, stamp: &Source) -> Option<FormSubmission> {
@@ -774,6 +866,7 @@ impl FormState {
         }
         self.attempt = self.attempt.saturating_add(1);
         self.sent = None;
+        self.sent_cleared = None;
         self.pending = None;
         self.pending_key = None;
         for slot in self.errors.iter_mut() {
@@ -789,6 +882,37 @@ impl FormState {
             return false;
         }
         self.discard_uncertain()
+    }
+
+    pub fn revoke(&mut self) -> bool {
+        let changed = self.pending_key.is_some()
+            || self.sent.is_some()
+            || self.is_dirty()
+            || self.status != FormStatus::Editing
+            || self.form_error.is_some()
+            || self.error_count() > 0;
+        if !changed {
+            return false;
+        }
+        if self.sent.is_some() || self.pending_key.is_some() {
+            self.attempt = self.attempt.saturating_add(1);
+        }
+        self.draft = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| draft_from(field.kind, &self.base[index]))
+            .collect();
+        for slot in self.errors.iter_mut() {
+            *slot = None;
+        }
+        self.sent = None;
+        self.sent_cleared = None;
+        self.pending = None;
+        self.pending_key = None;
+        self.form_error = None;
+        self.status = FormStatus::Editing;
+        true
     }
 
     pub fn reset(&mut self) -> bool {
@@ -808,12 +932,16 @@ impl FormState {
         self.form_error = None;
         if matches!(
             self.status,
-            FormStatus::Failed | FormStatus::Uncertain | FormStatus::Submitted
+            FormStatus::Submitting
+                | FormStatus::Failed
+                | FormStatus::Uncertain
+                | FormStatus::Submitted
         ) && self.sent.is_some()
         {
             self.attempt = self.attempt.saturating_add(1);
         }
         self.sent = None;
+        self.sent_cleared = None;
         self.pending = None;
         self.pending_key = None;
         self.status = FormStatus::Editing;
@@ -842,6 +970,9 @@ impl FormState {
         if !kind_ok {
             return Err(FormError::Mismatch(id.to_owned()));
         }
+        if field.read_only {
+            return Err(FormError::ReadOnly);
+        }
         Ok(index)
     }
 
@@ -856,10 +987,31 @@ impl FormState {
         }
     }
 
+    fn cleared_now(&self) -> Vec<String> {
+        self.fields
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                if field.read_only || self.base[index].is_none() {
+                    return None;
+                }
+                match parse_draft(field, &self.draft[index]) {
+                    Ok(None) => Some(field.id.clone()),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     fn payload_differs(&self) -> bool {
         match self.sent.as_ref() {
             None => false,
-            Some(sent) => self.values().map(|values| values != *sent).unwrap_or(true),
+            Some(sent) => {
+                let cleared = self.sent_cleared.as_deref().unwrap_or_default();
+                self.values()
+                    .map(|values| values != *sent || self.cleared_now().as_slice() != cleared)
+                    .unwrap_or(true)
+            }
         }
     }
 }
@@ -910,7 +1062,11 @@ fn submit_form(
     }
     let Some(port) = port else {
         let mut form = state.write();
-        form.validate_if_current(&stamp);
+        if form.validate_if_current(&stamp)
+            && matches!(form.status(), FormStatus::Editing | FormStatus::Failed)
+        {
+            form.form_error = Some("Saving is unavailable.".to_owned());
+        }
         return;
     };
     let payload = {
@@ -924,32 +1080,41 @@ fn submit_form(
     let Some(payload) = payload else {
         return;
     };
-    if let Some(handler) = on_submit.as_ref() {
-        handler.call(payload.clone());
-    }
     if !state.peek().is_current_submission(&stamp, &payload.key) {
         return;
     }
-    match port.0.submit_outcome(&payload) {
-        SubmitOutcome::Delivered => {
-            let mut form = state.write();
-            if form.key_matches(&payload.key) {
-                form.succeed_if_current(&stamp);
+    let key = payload.key.clone();
+    let mut complete_state = state;
+    let complete_stamp = stamp;
+    let complete_payload = payload.clone();
+    port.0.submit_widget(
+        "",
+        &payload,
+        Box::new(move |outcome| {
+            let delivered = {
+                let mut form = complete_state.write();
+                if !form.is_current_submission(&complete_stamp, &key) {
+                    return;
+                }
+                match outcome {
+                    SubmitOutcome::Delivered => form.succeed_if_current(&complete_stamp),
+                    SubmitOutcome::Rejected(message) => {
+                        form.fail_if_current(&complete_stamp, message);
+                        false
+                    }
+                    SubmitOutcome::Uncertain(message) => {
+                        form.fail_uncertain_if_current(&complete_stamp, message);
+                        false
+                    }
+                }
+            };
+            if delivered {
+                if let Some(handler) = on_submit.as_ref() {
+                    handler.call(complete_payload);
+                }
             }
-        }
-        SubmitOutcome::Rejected(message) => {
-            let mut form = state.write();
-            if form.key_matches(&payload.key) {
-                form.fail_if_current(&stamp, message);
-            }
-        }
-        SubmitOutcome::Uncertain(message) => {
-            let mut form = state.write();
-            if form.key_matches(&payload.key) {
-                form.fail_uncertain_if_current(&stamp, message);
-            }
-        }
-    }
+        }),
+    );
 }
 
 fn close_form(
@@ -1004,7 +1169,13 @@ fn field_row(
     let error = snapshot.field_error(&fid).cloned();
     let raw = snapshot.raw(&fid).unwrap_or_default().to_owned();
     let flag = snapshot.boolean(&fid).unwrap_or(false);
+    let check_state = match snapshot.boolean(&fid) {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "mixed",
+    };
     let busy = snapshot.is_submitting();
+    let read_only = field.read_only;
     let stamp = snapshot.stamp();
     drop(snapshot);
     let mut described_parts: Vec<String> = Vec::new();
@@ -1038,7 +1209,7 @@ fn field_row(
                 class: "fx-input",
                 r#type: "text",
                 autocomplete: "off",
-                disabled: busy,
+                disabled: busy || read_only,
                 value: "{raw}",
                 aria_invalid: "{invalid}",
                 aria_required: "{req}",
@@ -1072,7 +1243,7 @@ fn field_row(
                 r#type: "text",
                 inputmode: "numeric",
                 autocomplete: "off",
-                disabled: busy,
+                disabled: busy || read_only,
                 value: "{raw}",
                 aria_invalid: "{invalid}",
                 aria_required: "{req}",
@@ -1105,7 +1276,8 @@ fn field_row(
                 class: "fx-input",
                 r#type: "checkbox",
                 checked: flag,
-                disabled: busy,
+                aria_checked: "{check_state}",
+                disabled: busy || read_only,
                 aria_invalid: "{invalid}",
                 aria_required: "{req}",
                 aria_describedby: "{described}",
@@ -1154,10 +1326,17 @@ pub fn WorkspaceForm(
 ) -> Element {
     let mut state = use_signal(|| FormState::new(fields.clone(), values.clone(), seed.clone()));
     let mut focus_idx = use_signal(|| 0usize);
-    let changed = state.peek().needs_sync(&fields, &values, &seed)
-        && state
-            .write()
-            .sync(fields.clone(), values.clone(), seed.clone());
+    let mut had_port = use_signal(|| port.is_some());
+    let needs_sync = state.peek().needs_sync(&fields, &values, &seed);
+    let changed =
+        needs_sync && state.write().sync(fields.clone(), values.clone(), seed.clone());
+    if *had_port.peek() != port.is_some() {
+        let now = port.is_some();
+        had_port.set(now);
+        if !now {
+            state.write().revoke();
+        }
+    }
     if changed && *focus_idx.peek() != 0 {
         focus_idx.set(0);
     }
@@ -1568,6 +1747,55 @@ mod tests {
     }
 
     #[test]
+    fn required_boolean_needs_explicit_value() {
+        let reviewed =
+            FormField::new("reviewed", "Reviewed", FormFieldKind::Boolean).required(true);
+        let mut state = FormState::new(vec![reviewed], vec![], "seed");
+        assert_eq!(state.submit(), None);
+        assert_eq!(state.field_error("reviewed"), Some(&FormError::Required));
+        assert_eq!(state.set_bool("reviewed", false), Ok(true));
+        let submission = state.submit().expect("explicit false satisfies required");
+        assert_eq!(
+            submission.values,
+            vec![(
+                "reviewed".to_owned(),
+                FieldValueView::Boolean(false)
+            )]
+        );
+    }
+
+    #[test]
+    fn schema_errors_do_not_echo_hostile_ids() {
+        let hostile = "x".repeat(MAX_ID_CHARS + 1);
+        let state = FormState::new(
+            vec![FormField::new(hostile.clone(), "Note", FormFieldKind::Text)],
+            vec![],
+            "seed",
+        );
+        assert!(matches!(
+            state.schema_error(),
+            Some(FormError::Schema(message)) if message.as_str() == "Field id is invalid."
+        ));
+        let state = FormState::new(
+            vec![text_field("note")],
+            vec![(hostile.clone(), None)],
+            "seed",
+        );
+        assert!(matches!(
+            state.schema_error(),
+            Some(FormError::Schema(message)) if message.as_str() == "Unknown field."
+        ));
+        assert_eq!(
+            form_error_copy(&FormError::Unknown(hostile.clone())),
+            "Unknown field."
+        );
+        assert_eq!(
+            form_error_copy(&FormError::Mismatch(hostile)),
+            "This field has the wrong value type."
+        );
+    }
+
+    #[test]
     fn server_failure_preserves_draft_and_retry_reuses_key() {
         let mut state = seeded();
         assert_eq!(state.set_text("note", "changed".to_owned()), Ok(true));
@@ -1811,6 +2039,127 @@ mod tests {
                 FieldValueView::Text("fresh".to_owned())
             )]
         );
+    }
+
+    #[test]
+    fn role_removal_preserves_permitted_drafts_and_drops_hidden() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "draft note".to_owned()), Ok(true));
+        assert_eq!(state.set_text("qty", "99".to_owned()), Ok(true));
+        assert_eq!(state.set_bool("reviewed", true), Ok(true));
+        assert!(state.sync(
+            vec![text_field("note"), bool_field("reviewed")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("reviewed".to_owned(), Some(FieldValueView::Boolean(false))),
+            ],
+            "menu-1:record-9",
+        ));
+        assert_eq!(state.raw("note"), Some("draft note"));
+        assert_eq!(state.boolean("reviewed"), Some(true));
+        assert_eq!(state.raw("qty"), None);
+        assert_eq!(
+            state.set_text("qty", "1".to_owned()),
+            Err(FormError::Unknown("qty".to_owned()))
+        );
+        assert!(state.is_dirty());
+        let submission = state.submit().expect("permitted drafts submit");
+        assert_eq!(
+            submission.values,
+            vec![
+                (
+                    "note".to_owned(),
+                    FieldValueView::Text("draft note".to_owned())
+                ),
+                ("reviewed".to_owned(), FieldValueView::Boolean(true)),
+            ]
+        );
+        let mut state = seeded();
+        assert_eq!(state.set_bool("reviewed", true), Ok(true));
+        assert_eq!(state.set_text("qty", "7".to_owned()), Ok(true));
+        assert!(state.sync(
+            vec![text_field("note"), number_field("qty")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(2))),
+            ],
+            "menu-1:record-9",
+        ));
+        assert_eq!(state.boolean("reviewed"), None);
+        assert_eq!(state.raw("qty"), Some("7"));
+        assert_eq!(
+            state.set_bool("reviewed", false),
+            Err(FormError::Unknown("reviewed".to_owned()))
+        );
+        let submission = state.submit().expect("submit without hidden bool");
+        assert_eq!(
+            submission.values,
+            vec![
+                (
+                    "note".to_owned(),
+                    FieldValueView::Text("start".to_owned())
+                ),
+                ("qty".to_owned(), FieldValueView::Number(7)),
+            ]
+        );
+    }
+
+    #[test]
+    fn sync_conditional_change_revalidates_kept_drafts() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "draft note".to_owned()), Ok(true));
+        assert_eq!(state.set_text("qty", "bad".to_owned()), Ok(true));
+        assert!(!state.validate());
+        assert_eq!(state.field_error("qty"), Some(&FormError::NotNumber));
+        assert!(state.sync(
+            vec![text_field("note"), number_field("qty")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(2))),
+            ],
+            "menu-1:record-9",
+        ));
+        assert_eq!(state.raw("note"), Some("draft note"));
+        assert_eq!(state.raw("qty"), Some("bad"));
+        assert_eq!(state.field_error("qty"), Some(&FormError::NotNumber));
+        assert_eq!(state.error_count(), 1);
+        assert_eq!(state.submit(), None);
+        assert_eq!(state.set_text("qty", "7".to_owned()), Ok(true));
+        let submission = state.submit().expect("fixed draft submits without hidden field");
+        assert_eq!(
+            submission.values,
+            vec![
+                (
+                    "note".to_owned(),
+                    FieldValueView::Text("draft note".to_owned())
+                ),
+                ("qty".to_owned(), FieldValueView::Number(7)),
+            ]
+        );
+        let mut state = FormState::new(
+            vec![FormField::new("note", "Note", FormFieldKind::Text)],
+            vec![],
+            "seed",
+        );
+        assert_eq!(state.error_count(), 0);
+        assert!(state.sync(
+            vec![FormField::new("note", "Note", FormFieldKind::Text).required(true)],
+            vec![],
+            "seed",
+        ));
+        assert_eq!(state.field_error("note"), Some(&FormError::Required));
+        assert_eq!(state.submit(), None);
+        assert_eq!(state.set_text("note", "ready".to_owned()), Ok(true));
+        assert!(state.submit().is_some());
     }
 
     #[test]
@@ -2169,6 +2518,34 @@ mod tests {
     }
 
     #[test]
+    fn revoke_clears_pending_dirty_and_rotates_key() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "changed".to_owned()), Ok(true));
+        let first = state.submit().expect("submit");
+        assert!(state.fail_uncertain("timeout"));
+        assert!(state.revoke());
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert_eq!(state.raw("note"), Some("start"));
+        assert_eq!(state.retry_uncertain(), None);
+        assert!(!state.revoke());
+        let next = state.submit().expect("submit after revoke");
+        assert_eq!(next.key, "menu-1:record-9:1");
+        assert_ne!(next.key, first.key);
+        assert_eq!(
+            next.values[0],
+            ("note".to_owned(), FieldValueView::Text("start".to_owned()))
+        );
+        let mut state = seeded();
+        assert!(state.submit().is_some());
+        assert!(state.succeed());
+        assert_eq!(state.set_text("note", "other".to_owned()), Ok(true));
+        assert!(state.revoke());
+        assert_eq!(state.raw("note"), Some("start"));
+        assert_eq!(state.submit(), None);
+        assert_eq!(state.status(), FormStatus::Submitted);
+    }
+
+    #[test]
     fn uncertain_discard_rotates_key_and_keeps_draft() {
         let mut state = seeded();
         assert_eq!(state.set_text("note", "changed".to_owned()), Ok(true));
@@ -2265,6 +2642,7 @@ mod tests {
                 "note".to_owned(),
                 FieldValueView::Text("start".to_owned()),
             )],
+            cleared: vec![],
         };
         assert_eq!(
             RejectPort.submit_outcome(&submission),
@@ -2338,6 +2716,53 @@ mod tests {
     }
 
     #[test]
+    fn stale_validation_on_newly_read_only_field_cannot_enable_submit() {
+        let mut state = FormState::new(
+            vec![text_field("note"), number_field("qty")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(2))),
+            ],
+            "menu-1:record-9",
+        );
+        let stamp = state.stamp();
+        assert_eq!(state.set_text("qty", "bad".to_owned()), Ok(true));
+        assert!(!state.validate());
+        assert_eq!(state.field_error("qty"), Some(&FormError::NotNumber));
+        assert!(state.sync(
+            vec![text_field("note"), number_field("qty").read_only(true)],
+            vec![("qty".to_owned(), Some(FieldValueView::Number(2)))],
+            "menu-1:record-9",
+        ));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.raw("qty"), Some("2"));
+        assert_eq!(state.submit(), None);
+        assert_eq!(state.field_error("note"), Some(&FormError::Required));
+        assert!(!state.validate_if_current(&stamp));
+        assert_eq!(state.field_error("note"), Some(&FormError::Required));
+        assert_eq!(state.field_error("qty"), None);
+        assert_eq!(state.error_count(), 1);
+        assert_eq!(state.submit_if_current(&stamp), None);
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert_eq!(
+            state.set_text("qty", "1".to_owned()),
+            Err(FormError::ReadOnly)
+        );
+        assert_eq!(state.set_text("note", "ready".to_owned()), Ok(true));
+        let submission = state.submit().expect("current schema submits without read-only qty");
+        assert_eq!(
+            submission.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("ready".to_owned())
+            )]
+        );
+    }
+
+    #[test]
     fn forbidden_field_removed_on_failed_and_uncertain_resubmit() {
         let two_fields = || {
             FormState::new(
@@ -2402,5 +2827,657 @@ mod tests {
                 FieldValueView::Text("start".to_owned())
             )]
         );
+    }
+
+    fn salary_field() -> FormField {
+        FormField::new("salary", "Salary", FormFieldKind::Number).read_only(true)
+    }
+
+    fn salary_values() -> Vec<(String, Option<FieldValueView>)> {
+        vec![
+            (
+                "note".to_owned(),
+                Some(FieldValueView::Text("start".to_owned())),
+            ),
+            ("salary".to_owned(), Some(FieldValueView::Number(90000))),
+        ]
+    }
+
+    #[test]
+    fn read_only_field_excluded_from_submit_and_failed_resubmit() {
+        let mut state = FormState::new(
+            vec![text_field("note"), salary_field()],
+            salary_values(),
+            "menu-1:record-9",
+        );
+        assert_eq!(state.schema_error(), None);
+        assert_eq!(state.set_text("salary", "1".to_owned()), Err(FormError::ReadOnly));
+        assert_eq!(
+            form_error_copy(&FormError::ReadOnly),
+            "This field is read-only."
+        );
+        assert_eq!(state.raw("salary"), Some("90000"));
+        assert!(!state.is_dirty());
+        assert_eq!(state.set_text("note", "changed".to_owned()), Ok(true));
+        let first = state.submit().expect("submit without read-only field");
+        assert_eq!(
+            first.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("changed".to_owned())
+            )]
+        );
+        assert!(state.fail("Record was locked."));
+        let retry = state.submit().expect("resubmit without read-only field");
+        assert_eq!(retry.key, first.key);
+        assert_eq!(retry.values, first.values);
+        assert!(state.succeed());
+        assert!(state.reset());
+        assert_eq!(state.raw("salary"), Some("90000"));
+        assert_eq!(state.raw("note"), Some("changed"));
+    }
+
+    #[test]
+    fn field_becoming_read_only_drops_from_uncertain_and_failed_resubmit() {
+        let writable = || vec![text_field("note"), number_field("qty")];
+        let read_only = || vec![text_field("note"), number_field("qty").read_only(true)];
+        let values = || {
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(99))),
+            ]
+        };
+        let mut state = FormState::new(writable(), values(), "menu-1:record-9");
+        let first = state.submit().expect("uncertain submit");
+        assert!(state.fail_uncertain("timeout"));
+        assert!(state.sync(read_only(), values(), "menu-1:record-9"));
+        assert_eq!(state.retry_uncertain(), None);
+        assert_eq!(
+            state.set_text("qty", "1".to_owned()),
+            Err(FormError::ReadOnly)
+        );
+        assert!(state.validate());
+        let retry = state.submit().expect("resubmit without newly read-only field");
+        assert_ne!(retry.key, first.key);
+        assert_eq!(
+            retry.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("start".to_owned())
+            )]
+        );
+        assert!(state.fail("offline"));
+        let again = state.submit().expect("failed resubmit still excludes field");
+        assert_eq!(again.key, retry.key);
+        assert_eq!(again.values, retry.values);
+    }
+
+    #[test]
+    fn read_only_required_empty_skips_validation_and_all_read_only_is_rejected() {
+        let mut state = FormState::new(
+            vec![
+                text_field("note"),
+                FormField::new("code", "Code", FormFieldKind::Text)
+                    .required(true)
+                    .read_only(true),
+            ],
+            vec![(
+                "note".to_owned(),
+                Some(FieldValueView::Text("ready".to_owned())),
+            )],
+            "seed",
+        );
+        assert!(state.validate());
+        assert_eq!(state.error_count(), 0);
+        assert_eq!(state.field_error("code"), None);
+        let submission = state.submit().expect("read-only required empty does not block");
+        assert_eq!(
+            submission.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("ready".to_owned())
+            )]
+        );
+        let locked = FormState::new(vec![salary_field()], salary_values()[1..].to_vec(), "seed");
+        assert!(matches!(locked.schema_error(), Some(FormError::Schema(_))));
+    }
+
+    #[test]
+    fn stale_inflight_result_dropped_after_schema_revision_and_reset() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "v1".to_owned()), Ok(true));
+        let stale = state.submit().expect("inflight submit");
+        assert_eq!(stale.key, "menu-1:record-9:0");
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert!(state.reset());
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert_eq!(state.key(), "menu-1:record-9:1");
+        assert!(state.sync(
+            vec![
+                text_field("note"),
+                FormField::new("qty", "Quantity", FormFieldKind::Boolean),
+                bool_field("reviewed"),
+            ],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Boolean(false))),
+                ("reviewed".to_owned(), Some(FieldValueView::Boolean(false))),
+            ],
+            "menu-1:record-9",
+        ));
+        assert_eq!(state.set_text("note", "v2".to_owned()), Ok(true));
+        let current = state.submit().expect("submit after schema revision");
+        assert_ne!(current.key, stale.key);
+        assert_eq!(current.key, "menu-1:record-9:1");
+        assert!(!state.succeed_for(&stale.key));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert_eq!(state.raw("note"), Some("v2"));
+        assert!(!state.fail_for(&stale.key, "late"));
+        assert!(!state.fail_uncertain_for(&stale.key, "late"));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert_eq!(state.raw("note"), Some("v2"));
+        assert_eq!(state.form_error(), None);
+        assert!(state.succeed_for(&current.key));
+        assert_eq!(state.status(), FormStatus::Submitted);
+        assert!(!state.is_dirty());
+    }
+
+    struct CapturePort(std::sync::Arc<std::sync::Mutex<Vec<FormSubmission>>>);
+
+    impl FormPort for CapturePort {
+        fn submit(&self, submission: &FormSubmission) -> Result<(), String> {
+            self.0
+                .lock()
+                .expect("capture lock")
+                .push(submission.clone());
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct FormSwitchPayload {
+        fields: Vec<FormField>,
+        values: Vec<(String, Option<FieldValueView>)>,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct FormSwitchProps {
+        held: std::rc::Rc<std::cell::RefCell<Option<Signal<FormSwitchPayload>>>>,
+        initial: FormSwitchPayload,
+        port: FormPortHandle,
+    }
+
+    fn form_switch_root(props: FormSwitchProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        rsx! {
+            WorkspaceForm {
+                dom_id: "wf",
+                title: "Record",
+                fields: payload.fields,
+                values: payload.values,
+                seed: "menu-1:record-9",
+                presentation: FormPresentation::Inline,
+                port: Some(props.port),
+                on_submit: None,
+                on_close: None,
+            }
+        }
+    }
+
+    #[test]
+    fn mounted_field_removed_by_role_transition_cannot_leak_into_submit() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let held = held();
+        let mut live = Live::start(
+            form_switch_root,
+            FormSwitchProps {
+                held: held.clone(),
+                initial: FormSwitchPayload {
+                    fields: vec![text_field("note"), number_field("qty")],
+                    values: vec![
+                        (
+                            "note".to_owned(),
+                            Some(FieldValueView::Text("start".to_owned())),
+                        ),
+                        ("qty".to_owned(), Some(FieldValueView::Number(99))),
+                    ],
+                },
+                port: FormPortHandle(std::sync::Arc::new(CapturePort(sent.clone()))),
+            },
+            held,
+        );
+        assert!(live.text().contains("Quantity"));
+        live.set(FormSwitchPayload {
+            fields: vec![text_field("note")],
+            values: vec![(
+                "note".to_owned(),
+                Some(FieldValueView::Text("start".to_owned())),
+            )],
+        });
+        assert!(!live.text().contains("Quantity"));
+        live.click("Save");
+        let sent = sent.lock().expect("capture lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("start".to_owned())
+            )]
+        );
+    }
+
+    #[test]
+    fn mounted_role_removal_keeps_permitted_checkbox_draft() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let held = held();
+        let mut live = Live::start(
+            form_switch_root,
+            FormSwitchProps {
+                held: held.clone(),
+                initial: FormSwitchPayload {
+                    fields: trio(),
+                    values: seeded_values(),
+                },
+                port: FormPortHandle(std::sync::Arc::new(CapturePort(sent.clone()))),
+            },
+            held,
+        );
+        live.pointer("click", "wf-reviewed");
+        live.set(FormSwitchPayload {
+            fields: vec![text_field("note"), bool_field("reviewed")],
+            values: vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("reviewed".to_owned(), Some(FieldValueView::Boolean(false))),
+            ],
+        });
+        assert!(!live.text().contains("Quantity"));
+        live.click("Save");
+        let sent = sent.lock().expect("capture lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].values,
+            vec![
+                (
+                    "note".to_owned(),
+                    FieldValueView::Text("start".to_owned())
+                ),
+                ("reviewed".to_owned(), FieldValueView::Boolean(true)),
+            ]
+        );
+    }
+
+    struct CaptureUncertainPort(std::sync::Arc<std::sync::Mutex<Vec<FormSubmission>>>);
+
+    impl FormPort for CaptureUncertainPort {
+        fn submit(&self, _submission: &FormSubmission) -> Result<(), String> {
+            Err("no reply".to_owned())
+        }
+
+        fn submit_outcome(&self, submission: &FormSubmission) -> SubmitOutcome {
+            self.0
+                .lock()
+                .expect("capture lock")
+                .push(submission.clone());
+            SubmitOutcome::Uncertain("no reply".to_owned())
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct FormRevokePayload {
+        port: Option<FormPortHandle>,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct FormRevokeProps {
+        held: std::rc::Rc<std::cell::RefCell<Option<Signal<FormRevokePayload>>>>,
+        initial: FormRevokePayload,
+    }
+
+    fn form_revoke_root(props: FormRevokeProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        rsx! {
+            WorkspaceForm {
+                dom_id: "wf",
+                title: "Record",
+                fields: trio(),
+                values: seeded_values(),
+                seed: "menu-1:record-9",
+                presentation: FormPresentation::Inline,
+                port: payload.port,
+                on_submit: None,
+                on_close: None,
+            }
+        }
+    }
+
+    #[test]
+    fn mounted_port_revocation_clears_uncertain_payload_without_replay() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let held = held();
+        let mut live = Live::start(
+            form_revoke_root,
+            FormRevokeProps {
+                held: held.clone(),
+                initial: FormRevokePayload {
+                    port: Some(FormPortHandle(std::sync::Arc::new(
+                        CaptureUncertainPort(sent.clone()),
+                    ))),
+                },
+            },
+            held,
+        );
+        live.pointer("click", "wf-reviewed");
+        live.click("Save");
+        {
+            let sent = sent.lock().expect("capture lock");
+            assert_eq!(sent.len(), 1);
+            assert_eq!(
+                sent[0].values[2],
+                ("reviewed".to_owned(), FieldValueView::Boolean(true))
+            );
+        }
+        assert!(live.text().contains("Discard uncertain save"));
+        live.set(FormRevokePayload { port: None });
+        assert!(!live.text().contains("Discard uncertain save"));
+        assert!(live.button_disabled("Save"));
+        let restored = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        live.set(FormRevokePayload {
+            port: Some(FormPortHandle(std::sync::Arc::new(CapturePort(
+                restored.clone(),
+            )))),
+        });
+        live.click("Save");
+        let restored = restored.lock().expect("capture lock");
+        assert_eq!(restored.len(), 1);
+        assert_eq!(
+            restored[0].values,
+            vec![
+                (
+                    "note".to_owned(),
+                    FieldValueView::Text("start".to_owned())
+                ),
+                ("qty".to_owned(), FieldValueView::Number(2)),
+                ("reviewed".to_owned(), FieldValueView::Boolean(false)),
+            ]
+        );
+        let sent = sent.lock().expect("capture lock");
+        assert_ne!(restored[0].key, sent[0].key);
+    }
+
+    struct FailPort;
+
+    impl FormPort for FailPort {
+        fn submit(&self, _submission: &FormSubmission) -> Result<(), String> {
+            Err("pending".to_owned())
+        }
+    }
+
+    #[derive(Clone)]
+    struct HandlerBox(std::sync::Arc<std::sync::Mutex<Vec<FormSubmission>>>);
+
+    impl PartialEq for HandlerBox {
+        fn eq(&self, other: &Self) -> bool {
+            std::sync::Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct FormHandlerPayload {
+        port: FormPortHandle,
+        handler: HandlerBox,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct FormHandlerProps {
+        held: std::rc::Rc<std::cell::RefCell<Option<Signal<FormHandlerPayload>>>>,
+        initial: FormHandlerPayload,
+    }
+
+    fn form_handler_root(props: FormHandlerProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        let captured = payload.handler.0.clone();
+        let on_submit = EventHandler::new(move |submission: FormSubmission| {
+            captured
+                .lock()
+                .expect("handler capture lock")
+                .push(submission);
+        });
+        rsx! {
+            WorkspaceForm {
+                dom_id: "wf",
+                title: "Record",
+                fields: trio(),
+                values: seeded_values(),
+                seed: "menu-1:record-9",
+                presentation: FormPresentation::Inline,
+                port: Some(payload.port),
+                on_submit: Some(on_submit),
+                on_close: None,
+            }
+        }
+    }
+
+    #[test]
+    fn handler_fires_only_after_port_delivers() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let handled = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let held = held();
+        let mut live = Live::start(
+            form_handler_root,
+            FormHandlerProps {
+                held: held.clone(),
+                initial: FormHandlerPayload {
+                    port: FormPortHandle(std::sync::Arc::new(FailPort)),
+                    handler: HandlerBox(handled.clone()),
+                },
+            },
+            held,
+        );
+        live.click("Save");
+        assert!(handled.lock().expect("handler capture lock").is_empty());
+        assert!(live.text().contains("pending"));
+        assert!(!live.text().contains("Saved."));
+        drop(live);
+        let handled = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let held = crate::graph_editor::render_harness::held();
+        let mut live = Live::start(
+            form_handler_root,
+            FormHandlerProps {
+                held: held.clone(),
+                initial: FormHandlerPayload {
+                    port: FormPortHandle(std::sync::Arc::new(CapturePort(sent.clone()))),
+                    handler: HandlerBox(handled.clone()),
+                },
+            },
+            held,
+        );
+        live.click("Save");
+        assert_eq!(sent.lock().expect("capture lock").len(), 1);
+        assert_eq!(
+            handled.lock().expect("handler capture lock").len(),
+            1
+        );
+        assert!(live.text().contains("Saved."));
+    }
+
+    thread_local! {
+        static DEFERRED_COMPLETE: std::cell::RefCell<Option<Box<dyn FnOnce(SubmitOutcome)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn deferred_pending() -> bool {
+        DEFERRED_COMPLETE.with(|pending| pending.borrow().is_some())
+    }
+
+    fn take_deferred() -> Option<Box<dyn FnOnce(SubmitOutcome)>> {
+        DEFERRED_COMPLETE.with(|pending| pending.borrow_mut().take())
+    }
+
+    fn clear_deferred() {
+        let _ = take_deferred();
+    }
+
+    struct DeferredPort {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl FormPort for DeferredPort {
+        fn submit(&self, _submission: &FormSubmission) -> Result<(), String> {
+            Err("deferred port never submits synchronously".to_owned())
+        }
+
+        fn submit_widget(
+            &self,
+            widget: &str,
+            submission: &FormSubmission,
+            complete: Box<dyn FnOnce(SubmitOutcome)>,
+        ) {
+            self.seen.lock().expect("seen lock").push((
+                widget.to_owned(),
+                submission.key.clone(),
+            ));
+            DEFERRED_COMPLETE.with(|pending| *pending.borrow_mut() = Some(complete));
+        }
+    }
+
+    #[test]
+    fn deferred_completion_guards_key_and_retains_uncertain_retry() {
+        use crate::graph_editor::render_harness::{held, Live};
+        clear_deferred();
+        let handled = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = FormPortHandle(std::sync::Arc::new(DeferredPort {
+            seen: seen.clone(),
+        }));
+        let payload = FormHandlerPayload {
+            port: port.clone(),
+            handler: HandlerBox(handled.clone()),
+        };
+        let held = held();
+        let mut live = Live::start(
+            form_handler_root,
+            FormHandlerProps {
+                held: held.clone(),
+                initial: payload.clone(),
+            },
+            held,
+        );
+        live.click("Save");
+        {
+            let seen = seen.lock().expect("seen lock");
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].0, "");
+        }
+        assert!(deferred_pending());
+        assert!(handled.lock().expect("handler capture lock").is_empty());
+        assert!(live.text().contains("Saving…"));
+        assert!(live.button_disabled("Saving…"));
+        let complete = take_deferred().expect("deferred completion");
+        complete(SubmitOutcome::Uncertain("timeout".to_owned()));
+        live.set(payload.clone());
+        assert!(handled.lock().expect("handler capture lock").is_empty());
+        assert!(live.text().contains("Discard uncertain save"));
+        assert!(!live.text().contains("Saved."));
+        live.click("Retry save");
+        {
+            let seen = seen.lock().expect("seen lock");
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[1], seen[0]);
+        }
+        let complete = take_deferred().expect("retry completion");
+        complete(SubmitOutcome::Delivered);
+        assert_eq!(handled.lock().expect("handler capture lock").len(), 1);
+        live.set(payload);
+        assert!(live.text().contains("Saved."));
+        assert!(live.button_disabled("Save"));
+    }
+
+    #[test]
+    fn explicit_clear_differs_from_omitted_defaults() {
+        let optional_note = || FormField::new("note", "Note", FormFieldKind::Text);
+        let mut cleared = FormState::new(
+            vec![optional_note(), number_field("qty")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(2))),
+            ],
+            "seed",
+        );
+        assert!(!cleared.is_dirty());
+        assert_eq!(cleared.set_text("note", String::new()), Ok(true));
+        assert_eq!(cleared.set_text("qty", "  ".to_owned()), Ok(true));
+        assert!(cleared.is_dirty());
+        let submission = cleared.submit().expect("explicit clear submits");
+        assert_eq!(submission.values, vec![]);
+        assert_eq!(
+            submission.cleared,
+            vec!["note".to_owned(), "qty".to_owned()]
+        );
+        assert!(cleared.fail_uncertain("timeout"));
+        assert!(cleared.is_dirty());
+        let retry = cleared.retry_uncertain().expect("uncertain retry");
+        assert_eq!(retry.key, submission.key);
+        assert_eq!(retry.values, submission.values);
+        assert_eq!(retry.cleared, submission.cleared);
+        assert!(cleared.succeed());
+        assert_eq!(cleared.base[0], None);
+        assert_eq!(cleared.base[1], None);
+        assert!(!cleared.is_dirty());
+        let mut untouched =
+            FormState::new(vec![optional_note(), number_field("qty")], vec![], "seed");
+        assert!(!untouched.is_dirty());
+        assert_eq!(untouched.values(), Ok(vec![]));
+        let submission = untouched.submit().expect("untouched defaults submit");
+        assert_eq!(submission.values, vec![]);
+        assert_eq!(submission.cleared, Vec::<String>::new());
+        let mut omitted_bool = FormState::new(
+            vec![optional_note(), bool_field("reviewed")],
+            vec![("note".to_owned(), None)],
+            "seed",
+        );
+        assert_eq!(omitted_bool.boolean("reviewed"), None);
+        assert!(!omitted_bool.is_dirty());
+        assert_eq!(omitted_bool.values(), Ok(vec![]));
+        assert_eq!(omitted_bool.set_bool("reviewed", false), Ok(true));
+        assert!(omitted_bool.is_dirty());
+        assert_eq!(
+            omitted_bool.values(),
+            Ok(vec![(
+                "reviewed".to_owned(),
+                FieldValueView::Boolean(false)
+            )])
+        );
+        assert_eq!(omitted_bool.set_bool("reviewed", true), Ok(true));
+        let submission = omitted_bool.submit().expect("explicit bool submits");
+        assert_eq!(
+            submission.values,
+            vec![("reviewed".to_owned(), FieldValueView::Boolean(true))]
+        );
+        assert_eq!(submission.cleared, Vec::<String>::new());
+        assert!(omitted_bool.succeed());
+        assert_eq!(omitted_bool.base[1], Some(FieldValueView::Boolean(true)));
     }
 }

@@ -532,15 +532,70 @@ fn scope_stamp(ctx: &WorkspaceRenderContext) -> String {
     format!("{hash:016x}")
 }
 
-#[derive(Clone, PartialEq)]
+fn arc_port_eq<T: ?Sized>(left: &std::sync::Arc<T>, right: &std::sync::Arc<T>) -> bool {
+    std::sync::Arc::ptr_eq(left, right)
+        || (std::mem::size_of_val(&**left) == 0
+            && std::mem::size_of_val(&**right) == 0
+            && std::mem::align_of_val(&**left) == std::mem::align_of_val(&**right))
+}
+
+fn form_port_eq(
+    left: &Option<FormPortHandle>,
+    right: &Option<FormPortHandle>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => arc_port_eq(&left.0, &right.0),
+        _ => false,
+    }
+}
+
+fn kanban_port_eq(
+    left: &Option<KanbanPortHandle>,
+    right: &Option<KanbanPortHandle>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => arc_port_eq(&left.0, &right.0),
+        _ => false,
+    }
+}
+
+fn widget_host_eq(left: &ApprovedWidgetHost, right: &ApprovedWidgetHost) -> bool {
+    left.page_id == right.page_id
+        && left.width == right.width
+        && left.widgets == right.widgets
+        && kanban_port_eq(&left.kanban_port, &right.kanban_port)
+        && form_port_eq(&left.form_port, &right.form_port)
+}
+
+#[derive(Clone)]
 pub struct SupplementaryPageHost {
     doc_id: String,
     version: i64,
     revision: String,
+    pub_epoch: u64,
     bound: bool,
     page: WorkspacePageView,
     ctx: WorkspaceRenderContext,
     widgets: Option<ApprovedWidgetHost>,
+}
+
+impl PartialEq for SupplementaryPageHost {
+    fn eq(&self, other: &Self) -> bool {
+        self.doc_id == other.doc_id
+            && self.version == other.version
+            && self.revision == other.revision
+            && self.pub_epoch == other.pub_epoch
+            && self.bound == other.bound
+            && self.page == other.page
+            && self.ctx == other.ctx
+            && match (&self.widgets, &other.widgets) {
+                (None, None) => true,
+                (Some(left), Some(right)) => widget_host_eq(left, right),
+                _ => false,
+            }
+    }
 }
 
 impl fmt::Debug for SupplementaryPageHost {
@@ -550,6 +605,7 @@ impl fmt::Debug for SupplementaryPageHost {
             .field("doc_id", &self.doc_id)
             .field("version", &self.version)
             .field("revision", &self.revision)
+            .field("pub_epoch", &self.pub_epoch)
             .field("bound", &self.bound)
             .field("page", &self.page)
             .field("ctx", &self.ctx)
@@ -598,6 +654,7 @@ impl SupplementaryPageHost {
             doc_id: document.id.clone(),
             version: document.version,
             revision,
+            pub_epoch: 0,
             bound: true,
             page,
             ctx,
@@ -666,13 +723,23 @@ impl SupplementaryPageHost {
         widgets: Option<ApprovedWidgetHost>,
         now_ms: i64,
     ) -> Result<(), SupplementaryHostError> {
+        let pub_epoch = self.pub_epoch.saturating_add(1);
         match Self::resolve(document, page_id, ctx, widgets, now_ms) {
-            Ok(candidate) => {
+            Ok(mut candidate) => {
+                if self.bound
+                    && candidate.ctx == self.ctx
+                    && candidate.doc_id == self.doc_id
+                    && candidate.version < self.version
+                {
+                    return Ok(());
+                }
+                candidate.pub_epoch = pub_epoch;
                 *self = candidate;
                 Ok(())
             }
             Err(error) => {
                 self.clear();
+                self.pub_epoch = pub_epoch;
                 Err(error)
             }
         }
@@ -780,6 +847,24 @@ fn authorized_binding(
     }
 }
 
+fn stale_version(
+    host: &Option<SupplementaryPageHost>,
+    ctx: &Option<WorkspaceRenderContext>,
+    prior: &Option<SupplementaryPageHost>,
+) -> bool {
+    match (host, ctx, prior) {
+        (Some(host), Some(current), Some(prior)) => {
+            host.bound
+                && prior.bound
+                && current == &host.ctx
+                && prior.ctx == host.ctx
+                && prior.doc_id == host.doc_id
+                && host.version < prior.version
+        }
+        _ => false,
+    }
+}
+
 fn guard<T: 'static>(
     live: &Signal<Option<(WorkspaceRenderContext, String)>>,
     cap: &Option<(WorkspaceRenderContext, String)>,
@@ -813,16 +898,31 @@ pub fn SupplementaryPageHostView(
 ) -> Element {
     let mut live = use_signal(|| None::<(WorkspaceRenderContext, String)>);
     let mut seen = use_signal(|| None::<(WorkspaceRenderContext, String)>);
+    let mut seen_host = use_signal(|| None::<SupplementaryPageHost>);
+    let mut seen_ctx = use_signal(|| None::<Option<WorkspaceRenderContext>>);
+    let mut rendered = use_signal(|| None::<SupplementaryPageHost>);
+    let mut mounted_key = use_signal(|| None::<String>);
     let mut epoch = use_signal(|| 0u64);
+    let prior = rendered.peek().clone();
+    let host = if stale_version(&host, &ctx, &prior) {
+        prior.or(host)
+    } else {
+        host
+    };
     let raw = authorized_binding(&host, &ctx, erpx_client::now_ms());
-    if *seen.peek() != raw {
+    if *seen.peek() != raw || *seen_host.peek() != host || *seen_ctx.peek() != Some(ctx.clone()) {
         let next_epoch = (*epoch.peek()).saturating_add(1);
         *epoch.write() = next_epoch;
         *seen.write() = raw.clone();
+        *seen_host.write() = host.clone();
+        *seen_ctx.write() = Some(ctx.clone());
     }
     let token = raw.as_ref().map(|pair| binding_token(pair, *epoch.peek()));
     if *live.peek() != token {
         *live.write() = token.clone();
+    }
+    if raw.is_some() && *rendered.peek() != host {
+        *rendered.write() = host.clone();
     }
     let Some(host) = host else {
         return unavailable("Authorized supplementary page required");
@@ -842,10 +942,19 @@ pub fn SupplementaryPageHostView(
     if erpx_client::now_ms().is_none_or(|now| !host.is_live(now)) {
         return unavailable("Render context expired");
     }
+    let key = format!("{}@{}", host.key(), *epoch.peek());
+    let mounted = mounted_key.read().clone();
+    if mounted.as_deref() != Some(key.as_str()) {
+        *mounted_key.write() = Some(key.clone());
+        if mounted.is_some() {
+            return rsx! {
+                div {}
+            };
+        }
+    }
     let move_ev = guard(&live, &token, &on_move);
     let action_ev = guard(&live, &token, &on_action);
     let widget_ev = guard(&live, &token, &on_widget_event);
-    let key = format!("{}@{}", host.key(), *epoch.peek());
     let page = host.page.clone();
     let widgets = host.widgets.clone();
     let captured = host.ctx.clone();
@@ -983,6 +1092,32 @@ mod tests {
             _submission: &crate::workspace_form::FormSubmission,
         ) -> Result<(), String> {
             Err("pending".to_owned())
+        }
+    }
+
+    struct OkFormPort;
+
+    impl crate::workspace_form::FormPort for OkFormPort {
+        fn submit(
+            &self,
+            _submission: &crate::workspace_form::FormSubmission,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct RecordFormPort(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl crate::workspace_form::FormPort for RecordFormPort {
+        fn submit(
+            &self,
+            submission: &crate::workspace_form::FormSubmission,
+        ) -> Result<(), String> {
+            self.0
+                .lock()
+                .expect("record lock")
+                .push(submission.key.clone());
+            Ok(())
         }
     }
 
@@ -1264,6 +1399,22 @@ mod tests {
         let work = erpx_client::WorkContext::new(
             true,
             vec![],
+            vec![],
+            Some(role.to_owned()),
+            None,
+            None,
+            Some(9_000_000_000_000),
+        );
+        let work = work
+            .with_user_id(Some("user-1".to_owned()))
+            .with_company(Some(company.to_owned()), None, None);
+        WorkspaceRenderContext::from_work(&work, 1_000).unwrap()
+    }
+
+    fn ctx_company_perm(role: &str, company: &str, perms: &[&str]) -> WorkspaceRenderContext {
+        let work = erpx_client::WorkContext::new(
+            true,
+            perms.iter().map(|perm| (*perm).to_owned()).collect(),
             vec![],
             Some(role.to_owned()),
             None,
@@ -2682,6 +2833,90 @@ mod tests {
     }
 
     #[test]
+    fn mounted_stale_read_never_populates_new_company_workspace() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let ctx_a = ctx_company("admin", "company-1");
+        let ctx_b = ctx_company("admin", "company-2");
+        let host_a = SupplementaryPageHost::resolve(
+            &document("ext/shift-record"),
+            "page-main",
+            Some(ctx_a.clone()),
+            None,
+            1_000,
+        )
+        .unwrap();
+        let mut doc_b = document("ext/shift-record");
+        doc_b.pages[0].nodes[0] = WorkspaceNodeView::Text {
+            id: "node-intro".to_owned(),
+            label: None,
+            text: "Company two summary".to_owned(),
+        };
+        let host_b = SupplementaryPageHost::resolve(
+            &doc_b,
+            "page-main",
+            Some(ctx_b.clone()),
+            None,
+            1_000,
+        )
+        .unwrap();
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            switch_root,
+            SwitchProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host_a.clone()),
+                    ctx: Some(ctx_a.clone()),
+                },
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift summary"), "{text}");
+        live.set(SwitchPayload {
+            host: None,
+            ctx: Some(ctx_b.clone()),
+        });
+        let text = live.text();
+        assert!(
+            text.contains("Authorized supplementary page required"),
+            "{text}"
+        );
+        assert!(!text.contains("Shift summary"), "{text}");
+        assert!(!text.contains("Company two summary"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_a.clone()),
+            ctx: Some(ctx_b.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Render scope changed"), "{text}");
+        assert!(!text.contains("Shift summary"), "{text}");
+        assert!(!text.contains("Company two summary"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_b.clone()),
+            ctx: Some(ctx_b.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Company two summary"), "{text}");
+        assert!(!text.contains("Shift summary"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_a),
+            ctx: Some(ctx_b.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Render scope changed"), "{text}");
+        assert!(!text.contains("Shift summary"), "{text}");
+        assert!(!text.contains("Company two summary"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_b),
+            ctx: Some(ctx_b),
+        });
+        let text = live.text();
+        assert!(text.contains("Company two summary"), "{text}");
+        assert!(!text.contains("Shift summary"), "{text}");
+    }
+
+    #[test]
     fn guard_blocks_stale_epoch_handler_after_return_to_same_scope() {
         use crate::graph_editor::render_harness::{held, Live};
         let doc = document("ext/shift-record");
@@ -2731,5 +2966,667 @@ mod tests {
             *calls.borrow(),
             vec!["ping".to_owned(), "ping".to_owned()]
         );
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct ActionProps {
+        held: SwitchHeld,
+        initial: SwitchPayload,
+        calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    fn action_root(props: ActionProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        let calls = props.calls.clone();
+        let on_widget_event = Some(EventHandler::new(
+            move |event: ApprovedWidgetEvent| {
+                if let ApprovedWidgetEvent::FormSubmitted { widget, submission } = event {
+                    calls
+                        .borrow_mut()
+                        .push(format!("{widget}:{}", submission.key));
+                }
+            },
+        ));
+        rsx! {
+            SupplementaryPageHostView {
+                host: payload.host,
+                cols: 4,
+                max_rows: 0,
+                ctx: payload.ctx,
+                on_move: None,
+                on_action: None,
+                on_widget_event: on_widget_event,
+            }
+        }
+    }
+
+    #[test]
+    fn mounted_form_action_discards_submitted_state_on_company_and_role_switch() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let doc = form_document(vec!["node-field".to_owned()]);
+        let admin_co1 = ctx_company_perm("admin", "company-1", &["record.edit"]);
+        let admin_co2 = ctx_company_perm("admin", "company-2", &["record.edit"]);
+        let viewer_co1 = ctx_company_perm("viewer", "company-1", &["record.edit"]);
+        let port_keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let host = SupplementaryPageHost::resolve_with_widgets(
+            &doc,
+            "page-main",
+            Some(admin_co1.clone()),
+            1_200,
+            vec![bound_form_widget()],
+            None,
+            Some(crate::workspace_form::FormPortHandle(std::sync::Arc::new(
+                RecordFormPort(port_keys.clone()),
+            ))),
+            1_000,
+        )
+        .unwrap();
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            action_root,
+            ActionProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host.clone()),
+                    ctx: Some(admin_co1.clone()),
+                },
+                calls: calls.clone(),
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 1);
+        assert_eq!(calls.borrow().len(), 1);
+        let first = calls.borrow()[0].clone();
+        assert!(first.starts_with("node-form:"), "{first}");
+        live.set(SwitchPayload {
+            host: Some(host.clone()),
+            ctx: Some(admin_co2.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Render scope changed"), "{text}");
+        assert!(!text.contains("Shift note"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host.clone()),
+            ctx: Some(viewer_co1.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Render scope changed"), "{text}");
+        assert!(!text.contains("Shift note"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host.clone()),
+            ctx: Some(admin_co1.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 2);
+        assert_eq!(calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn mounted_same_revision_tenant_swap_discards_submitted_form_state() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let doc = form_document(vec!["node-field".to_owned()]);
+        let admin_co1 = ctx_company_perm("admin", "company-1", &["record.edit"]);
+        let admin_co2 = ctx_company_perm("admin", "company-2", &["record.edit"]);
+        let port_keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let resolve_host = |ctx: WorkspaceRenderContext| {
+            SupplementaryPageHost::resolve_with_widgets(
+                &doc,
+                "page-main",
+                Some(ctx),
+                1_200,
+                vec![bound_form_widget()],
+                None,
+                Some(crate::workspace_form::FormPortHandle(std::sync::Arc::new(
+                    RecordFormPort(port_keys.clone()),
+                ))),
+                1_000,
+            )
+            .unwrap()
+        };
+        let host_a = resolve_host(admin_co1.clone());
+        let host_b = resolve_host(admin_co2.clone());
+        assert_eq!(host_a.version(), host_b.version());
+        assert_ne!(host_a.revision(), host_b.revision());
+        assert_ne!(host_a.key(), host_b.key());
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            action_root,
+            ActionProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host_a.clone()),
+                    ctx: Some(admin_co1.clone()),
+                },
+                calls: calls.clone(),
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 1);
+        assert_eq!(calls.borrow().len(), 1);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_b),
+            ctx: Some(admin_co2),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 2);
+        assert_eq!(calls.borrow().len(), 2);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_a),
+            ctx: Some(admin_co1),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 3);
+        assert_eq!(calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn rebind_publication_stamp_advances_while_revision_stays_stable() {
+        let doc = document("ext/shift-record");
+        let ctx = ctx("admin");
+        let mut host =
+            SupplementaryPageHost::resolve(&doc, "page-main", Some(ctx.clone()), None, 1_000).unwrap();
+        let key = host.key();
+        let revision = host.revision().to_owned();
+        assert_eq!(host.pub_epoch, 0);
+        host.rebind(&doc, "page-main", Some(ctx.clone()), None, 1_000)
+            .unwrap();
+        assert_eq!(host.pub_epoch, 1);
+        assert_eq!(host.key(), key);
+        assert_eq!(host.revision(), revision);
+        let mut bad = document("ext/shift-record");
+        bad.version = 0;
+        assert!(host.rebind(&bad, "page-main", Some(ctx.clone()), None, 1_000).is_err());
+        assert!(!host.bound());
+        assert_eq!(host.pub_epoch, 2);
+        host.rebind(&doc, "page-main", Some(ctx), None, 1_000).unwrap();
+        assert_eq!(host.pub_epoch, 3);
+        assert_eq!(host.key(), key);
+        assert_eq!(host.revision(), revision);
+    }
+
+    #[test]
+    fn mounted_publication_rollback_discards_submitted_form_state() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let doc = form_document(vec!["node-field".to_owned()]);
+        let ctx = ctx_company_perm("admin", "company-1", &["record.edit"]);
+        let port_keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let host_widgets = || {
+            ApprovedWidgetHost::new("page-main", 1_200, vec![bound_form_widget()]).with_form_port(
+                crate::workspace_form::FormPortHandle(std::sync::Arc::new(RecordFormPort(
+                    port_keys.clone(),
+                ))),
+            )
+        };
+        let host = SupplementaryPageHost::resolve_with_widgets(
+            &doc,
+            "page-main",
+            Some(ctx.clone()),
+            1_200,
+            vec![bound_form_widget()],
+            None,
+            Some(crate::workspace_form::FormPortHandle(std::sync::Arc::new(
+                RecordFormPort(port_keys.clone()),
+            ))),
+            1_000,
+        )
+        .unwrap();
+        let original_key = host.key();
+        let original_revision = host.revision().to_owned();
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            action_root,
+            ActionProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host.clone()),
+                    ctx: Some(ctx.clone()),
+                },
+                calls: calls.clone(),
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 1);
+        assert_eq!(calls.borrow().len(), 1);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        let mut rolled = host.clone();
+        let mut bad = doc.clone();
+        bad.version = 0;
+        assert!(rolled
+            .rebind(&bad, "page-main", Some(ctx.clone()), Some(host_widgets()), 1_000)
+            .is_err());
+        assert!(!rolled.bound());
+        rolled
+            .rebind(&doc, "page-main", Some(ctx.clone()), Some(host_widgets()), 1_000)
+            .unwrap();
+        assert_eq!(rolled.key(), original_key);
+        assert_eq!(rolled.revision(), original_revision);
+        assert!(rolled.pub_epoch > host.pub_epoch);
+        live.set(SwitchPayload {
+            host: Some(rolled),
+            ctx: Some(ctx),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 2);
+        assert_eq!(calls.borrow().len(), 2);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+    }
+
+    #[test]
+    fn mounted_fresh_resolve_rollback_discards_submitted_form_state() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let doc = form_document(vec!["node-field".to_owned()]);
+        let ctx = ctx_company_perm("admin", "company-1", &["record.edit"]);
+        let keys_a = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let keys_b = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let resolve_host =
+            |keys: std::sync::Arc<std::sync::Mutex<Vec<String>>>| {
+                SupplementaryPageHost::resolve_with_widgets(
+                    &doc,
+                    "page-main",
+                    Some(ctx.clone()),
+                    1_200,
+                    vec![bound_form_widget()],
+                    None,
+                    Some(crate::workspace_form::FormPortHandle(std::sync::Arc::new(
+                        RecordFormPort(keys),
+                    ))),
+                    1_000,
+                )
+                .unwrap()
+            };
+        let host_a = resolve_host(keys_a.clone());
+        let host_b = resolve_host(keys_b.clone());
+        assert_eq!(host_a.key(), host_b.key());
+        assert_eq!(host_a.revision(), host_b.revision());
+        assert_ne!(host_a, host_b);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            action_root,
+            ActionProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host_a.clone()),
+                    ctx: Some(ctx.clone()),
+                },
+                calls: calls.clone(),
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        live.click("Save");
+        assert_eq!(keys_a.lock().expect("record lock").len(), 1);
+        assert_eq!(calls.borrow().len(), 1);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_b),
+            ctx: Some(ctx.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(keys_b.lock().expect("record lock").len(), 1);
+        assert_eq!(calls.borrow().len(), 2);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        let restored = resolve_host(keys_a.clone());
+        assert_eq!(restored.key(), host_a.key());
+        assert_ne!(restored, host_a);
+        live.set(SwitchPayload {
+            host: Some(restored),
+            ctx: Some(ctx),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(keys_a.lock().expect("record lock").len(), 2);
+        assert_eq!(calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn mounted_fresh_unit_port_resolve_preserves_submitted_form_state() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let doc = form_document(vec!["node-field".to_owned()]);
+        let ctx = ctx_company_perm("admin", "company-1", &["record.edit"]);
+        let resolve_host = || {
+            SupplementaryPageHost::resolve_with_widgets(
+                &doc,
+                "page-main",
+                Some(ctx.clone()),
+                1_200,
+                vec![bound_form_widget()],
+                None,
+                Some(crate::workspace_form::FormPortHandle(std::sync::Arc::new(
+                    OkFormPort,
+                ))),
+                1_000,
+            )
+            .unwrap()
+        };
+        let host_a = resolve_host();
+        let host_b = resolve_host();
+        assert_eq!(host_a, host_b);
+        assert_eq!(host_a.key(), host_b.key());
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            action_root,
+            ActionProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host_a),
+                    ctx: Some(ctx.clone()),
+                },
+                calls: calls.clone(),
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        live.click("Save");
+        assert_eq!(calls.borrow().len(), 1);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_b),
+            ctx: Some(ctx),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(text.contains("Saved."), "{text}");
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(live.button_disabled("Save"), "{text}");
+        live.click("Save");
+        assert_eq!(calls.borrow().len(), 1);
+    }
+
+    #[test]
+    fn mounted_fresh_role_and_company_switch_discards_submitted_form_state() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let doc = form_document(vec!["node-field".to_owned()]);
+        let admin_co1 = ctx_company_perm("admin", "company-1", &["record.edit"]);
+        let viewer_co2 = ctx_company_perm("viewer", "company-2", &["record.edit"]);
+        let resolve_host = |ctx: WorkspaceRenderContext| {
+            SupplementaryPageHost::resolve_with_widgets(
+                &doc,
+                "page-main",
+                Some(ctx),
+                1_200,
+                vec![bound_form_widget()],
+                None,
+                Some(crate::workspace_form::FormPortHandle(std::sync::Arc::new(
+                    OkFormPort,
+                ))),
+                1_000,
+            )
+            .unwrap()
+        };
+        let host_a = resolve_host(admin_co1.clone());
+        let host_b = resolve_host(viewer_co2.clone());
+        assert_eq!(host_a.page().id, host_b.page().id);
+        assert_eq!(host_a.version(), host_b.version());
+        assert_ne!(host_a.revision(), host_b.revision());
+        assert_ne!(host_a.key(), host_b.key());
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            action_root,
+            ActionProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host_a.clone()),
+                    ctx: Some(admin_co1.clone()),
+                },
+                calls: calls.clone(),
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        live.click("Save");
+        assert_eq!(calls.borrow().len(), 1);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_b),
+            ctx: Some(viewer_co2.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(calls.borrow().len(), 2);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(resolve_host(admin_co1.clone())),
+            ctx: Some(admin_co1),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn rebind_ignores_out_of_order_older_version_for_same_scope() {
+        let ctx = ctx_company("admin", "company-1");
+        let mut doc_v2 = document("ext/shift-record");
+        doc_v2.version = 2;
+        let mut host = SupplementaryPageHost::resolve(
+            &doc_v2,
+            "page-main",
+            Some(ctx.clone()),
+            None,
+            1_000,
+        )
+        .unwrap();
+        let key = host.key();
+        host.rebind(
+            &document("ext/shift-record"),
+            "page-main",
+            Some(ctx.clone()),
+            None,
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(host.version(), 2);
+        assert_eq!(host.key(), key);
+        assert_eq!(host.pub_epoch, 0);
+        assert!(host.accepts(&ctx, 1_000));
+        let mut doc_v3 = document("ext/shift-record");
+        doc_v3.version = 3;
+        host.rebind(&doc_v3, "page-main", Some(ctx.clone()), None, 1_000)
+            .unwrap();
+        assert_eq!(host.version(), 3);
+        assert_eq!(host.pub_epoch, 1);
+        host.rebind(
+            &document("ext/shift-record"),
+            "page-main",
+            Some(ctx_company("admin", "company-2")),
+            None,
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(host.version(), 1);
+        assert!(host.accepts(host.ctx(), 1_000));
+    }
+
+    #[test]
+    fn mounted_out_of_order_older_version_never_replaces_newer_workspace() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let ctx = ctx_company("admin", "company-1");
+        let host_v1 = SupplementaryPageHost::resolve(
+            &document("ext/shift-record"),
+            "page-main",
+            Some(ctx.clone()),
+            None,
+            1_000,
+        )
+        .unwrap();
+        let mut doc_v2 = document("ext/shift-record");
+        doc_v2.version = 2;
+        doc_v2.pages[0].nodes[0] = WorkspaceNodeView::Text {
+            id: "node-intro".to_owned(),
+            label: None,
+            text: "Revision two summary".to_owned(),
+        };
+        let host_v2 = SupplementaryPageHost::resolve(
+            &doc_v2,
+            "page-main",
+            Some(ctx.clone()),
+            None,
+            1_000,
+        )
+        .unwrap();
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            switch_root,
+            SwitchProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host_v1.clone()),
+                    ctx: Some(ctx.clone()),
+                },
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift summary"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_v2.clone()),
+            ctx: Some(ctx.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Revision two summary"), "{text}");
+        assert!(!text.contains("Shift summary"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_v1),
+            ctx: Some(ctx.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Revision two summary"), "{text}");
+        assert!(!text.contains("Shift summary"), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_v2),
+            ctx: Some(ctx),
+        });
+        let text = live.text();
+        assert!(text.contains("Revision two summary"), "{text}");
+        assert!(!text.contains("Shift summary"), "{text}");
+    }
+
+    #[test]
+    fn mounted_version_switch_discards_pending_and_stale_version_preserves_newer() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let doc_v1 = form_document(vec!["node-field".to_owned()]);
+        let mut doc_v2 = doc_v1.clone();
+        doc_v2.version = 2;
+        let ctx = ctx_company_perm("admin", "company-1", &["record.edit"]);
+        let port_keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let resolve_host = |doc: &WorkspaceDocumentView| {
+            SupplementaryPageHost::resolve_with_widgets(
+                doc,
+                "page-main",
+                Some(ctx.clone()),
+                1_200,
+                vec![bound_form_widget()],
+                None,
+                Some(crate::workspace_form::FormPortHandle(std::sync::Arc::new(
+                    RecordFormPort(port_keys.clone()),
+                ))),
+                1_000,
+            )
+            .unwrap()
+        };
+        let host_v1 = resolve_host(&doc_v1);
+        let host_v2 = resolve_host(&doc_v2);
+        assert_ne!(host_v1.key(), host_v2.key());
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let held: SwitchHeld = held();
+        let mut live = Live::start(
+            action_root,
+            ActionProps {
+                held: held.clone(),
+                initial: SwitchPayload {
+                    host: Some(host_v1.clone()),
+                    ctx: Some(ctx.clone()),
+                },
+                calls: calls.clone(),
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 1);
+        assert_eq!(calls.borrow().len(), 1);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_v2.clone()),
+            ctx: Some(ctx.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(!text.contains("Saved."), "{text}");
+        live.click("Save");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 2);
+        assert_eq!(calls.borrow().len(), 2);
+        let text = live.text();
+        assert!(text.contains("Saved."), "{text}");
+        live.set(SwitchPayload {
+            host: Some(host_v1),
+            ctx: Some(ctx.clone()),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(text.contains("Saved."), "{text}");
+        assert_eq!(port_keys.lock().expect("record lock").len(), 2);
+        assert_eq!(calls.borrow().len(), 2);
+        live.set(SwitchPayload {
+            host: Some(host_v2),
+            ctx: Some(ctx),
+        });
+        let text = live.text();
+        assert!(text.contains("Shift note"), "{text}");
+        assert!(text.contains("Saved."), "{text}");
     }
 }

@@ -767,6 +767,11 @@ impl GraphPreviewState {
         if !self.authority.can_publish() {
             return Err(GraphPreviewError::Forbidden);
         }
+        if self.status == PreviewStatus::Publishing {
+            return Err(GraphPreviewError::InvalidRevision(
+                "a publish is already in progress".to_owned(),
+            ));
+        }
         if self.is_stale() {
             return Err(GraphPreviewError::Stale {
                 expected: self.base_version,
@@ -817,6 +822,71 @@ impl GraphPreviewState {
         })
     }
 
+    fn drift_error(
+        &self,
+        candidate: &GraphDocumentView,
+        published: &GraphRevision,
+        authority: PreviewAuthority,
+        target: Option<&GraphRevision>,
+    ) -> Option<GraphPreviewError> {
+        if self.authority != authority {
+            return Some(GraphPreviewError::Forbidden);
+        }
+        if self.candidate != *candidate {
+            return Some(GraphPreviewError::InvalidRevision(
+                "preview input changed while publishing".to_owned(),
+            ));
+        }
+        if self.published != *published {
+            return Some(GraphPreviewError::Stale {
+                expected: published.version,
+                actual: self.published.version,
+            });
+        }
+        if let Some(target) = target {
+            if self.previous.as_ref() != Some(target) {
+                return Some(GraphPreviewError::InvalidRevision(
+                    "rollback target changed while publishing".to_owned(),
+                ));
+            }
+        }
+        None
+    }
+
+    fn receipt_error(
+        &self,
+        graph_id: &str,
+        expected: u64,
+        document: &GraphWireDocument,
+        revision: &GraphRevision,
+    ) -> Option<GraphPreviewError> {
+        if revision.graph_id != graph_id {
+            return Some(GraphPreviewError::InvalidRevision(
+                "publication receipt belongs to a different graph".to_owned(),
+            ));
+        }
+        if self.is_stale() {
+            return Some(GraphPreviewError::Stale {
+                expected,
+                actual: self.published.version,
+            });
+        }
+        if expected.checked_add(1) != Some(revision.version) {
+            return Some(GraphPreviewError::InvalidRevision(
+                "malformed publication receipt: unexpected version".to_owned(),
+            ));
+        }
+        if revision.document.wire() != *document {
+            return Some(GraphPreviewError::InvalidRevision(
+                "malformed publication receipt: document mismatch".to_owned(),
+            ));
+        }
+        if let Err(error) = validate_graph(&revision.document) {
+            return Some(GraphPreviewError::InvalidGraph(error));
+        }
+        None
+    }
+
     fn commit(&mut self, revision: GraphRevision, status: PreviewStatus) {
         let old = std::mem::replace(&mut self.published, revision);
         self.previous = Some(old);
@@ -834,15 +904,38 @@ impl GraphPreviewState {
         port: &dyn GraphPreviewPort,
     ) -> Result<GraphRevision, GraphPreviewError> {
         let intent = self.publish_intent()?;
+        let candidate = self.candidate.clone();
+        let published = self.published.clone();
+        let authority = self.authority;
         self.status = PreviewStatus::Publishing;
         self.error = None;
         match port.publish(&intent) {
             Ok(revision) => {
+                if let Some(error) = self.drift_error(&candidate, &published, authority, None) {
+                    self.status = PreviewStatus::Failed;
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
+                if let Some(error) = self.receipt_error(
+                    &intent.graph_id,
+                    intent.expected_version,
+                    &intent.document,
+                    &revision,
+                ) {
+                    self.status = PreviewStatus::Failed;
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
                 let version = revision.version;
                 self.commit(revision.clone(), PreviewStatus::Published(version));
                 Ok(revision)
             }
             Err(error) => {
+                if let Some(error) = self.drift_error(&candidate, &published, authority, None) {
+                    self.status = PreviewStatus::Failed;
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
                 self.status = PreviewStatus::Failed;
                 self.error = Some(error.clone());
                 Err(error)
@@ -855,15 +948,43 @@ impl GraphPreviewState {
         port: &dyn GraphPreviewPort,
     ) -> Result<GraphRevision, GraphPreviewError> {
         let intent = self.rollback_intent()?;
+        let candidate = self.candidate.clone();
+        let published = self.published.clone();
+        let authority = self.authority;
+        let target = self.previous.clone();
         self.status = PreviewStatus::Publishing;
         self.error = None;
         match port.rollback(&intent) {
             Ok(revision) => {
+                if let Some(error) =
+                    self.drift_error(&candidate, &published, authority, target.as_ref())
+                {
+                    self.status = PreviewStatus::Failed;
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
+                if let Some(error) = self.receipt_error(
+                    &intent.graph_id,
+                    intent.expected_version,
+                    &intent.document,
+                    &revision,
+                ) {
+                    self.status = PreviewStatus::Failed;
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
                 let version = revision.version;
                 self.commit(revision.clone(), PreviewStatus::RolledBack(version));
                 Ok(revision)
             }
             Err(error) => {
+                if let Some(error) =
+                    self.drift_error(&candidate, &published, authority, target.as_ref())
+                {
+                    self.status = PreviewStatus::Failed;
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
                 self.status = PreviewStatus::Failed;
                 self.error = Some(error.clone());
                 Err(error)
@@ -1407,6 +1528,64 @@ mod tests {
         }
     }
 
+    struct ForeignPort;
+
+    impl GraphPreviewPort for ForeignPort {
+        fn publish(&self, _intent: &PublishIntent) -> Result<GraphRevision, GraphPreviewError> {
+            Ok(GraphRevision::new("graph-2", 2, chain()))
+        }
+
+        fn rollback(&self, _intent: &RollbackIntent) -> Result<GraphRevision, GraphPreviewError> {
+            Ok(GraphRevision::new("graph-2", 4, chain()))
+        }
+    }
+
+    struct WrongDocPort;
+
+    impl GraphPreviewPort for WrongDocPort {
+        fn publish(&self, intent: &PublishIntent) -> Result<GraphRevision, GraphPreviewError> {
+            Ok(GraphRevision::new(
+                intent.graph_id.clone(),
+                intent.expected_version + 1,
+                chain(),
+            ))
+        }
+
+        fn rollback(&self, intent: &RollbackIntent) -> Result<GraphRevision, GraphPreviewError> {
+            Ok(GraphRevision::new(
+                intent.graph_id.clone(),
+                intent.expected_version + 1,
+                relabelled(),
+            ))
+        }
+    }
+
+    struct BadLayoutPort;
+
+    impl GraphPreviewPort for BadLayoutPort {
+        fn publish(&self, intent: &PublishIntent) -> Result<GraphRevision, GraphPreviewError> {
+            let mut document = GraphDocumentView::from_wire(intent.document.clone())
+                .map_err(|error| GraphPreviewError::Port(format!("{error}")))?;
+            document.nodes[0].x = u32::MAX;
+            Ok(GraphRevision::new(
+                intent.graph_id.clone(),
+                intent.expected_version + 1,
+                document,
+            ))
+        }
+
+        fn rollback(&self, intent: &RollbackIntent) -> Result<GraphRevision, GraphPreviewError> {
+            let mut document = GraphDocumentView::from_wire(intent.document.clone())
+                .map_err(|error| GraphPreviewError::Port(format!("{error}")))?;
+            document.nodes[0].x = u32::MAX;
+            Ok(GraphRevision::new(
+                intent.graph_id.clone(),
+                intent.expected_version + 1,
+                document,
+            ))
+        }
+    }
+
     #[test]
     fn diff_reports_added_removed_and_changed_nodes_and_edges() {
         let mut candidate = chain();
@@ -1727,6 +1906,261 @@ mod tests {
         assert!(state.is_dirty());
         assert_eq!(port.calls(), vec![("publish".to_owned(), 1, 0)]);
         assert!(graph_preview_error_copy(&failure).contains("version 5"));
+    }
+
+    #[test]
+    fn stale_or_foreign_receipt_never_replaces_the_preview() {
+        let foreign = GraphPreviewError::InvalidRevision(
+            "publication receipt belongs to a different graph".to_owned(),
+        );
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        let stale = GraphPreviewError::InvalidRevision(
+            "malformed publication receipt: unexpected version".to_owned(),
+        );
+        assert_eq!(state.publish(&FakePort::ok(1)), Err(stale.clone()));
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert_eq!(state.error(), Some(&stale));
+        assert_eq!(state.published().graph_id, "graph-1");
+        assert_eq!(state.published().version, 1);
+        assert_eq!(state.previous(), None);
+        assert_eq!(state.base_version(), 1);
+        assert_eq!(state.candidate(), &relabelled());
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        assert_eq!(state.publish(&ForeignPort), Err(foreign.clone()));
+        assert_eq!(state.published().graph_id, "graph-1");
+        assert_eq!(state.published().version, 1);
+        assert_eq!(state.previous(), None);
+        assert_eq!(state.base_version(), 1);
+        assert_eq!(state.candidate(), &relabelled());
+        let mut state = GraphPreviewState::new(
+            revision(3, relabelled()),
+            Some(revision(2, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        let stale = GraphPreviewError::InvalidRevision(
+            "malformed publication receipt: unexpected version".to_owned(),
+        );
+        assert_eq!(state.rollback(&FakePort::ok(3)), Err(stale.clone()));
+        assert_eq!(state.error(), Some(&stale));
+        assert_eq!(state.published().version, 3);
+        assert_eq!(state.previous().map(|rev| rev.version), Some(2));
+        assert_eq!(state.base_version(), 3);
+        assert_eq!(state.candidate(), &relabelled());
+        let mut state = GraphPreviewState::new(
+            revision(3, relabelled()),
+            Some(revision(2, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        assert_eq!(state.rollback(&ForeignPort), Err(foreign));
+        assert_eq!(state.published().graph_id, "graph-1");
+        assert_eq!(state.published().version, 3);
+        assert_eq!(state.previous().map(|rev| rev.version), Some(2));
+        assert_eq!(state.base_version(), 3);
+        assert_eq!(state.candidate(), &relabelled());
+    }
+
+    #[test]
+    fn version_jump_or_mismatched_receipt_never_replaces_the_preview() {
+        let jump = GraphPreviewError::InvalidRevision(
+            "malformed publication receipt: unexpected version".to_owned(),
+        );
+        let mismatch = GraphPreviewError::InvalidRevision(
+            "malformed publication receipt: document mismatch".to_owned(),
+        );
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        assert_eq!(state.publish(&FakePort::ok(3)), Err(jump));
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert_eq!(state.published().version, 1);
+        assert_eq!(state.previous(), None);
+        assert_eq!(state.base_version(), 1);
+        assert_eq!(state.candidate(), &relabelled());
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        assert_eq!(state.publish(&WrongDocPort), Err(mismatch));
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert_eq!(state.published().version, 1);
+        assert_eq!(state.previous(), None);
+        assert_eq!(state.base_version(), 1);
+        assert_eq!(state.candidate(), &relabelled());
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        let bad_layout = GraphPreviewError::InvalidGraph(
+            GraphValidationError::PositionOutOfBounds("s".to_owned()),
+        );
+        assert_eq!(state.publish(&BadLayoutPort), Err(bad_layout));
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert_eq!(state.published().version, 1);
+        assert_eq!(state.previous(), None);
+        assert_eq!(state.base_version(), 1);
+        assert_eq!(state.candidate(), &relabelled());
+        let rollback_state = || {
+            GraphPreviewState::new(
+                revision(3, relabelled()),
+                Some(revision(2, chain())),
+                relabelled(),
+                PreviewAuthority::Publisher,
+            )
+        };
+        let mut state = rollback_state();
+        let jump = GraphPreviewError::InvalidRevision(
+            "malformed publication receipt: unexpected version".to_owned(),
+        );
+        assert_eq!(state.rollback(&FakePort::ok(5)), Err(jump));
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert_eq!(state.published().version, 3);
+        assert_eq!(state.previous().map(|rev| rev.version), Some(2));
+        assert_eq!(state.base_version(), 3);
+        assert_eq!(state.candidate(), &relabelled());
+        let mut state = rollback_state();
+        let mismatch = GraphPreviewError::InvalidRevision(
+            "malformed publication receipt: document mismatch".to_owned(),
+        );
+        assert_eq!(state.rollback(&WrongDocPort), Err(mismatch));
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert_eq!(state.published().version, 3);
+        assert_eq!(state.previous().map(|rev| rev.version), Some(2));
+        assert_eq!(state.base_version(), 3);
+        assert_eq!(state.candidate(), &relabelled());
+    }
+
+    #[test]
+    fn pending_publish_blocks_new_intents_and_port_calls() {
+        let pending = GraphPreviewError::InvalidRevision(
+            "a publish is already in progress".to_owned(),
+        );
+        let mut state = GraphPreviewState::new(
+            revision(1, chain()),
+            Some(revision(0, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        state.status = PreviewStatus::Publishing;
+        assert!(!state.can_publish());
+        assert!(!state.can_rollback());
+        assert_eq!(state.publish_intent(), Err(pending.clone()));
+        assert_eq!(state.rollback_intent(), Err(pending.clone()));
+        let port = FakePort::ok(2);
+        assert_eq!(state.publish(&port), Err(pending.clone()));
+        assert_eq!(state.rollback(&port), Err(pending));
+        assert!(port.calls().is_empty());
+        assert_eq!(state.status(), PreviewStatus::Publishing);
+        assert_eq!(state.published().version, 1);
+    }
+
+    #[test]
+    fn changed_input_while_pending_is_detected_before_receipt_commit() {
+        let changed = GraphPreviewError::InvalidRevision(
+            "preview input changed while publishing".to_owned(),
+        );
+        let mut alpha = chain();
+        for node in &mut alpha.nodes {
+            if node.id == "a" {
+                node.label = cfg("Alpha");
+            }
+        }
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        let candidate = state.candidate().clone();
+        let published = state.published().clone();
+        assert_eq!(
+            state.drift_error(&candidate, &published, PreviewAuthority::Publisher, None),
+            None
+        );
+        assert!(state.sync_candidate(alpha.clone()));
+        assert_eq!(
+            state.drift_error(&candidate, &published, PreviewAuthority::Publisher, None),
+            Some(changed)
+        );
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        let candidate = state.candidate().clone();
+        let published = state.published().clone();
+        state.set_authority(PreviewAuthority::Editor);
+        assert_eq!(
+            state.drift_error(&candidate, &published, PreviewAuthority::Publisher, None),
+            Some(GraphPreviewError::Forbidden)
+        );
+        let mut state = GraphPreviewState::new(
+            revision(3, relabelled()),
+            Some(revision(2, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        let candidate = state.candidate().clone();
+        let published = state.published().clone();
+        let target = state.previous().cloned();
+        assert_eq!(
+            state.drift_error(
+                &candidate,
+                &published,
+                PreviewAuthority::Publisher,
+                target.as_ref()
+            ),
+            None
+        );
+        assert!(state.set_previous(Some(revision(1, alpha))));
+        assert_eq!(
+            state.drift_error(
+                &candidate,
+                &published,
+                PreviewAuthority::Publisher,
+                target.as_ref()
+            ),
+            Some(GraphPreviewError::InvalidRevision(
+                "rollback target changed while publishing".to_owned(),
+            ))
+        );
+    }
+
+    #[test]
+    fn published_change_and_rebase_while_pending_is_detected_before_receipt_commit() {
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        let candidate = state.candidate().clone();
+        let published = state.published().clone();
+        assert_eq!(
+            state.drift_error(&candidate, &published, PreviewAuthority::Publisher, None),
+            None
+        );
+        assert!(state.set_published(revision(9, chain())));
+        let stale = GraphPreviewError::Stale {
+            expected: 1,
+            actual: 9,
+        };
+        assert_eq!(
+            state.drift_error(&candidate, &published, PreviewAuthority::Publisher, None),
+            Some(stale.clone())
+        );
+        state.rebase();
+        assert!(!state.is_stale());
+        assert_eq!(
+            state.drift_error(&candidate, &published, PreviewAuthority::Publisher, None),
+            Some(stale)
+        );
+        assert_eq!(state.published().version, 9);
+        assert_eq!(state.candidate(), &relabelled());
+        let mut state = GraphPreviewState::new(
+            revision(3, relabelled()),
+            Some(revision(2, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        let candidate = state.candidate().clone();
+        let published = state.published().clone();
+        let target = state.previous().cloned();
+        assert!(state.set_published(revision(9, relabelled())));
+        state.rebase();
+        assert_eq!(
+            state.drift_error(
+                &candidate,
+                &published,
+                PreviewAuthority::Publisher,
+                target.as_ref()
+            ),
+            Some(GraphPreviewError::Stale {
+                expected: 3,
+                actual: 9,
+            })
+        );
+        assert_eq!(state.published().version, 9);
+        assert_eq!(state.previous().map(|rev| rev.version), Some(2));
     }
 
     #[test]

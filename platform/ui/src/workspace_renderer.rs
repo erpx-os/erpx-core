@@ -12,12 +12,14 @@ use crate::workspace_calendar::{
     can_reschedule, validate_events, CalendarEvent, CalendarView, Date, RescheduleRequest,
     WorkspaceCalendar, Zone,
 };
-use crate::workspace_chart::{ChartGrant, ChartState, WorkspaceChartView};
+use crate::workspace_chart::{authorized_chart, Chart, ChartGrant, ChartState, WorkspaceChartView};
 use crate::workspace_form::{
     dom_id_ok, FormField, FormPort, FormPortHandle, FormPresentation, FormState, FormSubmission,
-    WorkspaceForm,
+    SubmitOutcome, WorkspaceForm,
 };
-use crate::workspace_grid::{compact_layout, Widget as GridWidget, MAX_WIDGETS};
+use crate::workspace_grid::{
+    compact_layout, keyboard_order, Layout, Widget as GridWidget, MAX_WIDGETS,
+};
 use crate::workspace_kanban::{
     KanbanBoardView, KanbanError, KanbanPort, KanbanPortHandle, KanbanReceipt, KanbanState,
     KanbanTransition, WorkspaceKanban,
@@ -126,14 +128,22 @@ impl WorkspaceRenderContext {
     }
 
     pub fn key(&self, page: &str, id: &str) -> String {
+        let mut stamp = format!("{:?}", self.expires_at);
+        for permission in &self.permissions {
+            stamp.push(':');
+            stamp.push_str(&permission.len().to_string());
+            stamp.push(':');
+            stamp.push_str(permission);
+        }
         format!(
-            "{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}",
             self.generation,
             self.scope.len(),
             page.len(),
             self.scope,
             page,
-            id
+            id,
+            stamp
         )
     }
 }
@@ -178,6 +188,36 @@ fn permission_held(ctx: &WorkspaceRenderContext, required: Option<&str>) -> bool
 fn chart_grant(ctx: &WorkspaceRenderContext) -> ChartGrant {
     let valid = ctx.valid() && ctx.expires_at().is_some();
     ChartGrant::new(ctx.permissions().to_vec(), valid, ctx.expires_at())
+        .scope_key(ctx.scope().to_owned())
+}
+
+fn table_grant(ctx: &WorkspaceRenderContext, grant: TableGrant) -> Option<TableGrant> {
+    if grant.clone().scope_key(ctx.scope().to_owned()) == grant {
+        return Some(grant);
+    }
+    let unscoped = TableGrant::new(
+        grant.permissions().to_vec(),
+        grant.valid(),
+        grant.expires_at(),
+    );
+    if unscoped == grant {
+        return Some(grant.scope_key(ctx.scope().to_owned()));
+    }
+    None
+}
+
+fn narrowed_chart(
+    chart: &Chart,
+    grant: Option<&ChartGrant>,
+    now_ms: Option<i64>,
+) -> Result<Option<Chart>, ApprovedHostError> {
+    match authorized_chart(chart, grant, now_ms) {
+        Some(allowed) => allowed
+            .validate()
+            .map_err(|error| ApprovedHostError::BadChart(error.to_string()))
+            .map(|()| Some(allowed)),
+        None => Ok(None),
+    }
 }
 
 fn table_open(
@@ -283,10 +323,11 @@ struct GuardedFormPort {
     live: dioxus::signals::SyncSignal<WorkspaceRenderContext>,
     cap: WorkspaceRenderContext,
     grant: TableGrant,
+    widget: String,
 }
 
-impl FormPort for GuardedFormPort {
-    fn submit(&self, submission: &FormSubmission) -> Result<(), String> {
+impl GuardedFormPort {
+    fn check(&self) -> Result<(), String> {
         if !still_live_sync(&self.live, &self.cap) {
             return Err("Render context expired".to_owned());
         }
@@ -294,7 +335,33 @@ impl FormPort for GuardedFormPort {
         if !form_submit_allowed(&self.cap, &self.grant, now_ms) {
             return Err("Form is not authorized for this context".to_owned());
         }
+        Ok(())
+    }
+}
+
+impl FormPort for GuardedFormPort {
+    fn submit(&self, submission: &FormSubmission) -> Result<(), String> {
+        self.check()?;
         self.inner.0.submit(submission)
+    }
+
+    fn submit_outcome(&self, submission: &FormSubmission) -> SubmitOutcome {
+        match self.check() {
+            Ok(()) => self.inner.0.submit_outcome(submission),
+            Err(message) => SubmitOutcome::Rejected(message),
+        }
+    }
+
+    fn submit_widget(
+        &self,
+        _widget: &str,
+        submission: &FormSubmission,
+        complete: Box<dyn FnOnce(SubmitOutcome)>,
+    ) {
+        match self.check() {
+            Ok(()) => self.inner.0.submit_widget(&self.widget, submission, complete),
+            Err(message) => complete(SubmitOutcome::Rejected(message)),
+        }
     }
 }
 
@@ -303,12 +370,14 @@ fn guarded_form_port(
     live: &dioxus::signals::SyncSignal<WorkspaceRenderContext>,
     cap: &WorkspaceRenderContext,
     grant: TableGrant,
+    widget: &str,
 ) -> FormPortHandle {
     FormPortHandle(Arc::new(GuardedFormPort {
         inner: port,
         live: live.clone(),
         cap: cap.clone(),
         grant,
+        widget: widget.to_owned(),
     }))
 }
 
@@ -487,6 +556,10 @@ pub enum ApprovedWidgetEvent {
         widget: String,
         row_id: String,
     },
+    TableRevoked {
+        widget: String,
+        row_ids: Vec<String>,
+    },
     KanbanMoved {
         widget: String,
         transition: KanbanTransition,
@@ -620,20 +693,58 @@ impl ApprovedWidgetHost {
     }
 
     pub fn validate(&self, page: &WorkspacePageView) -> Result<(), ApprovedHostError> {
+        self.validate_with(Some(page), None, None)
+    }
+
+    pub fn validate_standalone(&self) -> Result<(), ApprovedHostError> {
+        self.validate_with(None, None, None)
+    }
+
+    fn validate_with(
+        &self,
+        page: Option<&WorkspacePageView>,
+        chart_grant: Option<&ChartGrant>,
+        chart_now: Option<i64>,
+    ) -> Result<(), ApprovedHostError> {
         if self.widgets.len() > MAX_WIDGETS {
             return Err(ApprovedHostError::TooLarge("approved widgets".to_owned()));
         }
+        if let Some(page) = page {
+            let bound = self
+                .widgets
+                .iter()
+                .filter(|widget| {
+                    matches!(widget, ApprovedWidget::Form { .. })
+                        && matches!(
+                            find_node(page, widget.id()),
+                            Some(WorkspaceNodeView::Form { .. })
+                        )
+                })
+                .count();
+            let combined = page
+                .nodes
+                .len()
+                .saturating_add(self.widgets.len())
+                .saturating_sub(bound);
+            if combined > MAX_WIDGETS {
+                return Err(ApprovedHostError::TooLarge("page widgets".to_owned()));
+            }
+        }
         approved_id(&self.page_id)?;
-        let node_ids: BTreeSet<&str> = page.nodes.iter().map(WorkspaceNodeView::id).collect();
+        let node_ids: BTreeSet<&str> = page
+            .map(|page| page.nodes.iter().map(WorkspaceNodeView::id).collect())
+            .unwrap_or_default();
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         for widget in &self.widgets {
             approved_id(widget.id())?;
             if node_ids.contains(widget.id()) {
                 let bound = matches!(widget, ApprovedWidget::Form { .. })
-                    && matches!(
-                        find_node(page, widget.id()),
-                        Some(WorkspaceNodeView::Form { .. })
-                    );
+                    && page.is_some_and(|page| {
+                        matches!(
+                            find_node(page, widget.id()),
+                            Some(WorkspaceNodeView::Form { .. })
+                        )
+                    });
                 if !bound {
                     return Err(ApprovedHostError::CollidesWithNode(widget.id().to_owned()));
                 }
@@ -643,24 +754,7 @@ impl ApprovedWidgetHost {
             }
         }
         let widget_ids: BTreeSet<&str> = self.widgets.iter().map(ApprovedWidget::id).collect();
-        validate_inner_ids(&self.widgets, &widget_ids, &node_ids)
-    }
-
-    pub fn validate_standalone(&self) -> Result<(), ApprovedHostError> {
-        if self.widgets.len() > MAX_WIDGETS {
-            return Err(ApprovedHostError::TooLarge("approved widgets".to_owned()));
-        }
-        approved_id(&self.page_id)?;
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-        for widget in &self.widgets {
-            approved_id(widget.id())?;
-            if !seen.insert(widget.id()) {
-                return Err(ApprovedHostError::Duplicate(widget.id().to_owned()));
-            }
-        }
-        let widget_ids: BTreeSet<&str> = self.widgets.iter().map(ApprovedWidget::id).collect();
-        let node_ids: BTreeSet<&str> = BTreeSet::new();
-        validate_inner_ids(&self.widgets, &widget_ids, &node_ids)
+        validate_inner_ids(&self.widgets, &widget_ids, &node_ids, chart_grant, chart_now)
     }
 }
 
@@ -683,6 +777,8 @@ fn validate_inner_ids(
     widgets: &[ApprovedWidget],
     widget_ids: &BTreeSet<&str>,
     node_ids: &BTreeSet<&str>,
+    chart_grant: Option<&ChartGrant>,
+    chart_now: Option<i64>,
 ) -> Result<(), ApprovedHostError> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for widget in widgets {
@@ -691,9 +787,7 @@ fn validate_inner_ids(
             ..
         } = widget
         {
-            chart
-                .validate()
-                .map_err(|error| ApprovedHostError::BadChart(error.to_string()))?;
+            narrowed_chart(chart, chart_grant, chart_now)?;
         }
         if let ApprovedWidget::Calendar {
             events,
@@ -702,7 +796,9 @@ fn validate_inner_ids(
             ..
         } = widget
         {
-            validate_events(events)
+            let visible: Vec<CalendarEvent> =
+                events.iter().filter(|event| event.visible).cloned().collect();
+            validate_events(&visible)
                 .map_err(|error| ApprovedHostError::BadCalendar(error.to_string()))?;
             zone.validate()
                 .map_err(|error| ApprovedHostError::BadCalendar(error.to_string()))?;
@@ -791,11 +887,109 @@ fn validate_inner_ids(
     Ok(())
 }
 
-fn validate_widget(widget: &ApprovedWidget) -> Result<(), ApprovedHostError> {
+fn validate_widget_with(
+    widget: &ApprovedWidget,
+    grant: Option<&ChartGrant>,
+    now_ms: Option<i64>,
+) -> Result<(), ApprovedHostError> {
     approved_id(widget.id())?;
     let widget_ids: BTreeSet<&str> = BTreeSet::from([widget.id()]);
     let node_ids: BTreeSet<&str> = BTreeSet::new();
-    validate_inner_ids(std::slice::from_ref(widget), &widget_ids, &node_ids)
+    validate_inner_ids(
+        std::slice::from_ref(widget),
+        &widget_ids,
+        &node_ids,
+        grant,
+        now_ms,
+    )
+}
+
+fn validate_widget(widget: &ApprovedWidget) -> Result<(), ApprovedHostError> {
+    validate_widget_with(widget, None, None)
+}
+
+fn validate_widget_for(
+    widget: &ApprovedWidget,
+    grant: &ChartGrant,
+    now_ms: i64,
+) -> Result<(), ApprovedHostError> {
+    validate_widget_with(widget, Some(grant), Some(now_ms))
+}
+
+fn kept_widgets(
+    host: &ApprovedWidgetHost,
+    page: Option<&WorkspacePageView>,
+) -> Option<Vec<bool>> {
+    if host.widgets.len() > MAX_WIDGETS || approved_id(&host.page_id).is_err() {
+        return None;
+    }
+    if let Some(page) = page {
+        let bound = host
+            .widgets
+            .iter()
+            .filter(|widget| {
+                matches!(widget, ApprovedWidget::Form { .. })
+                    && matches!(
+                        find_node(page, widget.id()),
+                        Some(WorkspaceNodeView::Form { .. })
+                    )
+            })
+            .count();
+        let combined = page
+            .nodes
+            .len()
+            .saturating_add(host.widgets.len())
+            .saturating_sub(bound);
+        if combined > MAX_WIDGETS {
+            return None;
+        }
+    }
+    let node_ids: BTreeSet<&str> = page
+        .map(|page| page.nodes.iter().map(WorkspaceNodeView::id).collect())
+        .unwrap_or_default();
+    let widget_ids: BTreeSet<&str> = host.widgets.iter().map(ApprovedWidget::id).collect();
+    let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_inner: BTreeSet<&str> = BTreeSet::new();
+    let mut keep = Vec::with_capacity(host.widgets.len());
+    for widget in &host.widgets {
+        let id = widget.id();
+        if approved_id(id).is_err() {
+            keep.push(false);
+            continue;
+        }
+        if !seen_ids.insert(id) || seen_inner.contains(id) {
+            return None;
+        }
+        if node_ids.contains(id) {
+            let bound = matches!(widget, ApprovedWidget::Form { .. })
+                && page.is_some_and(|page| {
+                    matches!(
+                        find_node(page, id),
+                        Some(WorkspaceNodeView::Form { .. })
+                    )
+                });
+            if !bound {
+                return None;
+            }
+        }
+        let inners = widget_inner_ids(widget);
+        if inners.iter().any(|inner| approved_id(*inner).is_err()) {
+            keep.push(false);
+            continue;
+        }
+        let mut fresh_inner: BTreeSet<&str> = BTreeSet::new();
+        if inners.iter().any(|inner| {
+            node_ids.contains(*inner)
+                || widget_ids.contains(*inner)
+                || seen_inner.contains(*inner)
+                || !fresh_inner.insert(*inner)
+        }) {
+            return None;
+        }
+        seen_inner.extend(inners);
+        keep.push(true);
+    }
+    Some(keep)
 }
 
 fn widget_stamp(widget: &ApprovedWidget) -> String {
@@ -844,6 +1038,23 @@ fn widget_stamp(widget: &ApprovedWidget) -> String {
             "form:{id}:{dom_id}:{title}:{fields:?}:{values:?}:{seed}:{presentation:?}:{grant:?}"
         ),
     }
+}
+
+fn form_key(widget: &ApprovedWidget) -> Option<String> {
+    let ApprovedWidget::Form {
+        id,
+        dom_id,
+        title,
+        seed,
+        presentation,
+        grant,
+        ..
+    } = widget else {
+        return None;
+    };
+    Some(format!(
+        "form:{id}:{dom_id}:{title}:{seed}:{presentation:?}:{grant:?}"
+    ))
 }
 
 pub(crate) fn host_stamp(host: &ApprovedWidgetHost) -> String {
@@ -1360,6 +1571,13 @@ fn table_row(widget: &str, row_id: String) -> ApprovedWidgetEvent {
     }
 }
 
+fn table_revoked(widget: &str, row_ids: Vec<String>) -> ApprovedWidgetEvent {
+    ApprovedWidgetEvent::TableRevoked {
+        widget: widget.to_owned(),
+        row_ids,
+    }
+}
+
 fn kanban_moved(widget: &str, transition: KanbanTransition) -> ApprovedWidgetEvent {
     ApprovedWidgetEvent::KanbanMoved {
         widget: widget.to_owned(),
@@ -1393,6 +1611,39 @@ fn mapped_event<T: 'static>(
         EventHandler::new(move |value: T| {
             if still_live(&live, &cap) {
                 handler.call(make(&widget, value));
+            }
+        })
+    })
+}
+
+fn take_revoked(
+    queue: &mut Vec<(WorkspaceRenderContext, ApprovedWidgetEvent)>,
+    live: &WorkspaceRenderContext,
+    now_ms: Option<i64>,
+) -> Vec<ApprovedWidgetEvent> {
+    queue
+        .drain(..)
+        .filter_map(|(cap, event)| context_open(live, &cap, now_ms).then_some(event))
+        .collect()
+}
+
+fn deferred_table_revoked(
+    live: &Signal<WorkspaceRenderContext>,
+    cap: &WorkspaceRenderContext,
+    widget: &str,
+    queue: &Signal<Vec<(WorkspaceRenderContext, ApprovedWidgetEvent)>>,
+    on_event: &Option<EventHandler<ApprovedWidgetEvent>>,
+) -> Option<EventHandler<Vec<String>>> {
+    on_event.as_ref().map(|_| {
+        let live = live.clone();
+        let cap = cap.clone();
+        let widget = widget.to_owned();
+        let mut queue = queue.clone();
+        EventHandler::new(move |row_ids: Vec<String>| {
+            if still_live(&live, &cap) {
+                queue
+                    .write()
+                    .push((cap.clone(), table_revoked(&widget, row_ids)));
             }
         })
     })
@@ -1448,6 +1699,9 @@ fn find_node<'a>(page: &'a WorkspacePageView, id: &str) -> Option<&'a WorkspaceN
 
 #[component]
 pub fn WorkspaceNode(node: WorkspaceNodeView, on_action: Option<EventHandler<String>>) -> Element {
+    if approved_id(node.id()).is_err() || !node_content_ok(&node) {
+        return unavailable("invalid workspace node");
+    }
     match node {
         WorkspaceNodeView::Section { label, text, .. } => rsx! {
             div { class: "workspace-node workspace-node-section",
@@ -1616,14 +1870,38 @@ pub fn ApprovedWidgetView(
     if *live_sync.peek() != eff {
         *live_sync.write() = eff.clone();
     }
+    let mut pending_revoked =
+        use_signal(Vec::<(WorkspaceRenderContext, ApprovedWidgetEvent)>::new);
+    let mut delivered = use_signal(|| on_event.clone());
+    *delivered.write() = on_event.clone();
+    let effect_live = live.clone();
+    use_effect(move || {
+        let queued = pending_revoked.read().len();
+        if queued == 0 {
+            return;
+        }
+        let live_now = (*effect_live.peek()).clone();
+        let pending = take_revoked(
+            &mut *pending_revoked.write(),
+            &live_now,
+            dynamic_now(),
+        );
+        let handler = delivered.read().clone();
+        if let Some(handler) = handler {
+            for event in pending {
+                handler.call(event);
+            }
+        }
+    });
     if !eff.valid() {
         return unavailable("Invalid render context");
     }
     let Some(now) = live_now(&eff, dynamic_now()) else {
         return unavailable("Render context expired");
     };
-    if let Err(error) = validate_widget(&widget) {
-        return unavailable(&error.to_string());
+    let grant = chart_grant(&eff);
+    if validate_widget_for(&widget, &grant, now).is_err() {
+        return unavailable("Widget is not available");
     }
     match widget {
         ApprovedWidget::Calendar {
@@ -1669,12 +1947,20 @@ pub fn ApprovedWidgetView(
         }
         ApprovedWidget::Chart { id, state } => {
             let retry = mapped_event(&live, &eff, &id, &on_event, chart_retry_unit);
+            let state = match state {
+                ChartState::Ready(chart) => match narrowed_chart(&chart, Some(&grant), Some(now)) {
+                    Ok(Some(allowed)) => ChartState::Ready(allowed),
+                    Ok(None) => return unavailable("Chart is not authorized for this context"),
+                    Err(_) => return unavailable("Widget is not available"),
+                },
+                state => state,
+            };
             rsx! {
                 div { class: "workspace-approved-widget workspace-approved-widget-chart",
                     WorkspaceChartView {
                         state: state,
                         on_retry: retry,
-                        grant: Some(chart_grant(&eff)),
+                        grant: Some(grant),
                         now_ms: Some(now),
                     }
                 }
@@ -1690,11 +1976,16 @@ pub fn ApprovedWidgetView(
             page_size,
             now_ms: _frozen_now_ms,
         } => {
+            let Some(grant) = table_grant(&eff, grant) else {
+                return unavailable("Table is not authorized for this context");
+            };
             if !table_open(&eff, &columns, &rows, &grant, page_size, now) {
                 return unavailable("Table is not authorized for this context");
             }
             let export = mapped_event(&live, &eff, &id, &on_event, table_export);
             let row = mapped_event(&live, &eff, &id, &on_event, table_row);
+            let revoked =
+                deferred_table_revoked(&live, &eff, &id, &pending_revoked, &on_event);
             rsx! {
                 div { class: "workspace-approved-widget workspace-approved-widget-table",
                     WorkspaceTable {
@@ -1708,6 +1999,7 @@ pub fn ApprovedWidgetView(
                         now_ms: now,
                         on_export: export,
                         on_row: row,
+                        on_revoked: revoked,
                     }
                 }
             }
@@ -1784,7 +2076,7 @@ pub fn ApprovedWidgetView(
                 None
             };
             let port = if can_submit {
-                form_port.map(|port| guarded_form_port(port, &live_sync, &eff, grant.clone()))
+                form_port.map(|port| guarded_form_port(port, &live_sync, &eff, grant.clone(), &id))
             } else {
                 None
             };
@@ -1822,9 +2114,9 @@ pub fn ApprovedWidgetHostView(
     if live_now(&eff, dynamic_now()).is_none() {
         return unavailable("Render context expired");
     }
-    if let Err(error) = host.validate_standalone() {
-        return unavailable(&error.to_string());
-    }
+    let Some(keep) = kept_widgets(&host, None) else {
+        return unavailable("Widget is not available");
+    };
     let width = host.width;
     let page_id = host.page_id.clone();
     let port = host.kanban_port.clone();
@@ -1832,18 +2124,30 @@ pub fn ApprovedWidgetHostView(
     let stamp = host_stamp(&host);
     rsx! {
         div { class: "workspace-approved-host",
-            for widget in &host.widgets {
+            for (index, widget) in host.widgets.iter().enumerate() {
                 {
-                    let key = format!("{}:{stamp}", eff.key(&page_id, widget.id()));
-                    rsx! {
-                        ApprovedWidgetView {
-                            key: "{key}",
-                            widget: widget.clone(),
-                            width: width,
-                            ctx: Some(eff.clone()),
-                            kanban_port: port.clone(),
-                            form_port: form_port.clone(),
-                            on_event: on_event.clone(),
+                    let key = format!(
+                        "{}:{}",
+                        eff.key(&page_id, widget.id()),
+                        form_key(widget).unwrap_or_else(|| stamp.clone())
+                    );
+                    if keep[index] {
+                        rsx! {
+                            ApprovedWidgetView {
+                                key: "{key}",
+                                widget: widget.clone(),
+                                width: width,
+                                ctx: Some(eff.clone()),
+                                kanban_port: port.clone(),
+                                form_port: form_port.clone(),
+                                on_event: on_event.clone(),
+                            }
+                        }
+                    } else {
+                        rsx! {
+                            div { key: "{key}",
+                                { unavailable("Widget is not available") }
+                            }
                         }
                     }
                 }
@@ -1923,6 +2227,7 @@ fn tile(
 fn approved_tile(
     widget: &ApprovedWidget,
     page_id: &str,
+    stamp: &str,
     ctx: &WorkspaceRenderContext,
     live: &Signal<WorkspaceRenderContext>,
     width: u32,
@@ -1935,7 +2240,11 @@ fn approved_tile(
     on_event: &Option<EventHandler<ApprovedWidgetEvent>>,
 ) -> Element {
     let id = widget.id().to_owned();
-    let key = format!("{}:{width}:{}", ctx.key(page_id, &id), widget_stamp(widget));
+    let key = format!(
+        "{}:{width}:{stamp}:{}",
+        ctx.key(page_id, &id),
+        form_key(widget).unwrap_or_else(|| widget_stamp(widget))
+    );
     let mv = guard_str(live, ctx, on_move);
     rsx! {
         div { key: "{key}", class: "workspace-grid-tile workspace-approved-tile", style: "{style}",
@@ -1972,6 +2281,7 @@ fn placed_tile(
             return approved_tile(
                 widget,
                 &page.id,
+                &page_stamp(page),
                 ctx,
                 live,
                 host.width,
@@ -1993,6 +2303,7 @@ fn placed_tile(
             return approved_tile(
                 widget,
                 &page.id,
+                &page_stamp(page),
                 ctx,
                 live,
                 host.width,
@@ -2011,6 +2322,35 @@ fn placed_tile(
     }
 }
 
+fn dom_tiles(layout: &Layout) -> Vec<(String, String)> {
+    let styles: BTreeMap<String, String> = layout
+        .placed
+        .iter()
+        .map(|placed| {
+            (
+                placed.id.clone(),
+                format!(
+                    "grid-column:{} / span {};grid-row:{} / span {};",
+                    placed.col.saturating_add(1),
+                    placed.col_span,
+                    placed.row.saturating_add(1),
+                    placed.row_span
+                ),
+            )
+        })
+        .collect();
+    keyboard_order(layout)
+        .into_iter()
+        .map(|id| {
+            let style = styles
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| "grid-column:1 / -1;".to_owned());
+            (id, style)
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn page_section(
     page: &WorkspacePageView,
@@ -2023,26 +2363,33 @@ fn page_section(
     on_action: &Option<EventHandler<String>>,
     on_widget_event: &Option<EventHandler<ApprovedWidgetEvent>>,
 ) -> Element {
-    if let Err(error) = validate_page(page) {
-        return unavailable(&error.to_string());
+    if validate_page(page).is_err() {
+        return unavailable("Invalid workspace page");
     }
-    let host = widgets.as_ref().filter(|host| host.applies_to(page));
-    if let Some(host) = host {
-        if let Err(error) = host.validate(page) {
-            return unavailable(&error.to_string());
-        }
-    }
-    let grid_widgets = page_widgets_with_approved(page, host, cols);
+    let host = widgets
+        .as_ref()
+        .filter(|host| host.applies_to(page))
+        .and_then(|host| {
+            kept_widgets(host, Some(page)).map(|keep| {
+                let mut host = host.clone();
+                host.widgets = host
+                    .widgets
+                    .into_iter()
+                    .zip(keep)
+                    .filter(|(_, keep)| *keep)
+                    .map(|(widget, _)| widget)
+                    .collect();
+                host
+            })
+        });
+    let grid_widgets = page_widgets_with_approved(page, host.as_ref(), cols);
     match compact_layout(&grid_widgets, cols, max_rows) {
-        Err(error) => unavailable(&error.to_string()),
+        Err(_) => unavailable("Invalid workspace page"),
         Ok(layout) => {
             let title = page.title.clone();
-            let total = grid_widgets.len();
-            let order: Vec<String> = grid_widgets
-                .iter()
-                .map(|widget| widget.id.clone())
-                .collect();
-            let has_widgets = host.is_some_and(|host| !host.widgets.is_empty());
+            let tiles = dom_tiles(&layout);
+            let total = tiles.len();
+            let has_widgets = host.as_ref().is_some_and(|host| !host.widgets.is_empty());
             rsx! {
                 section { class: "workspace-page", aria_label: "{title}",
                     h2 { class: "workspace-page-title", "{title}" }
@@ -2055,52 +2402,15 @@ fn page_section(
                             style: format!(
                                 "display:grid;grid-template-columns:repeat({cols},minmax(0,1fr));gap:0.75rem;"
                             ),
-                            for placed in &layout.placed {
+                            for (position, tile) in tiles.iter().enumerate() {
                                 {
-                                    let style = format!(
-                                        "grid-column:{} / span {};grid-row:{} / span {};",
-                                        placed.col.saturating_add(1),
-                                        placed.col_span,
-                                        placed.row.saturating_add(1),
-                                        placed.row_span
-                                    );
-                                    let position = order
-                                        .iter()
-                                        .position(|oid| oid == &placed.id)
-                                        .unwrap_or(0);
                                     placed_tile(
                                         page,
-                                        host,
+                                        host.as_ref(),
                                         ctx,
                                         live,
-                                        &placed.id,
-                                        &style,
-                                        position,
-                                        total,
-                                        on_move,
-                                        on_action,
-                                        on_widget_event,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if !layout.overflow.is_empty() {
-                        div { class: "workspace-grid-overflow", role: "region", aria_label: "Additional widgets",
-                            p { class: "fx-muted", "Additional widgets" }
-                            for wid in &layout.overflow {
-                                {
-                                    let position = order
-                                        .iter()
-                                        .position(|oid| oid == wid)
-                                        .unwrap_or(0);
-                                    placed_tile(
-                                        page,
-                                        host,
-                                        ctx,
-                                        live,
-                                        wid,
-                                        "",
+                                        &tile.0,
+                                        &tile.1,
                                         position,
                                         total,
                                         on_move,
@@ -2145,19 +2455,24 @@ pub fn WorkspacePageRenderer(
     let bound_stamp = page_stamp(&page);
     let stamp_now = dynamic_now();
     let mut stale: BTreeSet<String> = BTreeSet::new();
+    let mut bound_ids: BTreeSet<String> = BTreeSet::new();
     if let Some(host) = &widgets {
         let mut held = caps.write();
         for widget in &host.widgets {
             let id = widget.id();
-            let bindable = matches!(widget, ApprovedWidget::Form { .. })
-                && host.applies_to(&page)
+            if !matches!(widget, ApprovedWidget::Form { .. }) {
+                continue;
+            }
+            let bindable = host.applies_to(&page)
                 && matches!(
                     find_node(&page, id),
                     Some(WorkspaceNodeView::Form { .. })
                 );
             if !bindable {
+                stale.insert(id.to_owned());
                 continue;
             }
+            bound_ids.insert(id.to_owned());
             let capture = bound_capture(&eff, &bound_stamp, &widget_stamp(widget));
             let prev = held.get(id).cloned();
             match prev {
@@ -2172,10 +2487,13 @@ pub fn WorkspacePageRenderer(
                     }
                 }
                 Some(_) => {
-                    stale.insert(id.to_owned());
+                    held.insert(id.to_owned(), capture);
                 }
             }
         }
+        held.retain(|id, _| bound_ids.contains(id));
+    } else {
+        caps.write().clear();
     }
     let widgets = if stale.is_empty() {
         widgets
@@ -2218,11 +2536,13 @@ pub fn WorkspaceRenderer(
     if live_now(&eff, dynamic_now()).is_none() {
         return unavailable("Render context expired");
     }
-    if let Err(error) = validate_document(&document) {
-        return unavailable(&error.to_string());
+    if validate_document(&document).is_err() {
+        return unavailable("Invalid workspace document");
     }
     let title = document.title.clone();
     let doc_id = document.id.clone();
+    let version = document.version;
+    let widgets_stamp = widgets.as_ref().map_or_else(String::new, host_stamp);
     rsx! {
         div { class: "workspace-renderer",
             h1 { class: "workspace-renderer-title", "{title}" }
@@ -2233,7 +2553,13 @@ pub fn WorkspaceRenderer(
             }
             for page in &document.pages {
                 {
-                    let key = eff.key(&doc_id, &page.id);
+                    let key = format!(
+                        "{}:v{}:{}:{}",
+                        eff.key(&doc_id, &page.id),
+                        version,
+                        page_stamp(page),
+                        widgets_stamp
+                    );
                     rsx! {
                         WorkspacePageRenderer {
                             key: "{key}",
@@ -2256,7 +2582,9 @@ pub fn WorkspaceRenderer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace_grid::{keyboard_order, validate as grid_validate, GridError};
+    use crate::workspace_grid::{
+        keyboard_order, validate as grid_validate, GridError, Widget as GridWidget,
+    };
 
     fn section(id: &str) -> WorkspaceNodeView {
         WorkspaceNodeView::Section {
@@ -2565,6 +2893,80 @@ mod tests {
         let mut reachable = keyboard_order(&layout);
         reachable.sort();
         assert_eq!(reachable, vec!["k", "l", "r", "s", "t", "v"]);
+    }
+
+    #[test]
+    fn dom_tiles_follow_keyboard_order_when_overflow_interleaves() {
+        let widgets = vec![
+            GridWidget::spanned("a", 2, 1, 0),
+            GridWidget::spanned("b", 3, 1, 1),
+            GridWidget::spanned("c", 1, 1, 2),
+        ];
+        let layout = compact_layout(&widgets, 4, 1).unwrap();
+        assert_eq!(layout.overflow, vec!["b".to_owned()]);
+        let tiles = dom_tiles(&layout);
+        assert_eq!(
+            tiles.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            keyboard_order(&layout)
+        );
+        assert_eq!(
+            tiles,
+            vec![
+                (
+                    "a".to_owned(),
+                    "grid-column:1 / span 2;grid-row:1 / span 1;".to_owned()
+                ),
+                ("b".to_owned(), "grid-column:1 / -1;".to_owned()),
+                (
+                    "c".to_owned(),
+                    "grid-column:3 / span 1;grid-row:1 / span 1;".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn combined_page_and_host_widgets_respect_the_grid_cap() {
+        let wide_page = page(
+            (0..MAX_NODES)
+                .map(|index| text(&format!("node-{index}")))
+                .collect(),
+        );
+        let at_cap = host(
+            (0..MAX_WIDGETS - MAX_NODES)
+                .map(|index| table_widget(&format!("w{index}")))
+                .collect(),
+        );
+        assert_eq!(at_cap.validate(&wide_page), Ok(()));
+        assert_eq!(
+            kept_widgets(&at_cap, Some(&wide_page))
+                .map(|keep| keep.iter().all(|keep| *keep)),
+            Some(true)
+        );
+        let over_cap = host(
+            (0..=MAX_WIDGETS - MAX_NODES)
+                .map(|index| table_widget(&format!("w{index}")))
+                .collect(),
+        );
+        assert_eq!(
+            over_cap.validate(&wide_page),
+            Err(ApprovedHostError::TooLarge("page widgets".to_owned()))
+        );
+        assert_eq!(kept_widgets(&over_cap, Some(&wide_page)), None);
+        let mut bound_nodes: Vec<_> = (0..MAX_NODES - 2)
+            .map(|index| text(&format!("node-{index}")))
+            .collect();
+        bound_nodes.push(form_node("node-form", vec!["node-field".to_owned()]));
+        bound_nodes.push(field_value(
+            "node-field",
+            Some(FieldValueView::Text("first".to_owned())),
+        ));
+        let bound_page = page(bound_nodes);
+        let mut bound_widgets = vec![form_widget("node-form")];
+        bound_widgets.extend(
+            (0..MAX_WIDGETS - MAX_NODES).map(|index| table_widget(&format!("w{index}"))),
+        );
+        assert_eq!(host(bound_widgets).validate(&bound_page), Ok(()));
     }
 
     #[test]
@@ -3010,6 +3412,13 @@ mod tests {
                 row_id: "row-1".to_owned(),
             }
         );
+        assert_eq!(
+            table_revoked("tbl", vec!["row-1".to_owned(), "row-2".to_owned()]),
+            ApprovedWidgetEvent::TableRevoked {
+                widget: "tbl".to_owned(),
+                row_ids: vec!["row-1".to_owned(), "row-2".to_owned()],
+            }
+        );
         let transition = KanbanTransition {
             key: "move-1".to_owned(),
             card_id: "card-1".to_owned(),
@@ -3102,6 +3511,39 @@ mod tests {
         );
         assert_ne!(key, admin.key("page-other", "node-hours"));
         assert_ne!(key, admin.key("page-main", "node-notes"));
+    }
+
+    #[test]
+    fn ctx_keys_remount_on_permission_downgrade_and_expiry_change() {
+        let admin = live_ctx(&["sales.read", "payroll.read"]);
+        let downgraded = live_ctx(&["sales.read"]);
+        assert_eq!(admin.scope(), downgraded.scope());
+        assert_eq!(admin.generation(), downgraded.generation());
+        assert_eq!(admin.expires_at(), downgraded.expires_at());
+        assert_ne!(
+            admin.key("page-main", "tbl"),
+            downgraded.key("page-main", "tbl")
+        );
+        assert_eq!(
+            admin.key("page-main", "tbl"),
+            live_ctx(&["sales.read", "payroll.read"]).key("page-main", "tbl")
+        );
+        let refreshed = WorkspaceRenderContext::from_work(
+            &work_ctx(true, Some("admin"), Some(20_000)),
+            1_000,
+        )
+        .unwrap();
+        let current = WorkspaceRenderContext::from_work(
+            &work_ctx(true, Some("admin"), Some(10_000)),
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(current.scope(), refreshed.scope());
+        assert_eq!(current.permissions(), refreshed.permissions());
+        assert_ne!(
+            current.key("page-main", "tbl"),
+            refreshed.key("page-main", "tbl")
+        );
     }
 
     #[test]
@@ -3254,15 +3696,16 @@ mod tests {
             WorkspaceRenderContext::from_work(&work_ctx(true, Some("admin"), Some(10_000)), 1_000)
                 .unwrap();
         let grant = chart_grant(&ctx);
+        assert!(grant.is_bound());
         assert!(grant.has(CALENDAR_RESCHEDULE_PERMISSION));
         assert!(!grant.has("sales.read"));
         assert_eq!(grant.expires_at(), Some(10_000));
         assert!(grant.is_live(9_999));
         assert!(!grant.is_live(10_000));
         let forged = chart_grant(&WorkspaceRenderContext::new("win-1:admin"));
+        assert!(!forged.valid());
         assert!(forged.permissions().is_empty());
         assert_eq!(forged.expires_at(), None);
-        assert!(!forged.valid());
         assert!(!forged.is_live(0));
     }
 
@@ -3364,6 +3807,151 @@ mod tests {
     }
 
     #[test]
+    fn chart_widget_hides_denied_series_from_every_render_surface() {
+        use crate::workspace_chart::{
+            accessible_text_for, summary_for, table_rows_for, Chart, Point, Series,
+        };
+
+        #[derive(Clone, PartialEq)]
+        struct ChartProps {
+            widget: ApprovedWidget,
+            ctx: WorkspaceRenderContext,
+        }
+
+        fn chart_root(props: ChartProps) -> Element {
+            rsx! {
+                ApprovedWidgetView {
+                    widget: props.widget,
+                    width: 1_200,
+                    ctx: Some(props.ctx),
+                    kanban_port: None::<KanbanPortHandle>,
+                    form_port: None::<FormPortHandle>,
+                    on_event: Option::<EventHandler<ApprovedWidgetEvent>>::None,
+                }
+            }
+        }
+
+        let chart = Chart {
+            id: "sales".to_owned(),
+            title: "Sales".to_owned(),
+            unit: None,
+            permission: None,
+            series: vec![
+                Series {
+                    id: "income".to_owned(),
+                    label: "Income".to_owned(),
+                    points: vec![
+                        Point {
+                            label: "Jan".to_owned(),
+                            value: 3,
+                        },
+                        Point {
+                            label: "Feb".to_owned(),
+                            value: 5,
+                        },
+                    ],
+                    permission: None,
+                },
+                Series {
+                    id: "secret".to_owned(),
+                    label: "Secret".to_owned(),
+                    points: vec![
+                        Point {
+                            label: "Jan".to_owned(),
+                            value: 987_654,
+                        },
+                        Point {
+                            label: "HiddenCat".to_owned(),
+                            value: 888_777,
+                        },
+                    ],
+                    permission: Some("refunds.read".to_owned()),
+                },
+            ],
+        };
+        let widget = ApprovedWidget::Chart {
+            id: "cht".to_owned(),
+            state: ChartState::Ready(chart.clone()),
+        };
+        assert_eq!(validate_widget(&widget), Ok(()));
+        assert_eq!(host(vec![widget.clone()]).validate_standalone(), Ok(()));
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec!["sales.read".to_owned()],
+            vec![],
+            Some("admin".to_owned()),
+            None,
+            None,
+            Some(9_000_000_000_000),
+        )
+        .with_user_id(Some("user-1".to_owned()))
+        .with_company(Some("company-1".to_owned()), None, None);
+        let ctx = WorkspaceRenderContext::from_work(&work, 1_000).unwrap();
+        let grant = chart_grant(&ctx);
+        assert_eq!(validate_widget_for(&widget, &grant, 1_000), Ok(()));
+        let allowed = narrowed_chart(&chart, Some(&grant), Some(1_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(allowed.series.len(), 1);
+        assert_eq!(allowed.series[0].label, "Income");
+        assert_eq!(
+            summary_for(&chart, Some(&grant), Some(1_000)).as_deref(),
+            Some("Sales: 1 series, 2 points")
+        );
+        let text = accessible_text_for(&chart, Some(&grant), Some(1_000)).unwrap();
+        assert_eq!(text, "Sales: 1 series, 2 points; Income: Jan 3, Feb 5");
+        assert!(!text.contains("Secret"), "{text}");
+        assert!(!text.contains("HiddenCat"), "{text}");
+        assert!(!text.contains("987654"), "{text}");
+        let rows = table_rows_for(&chart, Some(&grant), Some(1_000)).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.series == "Income"));
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            chart_root,
+            ChartProps {
+                widget,
+                ctx: ctx.clone(),
+            },
+        );
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        assert!(rendered.contains("Income"), "{rendered}");
+        assert!(rendered.contains("1 series, 2 points"), "{rendered}");
+        assert!(rendered.contains("Shown range: 3 to 5"), "{rendered}");
+        assert!(!rendered.contains("Workspace unavailable"), "{rendered}");
+        assert!(!rendered.contains("Secret"), "{rendered}");
+        assert!(!rendered.contains("HiddenCat"), "{rendered}");
+        assert!(!rendered.contains("987654"), "{rendered}");
+        assert!(!rendered.contains("888777"), "{rendered}");
+        assert!(!rendered.contains("2 series, 4 points"), "{rendered}");
+        let denied_chart = Chart {
+            permission: Some("sales.admin".to_owned()),
+            ..chart.clone()
+        };
+        assert_eq!(
+            narrowed_chart(&denied_chart, Some(&grant), Some(1_000)),
+            Ok(None)
+        );
+        let denied_widget = ApprovedWidget::Chart {
+            id: "cht".to_owned(),
+            state: ChartState::Ready(denied_chart),
+        };
+        assert_eq!(validate_widget_for(&denied_widget, &grant, 1_000), Ok(()));
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            chart_root,
+            ChartProps {
+                widget: denied_widget,
+                ctx,
+            },
+        );
+        let denied = format!("{:?}", dom.rebuild_to_vec());
+        assert!(denied.contains("Workspace unavailable"), "{denied}");
+        assert!(!denied.contains("Sales"), "{denied}");
+        assert!(!denied.contains("Income"), "{denied}");
+        assert!(!denied.contains("Secret"), "{denied}");
+        assert!(!denied.contains("HiddenCat"), "{denied}");
+    }
+
+    #[test]
     fn host_refresh_replaces_width_widgets_and_port_atomically() {
         let mut owned = host(vec![chart_widget("cht")]);
         assert_eq!(owned.width, 1_200);
@@ -3445,6 +4033,68 @@ mod tests {
             *dom_id = " padded".to_owned();
         }
         assert!(host(vec![bad]).validate_standalone().is_err());
+    }
+
+    #[test]
+    fn duplicate_identities_across_nested_containers_are_rejected_before_mount() {
+        #[derive(Clone, PartialEq)]
+        struct HostProps {
+            host: ApprovedWidgetHost,
+            ctx: WorkspaceRenderContext,
+        }
+
+        fn host_root(props: HostProps) -> Element {
+            rsx! {
+                ApprovedWidgetHostView {
+                    host: props.host,
+                    ctx: Some(props.ctx),
+                    on_event: Option::<EventHandler<ApprovedWidgetEvent>>::None,
+                }
+            }
+        }
+
+        let mut clash_inner = table_widget("tbl");
+        if let ApprovedWidget::Table { dom_id, .. } = &mut clash_inner {
+            *dom_id = "cht".to_owned();
+        }
+        let clash = host(vec![clash_inner.clone(), chart_widget("cht")]);
+        assert_eq!(
+            clash.validate_standalone(),
+            Err(ApprovedHostError::Duplicate("cht".to_owned()))
+        );
+        assert_eq!(kept_widgets(&clash, None), None);
+        assert_eq!(
+            kept_widgets(&host(vec![chart_widget("cht"), clash_inner]), None),
+            None
+        );
+        assert_eq!(
+            kept_widgets(&host(vec![chart_widget("same"), table_widget("same")]), None),
+            None
+        );
+        let mut clash_self = kanban_widget("kan");
+        if let ApprovedWidget::Kanban { dom_id, .. } = &mut clash_self {
+            *dom_id = "board-main".to_owned();
+        }
+        assert_eq!(kept_widgets(&host(vec![clash_self]), None), None);
+        assert_eq!(
+            kept_widgets(&host(vec![chart_widget("a")]), Some(&page(vec![text("a")]))),
+            None
+        );
+        let ctx = WorkspaceRenderContext::from_work(
+            &work_ctx(true, Some("admin"), Some(9_000_000_000_000)),
+            1_000,
+        )
+        .unwrap();
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            host_root,
+            HostProps { host: clash, ctx },
+        );
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        assert!(rendered.contains("Workspace unavailable"), "{rendered}");
+        assert!(rendered.contains("Widget is not available"), "{rendered}");
+        assert!(!rendered.contains("Sales"), "{rendered}");
+        assert!(!rendered.contains("Income"), "{rendered}");
+        assert!(!rendered.contains("Notes table"), "{rendered}");
     }
 
     #[test]
@@ -3583,6 +4233,42 @@ mod tests {
         ));
         assert!(!calendar_effective_permitted(
             None, &movable, 1_000, true, &ctx
+        ));
+    }
+
+    #[test]
+    fn calendar_validation_conceals_invisible_events() {
+        let mut widget = calendar_widget("cal");
+        if let ApprovedWidget::Calendar { events, .. } = &mut widget {
+            events.push(
+                CalendarEvent::new("hidden", "x".repeat(201), 3_600, 7_200).visible(false),
+            );
+            events.push(CalendarEvent::new("evt-1", "Copy", 7_200, 10_800).visible(false));
+            events.push(
+                CalendarEvent::new("hidden-range", "Hidden", 10_800, 10_800).visible(false),
+            );
+        }
+        assert_eq!(validate_widget(&widget), Ok(()));
+        assert_eq!(host(vec![widget.clone()]).validate_standalone(), Ok(()));
+        let mut visible_bad = calendar_widget("cal");
+        if let ApprovedWidget::Calendar { events, .. } = &mut visible_bad {
+            events[0].title = "x".repeat(201);
+        }
+        assert!(matches!(
+            validate_widget(&visible_bad),
+            Err(ApprovedHostError::BadCalendar(_))
+        ));
+        let mut bad_anchor = widget;
+        if let ApprovedWidget::Calendar { anchor, .. } = &mut bad_anchor {
+            *anchor = Date {
+                year: 2026,
+                month: 13,
+                day: 40,
+            };
+        }
+        assert!(matches!(
+            validate_widget(&bad_anchor),
+            Err(ApprovedHostError::BadCalendar(_))
         ));
     }
 
@@ -4190,6 +4876,65 @@ mod tests {
     }
 
     #[test]
+    fn table_grant_rebinds_to_render_scope() {
+        let first = WorkspaceRenderContext::new("company-1:admin");
+        let renewed = WorkspaceRenderContext::new("company-1:admin");
+        let switched = WorkspaceRenderContext::new("company-2:admin");
+        let role_switched = WorkspaceRenderContext::new("company-1:viewer");
+        let grant = || TableGrant::live(vec!["payroll.read".to_owned()]);
+        let bound = table_grant(&first, grant()).unwrap();
+        assert_eq!(bound, table_grant(&renewed, grant()).unwrap());
+        assert_ne!(bound, table_grant(&switched, grant()).unwrap());
+        assert_ne!(bound, table_grant(&role_switched, grant()).unwrap());
+        assert!(bound.has("payroll.read"));
+        assert_eq!(bound.permissions().len(), 1);
+        assert!(bound.is_live(1_000));
+        assert!(!table_grant(&first, TableGrant::dead())
+            .unwrap()
+            .is_live(1_000));
+        assert!(!table_grant(&first, TableGrant::live_until(vec![], 1_000))
+            .unwrap()
+            .is_live(1_000));
+    }
+
+    #[test]
+    fn table_grant_miskeyed_denied() {
+        let ctx = WorkspaceRenderContext::new("company-1:admin");
+        let miskeyed =
+            TableGrant::live(vec!["payroll.read".to_owned()]).scope_key("company-2:admin");
+        assert_eq!(table_grant(&ctx, miskeyed), None);
+        let bound =
+            TableGrant::live(vec!["payroll.read".to_owned()]).scope_key("company-1:admin");
+        assert_eq!(table_grant(&ctx, bound.clone()), Some(bound));
+    }
+
+    #[test]
+    fn revoked_delivery_drops_stale_and_expired() {
+        let live = live_ctx(&["sales.read"]);
+        let mut queue = vec![
+            (
+                live.clone(),
+                table_revoked("tbl", vec!["row-1".to_owned()]),
+            ),
+            (
+                WorkspaceRenderContext::new("company-2:admin"),
+                table_revoked("tbl", vec!["row-2".to_owned()]),
+            ),
+        ];
+        assert_eq!(
+            take_revoked(&mut queue, &live, Some(1_000)),
+            vec![table_revoked("tbl", vec!["row-1".to_owned()])]
+        );
+        assert!(queue.is_empty());
+        let mut queue = vec![(
+            live.clone(),
+            table_revoked("tbl", vec!["row-1".to_owned()]),
+        )];
+        assert!(take_revoked(&mut queue, &live, Some(10_000)).is_empty());
+        assert!(queue.is_empty());
+    }
+
+    #[test]
     fn stale_chart_filtered_on_actor_downgrade() {
         use crate::workspace_chart::{authorized_chart, Chart, Point, Series};
         let admin = live_ctx(&["sales.read"]);
@@ -4293,6 +5038,230 @@ mod tests {
     }
 
     #[test]
+    fn guarded_form_port_forwards_submit_outcome_with_live_checks() {
+        struct OutcomePort {
+            outcome: SubmitOutcome,
+            calls: Arc<std::sync::Mutex<usize>>,
+        }
+
+        impl FormPort for OutcomePort {
+            fn submit(&self, _submission: &FormSubmission) -> Result<(), String> {
+                Err("pending".to_owned())
+            }
+
+            fn submit_outcome(&self, _submission: &FormSubmission) -> SubmitOutcome {
+                *self.calls.lock().expect("outcome lock") += 1;
+                self.outcome.clone()
+            }
+        }
+
+        #[derive(Clone, PartialEq)]
+        struct OutcomeProps {
+            held: std::rc::Rc<
+                std::cell::RefCell<
+                    Option<dioxus::signals::SyncSignal<WorkspaceRenderContext>>,
+                >,
+            >,
+            ctx: WorkspaceRenderContext,
+        }
+
+        fn outcome_root(props: OutcomeProps) -> Element {
+            let live = use_signal_sync(|| props.ctx.clone());
+            *props.held.borrow_mut() = Some(live);
+            rsx! {
+                div {}
+            }
+        }
+
+        let ctx = live_form_ctx();
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            outcome_root,
+            OutcomeProps {
+                held: held.clone(),
+                ctx: ctx.clone(),
+            },
+        );
+        dom.rebuild_to_vec();
+        let mut live = held.borrow().clone().expect("live signal held");
+        let submission = FormSubmission {
+            key: "menu-1:record-9:0".to_owned(),
+            values: Vec::new(),
+            cleared: Vec::new(),
+        };
+        let grant = TableGrant::live_until(
+            vec!["record.edit".to_owned()],
+            9_000_000_000_000,
+        );
+        let calls = Arc::new(std::sync::Mutex::new(0));
+        let inner = FormPortHandle(Arc::new(OutcomePort {
+            outcome: SubmitOutcome::Uncertain("maybe landed".to_owned()),
+            calls: calls.clone(),
+        }));
+        let guarded = guarded_form_port(inner, &live, &ctx, grant.clone(), "frm");
+        assert_eq!(
+            guarded.0.submit_outcome(&submission),
+            SubmitOutcome::Uncertain("maybe landed".to_owned())
+        );
+        assert_eq!(*calls.lock().expect("outcome lock"), 1);
+        assert_eq!(
+            guarded.0.submit(&submission),
+            Err("pending".to_owned())
+        );
+        let denied_calls = Arc::new(std::sync::Mutex::new(0));
+        let denied_inner = FormPortHandle(Arc::new(OutcomePort {
+            outcome: SubmitOutcome::Delivered,
+            calls: denied_calls.clone(),
+        }));
+        let denied = guarded_form_port(
+            denied_inner,
+            &live,
+            &ctx,
+            TableGrant::live_until(vec!["other.edit".to_owned()], 9_000_000_000_000),
+            "frm",
+        );
+        assert_eq!(
+            denied.0.submit_outcome(&submission),
+            SubmitOutcome::Rejected("Form is not authorized for this context".to_owned())
+        );
+        assert_eq!(*denied_calls.lock().expect("outcome lock"), 0);
+        *live.write() = WorkspaceRenderContext::new("win-1:admin");
+        assert_eq!(
+            guarded.0.submit_outcome(&submission),
+            SubmitOutcome::Rejected("Render context expired".to_owned())
+        );
+        assert_eq!(*calls.lock().expect("outcome lock"), 1);
+    }
+
+    #[test]
+    fn guarded_form_port_submit_widget_uses_trusted_id_and_denies_without_inner() {
+        struct WidgetPort {
+            seen: Arc<std::sync::Mutex<Vec<String>>>,
+            outcome: SubmitOutcome,
+        }
+
+        impl FormPort for WidgetPort {
+            fn submit(&self, _submission: &FormSubmission) -> Result<(), String> {
+                Err("pending".to_owned())
+            }
+
+            fn submit_widget(
+                &self,
+                widget: &str,
+                _submission: &FormSubmission,
+                complete: Box<dyn FnOnce(SubmitOutcome)>,
+            ) {
+                self.seen
+                    .lock()
+                    .expect("widget lock")
+                    .push(widget.to_owned());
+                complete(self.outcome.clone());
+            }
+        }
+
+        #[derive(Clone, PartialEq)]
+        struct WidgetProps {
+            held: std::rc::Rc<
+                std::cell::RefCell<
+                    Option<dioxus::signals::SyncSignal<WorkspaceRenderContext>>,
+                >,
+            >,
+            ctx: WorkspaceRenderContext,
+        }
+
+        fn widget_root(props: WidgetProps) -> Element {
+            let live = use_signal_sync(|| props.ctx.clone());
+            *props.held.borrow_mut() = Some(live);
+            rsx! {
+                div {}
+            }
+        }
+
+        fn run(
+            port: &FormPortHandle,
+            widget: &str,
+            submission: &FormSubmission,
+        ) -> SubmitOutcome {
+            let slot = Arc::new(std::sync::Mutex::new(None));
+            let done = slot.clone();
+            port.0.submit_widget(
+                widget,
+                submission,
+                Box::new(move |outcome| {
+                    *done.lock().expect("outcome lock") = Some(outcome);
+                }),
+            );
+            slot.lock()
+                .expect("outcome lock")
+                .clone()
+                .expect("completion called")
+        }
+
+        let ctx = live_form_ctx();
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            widget_root,
+            WidgetProps {
+                held: held.clone(),
+                ctx: ctx.clone(),
+            },
+        );
+        dom.rebuild_to_vec();
+        let mut live = held.borrow().clone().expect("live signal held");
+        let submission = FormSubmission {
+            key: "menu-1:record-9:0".to_owned(),
+            values: Vec::new(),
+            cleared: Vec::new(),
+        };
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inner = FormPortHandle(Arc::new(WidgetPort {
+            seen: seen.clone(),
+            outcome: SubmitOutcome::Uncertain("maybe landed".to_owned()),
+        }));
+        let guarded = guarded_form_port(
+            inner,
+            &live,
+            &ctx,
+            TableGrant::live_until(vec!["record.edit".to_owned()], 9_000_000_000_000),
+            "frm",
+        );
+        assert_eq!(
+            run(&guarded, "forged-widget", &submission),
+            SubmitOutcome::Uncertain("maybe landed".to_owned())
+        );
+        assert_eq!(
+            *seen.lock().expect("widget lock"),
+            vec!["frm".to_owned()]
+        );
+        let denied_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let denied_inner = FormPortHandle(Arc::new(WidgetPort {
+            seen: denied_seen.clone(),
+            outcome: SubmitOutcome::Delivered,
+        }));
+        let denied = guarded_form_port(
+            denied_inner,
+            &live,
+            &ctx,
+            TableGrant::live_until(vec!["other.edit".to_owned()], 9_000_000_000_000),
+            "frm",
+        );
+        assert_eq!(
+            run(&denied, "forged-widget", &submission),
+            SubmitOutcome::Rejected("Form is not authorized for this context".to_owned())
+        );
+        assert!(denied_seen.lock().expect("widget lock").is_empty());
+        *live.write() = WorkspaceRenderContext::new("win-1:admin");
+        assert_eq!(
+            run(&guarded, "forged-widget", &submission),
+            SubmitOutcome::Rejected("Render context expired".to_owned())
+        );
+        assert_eq!(
+            *seen.lock().expect("widget lock"),
+            vec!["frm".to_owned()]
+        );
+    }
+
+    #[test]
     fn form_registry_rejects_forged_fields_values_and_dom_ids() {
         assert_eq!(validate_widget(&form_widget("frm")), Ok(()));
         assert_eq!(host(vec![form_widget("frm")]).validate_standalone(), Ok(()));
@@ -4347,6 +5316,7 @@ mod tests {
                 FormSubmission {
                     key: "menu-1:record-9:0".to_owned(),
                     values: vec![("note".to_owned(), FieldValueView::Text("x".to_owned()))],
+                    cleared: Vec::new(),
                 },
             ),
             ApprovedWidgetEvent::FormSubmitted {
@@ -4354,6 +5324,7 @@ mod tests {
                 submission: FormSubmission {
                     key: "menu-1:record-9:0".to_owned(),
                     values: vec![("note".to_owned(), FieldValueView::Text("x".to_owned()))],
+                    cleared: Vec::new(),
                 },
             }
         );
@@ -4512,6 +5483,125 @@ mod tests {
         assert_ne!(bound_live, bound_preview);
     }
 
+    struct CaptureFormPort(std::sync::Arc<std::sync::Mutex<Vec<FormSubmission>>>);
+
+    impl FormPort for CaptureFormPort {
+        fn submit(&self, submission: &FormSubmission) -> Result<(), String> {
+            self.0
+                .lock()
+                .expect("capture lock")
+                .push(submission.clone());
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct HostFormPayload {
+        host: ApprovedWidgetHost,
+        ctx: WorkspaceRenderContext,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct HostFormProps {
+        held: std::rc::Rc<std::cell::RefCell<Option<Signal<HostFormPayload>>>>,
+        initial: HostFormPayload,
+    }
+
+    fn host_form_root(props: HostFormProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        let on_event: Option<EventHandler<ApprovedWidgetEvent>> =
+            Some(EventHandler::new(|_| {}));
+        rsx! {
+            ApprovedWidgetHostView {
+                host: payload.host,
+                ctx: Some(payload.ctx),
+                on_event: on_event,
+            }
+        }
+    }
+
+    #[test]
+    fn mounted_host_form_keeps_draft_when_field_removed() {
+        use crate::graph_editor::render_harness::{held, Live};
+        use crate::workspace_form::{FormField, FormFieldKind};
+
+        let note = FormField::new("note", "Note", FormFieldKind::Text).required(true);
+        let qty = FormField::new("qty", "Quantity", FormFieldKind::Number);
+        let reviewed = FormField::new("reviewed", "Reviewed", FormFieldKind::Boolean);
+        let widget = |fields: Vec<FormField>,
+                      values: Vec<(String, Option<FieldValueView>)>| ApprovedWidget::Form {
+            id: "frm".to_owned(),
+            dom_id: "form-frm".to_owned(),
+            title: "Shift note".to_owned(),
+            fields,
+            values,
+            seed: "menu-1:record-9".to_owned(),
+            presentation: FormPresentation::Inline,
+            grant: TableGrant::live_until(vec!["record.edit".to_owned()], 9_000_000_000_000),
+            now_ms: 0,
+        };
+        let before = widget(
+            vec![note.clone(), qty, reviewed.clone()],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("first".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(99))),
+                ("reviewed".to_owned(), Some(FieldValueView::Boolean(false))),
+            ],
+        );
+        let after = widget(
+            vec![note, reviewed],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("first".to_owned())),
+                ),
+                ("reviewed".to_owned(), Some(FieldValueView::Boolean(false))),
+            ],
+        );
+        assert_ne!(widget_stamp(&before), widget_stamp(&after));
+        assert_eq!(form_key(&before), form_key(&after));
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = FormPortHandle(std::sync::Arc::new(CaptureFormPort(sent.clone())));
+        let ctx = live_form_ctx();
+        let host_of = |widget: ApprovedWidget| {
+            ApprovedWidgetHost::new("page-main", 1_200, vec![widget]).with_form_port(port.clone())
+        };
+        let held = held();
+        let mut live = Live::start(
+            host_form_root,
+            HostFormProps {
+                held: held.clone(),
+                initial: HostFormPayload {
+                    host: host_of(before),
+                    ctx: ctx.clone(),
+                },
+            },
+            held,
+        );
+        assert!(live.text().contains("Quantity"), "{}", live.text());
+        live.pointer("click", "form-frm-reviewed");
+        live.set(HostFormPayload {
+            host: host_of(after),
+            ctx,
+        });
+        assert!(!live.text().contains("Quantity"), "{}", live.text());
+        live.click("Save");
+        let sent = sent.lock().expect("capture lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].values,
+            vec![
+                ("note".to_owned(), FieldValueView::Text("first".to_owned())),
+                ("reviewed".to_owned(), FieldValueView::Boolean(true)),
+            ]
+        );
+    }
+
     #[test]
     fn stale_bound_payload_denied_on_role_or_revision_change() {
         let admin =
@@ -4553,5 +5643,491 @@ mod tests {
             &refreshed_stamp,
             Some(1_000)
         ));
+    }
+
+    #[derive(Clone)]
+    struct NodeProps {
+        node: WorkspaceNodeView,
+    }
+
+    fn node_root(props: NodeProps) -> Element {
+        let on_action: Option<EventHandler<String>> = None;
+        rsx! {
+            WorkspaceNode {
+                node: props.node,
+                on_action: on_action,
+            }
+        }
+    }
+
+    #[test]
+    fn forged_node_fails_closed_without_raw_values_or_links() {
+        let render = |node: WorkspaceNodeView| {
+            let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+                node_root,
+                NodeProps { node },
+            );
+            format!("{:?}", dom.rebuild_to_vec())
+        };
+        let forged_link = render(WorkspaceNodeView::Link {
+            id: "node-open".to_owned(),
+            label: "Open record".to_owned(),
+            url: "javascript:alert(1)".to_owned(),
+            new_tab: false,
+        });
+        assert!(
+            forged_link.contains("Workspace unavailable"),
+            "{forged_link}"
+        );
+        assert!(!forged_link.contains("javascript"), "{forged_link}");
+        assert!(!forged_link.contains("Open record"), "{forged_link}");
+        assert!(!forged_link.contains("href"), "{forged_link}");
+        let forged_text = render(WorkspaceNodeView::Text {
+            id: "node-intro".to_owned(),
+            label: Some("Hidden label".to_owned()),
+            text: "RAWSECRET\u{1}".to_owned(),
+        });
+        assert!(
+            forged_text.contains("Workspace unavailable"),
+            "{forged_text}"
+        );
+        assert!(!forged_text.contains("RAWSECRET"), "{forged_text}");
+        assert!(!forged_text.contains("Hidden label"), "{forged_text}");
+        let forged_value = render(field_value(
+            "node-value",
+            Some(FieldValueView::Text("RAWSECRET\u{7}".to_owned())),
+        ));
+        assert!(!forged_value.contains("RAWSECRET"), "{forged_value}");
+        let forged_id = render(WorkspaceNodeView::Text {
+            id: " padded".to_owned(),
+            label: None,
+            text: "RAWSECRET".to_owned(),
+        });
+        assert!(!forged_id.contains("RAWSECRET"), "{forged_id}");
+        let valid = render(text("node-intro"));
+        assert!(valid.contains("Shift note"), "{valid}");
+        assert!(!valid.contains("Workspace unavailable"), "{valid}");
+    }
+
+    #[test]
+    fn unsupported_widget_does_not_suppress_siblings_or_leak_config() {
+        use crate::workspace_chart::{Chart, Point, Series};
+
+        #[derive(Clone, PartialEq)]
+        struct HostProps {
+            host: ApprovedWidgetHost,
+            ctx: WorkspaceRenderContext,
+        }
+
+        fn host_root(props: HostProps) -> Element {
+            rsx! {
+                ApprovedWidgetHostView {
+                    host: props.host,
+                    ctx: Some(props.ctx),
+                    on_event: Option::<EventHandler<ApprovedWidgetEvent>>::None,
+                }
+            }
+        }
+
+        #[derive(Clone, PartialEq)]
+        struct PageHostProps {
+            page: WorkspacePageView,
+            host: ApprovedWidgetHost,
+            ctx: WorkspaceRenderContext,
+        }
+
+        fn page_host_root(props: PageHostProps) -> Element {
+            let on_move: Option<EventHandler<String>> = None;
+            let on_action: Option<EventHandler<String>> = None;
+            let on_widget_event: Option<EventHandler<ApprovedWidgetEvent>> = None;
+            rsx! {
+                WorkspacePageRenderer {
+                    page: props.page,
+                    cols: 4,
+                    max_rows: 12,
+                    ctx: Some(props.ctx),
+                    widgets: Some(props.host),
+                    on_move: on_move,
+                    on_action: on_action,
+                    on_widget_event: on_widget_event,
+                }
+            }
+        }
+
+        let bad_chart = Chart {
+            id: "hidden-sales".to_owned(),
+            title: "HiddenSalesTitle".to_owned(),
+            unit: None,
+            permission: None,
+            series: vec![
+                Series {
+                    id: "secret-series".to_owned(),
+                    label: "SecretLabelXYZ".to_owned(),
+                    points: vec![Point {
+                        label: "HiddenCatXYZ".to_owned(),
+                        value: 987_654,
+                    }],
+                    permission: None,
+                },
+                Series {
+                    id: "secret-series".to_owned(),
+                    label: "SecretLabelXYZ".to_owned(),
+                    points: vec![Point {
+                        label: "HiddenCatXYZ".to_owned(),
+                        value: 987_654,
+                    }],
+                    permission: None,
+                },
+            ],
+        };
+        let bad_widget = ApprovedWidget::Chart {
+            id: "bad".to_owned(),
+            state: ChartState::Ready(bad_chart),
+        };
+        assert!(matches!(
+            validate_widget(&bad_widget),
+            Err(ApprovedHostError::BadChart(_))
+        ));
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec!["sales.read".to_owned()],
+            vec![],
+            Some("admin".to_owned()),
+            None,
+            None,
+            Some(9_000_000_000_000),
+        )
+        .with_user_id(Some("user-1".to_owned()))
+        .with_company(Some("company-1".to_owned()), None, None);
+        let ctx = WorkspaceRenderContext::from_work(&work, 1_000).unwrap();
+        let owned = host(vec![bad_widget, chart_widget("cht")]);
+        assert!(owned.validate_standalone().is_err());
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            host_root,
+            HostProps {
+                host: owned.clone(),
+                ctx: ctx.clone(),
+            },
+        );
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        assert!(rendered.contains("Sales"), "{rendered}");
+        assert!(rendered.contains("Income"), "{rendered}");
+        assert!(rendered.contains("Workspace unavailable"), "{rendered}");
+        assert!(!rendered.contains("HiddenSalesTitle"), "{rendered}");
+        assert!(!rendered.contains("secret-series"), "{rendered}");
+        assert!(!rendered.contains("SecretLabelXYZ"), "{rendered}");
+        assert!(!rendered.contains("HiddenCatXYZ"), "{rendered}");
+        assert!(!rendered.contains("987654"), "{rendered}");
+        assert!(!rendered.contains("duplicate id"), "{rendered}");
+        let projected = page(vec![text("node-intro")]);
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            page_host_root,
+            PageHostProps {
+                page: projected,
+                host: owned,
+                ctx,
+            },
+        );
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        assert!(rendered.contains("Shift note"), "{rendered}");
+        assert!(rendered.contains("Sales"), "{rendered}");
+        assert!(rendered.contains("Income"), "{rendered}");
+        assert!(!rendered.contains("HiddenSalesTitle"), "{rendered}");
+        assert!(!rendered.contains("secret-series"), "{rendered}");
+        assert!(!rendered.contains("SecretLabelXYZ"), "{rendered}");
+        assert!(!rendered.contains("HiddenCatXYZ"), "{rendered}");
+        assert!(!rendered.contains("987654"), "{rendered}");
+    }
+
+    #[test]
+    fn rollback_without_form_node_drops_form_widget_data_and_actions() {
+        #[derive(Clone)]
+        struct RollbackProps {
+            page: WorkspacePageView,
+            widget: ApprovedWidget,
+            ctx: WorkspaceRenderContext,
+        }
+
+        fn rollback_root(props: RollbackProps) -> Element {
+            let host = ApprovedWidgetHost::new("page-main", 1_200, vec![props.widget])
+                .with_form_port(FormPortHandle(Arc::new(DummyFormPort)));
+            let on_event: Option<EventHandler<ApprovedWidgetEvent>> =
+                Some(EventHandler::new(|_| {}));
+            let on_move: Option<EventHandler<String>> = None;
+            let on_action: Option<EventHandler<String>> = None;
+            rsx! {
+                WorkspacePageRenderer {
+                    page: props.page,
+                    cols: 4,
+                    max_rows: 12,
+                    ctx: Some(props.ctx),
+                    widgets: Some(host),
+                    on_move: on_move,
+                    on_action: on_action,
+                    on_widget_event: on_event,
+                }
+            }
+        }
+
+        let rolled = page(vec![field_value(
+            "note",
+            Some(FieldValueView::Text("rolled-back-value".to_owned())),
+        )]);
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            rollback_root,
+            RollbackProps {
+                page: rolled,
+                widget: live_form_widget(),
+                ctx: live_form_ctx(),
+            },
+        );
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        assert!(rendered.contains("rolled-back-value"), "{rendered}");
+        assert!(!rendered.contains("form-frm"), "{rendered}");
+        assert!(!rendered.contains("Shift note"), "{rendered}");
+        assert!(!rendered.contains("first"), "{rendered}");
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct RevisionPayload {
+        document: WorkspaceDocumentView,
+        host: ApprovedWidgetHost,
+        ctx: WorkspaceRenderContext,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct RevisionProps {
+        held: std::rc::Rc<std::cell::RefCell<Option<Signal<RevisionPayload>>>>,
+        initial: RevisionPayload,
+    }
+
+    fn revision_root(props: RevisionProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        rsx! {
+            WorkspaceRenderer {
+                document: payload.document,
+                cols: 4,
+                max_rows: 12,
+                ctx: Some(payload.ctx),
+                widgets: Some(payload.host),
+                on_move: Option::<EventHandler<String>>::None,
+                on_action: Option::<EventHandler<String>>::None,
+                on_widget_event: Some(EventHandler::new(|_| {})),
+            }
+        }
+    }
+
+    #[test]
+    fn revision_replacement_remounts_page_and_discards_form_draft() {
+        use crate::graph_editor::render_harness::{held, Live};
+        use crate::workspace_form::{FormField, FormFieldKind};
+
+        let widget = || ApprovedWidget::Form {
+            id: "frm".to_owned(),
+            dom_id: "form-frm".to_owned(),
+            title: "Shift note".to_owned(),
+            fields: vec![
+                FormField::new("note", "Note", FormFieldKind::Text).required(true),
+                FormField::new("reviewed", "Reviewed", FormFieldKind::Boolean),
+            ],
+            values: vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("first".to_owned())),
+                ),
+                (
+                    "reviewed".to_owned(),
+                    Some(FieldValueView::Boolean(false)),
+                ),
+            ],
+            seed: "menu-1:record-9".to_owned(),
+            presentation: FormPresentation::Inline,
+            grant: TableGrant::live_until(
+                vec!["record.edit".to_owned()],
+                9_000_000_000_000,
+            ),
+            now_ms: 0,
+        };
+        let document = |version: i64, note: &str| WorkspaceDocumentView {
+            id: "workspace-shift".to_owned(),
+            title: "Shift workspace".to_owned(),
+            version,
+            pages: vec![page(vec![
+                form_node("frm", vec!["note".to_owned()]),
+                field_value("note", Some(FieldValueView::Text(note.to_owned()))),
+            ])],
+        };
+        let ctx = live_form_ctx();
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = FormPortHandle(std::sync::Arc::new(CaptureFormPort(sent.clone())));
+        let host = ApprovedWidgetHost::new("page-main", 1_200, vec![widget()])
+            .with_form_port(port);
+        let first = document(1, "first");
+        let second = document(2, "second");
+        assert_eq!(first.pages[0].id, second.pages[0].id);
+        assert_ne!(page_stamp(&first.pages[0]), page_stamp(&second.pages[0]));
+        let held = held();
+        let mut live = Live::start(
+            revision_root,
+            RevisionProps {
+                held: held.clone(),
+                initial: RevisionPayload {
+                    document: first,
+                    host: host.clone(),
+                    ctx: ctx.clone(),
+                },
+            },
+            held,
+        );
+        assert!(live.text().contains("Save"), "{}", live.text());
+        live.pointer("click", "form-frm-reviewed");
+        live.click("Save");
+        {
+            let sent = sent.lock().expect("capture lock");
+            assert_eq!(sent.len(), 1);
+            assert_eq!(
+                sent[0]
+                    .values
+                    .iter()
+                    .find(|(id, _)| id == "reviewed")
+                    .map(|(_, value)| value.clone()),
+                Some(FieldValueView::Boolean(true))
+            );
+        }
+        live.set(RevisionPayload {
+            document: second,
+            host,
+            ctx,
+        });
+        assert!(live.text().contains("second"), "{}", live.text());
+        assert!(live.text().contains("Save"), "{}", live.text());
+        live.click("Save");
+        let sent = sent.lock().expect("capture lock");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent[1]
+                .values
+                .iter()
+                .find(|(id, _)| id == "reviewed")
+                .map(|(_, value)| value.clone()),
+            Some(FieldValueView::Boolean(false))
+        );
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct DirectPayload {
+        page: WorkspacePageView,
+        host: ApprovedWidgetHost,
+        ctx: WorkspaceRenderContext,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct DirectProps {
+        held: std::rc::Rc<std::cell::RefCell<Option<Signal<DirectPayload>>>>,
+        initial: DirectPayload,
+    }
+
+    fn direct_root(props: DirectProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        rsx! {
+            WorkspacePageRenderer {
+                page: payload.page,
+                cols: 4,
+                max_rows: 12,
+                ctx: Some(payload.ctx),
+                widgets: Some(payload.host),
+                on_move: Option::<EventHandler<String>>::None,
+                on_action: Option::<EventHandler<String>>::None,
+                on_widget_event: Some(EventHandler::new(|_| {})),
+            }
+        }
+    }
+
+    #[test]
+    fn direct_page_rebinds_bound_form_on_page_revision_change() {
+        use crate::graph_editor::render_harness::{held, Live};
+        use crate::workspace_form::{FormField, FormFieldKind};
+
+        let widget = ApprovedWidget::Form {
+            id: "frm".to_owned(),
+            dom_id: "form-frm".to_owned(),
+            title: "Shift note".to_owned(),
+            fields: vec![
+                FormField::new("note", "Note", FormFieldKind::Text).required(true),
+                FormField::new("reviewed", "Reviewed", FormFieldKind::Boolean),
+            ],
+            values: vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("first".to_owned())),
+                ),
+                (
+                    "reviewed".to_owned(),
+                    Some(FieldValueView::Boolean(false)),
+                ),
+            ],
+            seed: "menu-1:record-9".to_owned(),
+            presentation: FormPresentation::Inline,
+            grant: TableGrant::live_until(
+                vec!["record.edit".to_owned()],
+                9_000_000_000_000,
+            ),
+            now_ms: 0,
+        };
+        let page = |note: &str| {
+            page(vec![
+                form_node("frm", vec!["note".to_owned()]),
+                field_value("note", Some(FieldValueView::Text(note.to_owned()))),
+            ])
+        };
+        let ctx = live_form_ctx();
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = FormPortHandle(std::sync::Arc::new(CaptureFormPort(sent.clone())));
+        let host = ApprovedWidgetHost::new("page-main", 1_200, vec![widget]).with_form_port(port);
+        let held = held();
+        let mut live = Live::start(
+            direct_root,
+            DirectProps {
+                held: held.clone(),
+                initial: DirectPayload {
+                    page: page("first"),
+                    host: host.clone(),
+                    ctx: ctx.clone(),
+                },
+            },
+            held,
+        );
+        assert!(live.text().contains("Save"), "{}", live.text());
+        live.pointer("click", "form-frm-reviewed");
+        live.set(DirectPayload {
+            page: page("second"),
+            host,
+            ctx,
+        });
+        assert!(live.text().contains("second"), "{}", live.text());
+        assert!(live.text().contains("Save"), "{}", live.text());
+        live.click("Save");
+        let sent = sent.lock().expect("capture lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0]
+                .values
+                .iter()
+                .find(|(id, _)| id == "reviewed")
+                .map(|(_, value)| value.clone()),
+            Some(FieldValueView::Boolean(false))
+        );
+        assert_eq!(
+            sent[0]
+                .values
+                .iter()
+                .find(|(id, _)| id == "note")
+                .map(|(_, value)| value.clone()),
+            Some(FieldValueView::Text("first".to_owned()))
+        );
     }
 }
