@@ -2330,6 +2330,7 @@ dependencies = [
  "axum",
  "erpx-finance-server",
  "erpx-identity-access-server",
+ "erpx-platform-composition",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-workflow-server",
