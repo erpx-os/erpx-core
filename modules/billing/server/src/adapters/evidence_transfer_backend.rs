@@ -40,8 +40,8 @@ use crate::adapters::evidence_transfer_http::{
 use crate::adapters::evidence_transfer_postgres::PgBillingEvidenceTransfer;
 use crate::application::BillingFuture;
 use crate::application::evidence_transfer::{
-    EvidenceByteStore, EvidenceIntakePorts, FailClosedEvidenceIntake, UnavailableEvidenceByteStore,
-    download_evidence, upload_evidence,
+    DownloadOutcome, EvidenceByteStore, EvidenceIntakePorts, FailClosedEvidenceIntake,
+    UnavailableEvidenceByteStore, download_evidence, upload_evidence,
 };
 use crate::domain::actor::BillingActor;
 use crate::domain::command::request_invalid;
@@ -80,6 +80,19 @@ fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => backend_unavailable(),
+    }
+}
+
+fn download_response(
+    outcome: DownloadOutcome,
+) -> Result<BillingEvidenceDownloadHttpResponse, BusinessError> {
+    match outcome {
+        DownloadOutcome::Allowed(payload) => Ok(BillingEvidenceDownloadHttpResponse {
+            bytes: payload.bytes,
+            mime: payload.mime,
+            filename: payload.filename,
+        }),
+        DownloadOutcome::Denied(error) => Err(error),
     }
 }
 
@@ -955,11 +968,7 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
                 })
                 .await
                 .map_err(persistence)?;
-            Ok(BillingEvidenceDownloadHttpResponse {
-                bytes: downloaded.bytes,
-                mime: downloaded.mime,
-                filename: downloaded.filename,
-            })
+            download_response(downloaded)
         })
     }
 }
@@ -1332,5 +1341,23 @@ mod tests {
             assert!(block_on(store.put_if_absent(bad, &[1], "application/pdf", "z")).is_err());
         }
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn download_response_maps_allowed_and_rejects_denied_without_bytes() {
+        use crate::application::evidence_transfer::DownloadedEvidence;
+        use crate::domain::evidence_transfer::evidence_not_available;
+        let allowed = download_response(DownloadOutcome::Allowed(DownloadedEvidence {
+            bytes: vec![9],
+            mime: "application/pdf".into(),
+            filename: "a.pdf".into(),
+        }))
+        .unwrap();
+        assert_eq!(allowed.bytes, vec![9]);
+        assert_eq!(allowed.mime, "application/pdf");
+        assert_eq!(allowed.filename, "a.pdf");
+        let denied = download_response(DownloadOutcome::Denied(evidence_not_available()))
+            .unwrap_err();
+        assert_eq!(denied, evidence_not_available());
     }
 }

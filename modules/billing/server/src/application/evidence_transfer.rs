@@ -132,6 +132,12 @@ pub struct DownloadedEvidence {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DownloadOutcome {
+    Allowed(DownloadedEvidence),
+    Denied(BusinessError),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UploadOutcome {
     Created { id: String },
     Replay { id: String, state: String, pending: bool },
@@ -185,12 +191,13 @@ pub async fn download_evidence<
     command: &DownloadEvidence,
     event_id: &str,
     now: TimestampMillis,
-) -> Result<DownloadedEvidence, R::Error> {
+) -> Result<DownloadOutcome, R::Error> {
     actor.require_evidence_download(target, now)?;
     let evidence_id = command.validate()?;
     let row = repository
         .scoped_evidence(&evidence_id, target)
         .await?
+        .filter(|row| row.holding_id == target.as_str())
         .ok_or_else(evidence_not_found)?;
     if row.source_state != "available" {
         repository
@@ -201,7 +208,7 @@ pub async fn download_evidence<
                 now,
             )
             .await?;
-        return Err(evidence_not_available().into());
+        return Ok(DownloadOutcome::Denied(evidence_not_available()));
     }
     let bytes = store.get(&row.stored_key()).await.map_err(R::Error::from)?;
     let Some(bytes) = bytes else {
@@ -213,7 +220,7 @@ pub async fn download_evidence<
                 now,
             )
             .await?;
-        return Err(evidence_file_unavailable().into());
+        return Ok(DownloadOutcome::Denied(evidence_file_unavailable()));
     };
     repository
         .append_access(
@@ -223,11 +230,11 @@ pub async fn download_evidence<
             now,
         )
         .await?;
-    Ok(DownloadedEvidence {
+    Ok(DownloadOutcome::Allowed(DownloadedEvidence {
         bytes,
         mime: row.mime,
         filename: row.filename,
-    })
+    }))
 }
 
 pub async fn upload_evidence<
@@ -266,7 +273,12 @@ pub async fn upload_evidence<
     let id = repository.digest_text(&identity).await?;
     let sha = repository.digest_bytes(&command.bytes).await?;
     if let Some(old) = repository.existing_evidence(&id).await? {
-        if old.sha256 != sha || old.filename != validated.filename || old.mime != validated.mime {
+        if old.holding_id != target.as_str()
+            || old.size != i64::try_from(command.bytes.len()).unwrap_or(i64::MAX)
+            || old.sha256 != sha
+            || old.filename != validated.filename
+            || old.mime != validated.mime
+        {
             return Err(evidence_key_conflict().into());
         }
         let pending = old.is_pending();
@@ -496,7 +508,7 @@ mod tests {
         let target = HoldingId::new("h001").unwrap();
         let cmd = DownloadEvidence { evidence_id: "ev-1".into() };
         let mut denied = repo(Some(source("quarantined")));
-        let err = block_on(download_evidence(
+        let outcome = block_on(download_evidence(
             &mut denied,
             &FakeStore { object: Some(vec![9]), saved: true, head: None },
             &actor(true, "platform_admin"),
@@ -505,8 +517,8 @@ mod tests {
             "billing-access-1",
             now(),
         ))
-        .unwrap_err();
-        assert_eq!(err.code, "EVIDENCE_NOT_AVAILABLE");
+        .unwrap();
+        assert_eq!(outcome, DownloadOutcome::Denied(evidence_not_available()));
         assert_eq!(denied.access.lock().unwrap().as_slice(), ["denied:EVIDENCE_NOT_AVAILABLE"]);
 
         let mut allowed = repo(Some(source("available")));
@@ -520,6 +532,9 @@ mod tests {
             now(),
         ))
         .unwrap();
+        let DownloadOutcome::Allowed(got) = got else {
+            panic!("expected allowed download");
+        };
         assert_eq!(got.bytes, vec![9]);
         assert_eq!(allowed.access.lock().unwrap().as_slice(), ["allowed:"]);
     }
@@ -529,7 +544,7 @@ mod tests {
         let target = HoldingId::new("h001").unwrap();
         let cmd = DownloadEvidence { evidence_id: "ev-1".into() };
         let mut missing = repo(Some(source("available")));
-        let err = block_on(download_evidence(
+        let outcome = block_on(download_evidence(
             &mut missing,
             &FakeStore { object: None, saved: true, head: None },
             &actor(true, "platform_admin"),
@@ -538,8 +553,8 @@ mod tests {
             "billing-access-3",
             now(),
         ))
-        .unwrap_err();
-        assert_eq!(err.code, "NOT_FOUND");
+        .unwrap();
+        assert_eq!(outcome, DownloadOutcome::Denied(evidence_file_unavailable()));
         assert_eq!(missing.access.lock().unwrap().as_slice(), ["denied:FILE_UNAVAILABLE"]);
 
         let mut owner = repo(Some(source("available")));
@@ -605,6 +620,49 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(err.code, "ATTACHMENT_UPLOAD_FREEZE");
+    }
+
+    #[test]
+    fn upload_replay_rejects_foreign_holding_and_stale_size() {
+        let target = HoldingId::new("h001").unwrap();
+        let store = FakeStore { object: None, saved: true, head: None };
+
+        let mut foreign = repo(None);
+        let mut old = source("available");
+        old.holding_id = "h002".into();
+        foreign.existing = Some(old);
+        let err = block_on(upload_evidence(
+            &mut foreign, &store, &intake(), &actor(true, "platform_admin"), &target, &upload_cmd(), now(),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "KEY_CONFLICT");
+        assert!(foreign.retained.lock().unwrap().is_empty());
+
+        let mut stale = repo(None);
+        let mut old = source("available");
+        old.size = 4;
+        stale.existing = Some(old);
+        let err = block_on(upload_evidence(
+            &mut stale, &store, &intake(), &actor(true, "platform_admin"), &target, &upload_cmd(), now(),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "KEY_CONFLICT");
+        assert!(stale.retained.lock().unwrap().is_empty());
+
+        let mut foreign_download = repo(Some(source("available")));
+        foreign_download.scoped.as_mut().unwrap().holding_id = "h002".into();
+        let err = block_on(download_evidence(
+            &mut foreign_download,
+            &FakeStore { object: Some(vec![9]), saved: true, head: None },
+            &actor(true, "platform_admin"),
+            &target,
+            &DownloadEvidence { evidence_id: "ev-1".into() },
+            "billing-access-foreign",
+            now(),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "NOT_FOUND");
+        assert!(foreign_download.access.lock().unwrap().is_empty());
     }
 
     #[test]

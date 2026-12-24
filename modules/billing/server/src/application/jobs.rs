@@ -12,16 +12,22 @@ pub const EXPIRED_CODE: &str = "IDEMPOTENCY_WINDOW_EXPIRED";
 pub const PROGRESS_INVALID_CODE: &str = "BILLING_JOB_PROGRESS_INVALID";
 pub const KIND_UNSUPPORTED_CODE: &str = "BILLING_JOB_KIND_UNSUPPORTED";
 pub const PROCESSOR_UNAVAILABLE_CODE: &str = "BILLING_JOB_PROCESSOR_UNAVAILABLE";
+pub const SCOPE_INVALID_CODE: &str = "BILLING_JOB_SCOPE_INVALID";
 pub const RECONCILIATION_REQUIRED_CODE: &str = "BILLING_JOB_RECONCILIATION_REQUIRED";
 pub const TEST_OBJECT_REQUIRED_CODE: &str = "TEST_STRIPE_OBJECT_REQUIRED";
 pub const TOTAL_MISMATCH_CODE: &str = "STRIPE_TOTAL_MISMATCH";
 pub const PAID_IMMUTABLE_CODE: &str = "PAID_INVOICE_IMMUTABLE";
 pub const FALLBACK_CODE: &str = "STRIPE_RETRY_REQUIRED";
+pub const EVENT_RECONCILIATION_CODE: &str = "STRIPE_RECONCILIATION_REQUIRED";
+pub const STALE_MIRROR_MILLIS: i64 = 300_000;
+pub const PAID_TARGET_MIRROR_MILLIS: i64 = 6 * 3_600_000;
+pub const EVENT_RETRY_MILLIS: i64 = 60_000;
 
-const TERMINAL_CODES: [&str; 9] = [
+const TERMINAL_CODES: [&str; 10] = [
     EXPIRED_CODE,
     PROGRESS_INVALID_CODE,
     KIND_UNSUPPORTED_CODE,
+    SCOPE_INVALID_CODE,
     RECONCILIATION_REQUIRED_CODE,
     TOTAL_MISMATCH_CODE,
     PAID_IMMUTABLE_CODE,
@@ -56,7 +62,42 @@ pub struct DrainOutcome {
     pub completed: u32,
     pub rescheduled: u32,
     pub attention: u32,
+    pub events_applied: u32,
+    pub events_rescheduled: u32,
+    pub mirrored: u32,
     pub skipped_locked: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BillingEventFacts {
+    pub id: String,
+    pub payload_json: String,
+    pub attempts: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct MaskedCard {
+    pub id: String,
+    pub brand: String,
+    pub last4: String,
+    pub exp_month: i64,
+    pub exp_year: i64,
+    #[serde(skip)]
+    pub test_object: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetupIntentSnapshot {
+    pub customer_id: Option<String>,
+    pub status: String,
+    pub payment_method_id: Option<String>,
+    pub test_object: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CurrentCardFacts {
+    pub customer_id: Option<String>,
+    pub card_json: Option<String>,
 }
 
 fn holding_required() -> BusinessError {
@@ -157,6 +198,55 @@ pub fn known_kind(kind: &str) -> bool {
     matches!(kind, "issue" | "void" | "manual")
 }
 
+pub fn masked_card_json(card: &MaskedCard) -> Result<String, BusinessError> {
+    serde_json::to_string(card).map_err(|_| {
+        unavailable(
+            "BILLING_JOB_CARD_INVALID",
+            "Billing card facts are invalid.",
+        )
+    })
+}
+
+struct ParsedEvent {
+    event_type: String,
+    object_id: String,
+    invoice_ref: Option<String>,
+}
+
+fn event_invalid() -> BusinessError {
+    unavailable(
+        EVENT_RECONCILIATION_CODE,
+        "Stripe event payload is invalid.",
+    )
+}
+
+fn parse_event(raw: &str) -> Result<ParsedEvent, BusinessError> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| event_invalid())?;
+    let event_type = value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(event_invalid)?
+        .to_owned();
+    let object = value
+        .get("data")
+        .and_then(|data| data.get("object"))
+        .ok_or_else(event_invalid)?;
+    let object_id = object
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(event_invalid)?
+        .to_owned();
+    let invoice_ref = object
+        .get("invoice")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok(ParsedEvent {
+        event_type,
+        object_id,
+        invoice_ref,
+    })
+}
+
 pub trait BillingJobRepository: Send {
     type Error: From<BusinessError> + Send;
 
@@ -187,6 +277,63 @@ pub trait BillingJobRepository: Send {
         next_at: TimestampMillis,
         code: &'a str,
     ) -> BillingFuture<'a, (), Self::Error>;
+    fn advance<'a>(
+        &'a mut self,
+        holding_id: &'a str,
+        now: TimestampMillis,
+    ) -> BillingFuture<'a, (), Self::Error> {
+        let _ = (holding_id, now);
+        Box::pin(async move { Err(Self::Error::from(processor_unavailable())) })
+    }
+    fn pending_events<'a>(
+        &'a mut self,
+        holding_id: &'a str,
+        now: TimestampMillis,
+    ) -> BillingFuture<'a, Vec<BillingEventFacts>, Self::Error> {
+        let _ = (holding_id, now);
+        Box::pin(async move { Err(Self::Error::from(processor_unavailable())) })
+    }
+    fn event_invoice_ids<'a>(
+        &'a mut self,
+        holding_id: &'a str,
+        stripe_invoice_id: Option<&'a str>,
+    ) -> BillingFuture<'a, Vec<String>, Self::Error> {
+        let _ = (holding_id, stripe_invoice_id);
+        Box::pin(async move { Err(Self::Error::from(processor_unavailable())) })
+    }
+    fn apply_event<'a>(
+        &'a mut self,
+        event_id: &'a str,
+        now: TimestampMillis,
+    ) -> BillingFuture<'a, (), Self::Error> {
+        let _ = (event_id, now);
+        Box::pin(async move { Err(Self::Error::from(processor_unavailable())) })
+    }
+    fn reschedule_event<'a>(
+        &'a mut self,
+        event_id: &'a str,
+        next_at: TimestampMillis,
+        code: &'a str,
+    ) -> BillingFuture<'a, (), Self::Error> {
+        let _ = (event_id, next_at, code);
+        Box::pin(async move { Err(Self::Error::from(processor_unavailable())) })
+    }
+    fn stale_invoice_ids<'a>(
+        &'a mut self,
+        holding_id: &'a str,
+        before: TimestampMillis,
+    ) -> BillingFuture<'a, Vec<String>, Self::Error> {
+        let _ = (holding_id, before);
+        Box::pin(async move { Err(Self::Error::from(processor_unavailable())) })
+    }
+    fn paid_target_invoice_ids<'a>(
+        &'a mut self,
+        holding_id: &'a str,
+        before: TimestampMillis,
+    ) -> BillingFuture<'a, Vec<String>, Self::Error> {
+        let _ = (holding_id, before);
+        Box::pin(async move { Err(Self::Error::from(processor_unavailable())) })
+    }
 }
 
 pub trait BillingJobProcessor: Send + Sync {
@@ -196,6 +343,37 @@ pub trait BillingJobProcessor: Send + Sync {
         progress: &'a JobProgress,
         now: TimestampMillis,
     ) -> BillingFuture<'a, JobProgress, BusinessError>;
+    fn mirror_invoice_by_id<'a>(
+        &'a self,
+        holding_id: &'a str,
+        invoice_id: &'a str,
+        now: TimestampMillis,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = (holding_id, invoice_id, now);
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn process_setup_intent<'a>(
+        &'a self,
+        holding_id: &'a str,
+        setup_id: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = (holding_id, setup_id);
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn apply_subscription_event<'a>(
+        &'a self,
+        payload_json: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = payload_json;
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn sync_current_card<'a>(
+        &'a self,
+        holding_id: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = holding_id;
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
 }
 
 fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
@@ -383,6 +561,27 @@ pub trait BillingJobProviderPort: Send + Sync {
         stripe_invoice_id: &'a str,
         key: &'a str,
     ) -> BillingFuture<'a, bool, ProviderFault>;
+    fn setup_intent<'a>(
+        &'a self,
+        setup_id: &'a str,
+    ) -> BillingFuture<'a, SetupIntentSnapshot, ProviderFault> {
+        let _ = setup_id;
+        Box::pin(async move { Err(ProviderFault::Unknown) })
+    }
+    fn payment_method_card<'a>(
+        &'a self,
+        payment_method_id: &'a str,
+    ) -> BillingFuture<'a, Option<MaskedCard>, ProviderFault> {
+        let _ = payment_method_id;
+        Box::pin(async move { Err(ProviderFault::Unknown) })
+    }
+    fn customer_default_card<'a>(
+        &'a self,
+        customer_id: &'a str,
+    ) -> BillingFuture<'a, Option<MaskedCard>, ProviderFault> {
+        let _ = customer_id;
+        Box::pin(async move { Err(ProviderFault::Unknown) })
+    }
 }
 
 pub trait BillingJobEvidencePort: Send + Sync {
@@ -414,6 +613,66 @@ pub trait BillingJobEvidencePort: Send + Sync {
         &'a self,
         facts: &'a MirrorInvoiceFacts,
     ) -> BillingFuture<'a, (), BusinessError>;
+    fn invoice_facts_by_id<'a>(
+        &'a self,
+        holding_id: &'a str,
+        invoice_id: &'a str,
+    ) -> BillingFuture<'a, JobInvoiceFacts, BusinessError> {
+        let _ = (holding_id, invoice_id);
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn current_card_facts<'a>(
+        &'a self,
+        holding_id: &'a str,
+    ) -> BillingFuture<'a, CurrentCardFacts, BusinessError> {
+        let _ = holding_id;
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn retain_current_card<'a>(
+        &'a self,
+        holding_id: &'a str,
+        card_json: Option<&'a str>,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = (holding_id, card_json);
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn setup_customer<'a>(
+        &'a self,
+        holding_id: &'a str,
+    ) -> BillingFuture<'a, Option<String>, BusinessError> {
+        let _ = holding_id;
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn verified_setup_customer<'a>(
+        &'a self,
+        holding_id: &'a str,
+    ) -> BillingFuture<'a, Option<String>, BusinessError> {
+        let _ = holding_id;
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn retain_setup_state<'a>(
+        &'a self,
+        holding_id: &'a str,
+        status: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = (holding_id, status);
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn retain_setup_card<'a>(
+        &'a self,
+        holding_id: &'a str,
+        card_json: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = (holding_id, card_json);
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
+    fn apply_subscription_event<'a>(
+        &'a self,
+        payload_json: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        let _ = payload_json;
+        Box::pin(async move { Err(processor_unavailable()) })
+    }
 }
 
 pub struct ConcreteBillingJobProcessor<P, E> {
@@ -464,6 +723,22 @@ where
         Ok(snapshot)
     }
 
+    async fn require_finance_ready(
+        &self,
+        invoice: &JobInvoiceFacts,
+    ) -> Result<(), BusinessError> {
+        if invoice.rating_model == "target"
+            && self.projection_enabled
+            && !self.evidence.finance_ready().await?
+        {
+            return Err(unavailable(
+                "TEST_FINANCE_LEDGER_UNAVAILABLE",
+                "Test finance ledger is unavailable.",
+            ));
+        }
+        Ok(())
+    }
+
     async fn run(
         &self,
         job: &BillingJobFacts,
@@ -479,6 +754,7 @@ where
         {
             return Err(facts_invalid());
         }
+        self.require_finance_ready(&invoice).await?;
         match job.kind.as_str() {
             "issue" => {
                 self.issue(job, &account, &mut invoice, &mut progress, now)
@@ -505,15 +781,6 @@ where
         progress: &mut JobProgress,
         now: TimestampMillis,
     ) -> Result<(), BusinessError> {
-        if invoice.rating_model == "target"
-            && self.projection_enabled
-            && !self.evidence.finance_ready().await?
-        {
-            return Err(unavailable(
-                "TEST_FINANCE_LEDGER_UNAVAILABLE",
-                "Test finance ledger is unavailable.",
-            ));
-        }
         let mode = effective_mode(account);
         if invoice.stripe_id.is_none() {
             if window_expired(progress, now) {
@@ -663,18 +930,20 @@ where
             .await?;
         let finalized = self.get_test_invoice(stripe_invoice_id).await?;
         if finalized.status == "open" && mode == "auto" {
-            let collect = collect_key(&invoice.id);
-            match self
-                .provider
-                .advance_invoice(stripe_invoice_id, &collect)
-                .await
-            {
-                Ok(()) => {}
-                Err(ProviderFault::Rejected(error)) => return Err(error),
-                Err(ProviderFault::Unknown) => {
-                    let after = self.get_test_invoice(stripe_invoice_id).await?;
-                    if after.status == "draft" || after.auto_advance != Some(true) {
-                        return Err(reconciliation_required());
+            if finalized.auto_advance != Some(true) {
+                let collect = collect_key(&invoice.id);
+                match self
+                    .provider
+                    .advance_invoice(stripe_invoice_id, &collect)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(ProviderFault::Rejected(error)) => return Err(error),
+                    Err(ProviderFault::Unknown) => {
+                        let after = self.get_test_invoice(stripe_invoice_id).await?;
+                        if after.status == "draft" || after.auto_advance != Some(true) {
+                            return Err(reconciliation_required());
+                        }
                     }
                 }
             }
@@ -732,7 +1001,7 @@ where
     ) -> Result<(), BusinessError> {
         let stripe_invoice_id = stripe_required(invoice)?;
         let current = self.get_test_invoice(&stripe_invoice_id).await?;
-        if current.status == "open" {
+        if current.status == "open" && current.auto_advance != Some(false) {
             let key = manual_key(&job.id);
             match self.provider.pause_invoice(&stripe_invoice_id, &key).await {
                 Ok(()) => {}
@@ -784,6 +1053,87 @@ where
     }
 }
 
+impl<P, E> ConcreteBillingJobProcessor<P, E>
+where
+    P: BillingJobProviderPort,
+    E: BillingJobEvidencePort,
+{
+    async fn run_mirror_by_id(
+        &self,
+        holding_id: &str,
+        invoice_id: &str,
+        now: TimestampMillis,
+    ) -> Result<(), BusinessError> {
+        let invoice = self.evidence.invoice_facts_by_id(holding_id, invoice_id).await?;
+        if invoice.id != invoice_id || invoice.holding_id != holding_id {
+            return Err(facts_invalid());
+        }
+        self.mirror(&invoice, now).await
+    }
+
+    async fn run_setup_intent(
+        &self,
+        holding_id: &str,
+        setup_id: &str,
+    ) -> Result<(), BusinessError> {
+        let setup = self.provider.setup_intent(setup_id).await.map_err(map_fault)?;
+        require_test_object(setup.test_object)?;
+        let account_customer = self.evidence.setup_customer(holding_id).await?;
+        if setup.customer_id != account_customer {
+            return Err(unavailable(
+                "SETUP_CUSTOMER_MISMATCH",
+                "SetupIntent customer does not match the billing account.",
+            ));
+        }
+        self.evidence
+            .retain_setup_state(holding_id, &setup.status)
+            .await?;
+        if setup.status == "succeeded" {
+            let verified = self.evidence.verified_setup_customer(holding_id).await?;
+            if verified.is_some() && verified == setup.customer_id {
+                if let Some(payment_method_id) = setup.payment_method_id.as_deref() {
+                    let card = self
+                        .provider
+                        .payment_method_card(payment_method_id)
+                        .await
+                        .map_err(map_fault)?;
+                    if let Some(card) = card {
+                        require_test_object(card.test_object)?;
+                        let raw = masked_card_json(&card)?;
+                        self.evidence.retain_setup_card(holding_id, &raw).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_card_sync(&self, holding_id: &str) -> Result<(), BusinessError> {
+        let current = self.evidence.current_card_facts(holding_id).await?;
+        let Some(customer_id) = current.customer_id.as_deref() else {
+            return Ok(());
+        };
+        let card = self
+            .provider
+            .customer_default_card(customer_id)
+            .await
+            .map_err(map_fault)?;
+        let masked = match card {
+            Some(card) => {
+                require_test_object(card.test_object)?;
+                Some(masked_card_json(&card)?)
+            }
+            None => None,
+        };
+        if masked != current.card_json {
+            self.evidence
+                .retain_current_card(holding_id, masked.as_deref())
+                .await?;
+        }
+        Ok(())
+    }
+}
+
 impl<P, E> BillingJobProcessor for ConcreteBillingJobProcessor<P, E>
 where
     P: BillingJobProviderPort,
@@ -797,10 +1147,39 @@ where
     ) -> BillingFuture<'a, JobProgress, BusinessError> {
         Box::pin(async move { self.run(job, progress, now).await })
     }
+    fn mirror_invoice_by_id<'a>(
+        &'a self,
+        holding_id: &'a str,
+        invoice_id: &'a str,
+        now: TimestampMillis,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        Box::pin(async move { self.run_mirror_by_id(holding_id, invoice_id, now).await })
+    }
+    fn process_setup_intent<'a>(
+        &'a self,
+        holding_id: &'a str,
+        setup_id: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        Box::pin(async move { self.run_setup_intent(holding_id, setup_id).await })
+    }
+    fn apply_subscription_event<'a>(
+        &'a self,
+        payload_json: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            self.evidence.apply_subscription_event(payload_json).await
+        })
+    }
+    fn sync_current_card<'a>(
+        &'a self,
+        holding_id: &'a str,
+    ) -> BillingFuture<'a, (), BusinessError> {
+        Box::pin(async move { self.run_card_sync(holding_id).await })
+    }
 }
 
-fn require_test(snapshot: &ProviderInvoiceSnapshot) -> Result<(), BusinessError> {
-    if snapshot.test_object {
+fn require_test_object(test_object: bool) -> Result<(), BusinessError> {
+    if test_object {
         Ok(())
     } else {
         Err(unavailable(
@@ -808,6 +1187,10 @@ fn require_test(snapshot: &ProviderInvoiceSnapshot) -> Result<(), BusinessError>
             "Only Stripe Sandbox test objects are accepted.",
         ))
     }
+}
+
+fn require_test(snapshot: &ProviderInvoiceSnapshot) -> Result<(), BusinessError> {
+    require_test_object(snapshot.test_object)
 }
 
 fn effective_mode(account: &JobAccountFacts) -> &'static str {
@@ -876,12 +1259,25 @@ async fn reschedule<R: BillingJobRepository>(
 async fn run_jobs<R: BillingJobRepository>(
     repository: &mut R,
     processor: &dyn BillingJobProcessor,
+    holding_id: &str,
     jobs: Vec<BillingJobFacts>,
     now: TimestampMillis,
     outcome: &mut DrainOutcome,
 ) -> Result<(), R::Error> {
     outcome.claimed = jobs.len() as u32;
+    let mut seen: Vec<String> = Vec::new();
     for job in &jobs {
+        if job.id.trim().is_empty() || job.holding_id != holding_id {
+            continue;
+        }
+        if seen.contains(&job.id) {
+            continue;
+        }
+        seen.push(job.id.clone());
+        if job.invoice_id.trim().is_empty() {
+            reschedule(repository, job, now, SCOPE_INVALID_CODE, outcome).await?;
+            continue;
+        }
         if !known_kind(&job.kind) {
             reschedule(
                 repository,
@@ -969,6 +1365,85 @@ pub async fn drain_billing_jobs<R: BillingJobRepository>(
     }
 }
 
+async fn process_event<R: BillingJobRepository>(
+    repository: &mut R,
+    processor: &dyn BillingJobProcessor,
+    holding_id: &str,
+    now: TimestampMillis,
+    event: &BillingEventFacts,
+    outcome: &mut DrainOutcome,
+) -> Result<(), R::Error> {
+    let parsed = parse_event(&event.payload_json).map_err(R::Error::from)?;
+    let stripe_ref = if parsed.event_type.starts_with("invoice.") {
+        Some(parsed.object_id.as_str())
+    } else {
+        parsed.invoice_ref.as_deref()
+    };
+    let matches = repository.event_invoice_ids(holding_id, stripe_ref).await?;
+    for invoice_id in &matches {
+        processor
+            .mirror_invoice_by_id(holding_id, invoice_id, now)
+            .await
+            .map_err(R::Error::from)?;
+        outcome.mirrored += 1;
+    }
+    if parsed.event_type.starts_with("setup_intent.") {
+        processor
+            .process_setup_intent(holding_id, &parsed.object_id)
+            .await
+            .map_err(R::Error::from)?;
+    }
+    if parsed.event_type.starts_with("customer.subscription.") {
+        processor
+            .apply_subscription_event(&event.payload_json)
+            .await
+            .map_err(R::Error::from)?;
+    }
+    repository.apply_event(&event.id, now).await
+}
+
+async fn run_event<R: BillingJobRepository>(
+    repository: &mut R,
+    processor: &dyn BillingJobProcessor,
+    holding_id: &str,
+    now: TimestampMillis,
+    event: &BillingEventFacts,
+    outcome: &mut DrainOutcome,
+) -> Result<(), R::Error> {
+    match process_event(repository, processor, holding_id, now, event, outcome).await {
+        Ok(()) => {
+            outcome.events_applied += 1;
+            Ok(())
+        }
+        Err(_) => {
+            let next_at = TimestampMillis::new(now.get().saturating_add(EVENT_RETRY_MILLIS));
+            repository
+                .reschedule_event(&event.id, next_at, EVENT_RECONCILIATION_CODE)
+                .await?;
+            outcome.events_rescheduled += 1;
+            Ok(())
+        }
+    }
+}
+
+async fn mirror_ids(
+    processor: &dyn BillingJobProcessor,
+    holding_id: &str,
+    now: TimestampMillis,
+    invoice_ids: &[String],
+    outcome: &mut DrainOutcome,
+) {
+    for invoice_id in invoice_ids {
+        if processor
+            .mirror_invoice_by_id(holding_id, invoice_id, now)
+            .await
+            .is_ok()
+        {
+            outcome.mirrored += 1;
+        }
+    }
+}
+
 async fn run_claimed<R: BillingJobRepository>(
     repository: &mut R,
     processor: &dyn BillingJobProcessor,
@@ -976,10 +1451,25 @@ async fn run_claimed<R: BillingJobRepository>(
     now: TimestampMillis,
     limit: u32,
 ) -> Result<DrainOutcome, R::Error> {
+    repository.advance(holding_id, now).await?;
+    let _ = processor.sync_current_card(holding_id).await;
     let mut jobs = repository.pending_jobs(holding_id, now, limit).await?;
     jobs.truncate(limit as usize);
     let mut outcome = DrainOutcome::default();
-    run_jobs(repository, processor, jobs, now, &mut outcome).await?;
+    run_jobs(repository, processor, holding_id, jobs, now, &mut outcome).await?;
+    let events = repository.pending_events(holding_id, now).await?;
+    for event in &events {
+        run_event(repository, processor, holding_id, now, event, &mut outcome).await?;
+    }
+    let stale_before = TimestampMillis::new(now.get().saturating_sub(STALE_MIRROR_MILLIS));
+    let stale = repository.stale_invoice_ids(holding_id, stale_before).await?;
+    mirror_ids(processor, holding_id, now, &stale, &mut outcome).await;
+    let paid_before =
+        TimestampMillis::new(now.get().saturating_sub(PAID_TARGET_MIRROR_MILLIS));
+    let paid_target = repository
+        .paid_target_invoice_ids(holding_id, paid_before)
+        .await?;
+    mirror_ids(processor, holding_id, now, &paid_target, &mut outcome).await;
     Ok(outcome)
 }
 
@@ -1005,6 +1495,10 @@ mod tests {
     struct FakeRepo {
         locked: bool,
         jobs: VecDeque<BillingJobFacts>,
+        events: VecDeque<BillingEventFacts>,
+        event_invoices: Vec<String>,
+        stale: Vec<String>,
+        paid_target: Vec<String>,
         log: Mutex<Vec<String>>,
     }
 
@@ -1013,6 +1507,10 @@ mod tests {
             Self {
                 locked: true,
                 jobs: jobs.into(),
+                events: VecDeque::new(),
+                event_invoices: Vec::new(),
+                stale: Vec::new(),
+                paid_target: Vec::new(),
                 log: Mutex::new(Vec::new()),
             }
         }
@@ -1080,6 +1578,88 @@ mod tests {
             ));
             Box::pin(async { Ok(()) })
         }
+        fn advance<'a>(
+            &'a mut self,
+            holding_id: &'a str,
+            now: TimestampMillis,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("advance:{holding_id}:{}", now.get()));
+            Box::pin(async { Ok(()) })
+        }
+        fn pending_events<'a>(
+            &'a mut self,
+            holding_id: &'a str,
+            now: TimestampMillis,
+        ) -> BillingFuture<'a, Vec<BillingEventFacts>, Self::Error> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("events:{holding_id}:{}", now.get()));
+            let events: Vec<BillingEventFacts> = self.events.drain(..).collect();
+            Box::pin(async move { Ok(events) })
+        }
+        fn event_invoice_ids<'a>(
+            &'a mut self,
+            holding_id: &'a str,
+            stripe_invoice_id: Option<&'a str>,
+        ) -> BillingFuture<'a, Vec<String>, Self::Error> {
+            self.log.lock().unwrap().push(format!(
+                "event-invoices:{holding_id}:{}",
+                stripe_invoice_id.unwrap_or("-")
+            ));
+            let matches = self.event_invoices.clone();
+            Box::pin(async move { Ok(matches) })
+        }
+        fn apply_event<'a>(
+            &'a mut self,
+            event_id: &'a str,
+            now: TimestampMillis,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("apply-event:{event_id}:{}", now.get()));
+            Box::pin(async { Ok(()) })
+        }
+        fn reschedule_event<'a>(
+            &'a mut self,
+            event_id: &'a str,
+            next_at: TimestampMillis,
+            code: &'a str,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            self.log.lock().unwrap().push(format!(
+                "reschedule-event:{event_id}:{}:{code}",
+                next_at.get()
+            ));
+            Box::pin(async { Ok(()) })
+        }
+        fn stale_invoice_ids<'a>(
+            &'a mut self,
+            holding_id: &'a str,
+            before: TimestampMillis,
+        ) -> BillingFuture<'a, Vec<String>, Self::Error> {
+            self.log.lock().unwrap().push(format!(
+                "stale:{holding_id}:{}",
+                before.get()
+            ));
+            let stale = self.stale.clone();
+            Box::pin(async move { Ok(stale) })
+        }
+        fn paid_target_invoice_ids<'a>(
+            &'a mut self,
+            holding_id: &'a str,
+            before: TimestampMillis,
+        ) -> BillingFuture<'a, Vec<String>, Self::Error> {
+            self.log.lock().unwrap().push(format!(
+                "paid-target:{holding_id}:{}",
+                before.get()
+            ));
+            let paid = self.paid_target.clone();
+            Box::pin(async move { Ok(paid) })
+        }
     }
 
     struct FailClosedBillingJobProcessor;
@@ -1099,35 +1679,46 @@ mod tests {
 
     struct FakeProcessor {
         seen: Mutex<Seen>,
+        calls: Mutex<Vec<String>>,
         fail: Option<BusinessError>,
         ret_expired: bool,
+        mirror_fails: bool,
     }
 
     impl FakeProcessor {
         fn ok() -> Self {
             Self {
                 seen: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
                 fail: None,
                 ret_expired: false,
+                mirror_fails: false,
             }
         }
         fn failing(code: &'static str) -> Self {
             Self {
                 seen: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
                 fail: Some(BusinessError::new(
                     FailureKind::Unavailable,
                     code,
                     "fake failure",
                 )),
                 ret_expired: false,
+                mirror_fails: false,
             }
         }
         fn expired_return() -> Self {
             Self {
                 seen: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
                 fail: None,
                 ret_expired: true,
+                mirror_fails: false,
             }
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
         }
     }
 
@@ -1163,6 +1754,56 @@ mod tests {
                     }
                 }
             })
+        }
+        fn mirror_invoice_by_id<'a>(
+            &'a self,
+            holding_id: &'a str,
+            invoice_id: &'a str,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("mirror:{holding_id}:{invoice_id}"));
+            let fails = self.mirror_fails;
+            Box::pin(async move {
+                if fails {
+                    Err(processor_unavailable())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        fn process_setup_intent<'a>(
+            &'a self,
+            holding_id: &'a str,
+            setup_id: &'a str,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("setup:{holding_id}:{setup_id}"));
+            Box::pin(async move { Ok(()) })
+        }
+        fn apply_subscription_event<'a>(
+            &'a self,
+            payload_json: &'a str,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("subscription:{payload_json}"));
+            Box::pin(async move { Ok(()) })
+        }
+        fn sync_current_card<'a>(
+            &'a self,
+            holding_id: &'a str,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("sync-card:{holding_id}"));
+            Box::pin(async move { Ok(()) })
         }
     }
 
@@ -1204,14 +1845,15 @@ mod tests {
         );
         let log = repo.log();
         assert_eq!(log[0], "lock:billing:h001");
-        assert_eq!(log[1], "pending:h001:25");
+        assert_eq!(log[1], format!("advance:h001:{NOW}"));
+        assert_eq!(log[2], "pending:h001:25");
         assert!(
-            log[2].starts_with("retain:job-1:")
-                && log[2].contains(&format!("\"operationAt\":{NOW}"))
+            log[3].starts_with("retain:job-1:")
+                && log[3].contains(&format!("\"operationAt\":{NOW}"))
         );
-        assert_eq!(log[4], "complete:job-1");
-        assert_eq!(log[7], "complete:job-2");
-        assert_eq!(log[8], "unlock:billing:h001");
+        assert_eq!(log[5], "complete:job-1");
+        assert_eq!(log[8], "complete:job-2");
+        assert_eq!(log[12], "unlock:billing:h001");
     }
 
     #[test]
@@ -1240,11 +1882,11 @@ mod tests {
         let processor = FakeProcessor::ok();
         let outcome = drain(&mut repo, &processor, 1).unwrap();
         assert_eq!(outcome.claimed, 1);
-        assert_eq!(repo.log()[1], "pending:h001:1");
+        assert_eq!(repo.log()[2], "pending:h001:1");
         let mut repo = FakeRepo::new(vec![job("job-1", "issue", 0, "{}")]);
         let outcome = drain(&mut repo, &processor, 100).unwrap();
         assert_eq!(outcome.claimed, 1);
-        assert_eq!(repo.log()[1], "pending:h001:25");
+        assert_eq!(repo.log()[2], "pending:h001:25");
     }
 
     #[test]
@@ -1266,7 +1908,7 @@ mod tests {
         assert_eq!(outcome.attention, 1);
         assert!(processor.seen.lock().unwrap().is_empty());
         assert_eq!(
-            repo.log()[2],
+            repo.log()[3],
             format!("reschedule:job-1:attention:{}:{EXPIRED_CODE}", NOW + 60_000)
         );
     }
@@ -1284,16 +1926,16 @@ mod tests {
         let log = repo.log();
         let old = NOW - IDEMPOTENCY_WINDOW_MILLIS - 1;
         assert!(
-            log[3].starts_with("retain:job-1:")
-                && log[3].contains(&format!("\"operationAt\":{old}"))
-                && log[3].contains("\"finalized\":true")
+            log[4].starts_with("retain:job-1:")
+                && log[4].contains(&format!("\"operationAt\":{old}"))
+                && log[4].contains("\"finalized\":true")
         );
         assert_eq!(
-            log[4],
+            log[5],
             format!("reschedule:job-1:attention:{}:{EXPIRED_CODE}", NOW + 30_000)
         );
         assert!(!log.iter().any(|entry| entry == "complete:job-1"));
-        assert_eq!(log[5], "unlock:billing:h001");
+        assert_eq!(log[9], "unlock:billing:h001");
     }
 
     #[test]
@@ -1309,12 +1951,12 @@ mod tests {
         assert!(processor.seen.lock().unwrap().is_empty());
         let log = repo.log();
         assert!(
-            log[2].starts_with("reschedule:job-1:attention:")
-                && log[2].ends_with(PROGRESS_INVALID_CODE)
+            log[3].starts_with("reschedule:job-1:attention:")
+                && log[3].ends_with(PROGRESS_INVALID_CODE)
         );
         assert!(
-            log[3].starts_with("reschedule:job-2:attention:")
-                && log[3].ends_with(KIND_UNSUPPORTED_CODE)
+            log[4].starts_with("reschedule:job-2:attention:")
+                && log[4].ends_with(KIND_UNSUPPORTED_CODE)
         );
     }
 
@@ -1326,7 +1968,7 @@ mod tests {
         assert_eq!(outcome.rescheduled, 1);
         assert_eq!(outcome.attention, 0);
         assert_eq!(
-            repo.log()[3],
+            repo.log()[4],
             format!("reschedule:job-1:pending:{}:STRIPE_TIMEOUT", NOW + 60_000)
         );
         let mut repo = FakeRepo::new(vec![job("job-1", "issue", 5, "{}")]);
@@ -1334,11 +1976,41 @@ mod tests {
         let outcome = drain(&mut repo, &processor, 25).unwrap();
         assert_eq!(outcome.attention, 1);
         assert_eq!(
-            repo.log()[3],
+            repo.log()[4],
             format!(
                 "reschedule:job-1:attention:{}:{FALLBACK_CODE}",
                 NOW + 960_000
             )
+        );
+    }
+
+    #[test]
+    fn out_of_scope_duplicate_and_subjectless_jobs_are_not_executed() {
+        let mut foreign = job("job-foreign", "issue", 0, "{}");
+        foreign.holding_id = "h002".into();
+        let mut subjectless = job("job-subjectless", "issue", 0, "{}");
+        subjectless.invoice_id = String::new();
+        let mut repo = FakeRepo::new(vec![
+            foreign,
+            subjectless,
+            job("job-1", "issue", 0, "{}"),
+            job("job-1", "issue", 0, "{}"),
+        ]);
+        let processor = FakeProcessor::ok();
+        let outcome = drain(&mut repo, &processor, 25).unwrap();
+        assert_eq!(outcome.completed, 1);
+        assert_eq!(outcome.attention, 1);
+        assert_eq!(processor.seen.lock().unwrap().len(), 1);
+        let log = repo.log();
+        assert!(log.iter().any(|entry| entry
+            .starts_with("reschedule:job-subjectless:attention:")
+            && entry.ends_with(SCOPE_INVALID_CODE)));
+        assert!(!log.iter().any(|entry| entry.contains("job-foreign")));
+        assert_eq!(
+            log.iter()
+                .filter(|entry| entry.as_str() == "complete:job-1")
+                .count(),
+            1
         );
     }
 
@@ -1349,7 +2021,7 @@ mod tests {
         assert_eq!(outcome.completed, 0);
         assert_eq!(outcome.rescheduled, 1);
         assert!(
-            repo.log()[3].ends_with(PROCESSOR_UNAVAILABLE_CODE)
+            repo.log()[4].ends_with(PROCESSOR_UNAVAILABLE_CODE)
         );
     }
 
@@ -1371,6 +2043,12 @@ mod tests {
         unknown_void: bool,
         unknown_pause: bool,
         unknown_advance: bool,
+        setup_customer_id: Option<String>,
+        setup_status: String,
+        setup_payment_method: Option<String>,
+        setup_test_object: bool,
+        default_card: Option<MaskedCard>,
+        payment_card: Option<MaskedCard>,
     }
 
     #[derive(Clone)]
@@ -1399,6 +2077,12 @@ mod tests {
                     unknown_void: false,
                     unknown_pause: false,
                     unknown_advance: false,
+                    setup_customer_id: Some("cus_test_1".into()),
+                    setup_status: "succeeded".into(),
+                    setup_payment_method: Some("pm_test_1".into()),
+                    setup_test_object: true,
+                    default_card: None,
+                    payment_card: None,
                 })),
             }
         }
@@ -1646,6 +2330,44 @@ mod tests {
             };
             Box::pin(async move { Ok(sent) })
         }
+        fn setup_intent<'a>(
+            &'a self,
+            setup_id: &'a str,
+        ) -> BillingFuture<'a, SetupIntentSnapshot, ProviderFault> {
+            let snapshot = {
+                let mut state = self.state.lock().unwrap();
+                state.calls.push(format!("setup-intent:{setup_id}"));
+                SetupIntentSnapshot {
+                    customer_id: state.setup_customer_id.clone(),
+                    status: state.setup_status.clone(),
+                    payment_method_id: state.setup_payment_method.clone(),
+                    test_object: state.setup_test_object,
+                }
+            };
+            Box::pin(async move { Ok(snapshot) })
+        }
+        fn payment_method_card<'a>(
+            &'a self,
+            payment_method_id: &'a str,
+        ) -> BillingFuture<'a, Option<MaskedCard>, ProviderFault> {
+            let card = {
+                let mut state = self.state.lock().unwrap();
+                state.calls.push(format!("pm-card:{payment_method_id}"));
+                state.payment_card.clone()
+            };
+            Box::pin(async move { Ok(card) })
+        }
+        fn customer_default_card<'a>(
+            &'a self,
+            customer_id: &'a str,
+        ) -> BillingFuture<'a, Option<MaskedCard>, ProviderFault> {
+            let card = {
+                let mut state = self.state.lock().unwrap();
+                state.calls.push(format!("default-card:{customer_id}"));
+                state.default_card.clone()
+            };
+            Box::pin(async move { Ok(card) })
+        }
     }
 
     struct FakeEvidenceState {
@@ -1653,6 +2375,10 @@ mod tests {
         account: JobAccountFacts,
         calls: Vec<String>,
         finance_ready: bool,
+        mirror_fails: bool,
+        current_card: CurrentCardFacts,
+        setup_customer: Option<String>,
+        verified_setup_customer: Option<String>,
     }
 
     #[derive(Clone)]
@@ -1668,6 +2394,10 @@ mod tests {
                     account,
                     calls: Vec::new(),
                     finance_ready: true,
+                    mirror_fails: false,
+                    current_card: CurrentCardFacts::default(),
+                    setup_customer: Some("cus_test_1".into()),
+                    verified_setup_customer: Some("cus_test_1".into()),
                 })),
             }
         }
@@ -1739,6 +2469,102 @@ mod tests {
                 "mirror:{}:{}:{}",
                 facts.invoice_id, facts.status, facts.previous_status
             ));
+            let fails = self.state.lock().unwrap().mirror_fails;
+            Box::pin(async move {
+                if fails {
+                    Err(processor_unavailable())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        fn invoice_facts_by_id<'a>(
+            &'a self,
+            holding_id: &'a str,
+            invoice_id: &'a str,
+        ) -> BillingFuture<'a, JobInvoiceFacts, BusinessError> {
+            self.state.lock().unwrap().calls.push(format!(
+                "invoice-by-id:{holding_id}:{invoice_id}"
+            ));
+            let invoice = self.state.lock().unwrap().invoice.clone();
+            Box::pin(async move { Ok(invoice) })
+        }
+        fn current_card_facts<'a>(
+            &'a self,
+            holding_id: &'a str,
+        ) -> BillingFuture<'a, CurrentCardFacts, BusinessError> {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("current-card:{holding_id}"));
+            let current = self.state.lock().unwrap().current_card.clone();
+            Box::pin(async move { Ok(current) })
+        }
+        fn retain_current_card<'a>(
+            &'a self,
+            holding_id: &'a str,
+            card_json: Option<&'a str>,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.state.lock().unwrap().calls.push(format!(
+                "retain-card:{holding_id}:{}",
+                card_json.unwrap_or("-")
+            ));
+            Box::pin(async { Ok(()) })
+        }
+        fn setup_customer<'a>(
+            &'a self,
+            holding_id: &'a str,
+        ) -> BillingFuture<'a, Option<String>, BusinessError> {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("setup-customer:{holding_id}"));
+            let customer = self.state.lock().unwrap().setup_customer.clone();
+            Box::pin(async move { Ok(customer) })
+        }
+        fn verified_setup_customer<'a>(
+            &'a self,
+            holding_id: &'a str,
+        ) -> BillingFuture<'a, Option<String>, BusinessError> {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("verified-setup:{holding_id}"));
+            let customer = self.state.lock().unwrap().verified_setup_customer.clone();
+            Box::pin(async move { Ok(customer) })
+        }
+        fn retain_setup_state<'a>(
+            &'a self,
+            holding_id: &'a str,
+            status: &'a str,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.state.lock().unwrap().calls.push(format!(
+                "retain-setup-state:{holding_id}:{status}"
+            ));
+            Box::pin(async { Ok(()) })
+        }
+        fn retain_setup_card<'a>(
+            &'a self,
+            holding_id: &'a str,
+            card_json: &'a str,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.state.lock().unwrap().calls.push(format!(
+                "retain-setup-card:{holding_id}:{card_json}"
+            ));
+            Box::pin(async { Ok(()) })
+        }
+        fn apply_subscription_event<'a>(
+            &'a self,
+            payload_json: &'a str,
+        ) -> BillingFuture<'a, (), BusinessError> {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("apply-subscription:{payload_json}"));
             Box::pin(async { Ok(()) })
         }
     }
@@ -2102,5 +2928,322 @@ mod tests {
             .calls()
             .iter()
             .any(|call| call.starts_with("mirror:")));
+    }
+
+    fn masked_card() -> MaskedCard {
+        MaskedCard {
+            id: "pm_test_1".into(),
+            brand: "visa".into(),
+            last4: "4242".into(),
+            exp_month: 12,
+            exp_year: 2030,
+            test_object: true,
+        }
+    }
+
+    const MASKED_CARD_JSON: &str =
+        "{\"id\":\"pm_test_1\",\"brand\":\"visa\",\"last4\":\"4242\",\"exp_month\":12,\"exp_year\":2030}";
+
+    #[test]
+    fn drain_runs_advance_card_sync_jobs_events_and_mirror_sweeps_in_ts_order() {
+        let mut repo = FakeRepo::new(vec![job("job-1", "issue", 0, "{}")]);
+        repo.events = vec![BillingEventFacts {
+            id: "evt-1".into(),
+            payload_json: "{\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_test_1\"}}}"
+                .into(),
+            attempts: 0,
+        }]
+        .into();
+        repo.event_invoices = vec!["inv-1".into()];
+        repo.stale = vec!["inv-2".into()];
+        repo.paid_target = vec!["inv-3".into()];
+        let processor = FakeProcessor::ok();
+        let outcome = drain(&mut repo, &processor, 25).unwrap();
+        assert_eq!(outcome.completed, 1);
+        assert_eq!(outcome.events_applied, 1);
+        assert_eq!(outcome.events_rescheduled, 0);
+        assert_eq!(outcome.mirrored, 3);
+        assert_eq!(
+            processor.calls().as_slice(),
+            [
+                "sync-card:h001",
+                "mirror:h001:inv-1",
+                "mirror:h001:inv-2",
+                "mirror:h001:inv-3",
+            ]
+        );
+        let log = repo.log();
+        assert_eq!(log[1], format!("advance:h001:{NOW}"));
+        assert_eq!(log[6], format!("events:h001:{NOW}"));
+        assert_eq!(log[7], "event-invoices:h001:in_test_1");
+        assert_eq!(log[8], format!("apply-event:evt-1:{NOW}"));
+        assert_eq!(log[9], format!("stale:h001:{}", NOW - STALE_MIRROR_MILLIS));
+        assert_eq!(
+            log[10],
+            format!("paid-target:h001:{}", NOW - PAID_TARGET_MIRROR_MILLIS)
+        );
+        assert_eq!(log[11], "unlock:billing:h001");
+    }
+
+    #[test]
+    fn failed_event_mirror_reschedules_event_and_sweep_continues() {
+        let mut repo = FakeRepo::new(vec![]);
+        repo.events = vec![BillingEventFacts {
+            id: "evt-1".into(),
+            payload_json: "{\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_test_1\"}}}"
+                .into(),
+            attempts: 0,
+        }]
+        .into();
+        repo.event_invoices = vec!["inv-1".into()];
+        repo.stale = vec!["inv-2".into()];
+        let mut processor = FakeProcessor::ok();
+        processor.mirror_fails = true;
+        let outcome = drain(&mut repo, &processor, 25).unwrap();
+        assert_eq!(outcome.events_applied, 0);
+        assert_eq!(outcome.events_rescheduled, 1);
+        assert_eq!(outcome.mirrored, 0);
+        let log = repo.log();
+        assert!(log.contains(&format!(
+            "reschedule-event:evt-1:{}:{EVENT_RECONCILIATION_CODE}",
+            NOW + EVENT_RETRY_MILLIS
+        )));
+        assert!(!log.iter().any(|entry| entry.starts_with("apply-event:")));
+        assert!(processor.calls().contains(&"mirror:h001:inv-2".to_owned()));
+    }
+
+    #[test]
+    fn setup_intent_retains_state_and_verified_card_only() {
+        let provider = FakeProvider::new();
+        provider.state.lock().unwrap().payment_card = Some(masked_card());
+        let evidence = FakeEvidence::new(job_invoice("manual", None), job_account("manual"));
+        let processor = concrete(&provider, &evidence);
+        block_on(processor.process_setup_intent("h001", "seti_1")).unwrap();
+        let calls = evidence.calls();
+        assert!(calls.contains(&"retain-setup-state:h001:succeeded".to_owned()));
+        assert!(calls
+            .iter()
+            .any(|call| call == &format!("retain-setup-card:h001:{MASKED_CARD_JSON}")));
+        let provider = FakeProvider::new();
+        provider.state.lock().unwrap().setup_customer_id = Some("cus_other".into());
+        let processor = concrete(&provider, &evidence);
+        let error =
+            block_on(processor.process_setup_intent("h001", "seti_1")).unwrap_err();
+        assert_eq!(error.code, "SETUP_CUSTOMER_MISMATCH");
+        assert_eq!(
+            evidence
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("retain-setup-state:"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn card_sync_retains_masked_default_card_only_when_changed() {
+        let provider = FakeProvider::new();
+        provider.state.lock().unwrap().default_card = Some(masked_card());
+        let evidence = FakeEvidence::new(job_invoice("manual", None), job_account("manual"));
+        evidence.state.lock().unwrap().current_card = CurrentCardFacts {
+            customer_id: Some("cus_test_1".into()),
+            card_json: Some(
+                "{\"id\":\"pm_old\",\"brand\":\"visa\",\"last4\":\"1111\",\"exp_month\":1,\"exp_year\":2029}"
+                    .into(),
+            ),
+        };
+        let processor = concrete(&provider, &evidence);
+        block_on(processor.sync_current_card("h001")).unwrap();
+        assert!(evidence
+            .calls()
+            .iter()
+            .any(|call| call == &format!("retain-card:h001:{MASKED_CARD_JSON}")));
+        let evidence = FakeEvidence::new(job_invoice("manual", None), job_account("manual"));
+        evidence.state.lock().unwrap().current_card = CurrentCardFacts {
+            customer_id: Some("cus_test_1".into()),
+            card_json: Some(MASKED_CARD_JSON.into()),
+        };
+        let processor = concrete(&provider, &evidence);
+        block_on(processor.sync_current_card("h001")).unwrap();
+        assert!(!evidence
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("retain-card:")));
+    }
+
+    #[test]
+    fn live_setup_and_card_objects_are_rejected_without_retaining() {
+        let provider = FakeProvider::new();
+        provider.state.lock().unwrap().setup_test_object = false;
+        provider.state.lock().unwrap().payment_card = Some(masked_card());
+        let evidence = FakeEvidence::new(job_invoice("manual", None), job_account("manual"));
+        let processor = concrete(&provider, &evidence);
+        let error =
+            block_on(processor.process_setup_intent("h001", "seti_1")).unwrap_err();
+        assert_eq!(error.code, TEST_OBJECT_REQUIRED_CODE);
+        assert!(!evidence
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("retain-setup-")));
+        let provider = FakeProvider::new();
+        let mut live_card = masked_card();
+        live_card.test_object = false;
+        provider.state.lock().unwrap().payment_card = Some(live_card);
+        let evidence = FakeEvidence::new(job_invoice("manual", None), job_account("manual"));
+        let processor = concrete(&provider, &evidence);
+        let error =
+            block_on(processor.process_setup_intent("h001", "seti_1")).unwrap_err();
+        assert_eq!(error.code, TEST_OBJECT_REQUIRED_CODE);
+        assert!(evidence
+            .calls()
+            .contains(&"retain-setup-state:h001:succeeded".to_owned()));
+        assert!(!evidence
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("retain-setup-card:")));
+        let provider = FakeProvider::new();
+        let mut live_card = masked_card();
+        live_card.test_object = false;
+        provider.state.lock().unwrap().default_card = Some(live_card);
+        let evidence = FakeEvidence::new(job_invoice("manual", None), job_account("manual"));
+        evidence.state.lock().unwrap().current_card = CurrentCardFacts {
+            customer_id: Some("cus_test_1".into()),
+            card_json: Some(MASKED_CARD_JSON.into()),
+        };
+        let processor = concrete(&provider, &evidence);
+        let error = block_on(processor.sync_current_card("h001")).unwrap_err();
+        assert_eq!(error.code, TEST_OBJECT_REQUIRED_CODE);
+        assert!(!evidence
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("retain-card:")));
+    }
+
+    #[test]
+    fn mirror_by_id_uses_fresh_facts_and_rejects_foreign_holding() {
+        let provider = FakeProvider::new();
+        provider.state.lock().unwrap().status = "open".into();
+        let evidence = FakeEvidence::new(
+            job_invoice("manual", Some("in_test_1")),
+            job_account("manual"),
+        );
+        let processor = concrete(&provider, &evidence);
+        block_on(processor.mirror_invoice_by_id(
+            "h001",
+            "inv-1",
+            TimestampMillis::new(NOW),
+        ))
+        .unwrap();
+        let calls = evidence.calls();
+        assert!(calls.contains(&"invoice-by-id:h001:inv-1".to_owned()));
+        assert!(calls.contains(&"mirror:inv-1:open:draft".to_owned()));
+        let error = block_on(processor.mirror_invoice_by_id(
+            "h002",
+            "inv-1",
+            TimestampMillis::new(NOW),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "BILLING_JOB_FACTS_INVALID");
+    }
+
+    #[test]
+    fn target_ledger_unavailable_blocks_all_kinds_before_provider_effects() {
+        for kind in ["issue", "void", "manual"] {
+            let provider = FakeProvider::new();
+            provider.state.lock().unwrap().status = "open".into();
+            let mut invoice = job_invoice("manual", Some("in_test_1"));
+            invoice.rating_model = "target".into();
+            let evidence = FakeEvidence::new(invoice, job_account("manual"));
+            evidence.state.lock().unwrap().finance_ready = false;
+            let processor = concrete(&provider, &evidence);
+            let facts = job("job-1", kind, 0, "{}");
+            let error = process_with(&processor, &facts, fresh_progress()).unwrap_err();
+            assert_eq!(error.code, "TEST_FINANCE_LEDGER_UNAVAILABLE");
+            assert!(provider.calls().is_empty());
+        }
+        let provider = FakeProvider::new();
+        provider.state.lock().unwrap().status = "open".into();
+        let evidence = FakeEvidence::new(
+            job_invoice("manual", Some("in_test_1")),
+            job_account("manual"),
+        );
+        evidence.state.lock().unwrap().finance_ready = false;
+        let processor = concrete(&provider, &evidence);
+        let facts = job("job-1", "void", 0, "{}");
+        process_with(&processor, &facts, fresh_progress()).unwrap();
+        assert_eq!(
+            mutations(&provider.calls()).as_slice(),
+            ["void:erpx-void-inv-1"]
+        );
+    }
+
+    #[test]
+    fn mirror_failure_replay_does_not_duplicate_advance_or_pause() {
+        let provider = FakeProvider::new();
+        {
+            let mut state = provider.state.lock().unwrap();
+            state.status = "open".into();
+            state.auto_advance = Some(false);
+        }
+        let evidence = FakeEvidence::new(
+            job_invoice("auto", Some("in_test_1")),
+            job_account("auto"),
+        );
+        evidence.state.lock().unwrap().mirror_fails = true;
+        let processor = concrete(&provider, &evidence);
+        let facts = job("job-1", "issue", 0, "{}");
+        let progress = JobProgress {
+            items: 2,
+            finalized: true,
+            operation_at: Some(NOW),
+            ..JobProgress::default()
+        };
+        process_with(&processor, &facts, progress.clone()).unwrap_err();
+        assert_eq!(
+            provider
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("advance:"))
+                .count(),
+            1
+        );
+        evidence.state.lock().unwrap().mirror_fails = false;
+        process_with(&processor, &facts, progress).unwrap();
+        assert_eq!(
+            provider
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("advance:"))
+                .count(),
+            1
+        );
+        assert!(!provider
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("send:")));
+        let provider = FakeProvider::new();
+        {
+            let mut state = provider.state.lock().unwrap();
+            state.status = "open".into();
+            state.auto_advance = Some(true);
+        }
+        let evidence = FakeEvidence::new(
+            job_invoice("manual", Some("in_test_1")),
+            job_account("manual"),
+        );
+        evidence.state.lock().unwrap().mirror_fails = true;
+        let processor = concrete(&provider, &evidence);
+        let facts = job("job-1", "manual", 0, "{}");
+        process_with(&processor, &facts, fresh_progress()).unwrap_err();
+        evidence.state.lock().unwrap().mirror_fails = false;
+        process_with(&processor, &facts, fresh_progress()).unwrap();
+        assert_eq!(
+            provider
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("pause:"))
+                .count(),
+            1
+        );
     }
 }

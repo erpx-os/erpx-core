@@ -1,7 +1,7 @@
 import "server-only";
 import { headers } from "next/headers";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
+import { nativeConfiguration, nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
 import { executeNativeQuery, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
 import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { QueryResult } from "pg";
@@ -26,6 +26,7 @@ type Holding = Readonly<{
   origin: string;
   holdingSlug: string;
   holdingId: string;
+  host: string;
 }>;
 type Settings = Readonly<{
   privateBaseUrl: string;
@@ -41,24 +42,17 @@ function configuration(): Settings {
       "NATIVE_BILLING_UNAVAILABLE",
       "The native Billing owner service is not configured.",
     );
-  try {
-    const value = JSON.parse(raw) as Record<string, unknown>;
-    if (
-      !value ||
-      typeof value.privateBaseUrl !== "string" ||
-      !Array.isArray(value.holdings) ||
-      value.holdings.length === 0 ||
-      typeof value.timeoutMs !== "number"
-    )
-      throw new Error("invalid");
-    return value as unknown as Settings;
-  } catch {
-    throw new ApiError(
-      503,
-      "NATIVE_BILLING_CONFIGURATION_INVALID",
-      "Billing owner transport is misconfigured.",
-    );
-  }
+  return nativeConfiguration(
+    raw,
+    () => {
+      throw new ApiError(
+        503,
+        "NATIVE_BILLING_CONFIGURATION_INVALID",
+        "Billing owner transport is misconfigured.",
+      );
+    },
+    { companyRequired: false, strictId: true },
+  );
 }
 
 async function incoming(): Promise<Headers | undefined> {
@@ -78,11 +72,29 @@ export async function nativeBillingOwnerStatement(
   const config = configuration();
   const request = await incoming();
   const requestHost = request?.get("host");
-  const target =
-    config.holdings.find((holding) => new URL(holding.origin).host === requestHost) ??
-    config.holdings[0]!;
+  let target = config.holdings.find(
+    (holding) => holding.host === requestHost,
+  );
+  if (!target) {
+    const matched = config.holdings.filter((holding) =>
+      values.includes(holding.holdingId),
+    );
+    if (new Set(matched.map((holding) => holding.holdingId)).size > 1)
+      throw new ApiError(
+        503,
+        "NATIVE_BILLING_UNAVAILABLE",
+        "The native Billing owner service is unavailable.",
+      );
+    target = matched[0] ?? config.holdings[0];
+  }
+  if (!target)
+    throw new ApiError(
+      503,
+      "NATIVE_BILLING_UNAVAILABLE",
+      "The native Billing owner service is unavailable.",
+    );
   const sent = new Headers({
-    host: new URL(target.origin).host,
+    host: target.host,
     origin: target.origin,
     "content-type": "application/json",
     "idempotency-key": `billing:owner:${kind}:${now}`,
@@ -101,9 +113,14 @@ export async function nativeBillingOwnerStatement(
       if (value !== null && value !== undefined) sent.set(name, value);
     }
   } else {
-    // Workers and jobs have no browser session; they are bound by the exact
-    // registered Holding target and the bounded Idempotency-Key.
-    sent.set("x-erpx-owner-write-system", "1");
+    const secret = process.env.ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET;
+    if (!secret)
+      throw new ApiError(
+        503,
+        "NATIVE_BILLING_UNAVAILABLE",
+        "The native Billing owner service is unavailable.",
+      );
+    sent.set("x-erpx-owner-write-system", secret);
   }
   let response: Response;
   try {
@@ -130,9 +147,15 @@ export async function nativeBillingOwnerStatement(
     data?: BillingOwnerStatement;
     error?: { code?: string; message?: string };
   } | null;
+  if (response.status >= 300 && response.status < 400)
+    throw new ApiError(
+      503,
+      "NATIVE_BILLING_UNAVAILABLE",
+      "The native Billing owner service is unavailable.",
+    );
   if (!response.ok || !payload?.data)
     throw new ApiError(
-      response.status,
+      response.ok ? 503 : response.status,
       payload?.error?.code ?? "NATIVE_BILLING_OWNER_WRITE_FAILED",
       payload?.error?.message ?? "The native Billing owner write failed.",
     );

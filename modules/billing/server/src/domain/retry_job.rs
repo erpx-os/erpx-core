@@ -24,7 +24,7 @@ impl RetryJob {
                 .chars()
                 .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
             || self.job_id.as_str().is_empty()
-            || self.job_id.as_str().chars().count() > 200
+            || self.job_id.as_str().chars().count() > 100
         {
             return Err(request_invalid());
         }
@@ -45,9 +45,15 @@ mod tests {
         let job = RetryJob {
             key: CommandKey::new("billing:retry:1").unwrap(),
             reason: "needs retry".into(),
-            job_id: RecordId::new("ก".repeat(200)).unwrap(),
+            job_id: RecordId::new("ก".repeat(100)).unwrap(),
         };
         assert!(job.validate().is_ok());
+        let oversized = RetryJob {
+            key: CommandKey::new("billing:retry:3").unwrap(),
+            reason: "needs retry".into(),
+            job_id: RecordId::new("ก".repeat(101)).unwrap(),
+        };
+        assert!(oversized.validate().is_err());
         let mut astral = RetryJob {
             key: CommandKey::new("billing:retry:2").unwrap(),
             reason: "😀".repeat(1000),

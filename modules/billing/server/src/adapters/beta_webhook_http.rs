@@ -115,7 +115,7 @@ fn decode_lowercase_hex(value: &str) -> Option<[u8; 32]> {
 fn safe_integer(value: &Value) -> Option<i64> {
     let number = value.as_number()?;
     if let Some(integer) = number.as_i64() {
-        return (integer.abs() <= MAX_SAFE_INTEGER).then_some(integer);
+        return (integer >= -MAX_SAFE_INTEGER && integer <= MAX_SAFE_INTEGER).then_some(integer);
     }
     if let Some(integer) = number.as_u64() {
         return (integer <= MAX_SAFE_INTEGER as u64).then_some(integer as i64);
@@ -286,7 +286,7 @@ pub async fn apply_legacy_stripe_event(
     event: &BetaStripeEvent,
     backend: &dyn BetaLegacyApplyBackend,
     retriever: &dyn BetaSubscriptionRetriever,
-    clock: &dyn Clock,
+    clock: &(dyn Clock + Sync),
 ) -> Result<(), BusinessError> {
     if backend.inbox_state(&event.id).await?.as_deref() != Some("pending") {
         return Ok(());
@@ -740,6 +740,8 @@ mod tests {
             r#"{"id":"evt_test","type":"invoice.paid","created":1.5,"livemode":false}"#,
             r#"{"id":"evt_test","type":"invoice.paid","created":"1","livemode":false}"#,
             r#"{"id":"evt_test","type":"invoice.paid","created":9007199254740992,"livemode":false}"#,
+            r#"{"id":"evt_test","type":"invoice.paid","created":-9007199254740992,"livemode":false}"#,
+            r#"{"id":"evt_test","type":"invoice.paid","created":-9223372036854775808,"livemode":false}"#,
             // Non-object payloads carry no livemode === false.
             r#"[1,2]"#,
             r#""event""#,
@@ -1096,6 +1098,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn apply_future_is_send_for_spawned_jobs_cycle() {
+        fn assert_send<F: Future + Send>(_: &F) {}
+        let event = apply_event(
+            r#"{"id":"event","type":"customer.subscription.updated","created":100,"livemode":false,"data":{"object":{"customer":"customer"}}}"#,
+        );
+        let backend = FakeApply::new(Some("pending"), Some("holding"));
+        let retriever = FakeRetriever {
+            subscriptions: vec![],
+            paths: Mutex::new(Vec::new()),
+        };
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FixedClock(123_000));
+        let future = apply_legacy_stripe_event(&event, &backend, &retriever, clock.as_ref());
+        assert_send(&future);
+    }
+
     async fn serve_router(backend: Arc<FakeBackend>) -> std::net::SocketAddr {
         let router = beta_webhook_router(BetaWebhookTarget {
             webhook_secret: Some("secret".into()),
@@ -1183,6 +1201,21 @@ mod tests {
         .await;
         assert_eq!((status, body.as_str()), (413, EVENT_TOO_LARGE_BODY));
         assert_eq!(backend.enqueued.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn safe_integer_bounds_are_inclusive_and_overflow_free() {
+        let cases = [
+            ("-9223372036854775808", None),
+            ("-9007199254740992", None),
+            ("-9007199254740991", Some(-9_007_199_254_740_991)),
+            ("9007199254740991", Some(9_007_199_254_740_991)),
+            ("9007199254740992", None),
+        ];
+        for (raw, expected) in cases {
+            let value: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(safe_integer(&value), expected, "{raw}");
+        }
     }
 
     #[test]

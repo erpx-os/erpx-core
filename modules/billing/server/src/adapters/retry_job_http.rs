@@ -221,20 +221,19 @@ impl BillingRetryJobHttpState {
                     .iter()
                     .filter(|((h, s, _), _)| h == host && s == holding_slug);
                 let (_, target) = candidates.next().ok_or_else(missing)?;
+                if requested.is_some() {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_CONTEXT_CHANGED",
+                        "Your work role changed. Reload and review before submitting.",
+                    ));
+                }
                 if candidates.next().is_some() {
-                    return Err(if requested.is_some() {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your work role changed. Reload and review before submitting.",
-                        )
-                    } else {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_COMPANY_REQUIRED",
-                            "Select the Company before reading this Holding workspace.",
-                        )
-                    });
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_COMPANY_REQUIRED",
+                        "Select the Company before reading this Holding workspace.",
+                    ));
                 }
                 target
             }
@@ -474,6 +473,33 @@ mod tests {
         let error = state.target(&company_headers(None), "acme").err().unwrap();
         assert_eq!(error.kind, FailureKind::Conflict);
         assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+    }
+
+    #[test]
+    fn single_target_rejects_mismatched_context_company_before_dispatch() {
+        let (state, fake) = state();
+        let mut mismatched = headers(Some(ORIGIN), Some(KEY));
+        mismatched.insert("x-erpx-context-company", "other-co".parse().unwrap());
+        assert_rejected(
+            &state,
+            &fake,
+            &mismatched,
+            "acme",
+            None,
+            BODY,
+            StatusCode::CONFLICT,
+            (
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            ),
+        );
+        let mut matching = headers(Some(ORIGIN), Some(KEY));
+        matching.insert("x-erpx-context-company", "acme-co".parse().unwrap());
+        let response = block_on(state.retry(&matching, "acme", None, BODY));
+        let (status, text) = body_of(response);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(text, SUCCESS);
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     fn state_with(fake: Arc<Fake>) -> BillingRetryJobHttpState {
