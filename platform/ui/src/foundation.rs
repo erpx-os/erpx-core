@@ -40177,6 +40177,8 @@ mod tests {
             fin_item(10, "Query ticket", "support · ticket", Some("/support/t-9?view=1"), Some("t-9")),
             fin_item(11, "Fragment incident", "support · incident", Some("/support/incidents/inc-9#top"), Some("inc-9")),
             fin_item(12, "Dot dot incident", "support · incident", Some("/support/incidents/.."), None),
+            fin_item(13, "Encoded slash order", "sales · order", Some("/commerce/orders/a%2Fb"), Some("a/b")),
+            fin_item(14, "Encoded slash party", "sales · party", Some("/customers-sales/customers/records/party/a%2fb"), Some("a/b")),
         ]);
         rows[1].href = Some("/commerce/orders/a\\b".to_owned());
         rows[2].href = Some("/commerce/orders/a b".to_owned());
@@ -40194,6 +40196,8 @@ mod tests {
         assert_eq!(support_record(&rows[9]), Some(SupportRecord::Ticket("t-9".to_owned())));
         assert_eq!(support_record(&rows[10]), Some(SupportRecord::Incident("inc-9".to_owned())));
         assert_eq!(support_record(&rows[11]), None);
+        assert_eq!(sales_record(&rows[12]), None);
+        assert_eq!(sales_record(&rows[13]), None);
     }
 
     struct SalesQuoteTransport;
