@@ -10,7 +10,11 @@ use erpx_identity_access_server::public::effective_authority::AuthorizedWorkCont
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use erpx_workflow_server::public::graph::{EdgeKind, GraphDocument, NodeKind};
-use erpx_workflow_server::public::graph_approval::ApprovalState;
+use erpx_workflow_server::public::graph_approval::{
+    ApprovalScope, ApprovalState, PgGraphApprovalStore,
+};
+use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
+
 use erpx_workflow_server::public::graph_join::{GraphJoin, GraphJoinScope, PgGraphJoinStore};
 use erpx_workflow_server::public::graph_migration::{GraphMigrationScope, PgGraphMigrationStore};
 use erpx_workflow_server::public::graph_revision::{GraphRevision, PgGraphRevisionStore};
@@ -972,12 +976,23 @@ fn branch_resume_step(
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ApprovalSuspension {
+    pub approver_user_id: String,
+    pub approver_pool: Vec<String>,
+    pub requester_user_id: String,
+    pub assignee_user_id: Option<String>,
+    pub phase: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum StepEffect {
     Done {
         output: String,
         next_node: Option<String>,
     },
     Waiting,
+    SuspendApproval(ApprovalSuspension),
     Unknown,
 }
 
@@ -1401,6 +1416,306 @@ fn biz(error: Error) -> BusinessError {
     match error {
         Error::Business(error) => error,
         Error::Persistence(_) => invalid(),
+    }
+}
+
+fn approval_node(document: &GraphDocument, node_id: &str) -> bool {
+    document
+        .node(node_id)
+        .is_some_and(|node| node.kind == NodeKind::Approval)
+}
+
+fn approval_candidate(
+    run: &GraphRun,
+    node_id: &str,
+    iteration: u32,
+    suspension: &ApprovalSuspension,
+    now: i64,
+) -> Result<ApprovalState, BusinessError> {
+    let pool: Vec<&str> = suspension
+        .approver_pool
+        .iter()
+        .map(String::as_str)
+        .collect();
+    suspend(EnterArgs {
+        scope: ApprovalScope::new(run.company.as_str(), &run.run_key, node_id, iteration)?,
+        checkpoint: &run.checkpoint,
+        approver_user_id: &suspension.approver_user_id,
+        approver_pool: &pool,
+        requester_user_id: &suspension.requester_user_id,
+        assignee_user_id: suspension.assignee_user_id.as_deref(),
+        phase: &suspension.phase,
+        suspended_at: now,
+        expires_at: suspension.expires_at,
+    })
+}
+
+fn approval_replay(
+    stored: &ApprovalState,
+    candidate: &ApprovalState,
+    checkpoint: &CheckpointState,
+) -> bool {
+    stored.is_pending()
+        && stored.scope() == candidate.scope()
+        && stored.pin() == candidate.pin()
+        && stored.approver_user_id() == candidate.approver_user_id()
+        && stored.approver_pool() == candidate.approver_pool()
+        && stored.requester_user_id() == candidate.requester_user_id()
+        && stored.assignee_user_id() == candidate.assignee_user_id()
+        && stored.phase() == candidate.phase()
+        && stored.verify_checkpoint(checkpoint).is_ok()
+}
+
+async fn suspend_approval(
+    pool: &PgPool,
+    runs: &PgGraphRunStore,
+    authority: &ExecutionAuthority,
+    scope: &GraphRunScope,
+    config: &ResumeConfig,
+    run: &GraphRun,
+    node_id: &str,
+    iteration: u32,
+    suspension: &ApprovalSuspension,
+    executed: usize,
+) -> Result<ResumeReport, Error> {
+    let node = node_id.to_owned();
+    let now = db_now(pool).await?;
+    if !execution_current(authority, scope, now) {
+        release(pool, runs, scope, config).await?;
+        return Ok(report(
+            scope,
+            ResumeKind::Denied,
+            Some(node),
+            Some(run),
+            executed,
+        ));
+    }
+    if !lease_fresh(run, config, now) {
+        return Ok(report(
+            scope,
+            ResumeKind::Stale,
+            Some(node),
+            Some(run),
+            executed,
+        ));
+    }
+    let candidate = match approval_candidate(run, node_id, iteration, suspension, now) {
+        Ok(candidate) => candidate,
+        Err(_) => {
+            release(pool, runs, scope, config).await?;
+            return Ok(report(
+                scope,
+                ResumeKind::Invalid,
+                Some(node),
+                Some(run),
+                executed,
+            ));
+        }
+    };
+    let approvals = PgGraphApprovalStore::new();
+    let mut tx = pool.begin().await?;
+    let now_tx = db_now_conn(&mut *tx).await?;
+    if !execution_current(authority, scope, now_tx) {
+        tx.rollback().await?;
+        release(pool, runs, scope, config).await?;
+        return Ok(report(
+            scope,
+            ResumeKind::Denied,
+            Some(node),
+            Some(run),
+            executed,
+        ));
+    }
+    let stored_run = match runs.load(&mut *tx, scope).await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => {
+            tx.rollback().await?;
+            return Ok(report(
+                scope,
+                ResumeKind::Missing,
+                Some(node),
+                Some(run),
+                executed,
+            ));
+        }
+        Err(error) => {
+            tx.rollback().await?;
+            if persist_err(&error) == PersistErr::Invalid {
+                release(pool, runs, scope, config).await?;
+                return Ok(report(
+                    scope,
+                    ResumeKind::Invalid,
+                    Some(node),
+                    Some(run),
+                    executed,
+                ));
+            }
+            return Err(error);
+        }
+    };
+    if !same_scope(&stored_run, scope)
+        || stored_run.version != run.version
+        || stored_run.lease_fence != run.lease_fence
+        || stored_run.cursor_seq != run.cursor_seq
+        || stored_run.checkpoint != run.checkpoint
+        || !owned_live_lease(&stored_run, config, now_tx)
+    {
+        tx.rollback().await?;
+        return Ok(report(
+            scope,
+            ResumeKind::Stale,
+            Some(node),
+            Some(run),
+            executed,
+        ));
+    }
+    match approvals
+        .load_locked(&mut *tx, scope, node_id, iteration)
+        .await
+    {
+        Ok(Some(stored)) if approval_replay(&stored, &candidate, &run.checkpoint) => {
+            tx.rollback().await?;
+            release(pool, runs, scope, config).await?;
+            return Ok(report(
+                scope,
+                ResumeKind::Waiting,
+                Some(node),
+                Some(run),
+                executed,
+            ));
+        }
+        Ok(Some(_)) => {
+            tx.rollback().await?;
+            release(pool, runs, scope, config).await?;
+            return Ok(report(
+                scope,
+                ResumeKind::Uncertain,
+                Some(node),
+                Some(run),
+                executed,
+            ));
+        }
+        Ok(None) => {}
+        Err(Error::Business(error))
+            if error.code == "GRAPH_APPROVAL_REVISION_CONFLICT" =>
+        {
+            tx.rollback().await?;
+            release(pool, runs, scope, config).await?;
+            return Ok(report(
+                scope,
+                ResumeKind::Uncertain,
+                Some(node),
+                Some(run),
+                executed,
+            ));
+        }
+        Err(Error::Business(error))
+            if matches!(
+                error.code,
+                "GRAPH_APPROVAL_INVALID"
+                    | "GRAPH_APPROVAL_SCOPE_MISMATCH"
+                    | "GRAPH_APPROVAL_SOURCE_INVALID"
+                    | "GRAPH_APPROVAL_RUN_TERMINATED"
+            ) =>
+        {
+            tx.rollback().await?;
+            if error.code == "GRAPH_APPROVAL_RUN_TERMINATED" {
+                return Ok(report(
+                    scope,
+                    ResumeKind::Terminal,
+                    Some(node),
+                    Some(run),
+                    executed,
+                ));
+            }
+            release(pool, runs, scope, config).await?;
+            return Ok(report(
+                scope,
+                ResumeKind::Invalid,
+                Some(node),
+                Some(run),
+                executed,
+            ));
+        }
+        Err(error) => {
+            tx.rollback().await?;
+            return Err(error);
+        }
+    }
+    match approvals.insert_pending(&mut *tx, scope, &candidate).await {
+        Ok(()) => {
+            tx.commit().await?;
+            release(pool, runs, scope, config).await?;
+            Ok(report(
+                scope,
+                ResumeKind::Waiting,
+                Some(node),
+                Some(run),
+                executed,
+            ))
+        }
+        Err(error) => {
+            tx.rollback().await?;
+            match &error {
+                Error::Business(business)
+                    if business.code == "GRAPH_APPROVAL_REVISION_CONFLICT" =>
+                {
+                    release(pool, runs, scope, config).await?;
+                    Ok(report(
+                        scope,
+                        ResumeKind::Uncertain,
+                        Some(node),
+                        Some(run),
+                        executed,
+                    ))
+                }
+                Error::Business(business)
+                    if business.code == "GRAPH_APPROVAL_RUN_NOT_FOUND" =>
+                {
+                    Ok(report(
+                        scope,
+                        ResumeKind::Missing,
+                        Some(node),
+                        Some(run),
+                        executed,
+                    ))
+                }
+                Error::Business(business)
+                    if business.code == "GRAPH_APPROVAL_RUN_TERMINATED" =>
+                {
+                    Ok(report(
+                        scope,
+                        ResumeKind::Terminal,
+                        Some(node),
+                        Some(run),
+                        executed,
+                    ))
+                }
+                Error::Business(business)
+                    if matches!(
+                        business.code,
+                        "GRAPH_APPROVAL_INVALID"
+                            | "GRAPH_APPROVAL_SCOPE_MISMATCH"
+                            | "GRAPH_APPROVAL_SOURCE_INVALID"
+                            | "GRAPH_APPROVAL_PIN_MISMATCH"
+                            | "GRAPH_APPROVAL_INPUT_INVALID"
+                    ) =>
+                {
+                    release(pool, runs, scope, config).await?;
+                    Ok(report(
+                        scope,
+                        ResumeKind::Invalid,
+                        Some(node),
+                        Some(run),
+                        executed,
+                    ))
+                }
+                _ => {
+                    let _ = release(pool, runs, scope, config).await;
+                    Err(error)
+                }
+            }
+        }
     }
 }
 
@@ -2876,6 +3191,21 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                             Err(_) => StepEffect::Unknown,
                         };
                         match effect {
+                            StepEffect::SuspendApproval(suspension) => {
+                                return suspend_approval(
+                                    pool,
+                                    runs,
+                                    authority,
+                                    scope,
+                                    config,
+                                    &run,
+                                    &current,
+                                    iteration,
+                                    &suspension,
+                                    executed,
+                                )
+                                .await;
+                            }
                             StepEffect::Waiting => {
                                 release(pool, runs, scope, config).await?;
                                 return Ok(report(
@@ -3567,6 +3897,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                     Err(_) => StepEffect::Unknown,
                 };
                 match effect {
+                    StepEffect::SuspendApproval(_) => {
+                        release(pool, runs, scope, config).await?;
+                        return Ok(report(
+                            scope,
+                            ResumeKind::Uncertain,
+                            Some(node_id),
+                            Some(&run),
+                            executed,
+                        ));
+                    }
                     StepEffect::Waiting => {
                         release(pool, runs, scope, config).await?;
                         return Ok(report(
@@ -3768,6 +4108,31 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                     Err(_) => StepEffect::Unknown,
                 };
                 match effect {
+                    StepEffect::SuspendApproval(suspension) => {
+                        if !approval_node(&document, &node_id) {
+                            release(pool, runs, scope, config).await?;
+                            return Ok(report(
+                                scope,
+                                ResumeKind::Invalid,
+                                Some(node_id),
+                                Some(&run),
+                                executed,
+                            ));
+                        }
+                        return suspend_approval(
+                            pool,
+                            runs,
+                            authority,
+                            scope,
+                            config,
+                            &run,
+                            &node_id,
+                            0,
+                            &suspension,
+                            executed,
+                        )
+                        .await;
+                    }
                     StepEffect::Waiting => {
                         release(pool, runs, scope, config).await?;
                         return Ok(report(
