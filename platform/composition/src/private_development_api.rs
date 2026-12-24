@@ -13113,6 +13113,31 @@ fn crm_fallback_pool<T: Clone>(holding_pools: &BTreeMap<HoldingId, T>, control: 
     }
 }
 
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+fn generic_reserve_intake(
+    providers: &crate::files_scan_native::NativeFilesScanConfiguration,
+    clock: std::sync::Arc<SharedClock>,
+) -> Option<
+    std::sync::Arc<dyn erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort>,
+> {
+    let scanner =
+        erpx_files_server::public::malware_scanner::ClamAvScanner::new(providers.scanner.clone())
+            .ok()?;
+    let renderer = erpx_files_server::public::preview::BoundedPreviewRenderer::new(
+        &providers.preview_binary,
+        &providers.temporary_root,
+        providers.preview_tools.clone(),
+    )
+    .ok()?;
+    Some(std::sync::Arc::new(
+        erpx_files_server::public::attachment_create_set::ProviderIntakeReadiness::new(
+            scanner,
+            renderer,
+            clock,
+        ),
+    ))
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -17884,14 +17909,55 @@ fn account_launch_mount(
                                     clock.clone(),
                                 ),
                             );
-                            Some(Arc::new(
-                                erpx_files_server::public::messaging_files::PgMessagingFiles::new(
-                                    pools[i + 1].clone(),
-                                    audience,
-                                    Arc::new(store),
-                                    clock.clone(),
-                                ),
-                            ))
+                            let upload_ports = pos_image_providers
+                                .get(&holding.registration.holding_id)
+                                .and_then(|(_, providers)| {
+                                    let scanner =
+                                        erpx_files_server::public::malware_scanner::ClamAvScanner::new(
+                                            providers.scanner.clone(),
+                                        )
+                                        .ok()?;
+                                    let writer = erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter::open(
+                                        root, 2,
+                                    )
+                                    .ok()?;
+                                    Some((
+                                        Arc::new(
+                                            erpx_files_server::public::messaging_files::LocalMessagingQuarantineWriter::new(
+                                                Arc::new(writer),
+                                            ),
+                                        ) as Arc<
+                                            dyn erpx_files_server::public::messaging_files::MessagingQuarantineWriter,
+                                        >,
+                                        Arc::new(
+                                            erpx_files_server::public::messaging_files::ClamAvMessagingScanner::new(
+                                                scanner,
+                                            ),
+                                        ) as Arc<
+                                            dyn erpx_files_server::public::messaging_files::MessagingMalwareScanner,
+                                        >,
+                                    ))
+                                });
+                            Some(Arc::new(match upload_ports {
+                                Some((writer, scanner)) => {
+                                    erpx_files_server::public::messaging_files::PgMessagingFiles::with_upload_ports(
+                                        pools[i + 1].clone(),
+                                        audience,
+                                        Arc::new(store),
+                                        writer,
+                                        scanner,
+                                        clock.clone(),
+                                    )
+                                }
+                                None => {
+                                    erpx_files_server::public::messaging_files::PgMessagingFiles::new(
+                                        pools[i + 1].clone(),
+                                        audience,
+                                        Arc::new(store),
+                                        clock.clone(),
+                                    )
+                                }
+                            }))
                         }
                         None => None,
                     };
@@ -20793,6 +20859,17 @@ fn account_launch_mount(
                         },
                     )
                 };
+                #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+                let files_service = files_service.with_reserve_intake(
+                    pos_image_providers
+                        .get(&holding.registration.holding_id)
+                        .and_then(|(_, providers)| {
+                            generic_reserve_intake(
+                                providers,
+                                Arc::new(SharedClock(clock.clone())),
+                            )
+                        }),
+                );
                 let files_backend = Arc::new(crate::files::FilesBackend::new(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
@@ -30663,6 +30740,123 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 erpx_pos_server::public::images_http::pos_images_router(pos_images_targets)
                     .map_err(|_| "PRIVATE_API_POS_IMAGES_CONFIGURATION_INVALID")?,
+            );
+        }
+    }
+    #[cfg(all(
+        feature = "existing-business",
+        feature = "private-field-api",
+        feature = "files-scan-worker"
+    ))]
+    {
+        use erpx_files_server::public::native_r3_uploads as uploads;
+        use std::sync::Arc as StdArc;
+        crate::files::install_generic_upload_clock(clock.clone());
+        let uploads_clock = StdArc::new(SharedClock(clock.clone()));
+        let mut generic_upload_targets: Vec<
+            erpx_files_server::public::attachment_http::AttachmentReadHttpTarget,
+        > = Vec::new();
+        let workers = files_workers.lock().await;
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let holding_id = holding.registration.holding_id.clone();
+            let Some(writer) = field_file_writers.get(&holding_id) else {
+                continue;
+            };
+            if !generic_attachment_targets
+                .contains(&(holding.host.clone(), holding.registration.slug.clone()))
+            {
+                continue;
+            }
+            let Some(worker) = workers
+                .iter()
+                .find(|worker| worker.cleanup_scope().holding_id == holding_id)
+            else {
+                continue;
+            };
+            let Some(company) = config
+                .finance_journal_reads
+                .get(&holding_id)
+                .and_then(|companies| companies.first().cloned())
+            else {
+                continue;
+            };
+            let authorizer = StdArc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding_id.clone(),
+                    (*config.policy).clone(),
+                    clock.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+            );
+            let context: StdArc<
+                dyn erpx_files_server::public::attachment_upload::GenericUploadHttpContext,
+            > = StdArc::new(crate::files::GenericUploadContext::new(
+                authorizer,
+                holding_id.clone(),
+                company,
+                holding.registration.slug.clone(),
+                config.policy.clone(),
+                StdArc::new(FinanceJournalReadScopeHeaders),
+                worker.clone(),
+                config.field_files_policy.uploads_frozen,
+            ));
+            let dispatcher_ports = StdArc::new(
+                crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
+            );
+            let actor_resolver = StdArc::new(crate::uploads_impls::UploadsActorResolverImpl::new(
+                pools[i + 1].raw().clone(),
+                holding_id.clone(),
+            ));
+            let authority: StdArc<
+                dyn erpx_files_server::public::attachment_upload::GenericUploadAuthority,
+            > = StdArc::new(uploads::DispatcherGenericUploadAuthority::new(
+                dispatcher_ports,
+                actor_resolver,
+            ));
+            let quarantine: StdArc<
+                dyn erpx_files_server::public::attachment_upload::GenericUploadQuarantineWriter,
+            > = StdArc::new(uploads::LocalGenericUploadQuarantineWriter::new(
+                (**writer).clone(),
+            ));
+            let scanner: StdArc<
+                dyn erpx_files_server::public::attachment_upload::GenericUploadScanner,
+            > = StdArc::new(uploads::GenericUploadScannerImpl::new(
+                holding_id.clone(),
+                worker.sanitizer(),
+                uploads_clock.clone(),
+                crate::uploads_impls::UploadIdentifiers,
+            ));
+            let backend = crate::files::GenericUploadMountBackend::new(
+                erpx_files_server::public::attachment_upload::GenericUploadHttpBackend::new(
+                    context,
+                    pools[i + 1].clone(),
+                    authority,
+                    quarantine,
+                    scanner.clone(),
+                    crate::files::generic_upload_now,
+                ),
+                pools[i + 1].clone(),
+                scanner,
+            );
+            generic_upload_targets.push(
+                erpx_files_server::public::attachment_http::AttachmentReadHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: StdArc::new(backend),
+                },
+            );
+        }
+        drop(workers);
+        if !generic_upload_targets.is_empty() {
+            router = router.merge(
+                erpx_files_server::public::attachment_http::attachment_upload_router(
+                    generic_upload_targets,
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
             );
         }
     }
