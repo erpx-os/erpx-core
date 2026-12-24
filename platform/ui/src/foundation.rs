@@ -22223,6 +22223,36 @@ fn learn_course_detail_and_worker_startup_live_through_shell_transport() {
     );
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires leased loopback Learn gateway backed by an isolated test database"]
+fn learn_worker_startup_no_hr_live_through_shell_transport() {
+    use erpx_learn_product_ui::LearnPort as _;
+    let port = live_learn_port(None);
+    let selection = erpx_learn_product_ui::WorkerSelection::default();
+    let view = learn_doc_block_on(port.0.get_worker_startup(&selection))
+        .expect("module-entitled non-HR worker startup through Shell transport");
+    assert_eq!(view.company_id, "company", "{view:?}");
+    assert!(!view.available, "{view:?}");
+    assert!(!view.schema_available, "{view:?}");
+    assert_eq!(view.context_key, None, "{view:?}");
+    assert_eq!(view.readiness, "authority-required", "{view:?}");
+    assert!(!view.can_prepare, "{view:?}");
+    assert!(!view.can_link, "{view:?}");
+    assert!(!view.can_preview_placement, "{view:?}");
+    assert!(!view.can_submit_placement, "{view:?}");
+    assert!(!view.can_cancel_placement, "{view:?}");
+    assert!(view.account.is_none(), "{view:?}");
+    assert!(view.person.is_none(), "{view:?}");
+    assert!(view.engagement.is_none(), "{view:?}");
+    assert!(view.placement.is_none(), "{view:?}");
+    assert!(view.branches.is_empty(), "{view:?}");
+    assert!(view.departments.is_empty(), "{view:?}");
+    assert!(view.levels.is_empty(), "{view:?}");
+    assert!(view.positions.is_empty(), "{view:?}");
+    assert!(view.managers.is_empty(), "{view:?}");
+}
+
 fn live_learn_port(held: Option<erpx_client::Context>) -> LearnPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
@@ -42365,37 +42395,44 @@ mod tests {
         assert!(live_learn_port(Some(held.clone())) != live_learn_port(None));
         assert!(live_learn_port(Some(held.clone())) != live_learn_port(Some(held.clone())));
         let source = include_str!("foundation.rs");
-        let init = source.find("learn_bound = use_signal").expect("learn init");
-        let stale = source
-            .find("people_context_stale(bound_learn.as_ref(), learn_now.as_ref())")
+        let production = &source[..source.find("mod tests {").expect("tests")];
+        let body_at = production.find("learn_bound = use_signal").expect("learn init");
+        let body = &production[body_at..];
+        let stale = body
+            .find("people_context_stale(bound_learn.as_ref(), learn_now.as_ref()) || user_stale")
             .expect("learn stale check");
-        let rebind = source
+        let bound = body
+            .find("learn_bound.set(learn_now.clone())")
+            .expect("learn bound set");
+        let rebind = body
             .find("learn_port.set(live_learn_port(learn_now))")
             .expect("learn rebind");
-        let stamp = source
+        let stamp = body
             .find("identity_stamp(&learn_bound.read().clone(), user_bound.read().as_deref())")
             .expect("learn stamp");
-        let key = source
+        let key = body
             .find("key: \"learn-{learn_stamp}\"")
             .expect("learn key");
-        assert!(init < stale && stale < rebind && rebind < stamp && stamp < key);
+        assert!(stale < bound && bound < rebind && rebind < stamp && stamp < key);
         let ports_rebind = concat!("learn_port.set(live_learn_port(held_now", ".clone()))");
         assert!(!source.contains(ports_rebind));
     }
 
     #[test]
     fn two_windows_bootstrap_with_their_own_selector_and_stamps() {
-        check_window_pair("acme", "ho-1", "payroll_approver");
+        check_window_pair("acme", "ho-1", "payroll_approver", "chiangmai");
     }
 
     #[test]
     fn apps_separate_holding_and_role_despite_crossed_company_cookies() {
-        check_window_pair("northstar", "ho-2", "finance_manager");
+        check_window_pair("northstar", "ho-2", "finance_manager", "chiangmai");
     }
 
-    fn check_window_pair(holding: &str, holding_id: &str, role: &str) {
+    fn check_window_pair(holding: &str, holding_id: &str, role: &str, branch: &str) {
         let context_a = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+        let context_a = context_a.replace("\"branchSlug\":null", "\"branchSlug\":\"bangkok\"");
         let context_b = context_a
+            .replace("\"bangkok\"", &format!("\"{branch}\""))
             .replace("ho-1", holding_id)
             .replace("payroll_approver", role)
             .replace("co-acme", "co-beacon")
@@ -42404,7 +42441,7 @@ mod tests {
             .replace("\"revision\":42", "\"revision\":43")
             .replace("\"version\":3", "\"version\":5")
             .replace("\"assignmentVersion\":3", "\"assignmentVersion\":5");
-        let mock_a = Mock::new(vec![ok(context_a), ok(PAGE)], vec![]);
+        let mock_a = Mock::new(vec![ok(&context_a), ok(PAGE), ok(PAGE)], vec![]);
         let headers_a = mock_a.headers.clone();
         let mut window_a = erpx_client::HttpInbox::new(
             "https://acme.example.test",
@@ -42500,6 +42537,33 @@ mod tests {
             Some(Some("co-acme".to_owned()))
         );
         assert_eq!(
+            stamp_of(window_a.work_context()).map(|stamp| stamp.2),
+            Some(Some("payroll_approver".to_owned()))
+        );
+        assert_eq!(
+            stamp_of(window_a.work_context()).map(|stamp| stamp.3),
+            Some(Some("bangkok".to_owned()))
+        );
+        assert_eq!(
+            stamp_b.clone().map(|stamp| stamp.2),
+            Some(Some(role.to_owned()))
+        );
+        assert_eq!(
+            stamp_b.clone().map(|stamp| stamp.3),
+            Some(Some(branch.to_owned()))
+        );
+        assert_ne!(stamp_of(window_a.work_context()), stamp_b.clone());
+        assert_eq!(
+            held_context(window_a.context().cloned())
+                .and_then(|context| context.branch().map(|value| value.to_owned())),
+            Some("bangkok".to_owned())
+        );
+        assert_eq!(
+            held_context(window_b.context().cloned())
+                .and_then(|context| context.branch().map(|value| value.to_owned())),
+            Some(branch.to_owned())
+        );
+        assert_eq!(
             stamp_b.map(|stamp| stamp.0),
             Some(Some("co-beacon".to_owned()))
         );
@@ -42508,6 +42572,20 @@ mod tests {
                 .map(|context| context.company().to_owned()),
             Some("co-beacon".to_owned())
         );
+        let stamp_b_before_switch = stamp_of(window_b.work_context());
+        let held_b_before_switch = held_context(window_b.context().cloned());
+        window_a = window_a.with_requested_company(Some("co-beacon".to_owned()));
+        window_a.refresh().unwrap();
+        assert_eq!(stamp_of(window_b.work_context()), stamp_b_before_switch);
+        assert_eq!(
+            held_context(window_b.context().cloned()),
+            held_b_before_switch
+        );
+        assert_eq!(
+            stamp_of(window_b.work_context()).map(|stamp| stamp.3),
+            Some(Some(branch.to_owned()))
+        );
+        assert_eq!(headers_b.lock().expect("headers").len(), 2);
     }
 
     #[test]
@@ -45233,6 +45311,28 @@ mod tests {
             _id: &'a str,
         ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::Assignment>> {
             Box::pin(async move { Ok(None) })
+        }
+
+        fn get_workspace_access<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::WorkspaceAccess> {
+            Box::pin(async move {
+                Ok(erpx_learn_product_ui::WorkspaceAccess {
+                    can_write: true,
+                    can_review: true,
+                    actor_id: "u1".to_owned(),
+                    people: vec![erpx_learn_product_ui::Person {
+                        id: "p1".to_owned(),
+                        name: "Niran".to_owned(),
+                    }],
+                })
+            })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::PurchaseControls>> {
+            Box::pin(async move { Ok(Some(guard_controls())) })
         }
     }
 
