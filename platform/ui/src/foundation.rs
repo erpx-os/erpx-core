@@ -22053,6 +22053,61 @@ fn service_id_trims_and_rejects_empty() {
     assert_eq!(service_id("   "), None);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ServiceRecord {
+    Job(String, &'static str),
+}
+
+fn service_record(row: &Row, slug: &str) -> Option<ServiceRecord> {
+    let href = row.href.as_deref()?;
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if slug.is_empty() || parts.first() != Some(&"holdings") || parts.get(1) != Some(&slug) {
+        return None;
+    }
+    let mut start = 2;
+    if parts.get(2) == Some(&"@record") {
+        start = 3;
+    }
+    let rest = &parts[start..];
+    let (id, path_section) = match rest.len() {
+        3 if rest[0] == "services" && rest[1] == "field-service" => (rest[2], None),
+        4 if rest[0] == "services" && rest[1] == "field-service" => (rest[2], Some(rest[3])),
+        _ => return None,
+    };
+    let mut query_section = None;
+    if let Some((_, query)) = href.split('#').next()?.split_once('?') {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = pct_decode(name)?;
+            if key != "recordSection" && key != "section" {
+                continue;
+            }
+            if query_section.is_some() || value.is_empty() {
+                return None;
+            }
+            query_section = Some(pct_decode(value)?);
+        }
+    }
+    let section = match (path_section, query_section.as_deref()) {
+        (None, None) => None,
+        (Some(section), None) => Some(section),
+        (None, Some(section)) => Some(section),
+        _ => return None,
+    };
+    let section = erpx_service_product_ui::screens::job_record_section_or_default(section)?;
+    if id == "settings" || id.contains('%') || !record_id_ok(id) {
+        return None;
+    }
+    if row.source_id.as_deref().is_some_and(|source| source != id) {
+        return None;
+    }
+    Some(ServiceRecord::Job(id.to_owned(), section))
+}
+
 #[component]
 fn ServiceHomeView(port: ServicePort, slug: String) -> Element {
     erpx_service_product_ui::ServiceHome(port.0, slug)
@@ -22067,6 +22122,12 @@ fn JobListView(port: ServicePort, slug: String) -> Element {
 fn JobRecordView(port: ServicePort, slug: String, id: String) -> Element {
     erpx_service_product_ui::JobRecord(port.0, slug, id)
 }
+
+#[component]
+fn JobRecordSectionView(port: ServicePort, slug: String, id: String, section: String) -> Element {
+    erpx_service_product_ui::JobRecordSection(port.0, slug, id, section)
+}
+
 
 #[component]
 fn ExceptionListView(port: ServicePort, slug: String) -> Element {
@@ -22149,7 +22210,7 @@ fn ServiceSettingsView(port: ServicePort, slug: String) -> Element {
 }
 
 #[component]
-fn ServicePanel(port: ServicePort, slug: String) -> Element {
+fn ServicePanel(port: ServicePort, slug: String, record: Option<ServiceRecord>) -> Element {
     let mut screen = use_signal(|| ServiceScreen::Home);
     let mut job_text = use_signal(String::new);
     let mut job_id = use_signal(|| None::<String>);
@@ -22474,6 +22535,14 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                 ServiceScreen::Settings => rsx! {
                     ServiceSettingsView { port: port.clone(), slug: slug.clone() }
                 },
+            }
+            match &record {
+                Some(ServiceRecord::Job(id, section)) if !(now == ServiceScreen::Job && job.as_ref() == Some(id)) => rsx! {
+                    div { key: "service-record-job-{slug}-{id}-{section}",
+                        JobRecordSectionView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.to_string() }
+                    }
+                },
+                _ => rsx! {},
             }
         }
     }
@@ -28686,6 +28755,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let active_support_record = active.as_ref().and_then(support_record);
     let active_pos_record = active.as_ref().and_then(|row| pos_record(row, &panel_slug));
     let active_sales_record = active.as_ref().and_then(sales_record);
+    let active_service_record = active
+        .as_ref()
+        .and_then(|row| service_record(row, &panel_slug));
     let active_manufacturing_record = active
         .as_ref()
         .and_then(|row| manufacturing_record(row, &panel_slug));
@@ -29204,7 +29276,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if service_on {
                     div { key: "service-{mount_stamp}",
-                        ServicePanel { port: service.clone(), slug: panel_slug.clone() }
+                        ServicePanel { port: service.clone(), slug: panel_slug.clone(), record: active_service_record.clone() }
                     }
                 }
                 if apps_on {
@@ -43250,5 +43322,342 @@ mod tests {
         assert!(panel.contains("ServiceScreen::Settings"));
         assert!(panel.contains("Open service settings"));
         assert!(panel.contains("ServiceSettingsView { port: port.clone(), slug: slug.clone() }"));
+    }
+    struct ServiceWindowState {
+        job: erpx_service_product_ui::port::Job,
+        history: Vec<(i64, String, String)>,
+        detail_calls: usize,
+        complete_calls: usize,
+    }
+
+    struct ServiceWindowPort {
+        state: Arc<std::sync::Mutex<ServiceWindowState>>,
+    }
+
+    mod service_window_port {
+        use super::ServiceWindowPort;
+        use erpx_service_product_ui::port::*;
+
+        struct ServiceSeedTransport {
+            body: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        }
+
+        impl erpx_client::Transport for ServiceSeedTransport {
+            fn get(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+            ) -> Result<erpx_client::TransportResponse, String> {
+                match self.body.lock().expect("seed body").take() {
+                    Some(body) => Ok(erpx_client::TransportResponse { status: 200, body }),
+                    None => Err("seed body used".to_owned()),
+                }
+            }
+
+            fn post(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<erpx_client::TransportResponse, String> {
+                Err("seed post".to_owned())
+            }
+
+            fn patch(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<erpx_client::TransportResponse, String> {
+                Err("seed patch".to_owned())
+            }
+        }
+
+        fn poll_ready<F: std::future::Future>(future: F) -> F::Output {
+            let mut future = Box::pin(future);
+            let waker = std::task::Waker::noop();
+            let mut context = std::task::Context::from_waker(&waker);
+            match future.as_mut().poll(&mut context) {
+                std::task::Poll::Ready(value) => value,
+                std::task::Poll::Pending => panic!("seed future pending"),
+            }
+        }
+
+        fn escape(text: &str) -> String {
+            text.replace('\\', "\\\\").replace('"', "\\\"")
+        }
+
+        fn service_detail_body(job: &Job, history: &[(i64, String, String)]) -> String {
+            let rows: Vec<String> = history
+                .iter()
+                .map(|(version, action, reason)| {
+                    format!(
+                        r#"{{"id":"hist-{version}","version":{version},"action":"{}","reason":"{}"}}"#,
+                        escape(action),
+                        escape(reason)
+                    )
+                })
+                .collect();
+            format!(
+                r#"{{"data":{{"order":{{"id":"{}","version":{},"status":"{}","technician_id":"{}","issue":"{}","site":"{}","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":0}},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[{}],"canEditVisitFiles":false,"canUseParts":true,"billing":null}},"context":{{"companyId":"co1","permissions":[]}}}}"#,
+                escape(&job.id),
+                job.version,
+                escape(&job.status),
+                escape(&job.technician),
+                escape(&job.issue),
+                escape(&job.site),
+                rows.join(",")
+            )
+        }
+
+        impl ServicePort for ServiceWindowPort {
+            fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
+                let job = self.state.lock().expect("service window state").job.clone();
+                Box::pin(async move { Ok(JobPage { items: vec![job] }) })
+            }
+
+            fn get_job<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Job>> {
+                let job = self.state.lock().expect("service window state").job.clone();
+                Box::pin(async move { Ok((job.id == id).then_some(job)) })
+            }
+
+            fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
+                Box::pin(async { Ok(ExceptionPage { items: Vec::new() }) })
+            }
+
+            fn get_exception<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Exception>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>> {
+                let (job, history) = {
+                    let mut state = self.state.lock().expect("service window state");
+                    state.detail_calls += 1;
+                    (state.job.clone(), state.history.clone())
+                };
+                if job.id != id {
+                    return Box::pin(async { Ok(None) });
+                }
+                let body = service_detail_body(&job, &history);
+                let seed = HttpServicePort::new(
+                    "http://127.0.0.1:4100",
+                    "acme",
+                    Vec::new(),
+                    ServiceSeedTransport {
+                        body: std::sync::Arc::new(std::sync::Mutex::new(Some(body))),
+                    },
+                )
+                .with_context(
+                    erpx_client::Context::new("co1", "as-1", 1, 1, None, None)
+                        .expect("seed context"),
+                );
+                match poll_ready(seed.get_job_detail(&job.id)) {
+                    Ok(Some(mut detail)) => {
+                        detail.job = job;
+                        Box::pin(async move { Ok(Some(detail)) })
+                    }
+                    Ok(None) => Box::pin(async { Ok(None) }),
+                    Err(error) => Box::pin(async move { Err(error) }),
+                }
+            }
+
+            fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+                Box::pin(async {
+                    Ok(DispatchRoster {
+                        people: vec![Person {
+                            id: "tech1".to_owned(),
+                            name: "Tech One".to_owned(),
+                        }],
+                        can_write: true,
+                    })
+                })
+            }
+
+            #[allow(clippy::too_many_arguments)]
+            fn complete_visit<'a>(
+                &'a self,
+                id: &'a str,
+                expected_version: i64,
+                _labor_minutes: i64,
+                _evidence: &'a str,
+                _customer_confirmation: &'a str,
+                reason: &'a str,
+                key: &'a str,
+            ) -> Fut<'a, Job> {
+                let mut state = self.state.lock().expect("service window state");
+                state.complete_calls += 1;
+                if id != state.job.id
+                    || expected_version != state.job.version
+                    || state.job.status != "in_visit"
+                    || key.trim().is_empty()
+                {
+                    let error = ServiceError::Unavailable("completion rejected".to_owned());
+                    return Box::pin(async move { Err(error) });
+                }
+                state.job.status = "completed".to_owned();
+                state.job.version += 1;
+                let version = state.job.version;
+                state
+                    .history
+                    .push((version, "completed".to_owned(), reason.to_owned()));
+                let job = state.job.clone();
+                Box::pin(async move { Ok(job) })
+            }
+
+            fn get_exception_detail<'a>(
+                &'a self,
+                _id: &'a str,
+            ) -> Fut<'a, Option<ExceptionDetail>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn get_support<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SupportDetail>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+                Box::pin(async {
+                    Ok(OpenContext {
+                        policies: Vec::new(),
+                        people: vec![Person {
+                            id: "tech1".to_owned(),
+                            name: "Tech One".to_owned(),
+                        }],
+                        can_write: true,
+                    })
+                })
+            }
+
+            fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage> {
+                Box::pin(async {
+                    Ok(CollabPage {
+                        relations: Vec::new(),
+                        cards: Vec::new(),
+                        people: Vec::new(),
+                        can_write: true,
+                        can_review: false,
+                    })
+                })
+            }
+        }
+
+    }
+
+    fn service_window_port(
+    ) -> (Arc<ServiceWindowPort>, Arc<std::sync::Mutex<ServiceWindowState>>) {
+        let state = Arc::new(std::sync::Mutex::new(ServiceWindowState {
+            job: erpx_service_product_ui::port::Job {
+                id: "job1".to_owned(),
+                issue: "Compressor fault".to_owned(),
+                site: "Plant 2".to_owned(),
+                status: "in_visit".to_owned(),
+                technician: "tech1".to_owned(),
+                scheduled_at: Some(1_700_003_600_000),
+                version: 3,
+                exception_reason: String::new(),
+                can_work: true,
+                can_release_billing: false,
+            },
+            history: vec![(1, "opened".to_owned(), "Visit started".to_owned())],
+            detail_calls: 0,
+            complete_calls: 0,
+        }));
+        (
+            Arc::new(ServiceWindowPort { state: state.clone() }),
+            state,
+        )
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ServiceLinkProps {
+        port: ServicePort,
+        slug: String,
+    }
+
+    fn service_link_root(props: ServiceLinkProps) -> Element {
+        let mut record = use_signal(|| None::<ServiceRecord>);
+        let slug = props.slug.clone();
+        rsx! {
+            button {
+                aria_label: "Reopen job from inbox",
+                onclick: move |_| {
+                    let rows = snapshot(&[fin_item(1, "Job", "service · job", Some("/holdings/acme/services/field-service/job1/overview"), Some("job1"))]);
+                    record.set(service_record(&rows[0], &slug));
+                },
+                "Reopen job from inbox"
+            }
+            ServicePanel { port: props.port, slug: props.slug, record: record.read().clone() }
+        }
+    }
+
+    fn service_link(href: &str, source: Option<&str>) -> Option<ServiceRecord> {
+        let rows = snapshot(&[fin_item(1, "Job", "service · job", Some(href), source)]);
+        service_record(&rows[0], "acme")
+    }
+
+    fn service_window(port: Arc<ServiceWindowPort>) -> PanelLive {
+        PanelLive::start(
+            service_link_root,
+            ServiceLinkProps {
+                port: ServicePort(port),
+                slug: "acme".to_owned(),
+            },
+        )
+    }
+
+    #[test]
+    fn service_shell_resolves_job_sections_before_rendering() {
+        let expected = Some(ServiceRecord::Job("job1".to_owned(), "overview"));
+        for href in [
+            "/holdings/acme/services/field-service/job1",
+            "/holdings/acme/services/field-service/job1/overview",
+            "/holdings/acme/@record/services/field-service/job1",
+            "/holdings/acme/@record/services/field-service/job1/overview",
+            "/holdings/acme/services/field-service/job1?recordSection=overview",
+            "/holdings/acme/@record/services/field-service/job1?recordSection=overview",
+        ] {
+            assert_eq!(service_link(href, Some("job1")), expected, "{href}");
+        }
+        assert_eq!(
+            service_link("/holdings/acme/services/field-service/job1", None),
+            expected
+        );
+        let long_href = format!("/holdings/acme/services/field-service/{}", "x".repeat(101));
+        for href in [
+            "/holdings/acme/services/field-service/job1/history",
+            "/holdings/acme/services/field-service/job1?recordSection=bogus",
+            "/holdings/acme/services/field-service/job1?recordSection=",
+            "/holdings/acme/services/field-service/job1?recordSection=overview&recordSection=overview",
+            "/holdings/acme/services/field-service/job1?recordSection=overview&section=overview",
+            "/holdings/acme/services/field-service/job1/overview?recordSection=overview",
+            "/holdings/acme/services/field-service/job1?recordSection=%zz",
+            "/holdings/other/services/field-service/job1",
+            "/services/field-service/job1",
+            "/holdings/acme/services/field-service/settings",
+            "/holdings/acme/services/field-service/settings/parts",
+            "/holdings/acme/services/field-service/a%2Fb",
+            "/holdings/acme/services/field-service/has space",
+            "/holdings/acme/services/field-service",
+        ] {
+            assert_eq!(service_link(href, Some("job1")), None, "{href}");
+        }
+        assert_eq!(service_link(&long_href, None), None);
+        assert_eq!(
+            service_link("/holdings/acme/services/field-service/job1", Some("job9")),
+            None
+        );
+        let rows = snapshot(&[fin_item(1, "Job", "service · job", None, Some("job1"))]);
+        assert_eq!(service_record(&rows[0], "acme"), None);
+        assert_eq!(service_record(&rows[0], ""), None);
+        let (port, state) = service_window_port();
+        let mut live = service_window(port);
+        assert!(!live.text().contains("History (1)"), "{}", live.text());
+        live.click("Reopen job from inbox");
+        assert!(live.text().contains("Compressor fault"), "{}", live.text());
+        assert!(live.text().contains("History (1)"), "{}", live.text());
+        assert!(live.text().contains("Consumptions (0)"), "{}", live.text());
+        assert!(live.text().contains("Billing (0)"), "{}", live.text());
+        assert!(!live.text().contains("Job not found"), "{}", live.text());
+        assert!(state.lock().expect("service window state").detail_calls > 0);
     }
 }
