@@ -1,5 +1,6 @@
 use super::commands::{CommandActor, CommandEventScope, CommandField};
 use crate::domain::flow_command_target::{FlowCommandTarget, flow_command_target};
+use crate::domain::graph_action::PublishedAction;
 use crate::domain::routing_attention::FlowKind;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -80,7 +81,7 @@ fn assignment_malformed(actor: &CommandActor) -> bool {
         "branch" | "department" => actor
             .assignment_scope_node_id
             .as_deref()
-            .map_or(true, |node| node.is_empty()),
+            .is_none_or(|node| node.is_empty()),
         _ => true,
     }
 }
@@ -130,15 +131,15 @@ pub fn require_target_eligible(
     if assignment_malformed(actor) || !matches!(actor.authority, CommandField::Value(_)) {
         return Err(authority_required());
     }
+    if actor.company_id != scope.company_id || !covers_scope(actor, scope) {
+        return Err(scope_mismatch());
+    }
     if target.id.is_empty() || target.action.is_empty() {
         return Err(unavailable());
     }
     let kind = FlowKind::parse(&target.kind).ok_or_else(unavailable)?;
     if !installed.contains(kind, &target.action) {
         return Err(not_installed());
-    }
-    if actor.company_id != scope.company_id || !covers_scope(actor, scope) {
-        return Err(scope_mismatch());
     }
     Ok(kind)
 }
@@ -156,10 +157,27 @@ pub fn require_action_eligible(
     Ok(target)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn require_versioned_target_eligible(
+    actor: &CommandActor,
+    scope: &CommandEventScope,
+    installed: &InstalledActions,
+    kind: &str,
+    id: &str,
+    action: &str,
+    schema_version: u32,
+    published: &PublishedAction,
+) -> Result<FlowKind, BusinessError> {
+    let target = FlowCommandTarget::rehydrate(kind, id, action, schema_version, published)
+        .ok_or_else(unavailable)?;
+    require_target_eligible(actor, scope, installed, &target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::application::commands::WorkAuthority;
+    use crate::domain::graph_action::PublishedAction;
     use erpx_platform_shared_server::public::{AssignmentId, CompanyId, UserId};
     use serde_json::json;
 
@@ -331,6 +349,33 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+    }
+
+    #[test]
+    fn cross_company_rejected_regardless_of_installed_state() {
+        let foreign = scope("company-2", None, None);
+        for installed in [InstalledActions::default(), installed()] {
+            let error = require_action_eligible(
+                &actor("holding", None),
+                &foreign,
+                &installed,
+                "expense.submit",
+                "record-1",
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+        let error = require_target_eligible(
+            &actor("holding", None),
+            &foreign,
+            &InstalledActions::default(),
+            &target("invoice", "post"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
     }
 
     #[test]
@@ -663,5 +708,189 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+    }
+
+    #[test]
+    fn moved_assignment_scope_replaces_stale_workspace_fields() {
+        let installed = installed();
+        let mut moved = actor_at(
+            "company-1",
+            "branch",
+            Some("branch-2"),
+            Some("branch-1"),
+            None,
+        );
+        if let CommandField::Value(authority) = &mut moved.authority {
+            authority.assignment_version = 2;
+        }
+        let error = require_action_eligible(
+            &moved,
+            &scope("company-1", Some("branch-1"), None),
+            &installed,
+            "expense.submit",
+            "record-1",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        assert!(
+            require_action_eligible(
+                &moved,
+                &scope("company-1", Some("branch-2"), None),
+                &installed,
+                "expense.submit",
+                "record-1",
+                None,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn same_action_name_requires_exact_kind_installation() {
+        let actor = actor("holding", None);
+        let scope = scope("company-1", None, None);
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        assert!(
+            require_action_eligible(
+                &actor,
+                &scope,
+                &journal_only,
+                "finance.journal.post",
+                "record-1",
+                None,
+            )
+            .is_ok()
+        );
+        let error = require_action_eligible(
+            &actor,
+            &scope,
+            &journal_only,
+            "finance.invoice.post",
+            "record-1",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let error = require_target_eligible(
+            &actor,
+            &scope,
+            &journal_only,
+            &target("invoice", "post"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let invoice_only = InstalledActions::new([(FlowKind::Invoice, "post".to_owned())]);
+        assert!(
+            require_action_eligible(
+                &actor,
+                &scope,
+                &invoice_only,
+                "finance.invoice.post",
+                "record-1",
+                None,
+            )
+            .is_ok()
+        );
+        let error = require_action_eligible(
+            &actor,
+            &scope,
+            &invoice_only,
+            "finance.journal.post",
+            "record-1",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    fn published(kind: FlowKind, action: &str) -> PublishedAction {
+        PublishedAction::new(
+            kind,
+            action,
+            1,
+            vec![],
+            vec![],
+            vec!["finance.write".to_owned()],
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn versioned_target_requires_exact_pinned_owner() {
+        let actor = actor("holding", None);
+        let company_scope = scope("company-1", None, None);
+        let pinned = published(FlowKind::Invoice, "post");
+        let installed = InstalledActions::new([
+            (FlowKind::Invoice, "post".to_owned()),
+            (FlowKind::Journal, "post".to_owned()),
+            (FlowKind::Invoice, "create".to_owned()),
+        ]);
+        assert_eq!(
+            require_versioned_target_eligible(
+                &actor,
+                &company_scope,
+                &installed,
+                "invoice",
+                "record-1",
+                "post",
+                1,
+                &pinned,
+            )
+            .unwrap(),
+            FlowKind::Invoice
+        );
+        let denied = published(FlowKind::Invoice, "create");
+        for (kind, id, action, version, pinned) in [
+            ("journal", "record-1", "post", 1, &pinned),
+            ("invoice", "record-1", "settle", 1, &pinned),
+            ("invoice", "record-1", "create", 1, &denied),
+            ("invoice", "", "post", 1, &pinned),
+            ("invoice", "record-1", "post", 0, &pinned),
+            ("invoice", "record-1", "post", 2, &pinned),
+        ] {
+            let error = require_versioned_target_eligible(
+                &actor,
+                &company_scope,
+                &installed,
+                kind,
+                id,
+                action,
+                version,
+                pinned,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_UNAVAILABLE", "{kind} {action} v{version}");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+        let error = require_versioned_target_eligible(
+            &actor,
+            &company_scope,
+            &InstalledActions::default(),
+            "invoice",
+            "record-1",
+            "post",
+            1,
+            &pinned,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        let error = require_versioned_target_eligible(
+            &actor,
+            &scope("company-2", None, None),
+            &installed,
+            "invoice",
+            "record-1",
+            "post",
+            1,
+            &pinned,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
     }
 }

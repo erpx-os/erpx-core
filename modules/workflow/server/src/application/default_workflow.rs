@@ -146,7 +146,12 @@ pub async fn initialize<C>(
                 Plan::Install(_) => Err(source_invalid()),
             }
         }
-        Plan::Keep(selection) => Ok(Outcome::Preserved(selection)),
+        Plan::Keep(selection) => {
+            catalogue
+                .default_for(product)
+                .map_err(PgTransactionError::Business)?;
+            Ok(Outcome::Preserved(selection))
+        }
         Plan::Current(selection) => Ok(Outcome::AlreadyDefault(selection)),
     }
 }
@@ -161,7 +166,12 @@ pub async fn require_active_selection<C>(
     let current = store.current(connection, company, product).await?;
     let selection = current.ok_or_else(selection_missing)?;
     match plan(product, catalogue, Some(&selection)).map_err(PgTransactionError::Business)? {
-        Plan::Keep(selection) => Ok(selection),
+        Plan::Keep(selection) => {
+            catalogue
+                .default_for(product)
+                .map_err(PgTransactionError::Business)?;
+            Ok(selection)
+        }
         Plan::Current(selection) => {
             let supported = catalogue
                 .default_for(product)
@@ -1095,27 +1105,92 @@ mod tests {
         assert_eq!(selection.version, 2);
         assert_eq!(selection.origin, Origin::Published);
         assert_eq!(store.installs, 0);
-        let mut empty_connection = ();
-        let mut empty_store = MemoryStore::default();
-        empty_store.values.insert(
+    }
+
+    #[tokio::test]
+    async fn require_rejects_published_without_published_default() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        let published = Selection {
+            product: "finance".to_owned(),
+            workflow: "custom".to_owned(),
+            version: 2,
+            origin: Origin::Published,
+        };
+        store.values.insert(
             ("company-1".to_owned(), "finance".to_owned()),
-            Selection {
-                product: "finance".to_owned(),
-                workflow: "custom".to_owned(),
-                version: 2,
-                origin: Origin::Published,
-            },
+            published.clone(),
         );
-        let selection = require_active_selection(
-            &mut empty_connection,
-            &mut empty_store,
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
             &company(),
             "finance",
             &Catalogue::default(),
         )
         .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+        assert_eq!(
+            store.values.get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&published)
+        );
+        let ambiguous = Catalogue::new([
+            WorkflowDefault::new("finance", "a", 1).unwrap(),
+            WorkflowDefault::new("finance", "b", 1).unwrap(),
+        ])
         .unwrap();
-        assert_eq!(selection.workflow, "custom");
-        assert_eq!(empty_store.installs, 0);
+        let error = require_active_selection(
+            &mut connection, &mut store, &company(), "finance", &ambiguous,
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_AMBIGUOUS");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn reinstall_rejects_published_without_published_default() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        let published = Selection {
+            product: "finance".to_owned(),
+            workflow: "custom".to_owned(),
+            version: 2,
+            origin: Origin::Published,
+        };
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            published.clone(),
+        );
+        let error = initialize(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &Catalogue::default(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 0);
+        assert_eq!(
+            store.values.get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&published)
+        );
     }
 }
