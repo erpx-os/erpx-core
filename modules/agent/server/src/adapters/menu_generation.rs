@@ -2053,7 +2053,7 @@ mod tests {
             "menuVersion": 2,
             "projectedSchema": {
                 "fields": [
-                    {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+                    {"name": "note", "label": "note", "kind": "text", "required": true, "extensionField": "shift.note"}
                 ]
             },
             "syntheticRows": [

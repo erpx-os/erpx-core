@@ -3007,7 +3007,7 @@ mod tests {
         let mut generation = fake_generation();
         generation.result = workspace_draft_value();
         let mut store = FakeWorkspaceStore { saved: None };
-        let input = workspace_input(&ctx, boundary, "Draft a shift workspace", 2);
+        let input = workspace_input(&ctx, boundary, "Add a compact hours summary section.", 2);
         let record = generate_workspace_http(&mut generation, &mut store, &input)
             .await
             .unwrap();
