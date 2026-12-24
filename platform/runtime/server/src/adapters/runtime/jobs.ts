@@ -165,7 +165,9 @@ let usageHistoryBootstrapped = false;
 export async function billingWork(env: JobEnv) {
   if(!env.CONTROL_DB)return;
   const controlDb=env.CONTROL_DB;
-  await isolate('billing_failed',undefined,async()=>{await (await import("@erpx/billing-server/public/billing-jobs")).drainBilling(env as import("@erpx/billing-server/public/billing-jobs").BillingJobEnv);});
+  const billingDrainOwner=typeof env.ERPX_BILLING_DRAIN_OWNER==='string'?env.ERPX_BILLING_DRAIN_OWNER:process.env.ERPX_BILLING_DRAIN_OWNER;
+  if(billingDrainOwner===undefined||billingDrainOwner==='typescript') await isolate('billing_failed',undefined,async()=>{await (await import("@erpx/billing-server/public/billing-jobs")).drainBilling(env as import("@erpx/billing-server/public/billing-jobs").BillingJobEnv);});
+  else if(billingDrainOwner!=='rust-sandbox') console.warn(JSON.stringify({event:'billing_drain_owner_misconfigured',code:'ERPX_BILLING_DRAIN_OWNER_INVALID'}));
   await isolate('billing_evidence_scans_failed',undefined,async()=>{
     const bindings=(await controlDb.prepare(jobsActiveHoldingBindingsSql)
       .all<{id:string;slug:string}>()).results
@@ -175,8 +177,13 @@ export async function billingWork(env: JobEnv) {
     const {nativeDrainBillingEvidenceScans}=await import("@erpx/billing-server/public/billing-attachments");
     for(const binding of bindings){
       const host=hosts.get(binding.slug); if(!host) continue;
-      const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
-      if(drained.processed>0) console.warn(JSON.stringify({event:'billing_evidence_scans_drained',holdingId:binding.id,processed:drained.processed}));
+      try {
+        const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
+        if(drained.processed>0) console.warn(JSON.stringify({event:'billing_evidence_scans_drained',holdingId:binding.id,processed:drained.processed}));
+      } catch(error) {
+        const code=String((error as {code?:string}).code ?? (error instanceof Error?error.name:'BillingEvidenceScanError')).slice(0,64);
+        console.warn(JSON.stringify({event:'billing_evidence_scans_failed',holdingId:binding.id,code}));
+      }
     }
   });
   if(Date.now()>=usageProjectionNextAt) {
