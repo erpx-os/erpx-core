@@ -155,3 +155,70 @@ async fn linked_person_cannot_review_but_can_cancel_original_landed_cost() {
         }).await;
     }
 }
+
+#[tokio::test]
+async fn independent_reviewer_posts_approved_landed_cost_with_journal() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        seed_sources(pool, p.system.scenario.clock.now().get()).await;
+        let command = InventoryLandedCostCommand {
+            authorizer: p.authorizer.clone(), holding: HoldingId::new("h001").unwrap(),
+            company: CompanyId::new("company").unwrap(),
+            catalogue: Arc::new(current_package_catalogue().unwrap()),
+            clock: p.system.scenario.clock.clone(),
+        };
+        let router = inventory_landed_cost_http_router(
+            Arc::new(review::account::fixture::account::policy()), Arc::new(FieldServiceReadScopeHeaders),
+            vec![InventoryLandedCostHttpTarget { host: "acme.example.test".into(), holding_slug: "acme".into(), command: Arc::new(command) }],
+        ).unwrap();
+        let create_body = r#"{"fulfillmentId":"receipt","costDate":"2026-11-02","description":"Freight invoice","allocationMethod":"quantity","amount":"3.00","creditAccountId":"freight"}"#;
+        let (status, created) = post(&router, &p, "fixture-a", "/api/v1/holdings/acme/landed-costs", "spg397-create", create_body).await;
+        assert_eq!(status, StatusCode::CREATED, "native creation: {created}");
+        let id = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["data"], serde_json::json!({"id":id,"status":"submitted","version":1}));
+        let (status, approved) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/approve"), "spg397-approve", r#"{"expectedVersion":1,"reason":"Independent freight review"}"#).await;
+        assert_eq!(status, StatusCode::OK, "independent approve: {approved}");
+        assert_eq!(approved["data"], serde_json::json!({"id":id,"status":"approved","version":2,"journalId":null}));
+        let state: (String,i64) = sqlx::query_as("SELECT status,version FROM inventory_landed_costs WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(state, ("approved".into(),2), "approve reread");
+        let (status, stale) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/post"), "spg397-post-stale", r#"{"expectedVersion":1,"reason":"Stale freight post"}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT, "stale post: {stale}");
+        assert_eq!(stale["error"]["code"], "LANDED_COST_STATUS_INVALID");
+        let state: (String,i64) = sqlx::query_as("SELECT status,version FROM inventory_landed_costs WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(state, ("approved".into(),2), "stale post must roll back");
+        let journals: i64 = sqlx::query_scalar("SELECT count(*) FROM finance_journals WHERE source_type='landed_cost' AND source_id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(journals, 0, "stale post must not persist a journal");
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id='spg397-post-stale'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(receipts, 0);
+        let post_body = r#"{"expectedVersion":2,"reason":"Post reviewed freight"}"#;
+        let (status, posted) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/post"), "spg397-post", post_body).await;
+        assert_eq!(status, StatusCode::OK, "approved to posted: {posted}");
+        let journal_id = posted["data"]["journalId"].as_str().unwrap().to_owned();
+        assert!(!journal_id.is_empty(), "posted journal id: {posted}");
+        assert_eq!(posted["data"], serde_json::json!({"id":id,"status":"posted","version":3,"journalId":journal_id}));
+        let state: (String,i64,String) = sqlx::query_as("SELECT status,version,journal_id FROM inventory_landed_costs WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(state, ("posted".into(),3,journal_id.clone()), "post reread");
+        let journal: (String,String,String,String) = sqlx::query_as("SELECT source_type,COALESCE(source_id,''),status,chart_id FROM finance_journals WHERE id=$1").bind(&journal_id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(journal, ("landed_cost".into(),id.clone(),"posted".into(),"chart".into()));
+        let lines: Vec<(String,i64,i64)> = sqlx::query_as("SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=$1 ORDER BY ordinal").bind(&journal_id).fetch_all(pool.raw()).await.unwrap();
+        assert_eq!(lines, vec![("inventory".into(),300,0),("freight".into(),0,300)]);
+        let orphans: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_landed_costs c LEFT JOIN finance_journals j ON j.id=c.journal_id WHERE c.journal_id IS NOT NULL AND j.id IS NULL").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(orphans, 0, "landed journal FK integrity");
+        let moves: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_landed_cost_moves WHERE landed_cost_id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(moves, 1);
+        let stock: i64 = sqlx::query_scalar("SELECT value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(stock, 1300);
+        let (status, replay) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/post"), "spg397-post", post_body).await;
+        assert_eq!(status, StatusCode::OK, "post replay: {replay}");
+        assert_eq!(replay, posted);
+        let journals: i64 = sqlx::query_scalar("SELECT count(*) FROM finance_journals WHERE source_type='landed_cost' AND source_id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(journals, 1, "replay must not duplicate the journal");
+        let moves: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_landed_cost_moves WHERE landed_cost_id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(moves, 1, "replay must not duplicate moves");
+        let state: (String,i64,String) = sqlx::query_as("SELECT status,version,journal_id FROM inventory_landed_costs WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(state, ("posted".into(),3,journal_id), "replay reread");
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id='spg397-post'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(receipts, 1);
+    }).await;
+}

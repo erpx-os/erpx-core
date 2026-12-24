@@ -42,6 +42,7 @@ use crate::{
     },
     inventory_landed_cost_commands::{
         InventoryLandedCostCommand, InventoryLandedCostDetailBackend,
+        InventoryLandedOptionsBackend,
     },
     inventory_owner_commands_http::{
         InventoryLandedCostHttpTarget, InventoryReorderHttpTarget, InventoryTransferHttpTarget,
@@ -27931,6 +27932,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             let mut transfer_options_targets = Vec::new();
             let mut landed_cost_targets = Vec::new();
             let mut landed_cost_detail_targets = Vec::new();
+            let mut landed_options_targets = Vec::new();
             let mut count_read_targets = Vec::new();
             let mut initial_read_targets = Vec::new();
             let mut initial_command_targets = Vec::new();
@@ -28158,6 +28160,21 @@ if !finance_payment_export_stub_targets.is_empty() {
                         ),
                     },
                 );
+                landed_options_targets.push(
+                    erpx_inventory_server::public::native_landed_options::LandedOptionsTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        backend: Arc::new(InventoryLandedOptionsBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FieldServiceReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding_id.clone(),
+                            companies: companies.iter().cloned().collect(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                        }),
+                    },
+                );
                 count_read_targets.push(
                     erpx_inventory_server::public::native_count_reads::CountReadTarget {
                         host: holding.host.clone(),
@@ -28358,6 +28375,14 @@ if !finance_payment_export_stub_targets.is_empty() {
                 router = router.merge(
                     erpx_inventory_server::public::native_landed_cost_detail::router(
                         landed_cost_detail_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_INVENTORY_LANDED_COST_CONFIGURATION_INVALID")?,
+                );
+            }
+            if !landed_options_targets.is_empty() {
+                router = router.merge(
+                    erpx_inventory_server::public::native_landed_options::router(
+                        landed_options_targets,
                     )
                     .map_err(|_| "PRIVATE_API_INVENTORY_LANDED_COST_CONFIGURATION_INVALID")?,
                 );
@@ -35066,6 +35091,22 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let landed_options = request.method() == axum::http::Method::GET
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["", "api", "v1", "holdings", _, "landed-costs", "options", id]
+            | ["", "api", "v1", "holdings", _, "landed-costs", "for-order", id]
+                if !id.is_empty() =>
+            {
+                state.policy.audience(host).is_some()
+            }
+            _ => false,
+        };
     let holding_people_read = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
@@ -35576,6 +35617,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || payroll
         || people_evaluation
         || landed_cost_detail
+        || landed_options
         || holding_people_read
         || agents_root
         || attachment_withdrawal
