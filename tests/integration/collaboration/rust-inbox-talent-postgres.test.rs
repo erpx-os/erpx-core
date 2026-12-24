@@ -156,29 +156,33 @@ where
         .await
 }
 
-async fn composed_target(
+async fn pinned_target(
     pool: DatabasePool,
     company_id: &str,
     user_id: &str,
     source_type: &str,
     source_id: &str,
     branch_id: Option<&str>,
+    assignment_id: Option<&str>,
     mode: Option<PackageEnforcementMode>,
 ) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
-    let (company_id, user_id, source_type, source_id, branch_id) = (
+    let (company_id, user_id, source_type, source_id, branch_id, assignment_id) = (
         company_id.to_owned(),
         user_id.to_owned(),
         source_type.to_owned(),
         source_id.to_owned(),
         branch_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
     );
     run(pool, move |connection| {
         Box::pin(async move {
-            let mut delegate = TalentInboxTargets::new(branch_id.as_deref(), None);
+            let mut delegate = TalentInboxTargets::new(branch_id.as_deref(), None)
+                .assignment(assignment_id.as_deref());
             if let Some(mode) = mode {
                 delegate = delegate.enforcement_mode(mode);
             }
-            let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
             targets
                 .target(
                     connection,
@@ -188,6 +192,57 @@ async fn composed_target(
                     &source_id,
                     0,
                 )
+                .await
+        })
+    })
+    .await
+}
+
+async fn composed_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    branch_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    pinned_target(
+        pool,
+        company_id,
+        user_id,
+        source_type,
+        source_id,
+        branch_id,
+        None,
+        mode,
+    )
+    .await
+}
+
+async fn pinned_delegate_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let mut delegate = TalentInboxTargets::new(None, None)
+                .assignment(assignment_id.as_deref());
+            if let Some(mode) = mode {
+                delegate = delegate.enforcement_mode(mode);
+            }
+            delegate
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
                 .await
         })
     })
@@ -788,6 +843,264 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (1, 1, 2));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn talent_cross_company_sources_hidden_and_revocation_hides_same_application() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO talent_requisitions(id,company_id,branch_id,department_id,job_title,openings,target_start_date,description,created_by,created_at,updated_at) VALUES \
+             ('req-x','other','br','dep-1','Engineer',1,'2026-12-01','Build things','maker',1,1); \
+             INSERT INTO talent_candidates(id,company_id,legal_name,email,consent_evidence,consented_at,retention_until,created_by,created_at,updated_at) VALUES \
+             ('cand-x','other','Blair','blair@example.com','consent',1,'2027-01-01','maker',1,1); \
+             INSERT INTO talent_applications(id,company_id,requisition_id,requisition_version,candidate_id,owner_id,created_by,created_at,updated_at) VALUES \
+             ('app-x1','co','req-x',1,'cand-1','user-1','maker',1,1), \
+             ('app-x2','co','req-1',1,'cand-x','user-1','maker',1,1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for source_id in ["app-x1", "app-x2"] {
+            assert_eq!(
+                denied(
+                    &composed_target(
+                        pool.clone(),
+                        "co",
+                        "user-1",
+                        "talent_application",
+                        source_id,
+                        None,
+                        None
+                    )
+                    .await
+                ),
+                ("TALENT_APPLICATION_NOT_FOUND", "Application not found."),
+                "{source_id}"
+            );
+        }
+        let before = visible(pool.clone(), "user-1", "talent_application", "app-1")
+            .await
+            .expect("same-company application resolves before revocation");
+        assert_eq!(before.href.as_deref(), Some("/talent/app-1"));
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "talent_application",
+                    "app-1",
+                    None,
+                    None
+                )
+                .await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "talent_application",
+                    "app-1",
+                    None,
+                    Some(PackageEnforcementMode::Enforced),
+                )
+                .await
+            ),
+            (
+                "TALENT_ACCESS_CHANGED",
+                "Choose a current authorized Recruitment work role."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version_and_revocation_denies() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_grants(
+            &pool,
+            &["recruit", "sales", "sales-marketing", "manufacturing"],
+        )
+        .await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','talent_reader','[\"talent\"]','co',0,9007199254740991,2,'holding'), \
+             ('grant-2x','user-2','no_talent','[]','co',0,9007199254740991,2,'holding'), \
+             ('grant-3x','user-3','no_talent','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let scoped = [
+            ("user-1", "talent_application", "app-1", "/talent/app-1", "grant-1"),
+            (
+                "user-2",
+                "marketing_candidate",
+                "mc-1",
+                "/marketing/mc-1",
+                "grant-2",
+            ),
+            (
+                "user-3",
+                "manufacturing_order",
+                "mo-1",
+                "/manufacturing/mo-1",
+                "grant-3",
+            ),
+        ];
+        for (user_id, source_type, source_id, href, assignment_id) in scoped {
+            let target = pinned_target(
+                pool.clone(),
+                "co",
+                user_id,
+                source_type,
+                source_id,
+                None,
+                Some(assignment_id),
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("pinned {source_type} must resolve before revocation"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        for (user_id, source_type, source_id) in [
+            ("user-2", "marketing_candidate", "mc-1"),
+            ("user-3", "manufacturing_order", "mo-1"),
+        ] {
+            assert_eq!(
+                denied(
+                    &composed_target(pool.clone(), "co", user_id, source_type, source_id, None, None)
+                        .await
+                ),
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                ),
+                "{source_type}"
+            );
+        }
+        let before = visible(pool.clone(), "user-1", "talent_application", "app-1")
+            .await
+            .expect("grant-1b is an active allowing assignment before revocation");
+        assert_eq!(before.href.as_deref(), Some("/talent/app-1"));
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id IN ('grant-1','grant-2','grant-3')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        for (user_id, source_type, source_id, _, assignment_id) in scoped {
+            let settled = pinned_target(
+                pool.clone(),
+                "co",
+                user_id,
+                source_type,
+                source_id,
+                None,
+                Some(assignment_id),
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(settled.is_none(), "pinned {source_type} must drop after revocation");
+        }
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        assert_eq!(
+            denied(
+                &pinned_delegate_target(
+                    pool.clone(),
+                    "user-1",
+                    "talent_application",
+                    "app-1",
+                    Some("grant-1"),
+                    enforced,
+                )
+                .await
+            ),
+            (
+                "TALENT_ACCESS_CHANGED",
+                "Choose a current authorized Recruitment work role."
+            )
+        );
+        assert_eq!(
+            denied(
+                &pinned_delegate_target(
+                    pool.clone(),
+                    "user-1",
+                    "talent_application",
+                    "app-1",
+                    Some("grant-1"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+        assert_eq!(
+            denied(
+                &pinned_delegate_target(
+                    pool.clone(),
+                    "user-2",
+                    "marketing_candidate",
+                    "mc-1",
+                    Some("grant-2"),
+                    enforced,
+                )
+                .await
+            ),
+            (
+                "MODULE_FORBIDDEN",
+                "Your current role cannot access Marketing."
+            )
+        );
+        assert_eq!(
+            denied(
+                &pinned_delegate_target(
+                    pool.clone(),
+                    "user-3",
+                    "manufacturing_order",
+                    "mo-1",
+                    Some("grant-3"),
+                    enforced,
+                )
+                .await
+            ),
+            (
+                "MANUFACTURING_ACCESS_CHANGED",
+                "Choose a current original production assignment."
+            )
+        );
+        let target = composed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "talent_application",
+            "app-1",
+            None,
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution falls back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/talent/app-1"));
     })
     .await;
 }

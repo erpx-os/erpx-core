@@ -6,7 +6,8 @@ use erpx_commercial_server::public::purchases::{
     PackageEnforcementMode, current_package_catalogue,
 };
 use erpx_files_server::public::{
-    attachment_content::ContentVariant, canonical_original::LocalOriginalStore,
+    attachment_content::{ContentVariant, read_private_attachment_source},
+    canonical_original::LocalOriginalStore,
 };
 use erpx_identity_access_server::public::effective_authority::{
     WorkAuthorizationRequest, WorkPermissionRequirement,
@@ -22,7 +23,7 @@ use erpx_platform_composition::talent_attachment_leases::{
     TalentAttachmentSources, lock_talent_attachment_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
-use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CompanyId};
+use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CompanyId, RecordId};
 use erpx_talent_server::public::attachment_lease::{Route, TalentTarget};
 use facts::{Prepared, account, setup};
 use sha2::{Digest, Sha256};
@@ -577,6 +578,99 @@ async fn talent_attachment_non_transactional_and_two_company_postgres() {
         );
         assert_eq!(first.unwrap().expect("first bytes committed").expect("first reply").body, BODY);
         assert_eq!(second.unwrap().expect("second bytes committed").expect("second reply").body, BODY);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn talent_attachment_different_candidate_cannot_replay_scoped_approval_postgres() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed_all(pool).await;
+        seed_talent(pool, "company", "3", "branch-1").await;
+        seed_file(
+            pool,
+            "company",
+            "cand-3",
+            "talent_candidate",
+            "cand-3",
+            "cv",
+            "origin/cand-3",
+        )
+        .await;
+        let created_at = NOW - 10_000;
+        sqlx::query("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,actual_bytes,checksum_sha256,staging_key,revision,status,created_by,expires_at,created_at,updated_at,company_id) VALUES('upload-foreign-1','asset','cand-3','cv','evidence.pdf','application/pdf',$1,$1,$2,'staging/foreign-1',1,'uploaded','fixture-a',$3,$4,$4,'company-2')")
+            .bind(BODY.len() as i64)
+            .bind(checksum(BODY))
+            .bind(created_at + 10_000)
+            .bind(created_at)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at,preview_object_key,preview_media_type,preview_checksum_sha256,preview_bytes) VALUES('source-foreign-1','upload-foreign-1','asset','cand-3','cv','origin/foreign-1',1,'evidence.pdf','application/pdf',$1,$2,'fixture-a',$3,'company-2','application/pdf','available',$3,$3,'preview/foreign-1','image/webp',$2,$4)")
+            .bind(BODY.len() as i64)
+            .bind(checksum(BODY))
+            .bind(created_at)
+            .bind((BODY.len() * 2) as i64)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO attachment_links(id,set_id,attachment_id,state,binding_type,binding_id,bound_at,created_by,created_at,expires_at) VALUES('link-replay-1','set-cand-1','source-foreign-1','bound','record','record-replay-1',$1,'fixture-a',$2,$3)")
+            .bind(created_at + 5)
+            .bind(created_at)
+            .bind(created_at + 3_600_000)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        write_object(root.path(), "origin/cand-3", BODY);
+        write_object(root.path(), "origin/foreign-1", BODY);
+        let cfg = config(Arc::new(LocalOriginalStore::open(root.path(), 2).unwrap()));
+        let company = CompanyId::new("company").unwrap();
+
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let owned_source = read_private_attachment_source(
+            &mut conn,
+            &company,
+            &RecordId::new("link-cand-3").unwrap(),
+        )
+        .await
+        .unwrap()
+        .expect("same-company source isolated to its owner");
+        assert_eq!(owned_source.set_id, "set-cand-3");
+        assert_eq!(owned_source.target_id, "cand-3");
+        assert!(
+            read_private_attachment_source(
+                &mut conn,
+                &company,
+                &RecordId::new("link-replay-1").unwrap(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        drop(conn);
+
+        let legit = run_read(&p, cfg.clone(), company.clone(), p.maker_selection.clone(), candidate_route("3"), "link-cand-3".into()).await.unwrap();
+        assert_eq!(legit.expect("cand-3 bytes committed").expect("cand-3 reply").body, BODY);
+        assert_eq!(audits(pool, "link-cand-3", "allowed").await, 1);
+
+        let replay = run_read(&p, cfg.clone(), company.clone(), p.maker_selection.clone(), candidate_route("1"), "link-cand-3".into()).await;
+        assert!(matches!(replay, Err(PgTransactionError::Business(ref e)) if e.code == "TALENT_FILE_READ_CHANGED"), "{replay:?}");
+        assert_eq!(audits(pool, "link-cand-3", "allowed").await, 1);
+        assert_eq!(audits(pool, "link-cand-3", "denied").await, 0);
+
+        let reciprocal = run_read(&p, cfg.clone(), company.clone(), p.maker_selection.clone(), candidate_route("3"), "link-cand-1".into()).await;
+        assert!(matches!(reciprocal, Err(PgTransactionError::Business(ref e)) if e.code == "TALENT_FILE_READ_CHANGED"), "{reciprocal:?}");
+        assert_eq!(audits(pool, "link-cand-1", "allowed").await, 0);
+        assert_eq!(audits(pool, "link-cand-1", "denied").await, 0);
+
+        let foreign = run_read(&p, cfg.clone(), company.clone(), p.maker_selection.clone(), candidate_route("1"), "link-replay-1".into()).await;
+        assert!(matches!(foreign, Err(PgTransactionError::Business(ref e)) if e.code == "ATTACHMENT_LINK_NOT_FOUND"), "{foreign:?}");
+        assert_eq!(audits(pool, "link-replay-1", "allowed").await, 0);
+        assert_eq!(audits(pool, "link-replay-1", "denied").await, 0);
+        assert_eq!(audits(pool, "link-cand-1", "allowed").await, 0);
     })
     .await;
 }

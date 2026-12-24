@@ -274,6 +274,13 @@ fn unsupported() -> BusinessError {
     )
 }
 
+fn known_destination(
+    source_type: &str,
+    source_id: &str,
+) -> Result<RetainedInboxDestination, BusinessError> {
+    retained_inbox_destination(source_type, source_id).ok_or_else(unsupported)
+}
+
 fn owner_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -358,6 +365,14 @@ pub struct PgInboxTargets {
     delegate: Option<Box<dyn InboxTargetPort>>,
 }
 
+const PINNED_CURRENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments a \
+     WHERE a.company_id=$1 AND a.user_id=$2 AND ($3::text IS NULL OR a.id=$3) \
+     AND a.revoked_at IS NULL \
+     AND a.valid_from<=COALESCE($4,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+     AND a.valid_until>COALESCE($4,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+     AND iam_assignment_active(a.id,COALESCE($4,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)) \
+     AND iam_principal_active(a.user_id,a.company_id,COALESCE($4,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))";
+
 impl PgInboxTargets {
     pub fn new(branch_id: Option<&str>, department_id: Option<&str>) -> Self {
         Self {
@@ -396,6 +411,26 @@ impl PgInboxTargets {
             department_id: department_id.map(str::to_owned),
             delegate: Some(Box::new(delegate)),
         }
+    }
+
+    async fn pinned_current(
+        c: &mut PgConnection,
+        company_id: &str,
+        user_id: &str,
+        assignment_id: Option<&str>,
+        selected_at: Option<i64>,
+    ) -> Result<bool, BusinessError> {
+        let Some(assignment_id) = assignment_id else {
+            return Ok(true);
+        };
+        sqlx::query_scalar(PINNED_CURRENT_SQL)
+            .bind(company_id)
+            .bind(user_id)
+            .bind(assignment_id)
+            .bind(selected_at)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(|_| storage())
     }
 
     async fn current_reader(
@@ -494,22 +529,45 @@ impl InboxTargetPort for PgInboxTargets {
         Box::pin(async move {
             match source_type {
                 "notice" => {
-                    let exists: bool = sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM inbox_notices WHERE id=$1 AND company_id=$2)",
+                    if !Self::pinned_current(
+                        connection,
+                        company_id,
+                        user_id,
+                        self.assignment_id.as_deref(),
+                        self.selected_at,
                     )
-                    .bind(source_id)
-                    .bind(company_id)
-                    .fetch_one(&mut *connection)
-                    .await
-                    .map_err(|_| storage())?;
-                    Ok(exists.then(InboxTarget::default))
+                    .await?
+                    {
+                        Ok(None)
+                    } else {
+                        let exists: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM inbox_notices WHERE id=$1 AND company_id=$2)",
+                        )
+                        .bind(source_id)
+                        .bind(company_id)
+                        .fetch_one(&mut *connection)
+                        .await
+                        .map_err(|_| storage())?;
+                        Ok(exists.then(InboxTarget::default))
+                    }
                 }
                 "collaboration_action" => {
                     self.collaboration_action(connection, company_id, user_id, source_id)
                         .await
                 }
                 _ => {
-                    if let Some(delegate) = self.delegate.as_deref_mut() {
+                    known_destination(source_type, source_id)?;
+                    if !Self::pinned_current(
+                        connection,
+                        company_id,
+                        user_id,
+                        self.assignment_id.as_deref(),
+                        self.selected_at,
+                    )
+                    .await?
+                    {
+                        Ok(None)
+                    } else if let Some(delegate) = self.delegate.as_deref_mut() {
                         delegate
                             .target(
                                 connection,
@@ -520,10 +578,8 @@ impl InboxTargetPort for PgInboxTargets {
                                 _source_version,
                             )
                             .await
-                    } else if retained_inbox_destination(source_type, source_id).is_some() {
-                        Err(owner_unavailable())
                     } else {
-                        Err(unsupported())
+                        Err(owner_unavailable())
                     }
                 }
             }
@@ -559,6 +615,25 @@ mod tests {
         assert!(is_owned_inbox_target("collaboration_action"));
         assert!(!is_owned_inbox_target("support_ticket"));
         assert!(!is_owned_inbox_target("post"));
+    }
+
+    #[test]
+    fn unknown_destination_kinds_never_reach_a_delegate() {
+        for kind in ["future_source", "social_comment", "", "NOTICE"] {
+            let err = known_destination(kind, "source-1").unwrap_err();
+            assert_eq!(err.code, "INBOX_TARGET_SOURCE_UNSUPPORTED", "{kind}");
+        }
+        assert!(known_destination("support_ticket", "source-1").is_ok());
+        assert!(known_destination("calendar_appointment", "source-1").is_ok());
+    }
+
+    #[test]
+    fn pinned_current_sql_scopes_to_the_selected_assignment() {
+        assert!(PINNED_CURRENT_SQL.contains("a.company_id=$1 AND a.user_id=$2"));
+        assert!(PINNED_CURRENT_SQL.contains("($3::text IS NULL OR a.id=$3)"));
+        assert!(PINNED_CURRENT_SQL.contains("a.revoked_at IS NULL"));
+        assert!(PINNED_CURRENT_SQL.contains("iam_assignment_active(a.id,"));
+        assert!(PINNED_CURRENT_SQL.contains("iam_principal_active(a.user_id,a.company_id,"));
     }
 
     #[test]

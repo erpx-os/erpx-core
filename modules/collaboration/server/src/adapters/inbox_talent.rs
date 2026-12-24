@@ -8,10 +8,11 @@
 //!   (`records.read` plus `records.review`), the Talent module, then the
 //!   scoped application read behind its requisition and candidate; 403
 //!   `TALENT_ACCESS_CHANGED` without authority, 403 `MODULE_FORBIDDEN`
-//!   without the module, 404 `TALENT_APPLICATION_NOT_FOUND` when missing.
-//!   The retained purchase controls are embedded in the detail payload and
-//!   never deny the read, so no history gate applies here. No source
-//!   override.
+//!   without the module, 403 `PACKAGE_REQUIRED` without the
+//!   `recruit.applications` history, 404 `TALENT_APPLICATION_NOT_FOUND`
+//!   when missing. The detail payload's embedded purchase controls never
+//!   deny, but the enforced inbox scope drops the row without that
+//!   history. No source override.
 //! - `marketing_candidate`: `marketingDetail` — the Marketing module, the
 //!   current `records.read` role, the consented-candidate image, the
 //!   `sales.marketing` history, then the scoped candidate read with its
@@ -151,6 +152,14 @@ fn talent_application_not_found() -> BusinessError {
         FailureKind::NotFound,
         "TALENT_APPLICATION_NOT_FOUND",
         "Application not found.",
+    )
+}
+
+fn talent_package_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PACKAGE_REQUIRED",
+        "This package does not permit the requested work.",
     )
 }
 
@@ -321,28 +330,36 @@ fn enforcement_mode(source_type: &str) -> Result<PackageEnforcementMode, Busines
         "manufacturing_order" => "ERPX_MANUFACTURING_PACKAGE_ENFORCEMENT",
         _ => "ERPX_COMMERCE_PACKAGE_ENFORCEMENT",
     };
-    match std::env::var(key)
-        .unwrap_or_else(|_| "disabled".to_owned())
-        .as_str()
-    {
-        "disabled" => Ok(PackageEnforcementMode::Disabled),
-        "shadow" => Ok(PackageEnforcementMode::Shadow),
-        "enforced" => {
-            if std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local") {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "PACKAGE_ENFORCEMENT_ENVIRONMENT",
-                    "Package enforcement is unavailable in this environment.",
-                ));
-            }
-            Ok(PackageEnforcementMode::Enforced)
+    enforcement_mode_for(
+        std::env::var(key).ok().as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+    )
+}
+
+fn enforcement_mode_for(
+    value: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match value.unwrap_or("disabled") {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
         }
-        _ => Err(BusinessError::new(
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
             FailureKind::Unavailable,
-            "PACKAGE_ENFORCEMENT_CONFIGURATION",
-            "Package enforcement is unavailable.",
-        )),
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
     }
+    Ok(mode)
 }
 
 struct TalentGate {
@@ -356,7 +373,7 @@ struct TalentGate {
 }
 
 impl TalentGate {
-    fn enforced(&self) -> bool {
+    fn uses_scoped_layer(&self) -> bool {
         self.mode != PackageEnforcementMode::Disabled
     }
 }
@@ -388,6 +405,8 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+const ROLE_SQL: &str = "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)";
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -395,9 +414,7 @@ async fn role_allows(
     assignment_id: &str,
     permission: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1), $2, $3)",
-    )
+    sqlx::query_scalar(ROLE_SQL)
     .bind(assignment_id)
     .bind(company_id)
     .bind(permission)
@@ -500,8 +517,15 @@ async fn history_allowed(
         )
         .await
         .map_err(pivot)?;
-    Ok(check.decision().is_some_and(|decision| decision.allowed))
+    Ok(check.allowed_by_mode())
 }
+
+const TALENT_VISIBLE_SQL: &str = "SELECT a.id FROM talent_applications a \
+  JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id \
+  JOIN talent_candidates cand ON cand.id=a.candidate_id AND cand.company_id=a.company_id \
+  WHERE a.id=$1 AND a.company_id=$2 \
+  AND ($3::text IS NULL OR r.branch_id=$3) \
+  AND ($4::text IS NULL OR r.department_id=$4)";
 
 /// Retained talent proof: the Recruitment role, the Talent module, the
 /// recruit history, then the scoped application read behind its
@@ -519,7 +543,7 @@ async fn talent_target(
         gate.now,
     )
     .await?;
-    if gate.enforced() {
+    if gate.uses_scoped_layer() {
 
         let (assignment_id, role) = match assignment {
             Some((id, role)) => (id, role),
@@ -547,9 +571,10 @@ async fn talent_target(
         if !module_allows(c, &assignment_id, "talent").await? {
             return Err(talent_module_forbidden());
         }
-        // No purchase gate: the retained `talentPurchaseControls` embeds
-        // history flags in the detail payload and never throws, so an
-        // unpurchased company still resolves a visible application.
+        if !history_allowed(c, &gate.company, "recruit.applications", gate.mode, gate.now).await?
+        {
+            return Err(talent_package_required());
+        }
     } else {
         let readable = match &assignment {
             Some((id, _)) => role_allows(c, gate.company.as_str(), id, "records.read").await?,
@@ -573,19 +598,12 @@ async fn talent_target(
             return Err(talent_privacy_forbidden());
         }
     }
-    let visible: Option<String> = sqlx::query_scalar(
-        "SELECT a.id FROM talent_applications a \
-          JOIN talent_requisitions r ON r.id=a.requisition_id \
-          JOIN talent_candidates cand ON cand.id=a.candidate_id \
-          WHERE a.id=$1 AND a.company_id=$2 \
-          AND ($3::text IS NULL OR r.branch_id=$3) \
-          AND ($4::text IS NULL OR r.department_id=$4)",
-    )
-    .bind(source_id)
-    .bind(gate.company.as_str())
-    .bind(gate.branch_id.as_deref())
-    .bind(gate.department_id.as_deref())
-    .fetch_optional(&mut *c)
+    let visible: Option<String> = sqlx::query_scalar(TALENT_VISIBLE_SQL)
+        .bind(source_id)
+        .bind(gate.company.as_str())
+        .bind(gate.branch_id.as_deref())
+        .bind(gate.department_id.as_deref())
+        .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())?;
     if visible.is_none() {
@@ -596,6 +614,12 @@ async fn talent_target(
         source: None,
     }))
 }
+
+const MARKETING_VISIBLE_SQL: &str = "SELECT c.id FROM marketing_lead_candidates c \
+  JOIN marketing_assets a ON a.id=c.form_id AND a.company_id=c.company_id \
+  WHERE c.id=$1 AND c.company_id=$2 \
+  AND ($3::text IS NULL OR c.branch_id=$3) \
+  AND ($4::text IS NULL OR c.department_id=$4)";
 
 /// Retained marketing proof: the Marketing module, the current
 /// `records.read` role, the consented-candidate image, the marketing
@@ -613,7 +637,7 @@ async fn marketing_target(
         gate.now,
     )
     .await?;
-    if gate.enforced() {
+    if gate.uses_scoped_layer() {
         let module = match &assignment {
             Some((id, _)) => module_allows(c, id, "marketing").await?,
             None => false,
@@ -699,13 +723,7 @@ async fn marketing_target(
             return Err(marketing_module_forbidden());
         }
     }
-    let visible: Option<String> = sqlx::query_scalar(
-        "SELECT c.id FROM marketing_lead_candidates c \
-          JOIN marketing_assets a ON a.id=c.form_id \
-          WHERE c.id=$1 AND c.company_id=$2 \
-          AND ($3::text IS NULL OR c.branch_id=$3) \
-          AND ($4::text IS NULL OR c.department_id=$4)",
-    )
+    let visible: Option<String> = sqlx::query_scalar(MARKETING_VISIBLE_SQL)
     .bind(source_id)
     .bind(gate.company.as_str())
     .bind(gate.branch_id.as_deref())
@@ -738,7 +756,7 @@ async fn manufacturing_target(
         gate.now,
     )
     .await?;
-    if gate.enforced() {
+    if gate.uses_scoped_layer() {
         let module = match &assignment {
             Some((id, _)) => module_allows(c, id, "manufacturing").await?,
             None => false,
@@ -864,6 +882,17 @@ async fn manufacturing_target(
     }))
 }
 
+fn deferral(source_type: &str, source_id: &str) -> Option<BusinessError> {
+    if is_talent_inbox_target(source_type) {
+        return None;
+    }
+    if retained_inbox_destination(source_type, source_id).is_some() {
+        Some(owner_unavailable())
+    } else {
+        Some(unsupported())
+    }
+}
+
 impl InboxTargetPort for TalentInboxTargets {
     fn target<'a>(
         &'a mut self,
@@ -875,6 +904,9 @@ impl InboxTargetPort for TalentInboxTargets {
         _source_version: i64,
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
+            if let Some(error) = deferral(source_type, source_id) {
+                return Err(error);
+            }
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
             let mode = match self.enforcement {
                 Some(mode) => mode,
@@ -997,6 +1029,13 @@ mod tests {
         assert_eq!(missing.kind, FailureKind::NotFound);
         assert_eq!(missing.code, "TALENT_APPLICATION_NOT_FOUND");
         assert_eq!(missing.message, "Application not found.");
+        let package = talent_package_required();
+        assert_eq!(package.kind, FailureKind::Forbidden);
+        assert_eq!(package.code, "PACKAGE_REQUIRED");
+        assert_eq!(
+            package.message,
+            "This package does not permit the requested work."
+        );
         let changed =
             marketing_access_changed("Choose a current Marketing work role.");
         assert_eq!(changed.kind, FailureKind::Forbidden);
@@ -1029,5 +1068,115 @@ mod tests {
         assert_eq!(missing.kind, FailureKind::NotFound);
         assert_eq!(missing.code, "MANUFACTURING_ORDER_NOT_FOUND");
         assert_eq!(missing.message, "Order not found.");
+    }
+
+    #[test]
+    fn scoped_layer_covers_shadow_and_enforced_but_not_disabled() {
+        for (mode, scoped) in [
+            (PackageEnforcementMode::Disabled, false),
+            (PackageEnforcementMode::Shadow, true),
+            (PackageEnforcementMode::Enforced, true),
+        ] {
+            let gate = TalentGate {
+                company: CompanyId::new("company-1").unwrap(),
+                user_id: "user-1".to_owned(),
+                assignment_id: None,
+                branch_id: None,
+                department_id: None,
+                mode,
+                now: 0,
+            };
+            assert_eq!(gate.uses_scoped_layer(), scoped, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn enforcement_mode_defaults_disabled_and_ignores_environment() {
+        for environment in [None, Some("local"), Some("production"), Some("staging")] {
+            assert_eq!(
+                enforcement_mode_for(None, environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+            assert_eq!(
+                enforcement_mode_for(Some("disabled"), environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+        }
+    }
+
+    #[test]
+    fn enforcement_mode_requires_local_for_shadow_and_enforced() {
+        for value in ["shadow", "enforced"] {
+            assert_eq!(
+                enforcement_mode_for(Some(value), Some("local")).ok(),
+                Some(if value == "shadow" {
+                    PackageEnforcementMode::Shadow
+                } else {
+                    PackageEnforcementMode::Enforced
+                }),
+                "{value}"
+            );
+            for environment in [None, Some("production"), Some("staging"), Some("")] {
+                let error = enforcement_mode_for(Some(value), environment).unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unavailable, "{value}");
+                assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT", "{value}");
+                assert_eq!(
+                    error.message,
+                    "Package enforcement is unavailable in this environment.",
+                    "{value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enforcement_mode_unknown_values_fail_closed_with_configuration_code() {
+        for value in ["", "enforce", "ENFORCED", "on", "true"] {
+            let error = enforcement_mode_for(Some(value), Some("local")).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable, "{value:?}");
+            assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION", "{value:?}");
+            assert_eq!(error.message, "Package enforcement is unavailable.", "{value:?}");
+        }
+    }
+
+    #[test]
+    fn talent_visible_sql_requires_same_company_requisition_and_candidate() {
+        assert!(
+            TALENT_VISIBLE_SQL.contains("r.company_id=a.company_id"),
+            "{TALENT_VISIBLE_SQL}"
+        );
+        assert!(
+            TALENT_VISIBLE_SQL.contains("cand.company_id=a.company_id"),
+            "{TALENT_VISIBLE_SQL}"
+        );
+        assert!(TALENT_VISIBLE_SQL.contains("a.company_id=$2"));
+    }
+
+    #[test]
+    fn marketing_visible_sql_and_role_sql_require_same_company() {
+        assert!(
+            MARKETING_VISIBLE_SQL.contains("a.company_id=c.company_id"),
+            "{MARKETING_VISIBLE_SQL}"
+        );
+        assert!(MARKETING_VISIBLE_SQL.contains("c.company_id=$2"));
+        assert_eq!(
+            ROLE_SQL,
+            "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)"
+        );
+    }
+
+    #[test]
+    fn deferral_decides_non_talent_sources_before_any_gate() {
+        for source_type in [
+            "talent_application",
+            "marketing_candidate",
+            "manufacturing_order",
+        ] {
+            assert!(deferral(source_type, "x-1").is_none(), "{source_type}");
+        }
+        let owned = deferral("support_ticket", "t-1").expect("retained owner source must defer");
+        assert_eq!(owned.code, "INBOX_TARGET_PORT_UNAVAILABLE");
+        let unknown = deferral("future_source", "x").expect("unknown source must defer");
+        assert_eq!(unknown.code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
     }
 }
