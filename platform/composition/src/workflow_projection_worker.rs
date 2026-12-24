@@ -151,7 +151,42 @@ impl ProjectionOwnerSources for OwnerSources<'_> {
 struct CompositionEffects {
     write: DatabasePool,
     holding_slug: String,
+    company: Option<String>,
     now: i64,
+}
+
+fn job_subject_valid(holding_id: &str, event_id: &str, aggregate_id: &str) -> bool {
+    !holding_id.is_empty() && !event_id.is_empty() && !aggregate_id.is_empty()
+}
+
+fn known_holding(registered: &[String], holding_id: &str) -> bool {
+    !holding_id.trim().is_empty() && registered.iter().any(|id| id == holding_id)
+}
+
+fn company_scope_allows(payload_company: Option<&str>, owner_company: &str) -> bool {
+    match payload_company {
+        None => true,
+        Some(company) => company == owner_company,
+    }
+}
+
+fn known_target(payload_company: Option<&str>, owner_company: Option<&str>) -> bool {
+    matches!(owner_company, Some(owner) if company_scope_allows(payload_company, owner))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RetryNotice {
+    Deliver,
+    Noop,
+    Mismatch,
+}
+
+fn retry_notice(payload_company: Option<&str>, owner_company: Option<&str>) -> RetryNotice {
+    match owner_company {
+        None => RetryNotice::Noop,
+        Some(owner) if company_scope_allows(payload_company, owner) => RetryNotice::Deliver,
+        Some(_) => RetryNotice::Mismatch,
+    }
 }
 
 fn effect_error(code: &'static str) -> BusinessError {
@@ -170,23 +205,31 @@ impl ProjectionSideEffects for CompositionEffects {
         Box::pin(async move {
             // Retained `workflowCustomerNotificationId` statement: the queue
             // event carries the fulfillment, not the notice.
-            let notification_id: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM commerce_customer_notifications WHERE fulfillment_id=$1",
+            let row: Option<(String, String)> = sqlx::query_as(
+                "SELECT id,company_id FROM commerce_customer_notifications WHERE fulfillment_id=$1",
             )
             .bind(fulfillment_id)
             .fetch_optional(self.write.raw())
             .await
             .map_err(|_| effect_error("SALES_NOTIFICATION_SOURCE_UNAVAILABLE"))?;
-            if let Some(notification_id) = notification_id {
-                crate::sales_notification_worker::deliver_notification_now(
-                    self.write.clone(),
-                    &notification_id,
-                    self.now,
-                )
-                .await
-                .map_err(effect_error)?;
+            match row {
+                Some((_, owner_company))
+                    if !company_scope_allows(self.company.as_deref(), &owner_company) =>
+                {
+                    Err(effect_error("PROJECTION_COMPANY_MISMATCH"))
+                }
+                Some((notification_id, _)) => {
+                    crate::sales_notification_worker::deliver_notification_now(
+                        self.write.clone(),
+                        &notification_id,
+                        self.now,
+                    )
+                    .await
+                    .map_err(effect_error)?;
+                    Ok(())
+                }
+                None => Ok(()),
             }
-            Ok(())
         })
     }
 
@@ -195,6 +238,20 @@ impl ProjectionSideEffects for CompositionEffects {
         notification_id: &'a str,
     ) -> SideEffectFuture<'a> {
         Box::pin(async move {
+            let owner_company: Option<String> = sqlx::query_scalar(
+                "SELECT company_id FROM commerce_customer_notifications WHERE id=$1",
+            )
+            .bind(notification_id)
+            .fetch_optional(self.write.raw())
+            .await
+            .map_err(|_| effect_error("SALES_NOTIFICATION_SOURCE_UNAVAILABLE"))?;
+            match retry_notice(self.company.as_deref(), owner_company.as_deref()) {
+                RetryNotice::Noop => return Ok(()),
+                RetryNotice::Mismatch => {
+                    return Err(effect_error("PROJECTION_COMPANY_MISMATCH"));
+                }
+                RetryNotice::Deliver => {}
+            }
             crate::sales_notification_worker::deliver_notification_now(
                 self.write.clone(),
                 notification_id,
@@ -228,6 +285,19 @@ impl ProjectionSideEffects for CompositionEffects {
 
     fn request_ai<'a>(&'a mut self, request_id: &'a str) -> SideEffectFuture<'a> {
         Box::pin(async move {
+            let owner_company: Option<String> = sqlx::query_scalar(
+                "SELECT company_id FROM employee_requests WHERE id=$1",
+            )
+            .bind(request_id)
+            .fetch_optional(self.write.raw())
+            .await
+            .map_err(|_| effect_error("REQUEST_AI_SOURCE_UNAVAILABLE"))?;
+            if !known_target(self.company.as_deref(), owner_company.as_deref()) {
+                return Err(effect_error(match owner_company {
+                    Some(_) => "PROJECTION_COMPANY_MISMATCH",
+                    None => "REQUEST_AI_SOURCE_UNAVAILABLE",
+                }));
+            }
             crate::records_request_ai::drain_request_ai_for_event(
                 &self.write,
                 &self.holding_slug,
@@ -526,6 +596,7 @@ pub(crate) fn projection_admission_from_env(
 struct WorkflowProjectionHandler {
     holding_id: String,
     holding_slug: String,
+    registered: Arc<[String]>,
     write: DatabasePool,
     read: DatabasePool,
     admission: Option<Arc<ProjectionAdmission>>,
@@ -578,6 +649,59 @@ async fn receipt(
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Guard {
+    Run,
+    Done,
+    Fail,
+}
+
+fn replay_guard(inserted: bool, found: Receipt) -> Guard {
+    if inserted {
+        Guard::Run
+    } else if found == Receipt::Matching {
+        Guard::Done
+    } else {
+        Guard::Fail
+    }
+}
+
+fn precheck_guard(found: Receipt) -> Guard {
+    match found {
+        Receipt::Matching => Guard::Done,
+        Receipt::Mismatched => Guard::Fail,
+        Receipt::Missing => Guard::Run,
+    }
+}
+
+fn should_run_effects(guard: Guard) -> bool {
+    guard == Guard::Run
+}
+
+async fn claim_receipt(
+    connection: &mut PgConnection,
+    job: &OutboxJob,
+    now: i64,
+) -> Result<Guard, &'static str> {
+    let inserted = sqlx::query(
+        "INSERT INTO projection_receipts(event_id,aggregate_id,aggregate_version,applied_at) \
+         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+    )
+    .bind(&job.id)
+    .bind(&job.aggregate_id)
+    .bind(job.aggregate_version)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .map_err(projection_failure)?
+    .rows_affected()
+        == 1;
+    if inserted {
+        return Ok(Guard::Run);
+    }
+    Ok(replay_guard(false, receipt(connection, job).await?))
+}
+
 fn effective_company(refreshed: Option<&str>, payload: &str) -> Option<String> {
     let company = refreshed.unwrap_or(payload);
     (!company.is_empty()).then(|| company.to_owned())
@@ -594,6 +718,53 @@ fn payload_company(payload_json: &str) -> Option<String> {
         .as_str()
         .filter(|company| !company.is_empty())
         .map(str::to_owned)
+}
+
+fn is_pms_social_event(event_type: &str) -> bool {
+    PMS_SOCIAL_EVENTS.iter().any(|(label, _)| *label == event_type)
+}
+
+fn pms_social_payload(
+    payload_json: &str,
+    aggregate_id: &str,
+    aggregate_version: i64,
+) -> Option<EventPayload> {
+    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    let authority = value.get("authority");
+    let company_id = authority
+        .and_then(|authority| authority.get("companyId"))
+        .or_else(|| value.get("companyId"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|company| !company.is_empty())?
+        .to_owned();
+    let branch_id = authority
+        .and_then(|authority| authority.get("branchId"))
+        .or_else(|| value.get("branchId"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let department_id = authority
+        .and_then(|authority| authority.get("departmentId"))
+        .or_else(|| value.get("departmentId"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Some(EventPayload {
+        id: value
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map_or_else(|| aggregate_id.to_owned(), str::to_owned),
+        state: value
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        version: value
+            .get("version")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(aggregate_version),
+        company_id,
+        branch_id,
+        department_id,
+    })
 }
 
 /// The retained TypeScript `commitWorkflowProjection` receipt/checkpoint
@@ -701,6 +872,12 @@ async fn admit_projection(
 impl OutboxJobHandler for WorkflowProjectionHandler {
     fn handle<'a>(&'a self, _write: &'a PgPool, job: &'a OutboxJob, now: i64) -> WorkerFuture<'a> {
         Box::pin(async move {
+            if !job_subject_valid(&self.holding_id, &job.id, &job.aggregate_id) {
+                return Ok(WorkerOutcome::Fail("PROJECTION_EVENT_INVALID"));
+            }
+            if !known_holding(&self.registered, &self.holding_id) {
+                return Ok(WorkerOutcome::Fail("INVALID_HOLDING"));
+            }
             if generic_projection_event(&job.event_type) {
                 let company = payload_company(&job.payload_json);
                 {
@@ -711,11 +888,13 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                         .await
                         .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
                     match receipt(&mut seen, job).await {
-                        Ok(Receipt::Matching) => return Ok(WorkerOutcome::Complete),
-                        Ok(Receipt::Mismatched) => {
-                            return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
-                        }
-                        Ok(Receipt::Missing) => {}
+                        Ok(found) => match precheck_guard(found) {
+                            Guard::Done => return Ok(WorkerOutcome::Complete),
+                            Guard::Fail => {
+                                return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
+                            }
+                            Guard::Run => {}
+                        },
                         Err(code) => return Ok(WorkerOutcome::Fail(code)),
                     }
                 }
@@ -728,6 +907,32 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     )
                     .await
                     {
+                        return Ok(WorkerOutcome::Fail(code));
+                    }
+                }
+                let mut connection = self
+                    .read
+                    .raw()
+                    .acquire()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut unit = connection
+                    .begin()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                match claim_receipt(&mut unit, job, now).await {
+                    Ok(guard) if should_run_effects(guard) => {}
+                    Ok(Guard::Done) => {
+                        let _ = unit.rollback().await;
+                        return Ok(WorkerOutcome::Complete);
+                    }
+                    Ok(Guard::Fail) => {
+                        let _ = unit.rollback().await;
+                        return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
+                    }
+                    Ok(_) => {}
+                    Err(code) => {
+                        let _ = unit.rollback().await;
                         return Ok(WorkerOutcome::Fail(code));
                     }
                 }
@@ -752,6 +957,7 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                 let mut effects = CompositionEffects {
                     write: self.write.clone(),
                     holding_slug: self.holding_slug.clone(),
+                    company: company.clone(),
                     now,
                 };
                 if let Err(error) = run_side_effects(
@@ -761,20 +967,9 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                 )
                 .await
                 {
+                    let _ = unit.rollback().await;
                     return Ok(WorkerOutcome::Fail(error.code));
                 }
-                // Projection receipts/checkpoints live in the Holding read
-                // database; the outbox claim and owner sources stay on write.
-                let mut connection = self
-                    .read
-                    .raw()
-                    .acquire()
-                    .await
-                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
-                let mut unit = connection
-                    .begin()
-                    .await
-                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
                 match project_generic(&mut unit, job, company.as_deref(), now).await {
                     Ok(()) => match unit.commit().await {
                         Ok(()) => Ok(WorkerOutcome::Complete),
@@ -783,6 +978,67 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     Err(code) => {
                         let _ = unit.rollback().await;
                         Ok(WorkerOutcome::Fail(code))
+                    }
+                }
+            } else if is_pms_social_event(&job.event_type) {
+                let payload = pms_social_payload(
+                    &job.payload_json,
+                    &job.aggregate_id,
+                    job.aggregate_version,
+                )
+                .ok_or_else(|| worker_failure("PROJECTION_PAYLOAD_INVALID"))?;
+                let message = EventMessage {
+                    holding_id: self.holding_id.clone(),
+                    id: job.id.clone(),
+                    event_type: job.event_type.clone(),
+                    aggregate_id: job.aggregate_id.clone(),
+                    aggregate_version: job.aggregate_version,
+                    payload,
+                };
+                if let Some(admission) = &self.admission {
+                    if let Err(code) = admit_projection(
+                        &self.write,
+                        admission,
+                        &job.event_type,
+                        Some(message.payload.company_id.as_str()),
+                    )
+                    .await
+                    {
+                        return Ok(WorkerOutcome::Fail(code));
+                    }
+                }
+                let mut pms_connection = self
+                    .write
+                    .raw()
+                    .acquire()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut pms_unit = pms_connection
+                    .begin()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut pms_ports = CompositionPmsSocialPorts;
+                match project_pms_social(&mut pms_unit, &mut pms_ports, &message, now).await {
+                    Ok(Some(())) => {
+                        pms_unit
+                            .commit()
+                            .await
+                            .map_err(|_| worker_failure("PROJECTION_COMMIT_FAILED"))?;
+                        return Ok(WorkerOutcome::Complete);
+                    }
+                    Ok(None) => {
+                        pms_unit
+                            .rollback()
+                            .await
+                            .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                        return Ok(WorkerOutcome::Fail("PROJECTION_UNHANDLED"));
+                    }
+                    Err(error) => {
+                        pms_unit
+                            .rollback()
+                            .await
+                            .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                        return Ok(WorkerOutcome::Fail(error.code));
                     }
                 }
             } else {
@@ -796,66 +1052,6 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     aggregate_version: job.aggregate_version,
                     payload,
                 };
-                if message.event_type.starts_with("pms.") {
-                    // PMS social posts/notices are Holding-write business
-                    // rows, unlike the Work read-model projection below.
-                    if let Some(admission) = &self.admission {
-                        if let Err(code) = admit_projection(
-                            &self.write,
-                            admission,
-                            &job.event_type,
-                            Some(message.payload.company_id.as_str()),
-                        )
-                        .await
-                        {
-                            return Ok(WorkerOutcome::Fail(code));
-                        }
-                    }
-                    let mut pms_connection = self
-                        .write
-                        .raw()
-                        .acquire()
-                        .await
-                        .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
-                    let mut pms_unit = pms_connection
-                        .begin()
-                        .await
-                        .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
-                    let mut pms_ports = CompositionPmsSocialPorts;
-                    match project_pms_social(&mut pms_unit, &mut pms_ports, &message, now).await {
-                        Ok(Some(())) => {
-                            pms_unit
-                                .commit()
-                                .await
-                                .map_err(|_| worker_failure("PROJECTION_COMMIT_FAILED"))?;
-                            return Ok(WorkerOutcome::Complete);
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            pms_unit
-                                .rollback()
-                                .await
-                                .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
-                            return Ok(WorkerOutcome::Fail(error.code));
-                        }
-                    }
-                }
-                {
-                    let mut seen = self
-                        .read
-                        .raw()
-                        .acquire()
-                        .await
-                        .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
-                    match receipt(&mut seen, job).await {
-                        Ok(Receipt::Matching) => return Ok(WorkerOutcome::Complete),
-                        Ok(Receipt::Mismatched) => {
-                            return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
-                        }
-                        Ok(Receipt::Missing) => {}
-                        Err(code) => return Ok(WorkerOutcome::Fail(code)),
-                    }
-                }
                 if let Some(admission) = &self.admission {
                     if let Err(code) = admit_projection(
                         &self.write,
@@ -880,19 +1076,35 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     .acquire()
                     .await
                     .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut unit = projection_connection
+                    .begin()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                match claim_receipt(&mut unit, job, now).await {
+                    Ok(Guard::Done) => {
+                        let _ = unit.rollback().await;
+                        return Ok(WorkerOutcome::Complete);
+                    }
+                    Ok(Guard::Fail) => {
+                        let _ = unit.rollback().await;
+                        return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
+                    }
+                    Ok(Guard::Run) => {}
+                    Err(code) => {
+                        let _ = unit.rollback().await;
+                        return Ok(WorkerOutcome::Fail(code));
+                    }
+                }
                 let seen_company = Arc::new(std::sync::Mutex::new(None));
                 let mut sources = OwnerSources {
                     write: &mut sources_connection,
                     company: seen_company.clone(),
                 };
-                let unit = &mut *projection_connection;
-                let mut unit = unit
-                    .begin()
-                    .await
-                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
                 let mut effects = CompositionEffects {
                     write: self.write.clone(),
                     holding_slug: self.holding_slug.clone(),
+                    company: (!message.payload.company_id.is_empty())
+                        .then(|| message.payload.company_id.clone()),
                     now,
                 };
                 match project_message(
@@ -900,7 +1112,7 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     &mut sources,
                     &mut effects,
                     &message,
-                    true,
+                    known_holding(&self.registered, &self.holding_id),
                     crate::sales_notification_worker::production(),
                     now,
                 )
@@ -966,6 +1178,10 @@ pub(crate) fn build_workflow_projection_supervisor(
     holdings: Vec<ProjectionHolding>,
 ) -> Result<OutboxSupervisor, &'static str> {
     let owned = owned_predicate();
+    let registered: Arc<[String]> = holdings
+        .iter()
+        .map(|holding| holding.holding_id.clone())
+        .collect();
     let mut registry = OutboxHandlerRegistry::new();
     let mut targets = Vec::new();
     for holding in holdings {
@@ -975,6 +1191,7 @@ pub(crate) fn build_workflow_projection_supervisor(
                 Arc::new(WorkflowProjectionHandler {
                     holding_id: holding.holding_id.clone(),
                     holding_slug: holding.holding_slug,
+                    registered: registered.clone(),
                     write: holding.write.clone(),
                     read: holding.read.clone(),
                     admission: holding.admission.clone(),
@@ -1085,6 +1302,183 @@ mod tests {
         assert!(receipt_verified(Receipt::Matching));
         assert!(!receipt_verified(Receipt::Mismatched));
         assert!(!receipt_verified(Receipt::Missing));
+    }
+
+    #[test]
+    fn claimed_receipt_runs_projection_once() {
+        assert_eq!(replay_guard(true, Receipt::Missing), Guard::Run);
+        assert_eq!(replay_guard(true, Receipt::Matching), Guard::Run);
+        assert_eq!(replay_guard(true, Receipt::Mismatched), Guard::Run);
+    }
+
+    #[test]
+    fn matching_replay_completes_without_rerun() {
+        assert_eq!(replay_guard(false, Receipt::Matching), Guard::Done);
+    }
+
+    #[test]
+    fn mismatched_replay_fails_closed_without_rerun() {
+        assert_eq!(replay_guard(false, Receipt::Mismatched), Guard::Fail);
+        assert_eq!(replay_guard(false, Receipt::Missing), Guard::Fail);
+    }
+
+    #[test]
+    fn missing_receipt_precheck_runs_effects_once() {
+        assert_eq!(precheck_guard(Receipt::Missing), Guard::Run);
+        assert_eq!(precheck_guard(Receipt::Matching), Guard::Done);
+        assert_eq!(precheck_guard(Receipt::Mismatched), Guard::Fail);
+    }
+
+    #[test]
+    fn job_without_subject_or_holding_is_not_executed() {
+        assert!(job_subject_valid("holding", "event", "aggregate"));
+        assert!(!job_subject_valid("", "event", "aggregate"));
+        assert!(!job_subject_valid("holding", "", "aggregate"));
+        assert!(!job_subject_valid("holding", "event", ""));
+    }
+
+    #[test]
+    fn payload_company_must_match_owner_company_when_present() {
+        assert!(company_scope_allows(None, "owner-company"));
+        assert!(company_scope_allows(Some("owner-company"), "owner-company"));
+        assert!(!company_scope_allows(Some("other-company"), "owner-company"));
+        assert!(!company_scope_allows(Some("owner-company"), ""));
+    }
+
+    #[test]
+    fn effects_run_only_after_winning_receipt_claim() {
+        assert!(should_run_effects(Guard::Run));
+        assert!(!should_run_effects(Guard::Done));
+        assert!(!should_run_effects(Guard::Fail));
+    }
+
+    #[test]
+    fn duplicate_committed_version_skips_effects_and_cursor() {
+        assert_eq!(precheck_guard(Receipt::Matching), Guard::Done);
+        assert_eq!(replay_guard(false, Receipt::Matching), Guard::Done);
+        assert!(!should_run_effects(precheck_guard(Receipt::Matching)));
+        assert!(!should_run_effects(replay_guard(false, Receipt::Matching)));
+        assert_eq!(precheck_guard(Receipt::Mismatched), Guard::Fail);
+        assert_eq!(replay_guard(false, Receipt::Mismatched), Guard::Fail);
+        assert!(!should_run_effects(precheck_guard(Receipt::Mismatched)));
+        assert!(!receipt_verified(Receipt::Mismatched));
+        assert!(!receipt_verified(Receipt::Missing));
+    }
+
+    #[test]
+    fn unknown_owner_target_never_allows_effect() {
+        assert!(known_target(Some("owner-company"), Some("owner-company")));
+        assert!(known_target(None, Some("owner-company")));
+        assert!(!known_target(Some("other-company"), Some("owner-company")));
+        assert!(!known_target(Some("owner-company"), None));
+        assert!(!known_target(None, None));
+    }
+
+    #[test]
+    fn missing_notification_retry_is_owner_noop_not_failure() {
+        assert_eq!(retry_notice(None, None), RetryNotice::Noop);
+        assert_eq!(
+            retry_notice(Some("owner-company"), None),
+            RetryNotice::Noop
+        );
+        assert_eq!(
+            retry_notice(Some("owner-company"), Some("owner-company")),
+            RetryNotice::Deliver
+        );
+        assert_eq!(retry_notice(None, Some("owner-company")), RetryNotice::Deliver);
+        assert_eq!(
+            retry_notice(Some("other-company"), Some("owner-company")),
+            RetryNotice::Mismatch
+        );
+    }
+
+    #[test]
+    fn only_registered_holding_is_known() {
+        let registered = vec!["acme".to_owned(), "northstar".to_owned()];
+        assert!(known_holding(&registered, "acme"));
+        assert!(known_holding(&registered, "northstar"));
+        assert!(!known_holding(&registered, "unknown-holding"));
+        assert!(!known_holding(&registered, ""));
+        assert!(!known_holding(&registered, " "));
+        assert!(!known_holding(&[], "acme"));
+    }
+
+    #[test]
+    fn stub_drain_families_stay_on_retained_supervisor() {
+        use erpx_platform_runtime_server::public::postgres::{FamilyClass, classify};
+        let pms_social = PMS_SOCIAL_EVENTS
+            .iter()
+            .map(|(event_type, _)| *event_type)
+            .collect::<Vec<_>>();
+        for label in [
+            "legal.ai.queue",
+            "executive.generation.queue",
+            "social.post.publish",
+            "social.post.comment",
+            "social.agent.retry",
+            "expense.ai.prepare",
+            "finance.ai.prepare",
+        ] {
+            assert_eq!(classify(label, &pms_social), FamilyClass::RetainedTs, "{label}");
+            assert!(!projection_family_predicate().contains(label), "{label}");
+        }
+        assert!(classify(REQUEST_AI_PREPARE, &pms_social).is_native());
+        assert!(projection_family_predicate().contains(REQUEST_AI_PREPARE));
+        assert!(projection_family_predicate().contains(CUSTOMER_NOTIFICATION_QUEUE));
+    }
+
+    #[test]
+    fn pms_social_dispatch_uses_the_event_table_not_the_prefix() {
+        assert!(is_pms_social_event("pms.reservation.create"));
+        assert!(is_pms_social_event("pms.refund.pay"));
+        assert!(is_pms_social_event("pms.night.step"));
+        assert!(!is_pms_social_event("pms.reservation"));
+        assert!(!is_pms_social_event("pms.unknown.event"));
+        assert!(!is_pms_social_event("task.start"));
+    }
+
+    #[test]
+    fn pms_social_payload_reads_company_from_authority_without_top_level_company() {
+        let payload = pms_social_payload(
+            r#"{"authority":{"companyId":"company-1","branchId":"branch-1","departmentId":"dept-1"},"id":"reservation-1","state":"confirmed","version":7}"#,
+            "aggregate-1",
+            3,
+        )
+        .expect("authority company builds the PMS payload");
+        assert_eq!(payload.company_id, "company-1");
+        assert_eq!(payload.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(payload.department_id.as_deref(), Some("dept-1"));
+        assert_eq!(payload.id, "reservation-1");
+        assert_eq!(payload.version, 7);
+        assert_eq!(payload.state.as_deref(), Some("confirmed"));
+    }
+
+    #[test]
+    fn pms_social_payload_fails_closed_without_a_company() {
+        assert!(pms_social_payload(r#"{"id":"x","version":1}"#, "a", 1).is_none());
+        assert!(pms_social_payload(r#"{"authority":{"companyId":""}}"#, "a", 1).is_none());
+        assert!(
+            pms_social_payload(r#"{"authority":{"companyId":""},"companyId":"top"}"#, "a", 1)
+                .is_none()
+        );
+        assert!(pms_social_payload(r#"{"companyId":7}"#, "a", 1).is_none());
+        assert!(pms_social_payload("not-json", "a", 1).is_none());
+    }
+
+    #[test]
+    fn pms_social_payload_prefers_authority_and_falls_back_to_aggregate() {
+        let payload = pms_social_payload(
+            r#"{"companyId":"top-level","authority":{"companyId":"authority-company"}}"#,
+            "aggregate-9",
+            5,
+        )
+        .expect("authority company wins over the top-level company");
+        assert_eq!(payload.company_id, "authority-company");
+        assert_eq!(payload.id, "aggregate-9");
+        assert_eq!(payload.version, 5);
+        let top_level = pms_social_payload(r#"{"companyId":"top-level"}"#, "aggregate-9", 5)
+            .expect("top-level company is the fallback");
+        assert_eq!(top_level.company_id, "top-level");
     }
 
     #[test]

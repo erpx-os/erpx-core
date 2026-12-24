@@ -157,6 +157,15 @@ async fn install_with_store<C>(
     })
 }
 
+fn install_catalogue(
+    trust: &dyn TrustPort,
+    manifest: &Manifest,
+    company: &CompanyId,
+) -> Result<Catalogue, BusinessError> {
+    require_signed_company(manifest, company)?;
+    verified_catalogue(trust, manifest, company)
+}
+
 pub async fn install_verified_default_workflow(
     connection: &mut PgConnection,
     trust: &dyn TrustPort,
@@ -164,7 +173,7 @@ pub async fn install_verified_default_workflow(
     company: &CompanyId,
 ) -> Result<Outcome, PgTransactionError<BusinessError>> {
     let catalogue =
-        verified_catalogue(trust, manifest, company).map_err(PgTransactionError::Business)?;
+        install_catalogue(trust, manifest, company).map_err(PgTransactionError::Business)?;
     let mut store = PgDefaultWorkflowSelectionStore::new();
     install_with_store(
         connection,
@@ -451,6 +460,37 @@ mod tests {
         assert_eq!(error.kind, FailureKind::Forbidden);
         let error = require_signed_company(&manifest(Vec::new()), &company()).unwrap_err();
         assert_eq!(error.code, "WORKFLOW_INSTALL_COMPANY_NOT_PINNED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn install_catalogue_requires_pinned_company_before_install() {
+        let error = install_catalogue(&OkTrust, &manifest(Vec::new()), &company()).unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_INSTALL_COMPANY_NOT_PINNED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let other = CompanyId::new("company-2").unwrap();
+        let error = install_catalogue(
+            &OkTrust,
+            &manifest(vec!["company-1".to_string()]),
+            &other,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_INSTALL_COMPANY_NOT_PINNED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let catalogue = install_catalogue(
+            &OkTrust,
+            &manifest(vec!["company-1".to_string()]),
+            &company(),
+        )
+        .unwrap();
+        assert_eq!(catalogue.default_for("finance").unwrap(), &default());
+        let error = install_catalogue(
+            &BadTrust,
+            &manifest(vec!["company-1".to_string()]),
+            &company(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_INSTALL_UNVERIFIED");
         assert_eq!(error.kind, FailureKind::Forbidden);
     }
 

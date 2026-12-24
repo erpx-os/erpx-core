@@ -1,20 +1,26 @@
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
 use erpx_workflow_server::public::action_eligibility::InstalledActions;
+
 use erpx_workflow_server::public::default_workflow::{
     PgDefaultWorkflowSelectionStore, SelectionStore, WorkflowDefault,
 };
 use erpx_workflow_server::public::graph::{EdgeKind, GraphDocument, GraphNode, NodeKind};
 use erpx_workflow_server::public::graph_action::{
     FieldSchema, OwnerActionBinding, compile_owner_actions_for_install, owner_action,
-    owner_catalogue,
+    owner_catalogue, owner_catalogue_for,
 };
+use erpx_workflow_server::public::graph_revision::ActivateArgs;
 use erpx_workflow_server::public::graph_revision::{
-    ActivateArgs, GraphActivePointer, GraphRevision, PgGraphRevisionStore,
+    GraphActivePointer, GraphRevision, PgGraphRevisionStore,
 };
+use erpx_workflow_server::public::graph_migration::{
+    GraphMigrationScope, MigrationPlan, PgGraphMigrationStore, plan_migration,
+};
+use erpx_workflow_server::public::graph_run::CheckpointState;
 use erpx_workflow_server::public::routing_attention::FlowKind;
 use serde_json::Value;
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, Row};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 type Error = PgTransactionError<BusinessError>;
@@ -30,6 +36,11 @@ const ACTOR_PERMISSION: &str = "SELECT id FROM assignments \
  AND iam_role_allows(role,company_id,$3) FOR SHARE";
 const SELECTION_LOCK: &str = "SELECT workflow FROM default_workflow_selections \
  WHERE company_id=$1 AND product=$2 FOR SHARE";
+const ACTIVE_LOCK: &str = "SELECT version FROM workflow_graph_active \
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 FOR UPDATE";
+const IN_FLIGHT_RUNS: &str = "SELECT run_key,output FROM workflow_graph_runs \
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 \
+ AND status NOT IN ('completed','failed','cancelled')";
 
 fn forbidden() -> BusinessError {
     BusinessError::new(
@@ -45,6 +56,20 @@ fn stale() -> BusinessError {
         "GRAPH_PUBLICATION_STALE",
         "This preview is based on a stale graph version. Reload the published revision and retry.",
     )
+}
+
+fn publication_error(error: Error) -> Error {
+    match error {
+        PgTransactionError::Business(ref business)
+            if matches!(
+                business.code,
+                "GRAPH_ACTIVE_STALE" | "GRAPH_REVISION_CONFLICT"
+            ) =>
+        {
+            stale().into()
+        }
+        other => other,
+    }
 }
 
 fn invalid() -> BusinessError {
@@ -183,6 +208,13 @@ fn operation_key_count(value: &Value) -> usize {
     count
 }
 
+fn is_contract_key(key: &str) -> bool {
+    let key = key.trim();
+    key.eq_ignore_ascii_case("schemaVersion")
+        || key.eq_ignore_ascii_case("fields")
+        || key.eq_ignore_ascii_case("outputFields")
+}
+
 fn require_operation_shape(document: &GraphDocument) -> Result<(), BusinessError> {
     for node in &document.nodes {
         let declared = matches!(node.kind, NodeKind::Task | NodeKind::Approval)
@@ -191,21 +223,23 @@ fn require_operation_shape(document: &GraphDocument) -> Result<(), BusinessError
                 .as_ref()
                 .is_some_and(|config| config.get("operation").is_some());
         let expected = if declared { 1 } else { 0 };
-        let count = node
-            .config
-            .as_ref()
-            .map(operation_key_count)
-            .unwrap_or(0);
+        let count = node.config.as_ref().map(operation_key_count).unwrap_or(0);
         if count != expected {
+            return Err(invalid());
+        }
+        if !declared
+            && matches!(node.kind, NodeKind::Task | NodeKind::Approval)
+            && node.config.as_ref().is_some_and(|config| {
+                config
+                    .as_object()
+                    .is_some_and(|fields| fields.keys().any(|key| is_contract_key(key)))
+            })
+        {
             return Err(invalid());
         }
     }
     for edge in &document.edges {
-        let count = edge
-            .config
-            .as_ref()
-            .map(operation_key_count)
-            .unwrap_or(0);
+        let count = edge.config.as_ref().map(operation_key_count).unwrap_or(0);
         if count != 0 {
             return Err(invalid());
         }
@@ -270,7 +304,11 @@ fn require_subflow_closed(document: &GraphDocument) -> Result<(), BusinessError>
 }
 
 fn require_branch_safety(document: &GraphDocument) -> Result<(), BusinessError> {
-    if document.nodes.iter().all(|node| node.kind != NodeKind::Split) {
+    if document
+        .nodes
+        .iter()
+        .all(|node| node.kind != NodeKind::Split)
+    {
         return Ok(());
     }
     let mut by_id: HashMap<&str, &GraphNode> = HashMap::new();
@@ -315,12 +353,9 @@ fn require_branch_safety(document: &GraphDocument) -> Result<(), BusinessError> 
             return Err(invalid());
         }
     }
-    let mut next_out: HashMap<&str, Vec<&str>> =
-        by_id.keys().map(|id| (*id, Vec::new())).collect();
+    let mut next_out: HashMap<&str, Vec<&str>> = by_id.keys().map(|id| (*id, Vec::new())).collect();
     for edge in &document.edges {
-        if !by_id.contains_key(edge.from.as_str())
-            || !by_id.contains_key(edge.to.as_str())
-        {
+        if !by_id.contains_key(edge.from.as_str()) || !by_id.contains_key(edge.to.as_str()) {
             return Err(invalid());
         }
         if edge.kind == EdgeKind::Next {
@@ -413,9 +448,7 @@ fn require_branch_safety(document: &GraphDocument) -> Result<(), BusinessError> 
                     }
                 }
                 if by_id.get(edge.to.as_str()).map(|node| node.kind) == Some(NodeKind::Join) {
-                    let split = join_split
-                        .get(edge.to.as_str())
-                        .ok_or_else(invalid)?;
+                    let split = join_split.get(edge.to.as_str()).ok_or_else(invalid)?;
                     let allowed = edge.from.as_str() == *split
                         || from_owner.map(|(owner_split, _)| owner_split) == Some(*split);
                     if !allowed {
@@ -439,19 +472,22 @@ fn require_activation_safety(document: &GraphDocument) -> Result<(), BusinessErr
     require_branch_safety(document)
 }
 
-pub fn require_current_owner_contracts(document: &GraphDocument) -> Result<(), BusinessError> {
-    require_activation_safety(document)?;
-    let declared = document.nodes.iter().any(|node| {
-        matches!(node.kind, NodeKind::Task | NodeKind::Approval)
-            && node
-                .config
-                .as_ref()
-                .is_some_and(|config| config.get("operation").is_some())
-    });
-    if !declared {
-        return Ok(());
-    }
-    let catalogue = owner_catalogue().map_err(|_| registry_unavailable())?;
+struct DeclaredAction {
+    node_id: String,
+    kind: NodeKind,
+    operation: String,
+    owner: FlowKind,
+    action: String,
+    schema_version: u32,
+    fields: Vec<String>,
+    output_fields: Vec<String>,
+}
+
+fn declared_actions(
+    document: &GraphDocument,
+    contracts: bool,
+) -> Result<Vec<DeclaredAction>, BusinessError> {
+    let mut declared = Vec::new();
     for node in &document.nodes {
         if !matches!(node.kind, NodeKind::Task | NodeKind::Approval) {
             continue;
@@ -463,23 +499,72 @@ pub fn require_current_owner_contracts(document: &GraphDocument) -> Result<(), B
             continue;
         };
         let operation = operation.as_str().ok_or_else(invalid)?;
-        let schema_version = config
-            .get("schemaVersion")
-            .and_then(Value::as_u64)
-            .and_then(|version| u32::try_from(version).ok())
-            .ok_or_else(invalid)?;
-        let fields = declared_fields(config.get("fields"))?;
-        let output_fields = declared_fields(config.get("outputFields"))?;
-        let (kind, action) = owner_action(operation, &node.id, None).ok_or_else(invalid)?;
-        if !matches!(kind.as_str(), "journal" | "invoice") {
+        let (owner, action) = owner_action(operation, &node.id, None).ok_or_else(invalid)?;
+        if !matches!(owner, FlowKind::Journal | FlowKind::Invoice) {
             return Err(invalid());
         }
-        let published = catalogue.get(kind, &action).ok_or_else(invalid)?;
-        if schema_version != published.schema_version() {
+        let (schema_version, fields, output_fields) = if contracts {
+            (
+                config
+                    .get("schemaVersion")
+                    .and_then(Value::as_u64)
+                    .and_then(|version| u32::try_from(version).ok())
+                    .ok_or_else(invalid)?,
+                declared_fields(config.get("fields"))?,
+                declared_fields(config.get("outputFields"))?,
+            )
+        } else {
+            (0, Vec::new(), Vec::new())
+        };
+        declared.push(DeclaredAction {
+            node_id: node.id.clone(),
+            kind: node.kind,
+            operation: operation.to_owned(),
+            owner,
+            action,
+            schema_version,
+            fields,
+            output_fields,
+        });
+    }
+    Ok(declared)
+}
+
+pub fn require_owner_catalogue(
+    document: &GraphDocument,
+    installed: Option<&InstalledActions>,
+) -> Result<(), BusinessError> {
+    let declared = declared_actions(document, false)?;
+    if declared.is_empty() {
+        return Ok(());
+    }
+    let installed = installed.ok_or_else(registry_unavailable)?;
+    let catalogue = owner_catalogue_for(installed).map_err(|_| action_not_installed())?;
+    if declared
+        .iter()
+        .any(|action| catalogue.get(action.owner, &action.action).is_none())
+    {
+        return Err(action_not_installed());
+    }
+    Ok(())
+}
+
+pub fn require_current_owner_contracts(document: &GraphDocument) -> Result<(), BusinessError> {
+    require_activation_safety(document)?;
+    let declared = declared_actions(document, true)?;
+    if declared.is_empty() {
+        return Ok(());
+    }
+    let catalogue = owner_catalogue().map_err(|_| registry_unavailable())?;
+    for action in &declared {
+        let published = catalogue
+            .get(action.owner, &action.action)
+            .ok_or_else(invalid)?;
+        if action.schema_version != published.schema_version() {
             return Err(contract_stale());
         }
-        require_fields_current(&fields, published.input())?;
-        require_fields_current(&output_fields, published.output())?;
+        require_fields_current(&action.fields, published.input())?;
+        require_fields_current(&action.output_fields, published.output())?;
     }
     Ok(())
 }
@@ -489,14 +574,7 @@ pub fn require_trusted_installed_owner_actions(
     installed: Option<&InstalledActions>,
 ) -> Result<(), BusinessError> {
     require_activation_safety(document)?;
-    let declared = document.nodes.iter().any(|node| {
-        matches!(node.kind, NodeKind::Task | NodeKind::Approval)
-            && node
-                .config
-                .as_ref()
-                .is_some_and(|config| config.get("operation").is_some())
-    });
-    if !declared {
+    if declared_actions(document, false)?.is_empty() {
         return Ok(());
     }
     let installed = installed.ok_or_else(registry_unavailable)?;
@@ -508,23 +586,8 @@ pub fn require_installed_owner_actions(
     installed: &InstalledActions,
 ) -> Result<(), BusinessError> {
     require_activation_safety(document)?;
-    for node in &document.nodes {
-        if !matches!(node.kind, NodeKind::Task | NodeKind::Approval) {
-            continue;
-        }
-        let Some(operation) = node
-            .config
-            .as_ref()
-            .and_then(|config| config.get("operation"))
-        else {
-            continue;
-        };
-        let operation = operation.as_str().ok_or_else(invalid)?;
-        let (kind, action) = owner_action(operation, &node.id, None).ok_or_else(invalid)?;
-        if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
-            return Err(invalid());
-        }
-        if !installed.contains(kind, &action) {
+    for action in declared_actions(document, false)? {
+        if !installed.contains(action.owner, &action.action) {
             return Err(action_not_installed());
         }
     }
@@ -535,58 +598,19 @@ pub fn require_compiled_owner_contracts(
     document: &GraphDocument,
     installed: Option<&InstalledActions>,
 ) -> Result<(), BusinessError> {
-    struct Declared {
-        node_id: String,
-        kind: NodeKind,
-        operation: String,
-        schema_version: u32,
-        fields: Vec<String>,
-        output_fields: Vec<String>,
-    }
-    let mut declared: Vec<Declared> = Vec::new();
-    for node in &document.nodes {
-        if !matches!(node.kind, NodeKind::Task | NodeKind::Approval) {
-            continue;
-        }
-        let Some(config) = &node.config else {
-            continue;
-        };
-        let Some(operation) = config.get("operation") else {
-            continue;
-        };
-        let operation = operation.as_str().ok_or_else(invalid)?.to_owned();
-        let schema_version = config
-            .get("schemaVersion")
-            .and_then(Value::as_u64)
-            .and_then(|version| u32::try_from(version).ok())
-            .ok_or_else(invalid)?;
-        declared.push(Declared {
-            node_id: node.id.clone(),
-            kind: node.kind,
-            operation,
-            schema_version,
-            fields: declared_fields(config.get("fields"))?,
-            output_fields: declared_fields(config.get("outputFields"))?,
-        });
-    }
+    let declared = declared_actions(document, true)?;
     if declared.is_empty() {
         return Ok(());
     }
     let installed = installed.ok_or_else(registry_unavailable)?;
-    let catalogue = owner_catalogue().map_err(|_| registry_unavailable())?;
+    let catalogue = owner_catalogue_for(installed).map_err(|_| action_not_installed())?;
     let field_refs: Vec<Vec<&str>> = declared
         .iter()
         .map(|declared| declared.fields.iter().map(String::as_str).collect())
         .collect();
     let output_refs: Vec<Vec<&str>> = declared
         .iter()
-        .map(|declared| {
-            declared
-                .output_fields
-                .iter()
-                .map(String::as_str)
-                .collect()
-        })
+        .map(|declared| declared.output_fields.iter().map(String::as_str).collect())
         .collect();
     let bindings: Vec<OwnerActionBinding<'_>> = declared
         .iter()
@@ -620,11 +644,7 @@ pub fn require_compiled_owner_contracts(
 }
 
 pub fn require_publisher(granted: bool) -> Result<(), BusinessError> {
-    if granted {
-        Ok(())
-    } else {
-        Err(forbidden())
-    }
+    if granted { Ok(()) } else { Err(forbidden()) }
 }
 
 pub fn require_reader(granted: bool) -> Result<(), BusinessError> {
@@ -695,10 +715,43 @@ pub fn plan_rollback(
     let Some(pointer) = active else {
         return Err(no_active());
     };
+    let planned = plan(expected_version, active)?;
     if target_version < 1 || target_version > MAX_VERSION || target_version == pointer.version {
         return Err(invalid());
     }
-    plan(expected_version, active)
+    Ok(planned)
+}
+
+fn plan_publish(
+    expected_version: i64,
+    active: Option<&GraphActivePointer>,
+    document: &GraphDocument,
+    installed: Option<&InstalledActions>,
+) -> Result<(i64, i64), BusinessError> {
+    let planned = plan(expected_version, active)?;
+    document.validate()?;
+    require_owner_catalogue(document, installed)?;
+    require_compiled_owner_contracts(document, installed)?;
+    require_activation_safety(document)?;
+    require_current_owner_contracts(document)?;
+    require_trusted_installed_owner_actions(document, installed)?;
+    Ok(planned)
+}
+
+fn plan_in_flight_migration(
+    state: &CheckpointState,
+    from_version: i64,
+    from_document: &GraphDocument,
+    to_document: &GraphDocument,
+    to_version: i64,
+) -> Option<MigrationPlan> {
+    let from = u64::try_from(from_version).ok()?;
+    let to = u64::try_from(to_version).ok()?;
+    if state.pin().graph_revision() != from {
+        return None;
+    }
+    let key = format!("mig-{from}-{to}");
+    plan_migration(state, from_document, to_document, to, &key).ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -757,6 +810,77 @@ impl GraphPublicationGateway {
             .await?
             .ok_or_else(scope_not_entitled)?;
         require_entitled_scope(scope, &selection.workflow)?;
+        Ok(())
+    }
+
+    async fn lock_active(
+        connection: &mut PgConnection,
+        scope: &GraphPublicationScope,
+    ) -> Result<(), Error> {
+        let _ = sqlx::query_scalar::<_, i64>(ACTIVE_LOCK)
+            .bind(scope.company.as_str())
+            .bind(&scope.product)
+            .bind(&scope.workflow)
+            .fetch_optional(&mut *connection)
+            .await?;
+        Ok(())
+    }
+
+    async fn migrate_in_flight(
+        connection: &mut PgConnection,
+        actor: &GraphPublicationActor,
+        scope: &GraphPublicationScope,
+        from_version: i64,
+        from_document: &GraphDocument,
+        to_document: &GraphDocument,
+        to_version: i64,
+        now: i64,
+    ) -> Result<(), Error> {
+        let rows = sqlx::query(IN_FLIGHT_RUNS)
+            .bind(scope.company.as_str())
+            .bind(&scope.product)
+            .bind(&scope.workflow)
+            .fetch_all(&mut *connection)
+            .await?;
+        let mut runs: Vec<(String, Value)> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            runs.push((row.try_get("run_key")?, row.try_get("output")?));
+        }
+        let store = PgGraphMigrationStore::new();
+        for (run_key, output) in runs {
+            let Ok(state) = CheckpointState::parse(&output.to_string()) else {
+                continue;
+            };
+            if state.scope().tenant_id() != scope.company.as_str()
+                || state.scope().run_id() != run_key
+            {
+                continue;
+            }
+            let Some(plan) = plan_in_flight_migration(
+                &state,
+                from_version,
+                from_document,
+                to_document,
+                to_version,
+            ) else {
+                continue;
+            };
+            let migration_scope = GraphMigrationScope {
+                company: scope.company.clone(),
+                product: scope.product.clone(),
+                workflow: scope.workflow.clone(),
+                run_key,
+            };
+            match store
+                .migrate(connection, &migration_scope, &plan, &actor.user_id, now)
+                .await
+            {
+                Ok(_) => {}
+                Err(PgTransactionError::Business(error))
+                    if error.code.starts_with("GRAPH_MIGRATION_") => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(())
     }
 
@@ -834,16 +958,14 @@ impl GraphPublicationGateway {
         if now <= 0 {
             return Err(invalid().into());
         }
-        document.validate()?;
-        require_compiled_owner_contracts(document, installed)?;
-        require_activation_safety(document)?;
-        require_current_owner_contracts(document)?;
-        require_trusted_installed_owner_actions(document, installed)?;
+        Self::lock_active(connection, scope).await?;
         let store = PgGraphRevisionStore::new();
         let active = store
             .active(connection, &scope.company, &scope.product, &scope.workflow)
             .await?;
-        let (version, expected_pointer) = plan(expected_version, active.as_ref())?;
+        let (version, expected_pointer) =
+            plan_publish(expected_version, active.as_ref(), document, installed)?;
+        let from_version = active.as_ref().map(|pointer| pointer.version);
         let revision = GraphRevision {
             company: scope.company.clone(),
             product: scope.product.clone(),
@@ -853,7 +975,10 @@ impl GraphPublicationGateway {
             created_by: actor.user_id.clone(),
             created_at: now,
         };
-        store.insert_revision(connection, &revision).await?;
+        store
+            .insert_revision(connection, &revision)
+            .await
+            .map_err(publication_error)?;
         let pointer = store
             .activate(
                 connection,
@@ -866,7 +991,32 @@ impl GraphPublicationGateway {
                     now,
                 },
             )
-            .await?;
+            .await
+            .map_err(publication_error)?;
+        if let Some(from_version) = from_version {
+            if let Some(previous) = store
+                .revision(
+                    connection,
+                    &scope.company,
+                    &scope.product,
+                    &scope.workflow,
+                    from_version,
+                )
+                .await?
+            {
+                Self::migrate_in_flight(
+                    connection,
+                    actor,
+                    scope,
+                    from_version,
+                    &previous.document,
+                    document,
+                    version,
+                    now,
+                )
+                .await?;
+            }
+        }
         Ok(PublishedGraph {
             product: pointer.product,
             workflow: pointer.workflow,
@@ -896,12 +1046,14 @@ impl GraphPublicationGateway {
         if now <= 0 {
             return Err(invalid().into());
         }
+        Self::lock_active(connection, scope).await?;
         let store = PgGraphRevisionStore::new();
         let active = store
             .active(connection, &scope.company, &scope.product, &scope.workflow)
             .await?;
         let (version, expected_pointer) =
             plan_rollback(expected_version, target_version, active.as_ref())?;
+        let from_version = active.as_ref().map(|pointer| pointer.version);
         let target = store
             .revision(
                 connection,
@@ -913,6 +1065,7 @@ impl GraphPublicationGateway {
             .await?
             .ok_or_else(target_not_found)?;
         target.document.validate()?;
+        require_owner_catalogue(&target.document, installed)?;
         require_compiled_owner_contracts(&target.document, installed)?;
         require_activation_safety(&target.document)?;
         require_current_owner_contracts(&target.document)?;
@@ -926,7 +1079,10 @@ impl GraphPublicationGateway {
             created_by: actor.user_id.clone(),
             created_at: now,
         };
-        store.insert_revision(connection, &revision).await?;
+        store
+            .insert_revision(connection, &revision)
+            .await
+            .map_err(publication_error)?;
         let pointer = store
             .activate(
                 connection,
@@ -939,7 +1095,32 @@ impl GraphPublicationGateway {
                     now,
                 },
             )
-            .await?;
+            .await
+            .map_err(publication_error)?;
+        if let Some(from_version) = from_version {
+            if let Some(previous) = store
+                .revision(
+                    connection,
+                    &scope.company,
+                    &scope.product,
+                    &scope.workflow,
+                    from_version,
+                )
+                .await?
+            {
+                Self::migrate_in_flight(
+                    connection,
+                    actor,
+                    scope,
+                    from_version,
+                    &previous.document,
+                    &target.document,
+                    version,
+                    now,
+                )
+                .await?;
+            }
+        }
         Ok(PublishedGraph {
             product: pointer.product,
             workflow: pointer.workflow,
@@ -954,6 +1135,7 @@ impl GraphPublicationGateway {
 mod tests {
     use super::*;
     use erpx_workflow_server::public::graph::{EdgeKind, GraphEdge, GraphNode};
+    use erpx_workflow_server::public::graph_run::{CheckpointScope, StepArgs};
     use serde_json::json;
 
     fn pointer(version: i64, pointer_version: i64) -> GraphActivePointer {
@@ -1043,6 +1225,73 @@ mod tests {
         let error = plan_rollback(2, 1, Some(&active)).unwrap_err();
         assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
         assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn stale_rollback_precedes_target_validation() {
+        let active = pointer(3, 2);
+        for target in [0, 3, MAX_VERSION + 1] {
+            let error = plan_rollback(2, target, Some(&active)).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_STALE", "{target}");
+            assert_eq!(error.kind, FailureKind::Conflict, "{target}");
+        }
+    }
+
+    #[test]
+    fn stale_publish_precedes_contract_validation() {
+        let active = pointer(3, 2);
+        let installed = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let changed = contract_document(Some(journal_contract(
+            json!(99),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        let error = plan_publish(2, Some(&active), &changed, Some(&installed)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let valid = contract_document(Some(journal_contract(
+            json!(1),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        let error = plan_publish(2, Some(&active), &valid, None).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let error = plan_publish(3, Some(&active), &valid, None).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_REGISTRY_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn store_stale_and_conflict_map_to_publication_stale() {
+        for code in ["GRAPH_ACTIVE_STALE", "GRAPH_REVISION_CONFLICT"] {
+            let error = publication_error(
+                PgTransactionError::Business(BusinessError::new(
+                    FailureKind::Conflict,
+                    code,
+                    "store error",
+                )),
+            );
+            let PgTransactionError::Business(error) = error else {
+                panic!("{code} must stay a business error");
+            };
+            assert_eq!(error.code, "GRAPH_PUBLICATION_STALE", "{code}");
+            assert_eq!(error.kind, FailureKind::Conflict, "{code}");
+        }
+        let error = publication_error(PgTransactionError::Business(invalid()));
+        let PgTransactionError::Business(error) = error else {
+            panic!("unrelated errors must pass through");
+        };
+        assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
+        let error = publication_error(PgTransactionError::Business(BusinessError::new(
+            FailureKind::Conflict,
+            "GRAPH_ACTIVE_INCOMPATIBLE",
+            "store error",
+        )));
+        let PgTransactionError::Business(error) = error else {
+            panic!("incompatible errors must pass through");
+        };
+        assert_eq!(error.code, "GRAPH_ACTIVE_INCOMPATIBLE");
     }
 
     #[test]
@@ -1184,10 +1433,7 @@ mod tests {
                 contract_node("t", NodeKind::Task, config),
                 contract_node("e", NodeKind::End, None),
             ],
-            vec![
-                contract_edge("e1", "s", "t"),
-                contract_edge("e2", "t", "e"),
-            ],
+            vec![contract_edge("e1", "s", "t"), contract_edge("e2", "t", "e")],
         )
         .unwrap()
     }
@@ -1225,7 +1471,11 @@ mod tests {
     #[test]
     fn contract_changed_since_simulation_is_rejected() {
         for (schema_version, fields, output_fields) in [
-            (json!(99), json!(["expectedVersion"]), json!(["id", "status", "version"])),
+            (
+                json!(99),
+                json!(["expectedVersion"]),
+                json!(["id", "status", "version"]),
+            ),
             (
                 json!(1),
                 json!(["expectedVersion", "removedField"]),
@@ -1310,10 +1560,7 @@ mod tests {
                 ),
                 contract_node("e", NodeKind::End, None),
             ],
-            vec![
-                contract_edge("e1", "s", "a"),
-                contract_edge("e2", "a", "e"),
-            ],
+            vec![contract_edge("e1", "s", "a"), contract_edge("e2", "a", "e")],
         )
         .unwrap();
         let error = require_current_owner_contracts(&document).unwrap_err();
@@ -1379,11 +1626,9 @@ mod tests {
             json!(["id", "status", "version"]),
         )));
         assert_eq!(require_current_owner_contracts(&journal), Ok(()));
-        let error = require_trusted_installed_owner_actions(
-            &journal,
-            Some(&InstalledActions::default()),
-        )
-        .unwrap_err();
+        let error =
+            require_trusted_installed_owner_actions(&journal, Some(&InstalledActions::default()))
+                .unwrap_err();
         assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
         assert_eq!(error.kind, FailureKind::Unavailable);
     }
@@ -1405,6 +1650,62 @@ mod tests {
                 Ok(())
             );
         }
+    }
+
+    #[test]
+    fn owner_catalogue_gate_uses_installed_discovery_and_fails_closed() {
+        let journal = contract_document(Some(journal_contract(
+            json!(1),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        let settle = contract_document(Some(json!({
+            "operation": "commerce.invoice.settle",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion", "date", "amount", "reference"],
+            "outputFields": ["id", "outstandingMinor", "paymentId"],
+        })));
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let bogus = InstalledActions::new([(FlowKind::Journal, "unknown".to_owned())]);
+        assert_eq!(require_owner_catalogue(&journal, Some(&journal_only)), Ok(()));
+        for installed in [InstalledActions::default(), bogus] {
+            let error = require_owner_catalogue(&journal, Some(&installed)).unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+        let error = require_owner_catalogue(&journal, None).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_REGISTRY_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let error = require_owner_catalogue(&settle, Some(&journal_only)).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let unknown = contract_document(Some(json!({
+            "operation": "finance.journal.unknown",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion"],
+            "outputFields": ["id"],
+        })));
+        let claimed = InstalledActions::new([(FlowKind::Journal, "unknown".to_owned())]);
+        let error = require_owner_catalogue(&unknown, Some(&claimed)).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        for config in [None, Some(json!({ "label": "review" }))] {
+            assert_eq!(
+                require_owner_catalogue(&contract_document(config), None),
+                Ok(())
+            );
+        }
+        let expense = contract_document(Some(json!({
+            "operation": "expense.submit",
+            "schemaVersion": 1,
+            "fields": ["amount"],
+            "outputFields": ["id"],
+        })));
+        let error = require_owner_catalogue(&expense, Some(&journal_only)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let error = plan_publish(0, None, &settle, Some(&journal_only)).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
     }
 
     #[test]
@@ -1436,6 +1737,50 @@ mod tests {
         let error = require_compiled_owner_contracts(&complete, None).unwrap_err();
         assert_eq!(error.code, "GRAPH_PUBLICATION_REGISTRY_UNAVAILABLE");
         assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn compiled_gate_binds_the_installed_catalogue() {
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let settle = contract_document(Some(json!({
+            "operation": "commerce.invoice.settle",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion", "date", "amount", "reference"],
+            "outputFields": ["id", "outstandingMinor", "paymentId"],
+        })));
+        let error = require_compiled_owner_contracts(&settle, Some(&journal_only)).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let journal = contract_document(Some(journal_contract(
+            json!(1),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        let bogus = InstalledActions::new([(FlowKind::Journal, "unknown".to_owned())]);
+        let error = require_compiled_owner_contracts(&journal, Some(&bogus)).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(
+            require_compiled_owner_contracts(&journal, Some(&journal_only)),
+            Ok(())
+        );
+        let stale = contract_document(Some(journal_contract(
+            json!(99),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        let error = require_compiled_owner_contracts(&stale, Some(&journal_only)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_ACTION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let expense = contract_document(Some(json!({
+            "operation": "expense.submit",
+            "schemaVersion": 1,
+            "fields": ["amount"],
+            "outputFields": ["id"],
+        })));
+        let error = require_compiled_owner_contracts(&expense, Some(&journal_only)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
     }
 
     #[test]
@@ -1574,7 +1919,12 @@ mod tests {
         for document in [
             branch_document(NodeKind::Task, Some(journal.clone()), NodeKind::Task, None),
             branch_document(NodeKind::Task, None, NodeKind::Task, Some(journal.clone())),
-            branch_document(NodeKind::Approval, Some(journal.clone()), NodeKind::Task, None),
+            branch_document(
+                NodeKind::Approval,
+                Some(journal.clone()),
+                NodeKind::Task,
+                None,
+            ),
             branch_document(NodeKind::Task, None, NodeKind::Task, Some(settle)),
         ] {
             assert_activation_invalid(&document);
@@ -1693,8 +2043,7 @@ mod tests {
             assert_activation_invalid(&document);
         }
         let mut edge_operation = contract_document(None);
-        edge_operation.edges[0].config =
-            Some(json!({ "operation": "finance.journal.post" }));
+        edge_operation.edges[0].config = Some(json!({ "operation": "finance.journal.post" }));
         assert_activation_invalid(&edge_operation);
         let mut edge_stepped = contract_document(None);
         edge_stepped.edges[0].config =
@@ -1725,11 +2074,7 @@ mod tests {
             vec![
                 contract_node("s", NodeKind::Start, None),
                 contract_node("sp", NodeKind::Split, Some(json!({ "join": "j" }))),
-                contract_node(
-                    "l",
-                    NodeKind::Loop,
-                    Some(json!({ "maxIterations": 2 })),
-                ),
+                contract_node("l", NodeKind::Loop, Some(json!({ "maxIterations": 2 }))),
                 contract_node("b", NodeKind::Task, None),
                 contract_node("j", NodeKind::Join, None),
                 contract_node("e", NodeKind::End, None),
@@ -1788,12 +2133,18 @@ mod tests {
     #[test]
     fn authorization_and_selection_reads_lock_rows_inside_the_transaction() {
         assert!(ACTOR_PERMISSION.contains("FOR SHARE"), "{ACTOR_PERMISSION}");
-        assert!(ACTOR_PERMISSION.contains("company_id=$1"), "{ACTOR_PERMISSION}");
+        assert!(
+            ACTOR_PERMISSION.contains("company_id=$1"),
+            "{ACTOR_PERMISSION}"
+        );
         assert!(
             ACTOR_PERMISSION.contains("scope_kind='holding'"),
             "{ACTOR_PERMISSION}"
         );
-        assert!(ACTOR_PERMISSION.contains("revoked_at IS NULL"), "{ACTOR_PERMISSION}");
+        assert!(
+            ACTOR_PERMISSION.contains("revoked_at IS NULL"),
+            "{ACTOR_PERMISSION}"
+        );
         assert!(SELECTION_LOCK.contains("FOR SHARE"), "{SELECTION_LOCK}");
         assert!(
             SELECTION_LOCK.contains("default_workflow_selections"),
@@ -1802,6 +2153,16 @@ mod tests {
         assert!(
             SELECTION_LOCK.contains("company_id=$1 AND product=$2"),
             "{SELECTION_LOCK}"
+        );
+    }
+
+    #[test]
+    fn active_pointer_writers_lock_the_scope_row() {
+        assert!(ACTIVE_LOCK.contains("workflow_graph_active"), "{ACTIVE_LOCK}");
+        assert!(ACTIVE_LOCK.contains("FOR UPDATE"), "{ACTIVE_LOCK}");
+        assert!(
+            ACTIVE_LOCK.contains("company_id=$1 AND product=$2 AND workflow=$3"),
+            "{ACTIVE_LOCK}"
         );
     }
 
@@ -1877,9 +2238,170 @@ mod tests {
             ],
         );
         assert_subflow_unavailable(&operation_pinned);
+        assert_eq!(require_activation_safety(&contract_document(None)), Ok(()));
+    }
+
+    #[test]
+    fn contract_keys_without_operation_are_rejected() {
+        for config in [
+            json!({
+                "schemaVersion": 1,
+                "fields": ["expectedVersion"],
+                "outputFields": ["id", "status", "version"],
+            }),
+            json!({ "fields": ["expectedVersion"] }),
+            json!({ "outputFields": ["id"] }),
+            json!({ "schemaVersion": 1 }),
+            json!({ "SCHEMAVERSION": 1, "Fields": ["expectedVersion"] }),
+        ] {
+            assert_activation_invalid(&contract_document(Some(config)));
+        }
+        let approval = GraphDocument::new(
+            vec![
+                contract_node("s", NodeKind::Start, None),
+                contract_node(
+                    "a",
+                    NodeKind::Approval,
+                    Some(json!({ "fields": ["expectedVersion"] })),
+                ),
+                contract_node("e", NodeKind::End, None),
+            ],
+            vec![contract_edge("e1", "s", "a"), contract_edge("e2", "a", "e")],
+        )
+        .unwrap();
+        assert_activation_invalid(&approval);
         assert_eq!(
-            require_activation_safety(&contract_document(None)),
+            require_activation_safety(&contract_document(Some(json!({ "label": "review" })))),
             Ok(())
         );
+    }
+
+    #[test]
+    fn removed_contract_is_rejected_at_publish() {
+        let active = pointer(3, 2);
+        let installed = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let stripped = contract_document(Some(json!({
+            "schemaVersion": 1,
+            "fields": ["expectedVersion"],
+            "outputFields": ["id", "status", "version"],
+        })));
+        let error = plan_publish(3, Some(&active), &stripped, Some(&installed)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let declared = contract_document(Some(journal_contract(
+            json!(1),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        let error =
+            plan_publish(3, Some(&active), &declared, Some(&InstalledActions::default()))
+                .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn template_import_old_authorization_is_rejected_at_publish() {
+        let active = pointer(3, 2);
+        let installed = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let old_version = contract_document(Some(journal_contract(
+            json!(99),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        let error = plan_publish(3, Some(&active), &old_version, Some(&installed)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_ACTION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let old_fields = contract_document(Some(journal_contract(
+            json!(1),
+            json!(["expectedVersion", "removedField"]),
+            json!(["id", "status", "version"]),
+        )));
+        let error = plan_publish(3, Some(&active), &old_fields, Some(&installed)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_ACTION_UNKNOWN_FIELD");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let current = contract_document(Some(journal_contract(
+            json!(1),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        assert_eq!(
+            plan_publish(3, Some(&active), &current, Some(&installed)),
+            Ok((4, 2))
+        );
+    }
+
+    fn migration_state(old: &GraphDocument) -> CheckpointState {
+        let run = CheckpointScope::new("company-1", "run-1").unwrap();
+        CheckpointState::for_document(run.clone(), "approve", 3, old, "a")
+            .unwrap()
+            .acquire_lease(0, &run)
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &run,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
+            .unwrap()
+            .release_lease(2, &run, 1)
+            .unwrap()
+    }
+
+    fn linear_document(extra_approval: bool, drop_a: bool) -> GraphDocument {
+        let mut nodes = vec![contract_node("s", NodeKind::Start, None)];
+        if !drop_a {
+            nodes.push(contract_node("a", NodeKind::Task, None));
+        }
+        nodes.push(contract_node("b", NodeKind::Task, None));
+        if extra_approval {
+            nodes.push(contract_node("appr", NodeKind::Approval, None));
+        }
+        nodes.push(contract_node("e", NodeKind::End, None));
+        let mut edges = vec![contract_edge("e1", "s", if drop_a { "b" } else { "a" })];
+        if !drop_a {
+            edges.push(contract_edge("e2", "a", "b"));
+        }
+        if extra_approval {
+            edges.push(contract_edge("e3", "b", "appr"));
+            edges.push(contract_edge("e4", "appr", "e"));
+        } else {
+            edges.push(contract_edge("e3", "b", "e"));
+        }
+        GraphDocument::new(nodes, edges).unwrap()
+    }
+
+    #[test]
+    fn in_flight_migration_allows_a_safe_future_approval() {
+        let old = linear_document(false, false);
+        let next = linear_document(true, false);
+        let state = migration_state(&old);
+        let plan = plan_in_flight_migration(&state, 3, &old, &next, 4).unwrap();
+        assert_eq!(plan.key(), "mig-3-4");
+        assert_eq!(plan.from_revision(), 3);
+        assert_eq!(plan.to_revision(), 4);
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.current_node(), Some("b"));
+    }
+
+    #[test]
+    fn in_flight_migration_blocks_incompatible_work_and_other_pins() {
+        let old = linear_document(false, false);
+        let removed_a = linear_document(false, true);
+        let state = migration_state(&old);
+        assert!(plan_in_flight_migration(&state, 3, &old, &removed_a, 4).is_none());
+        assert!(plan_in_flight_migration(&state, 2, &old, &old, 4).is_none());
+        assert!(plan_in_flight_migration(&state, 3, &old, &old, 3).is_none());
+    }
+
+    #[test]
+    fn in_flight_listing_excludes_terminal_runs() {
+        assert!(IN_FLIGHT_RUNS.contains("workflow_graph_runs"));
+        for status in ["'completed'", "'failed'", "'cancelled'"] {
+            assert!(IN_FLIGHT_RUNS.contains(status), "{IN_FLIGHT_RUNS}");
+        }
     }
 }

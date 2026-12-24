@@ -9,7 +9,7 @@ use erpx_workflow_server::public::workflow_wave3::{
     WorkflowWave3Backend, WorkflowWave3Command, WorkflowWave3ExecuteBackend,
     WorkflowWave3ExecuteFuture, WorkflowWave3ExecutePlanFuture, WorkflowWave3Future,
     WorkflowWave3Request, WorkflowWave3Target,
-    plan_workflow_wave3, workflow_wave3_browser_router,
+    plan_workflow_wave3, supported, workflow_wave3_browser_router,
     workflow_wave3_company_router_with_default,
     workflow_wave3_execute_router, workflow_wave3_holding_router,
 };
@@ -21,6 +21,14 @@ fn invalid() -> BusinessError {
         FailureKind::InvalidInput,
         "WORKFLOW_WAVE3_REQUEST_INVALID",
         "Review the Customer Authority owner write request.",
+    )
+}
+
+fn unregistered() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "WORKFLOW_WAVE3_WRITE_INVALID",
+        "Review the Workflow owner write request.",
     )
 }
 
@@ -99,6 +107,9 @@ impl WorkflowWave3Backend for WorkflowWave3BackendAdapter {
             };
             if scope.is_empty() || scope.len() > 200 {
                 return Err(invalid());
+            }
+            if !supported(request.kind) {
+                return Err(unregistered());
             }
             self.executor
                 .execute(
@@ -321,4 +332,83 @@ pub fn workflow_wave3_execute_pools(
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_workflow_server::public::workflow_wave3::{COMMAND_RECEIPT, WorkflowWave3Statement};
+    use std::sync::Mutex;
+
+    struct Recording {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl WorkflowWave3Executor for Recording {
+        fn execute<'a>(
+            &'a self,
+            scope: &'a str,
+            kind: &'a str,
+            _values: &'a [Value],
+            _now: i64,
+            _key: &'a str,
+        ) -> WorkflowWave3Future<'a> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{scope}|{kind}"));
+            Box::pin(async move {
+                Ok(WorkflowWave3Statement {
+                    sql: "UPDATE t SET x=1".to_owned(),
+                    values: vec![],
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn adapter_rejects_unregistered_kind_before_delegate() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let adapter = WorkflowWave3BackendAdapter::new(Arc::new(Recording {
+            calls: calls.clone(),
+        }));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-company"),
+            "company-1".parse().unwrap(),
+        );
+        let rejected = adapter
+            .statement(WorkflowWave3Request {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                kind: "wf_unregistered_kind",
+                values: &[],
+                now: 1,
+                key: "key-1",
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code, "WORKFLOW_WAVE3_WRITE_INVALID");
+        assert_eq!(rejected.kind, FailureKind::InvalidInput);
+        assert!(calls.lock().unwrap().is_empty());
+        let values = [Value::from(1)];
+        let accepted = adapter
+            .statement(WorkflowWave3Request {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                kind: COMMAND_RECEIPT,
+                values: &values,
+                now: 1,
+                key: "key-1",
+            })
+            .await
+            .unwrap();
+        assert_eq!(accepted.sql, "UPDATE t SET x=1");
+        assert_eq!(
+            calls.lock().unwrap().clone(),
+            vec![format!("company-1|{COMMAND_RECEIPT}")]
+        );
+    }
 }

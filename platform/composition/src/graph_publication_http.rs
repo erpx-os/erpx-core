@@ -1,7 +1,11 @@
 use crate::graph_publication::{
     GraphPublicationActor, GraphPublicationGateway, GraphPublicationScope, MAX_VERSION,
     PublishedGraph, PUBLISH_PERMISSION, READ_PERMISSION, require_actor_scope,
-    require_entitled_scope, require_scope_shape,
+    require_compiled_owner_contracts, require_current_owner_contracts, require_entitled_scope,
+    require_scope_shape, require_trusted_installed_owner_actions,
+};
+use crate::graph_monitor::{
+    MonitorDecision, READ_PERMISSION as GRAPH_READ_PERMISSION, RunView,
 };
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
@@ -10,6 +14,7 @@ use erpx_identity_access_server::public::{
     },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        SelectedIngressFuture, SelectedTransportCallbacks, SelectedWorkIngress,
         WorkAuthorizationRequest,
     },
     work_context::HoldingWorkspaceRequest,
@@ -29,11 +34,11 @@ use erpx_workflow_server::public::action_eligibility::InstalledActions;
 use erpx_workflow_server::public::default_workflow::{
     PgDefaultWorkflowSelectionStore, SelectionStore,
 };
-use erpx_workflow_server::public::graph::{GraphDocument, GraphNode, NodeKind};
-use erpx_workflow_server::public::graph_action::{
-    OwnerActionBinding, compile_owner_actions_for_install, owner_catalogue,
-};
+use erpx_workflow_server::public::graph::{GraphDocument, NodeKind};
+use erpx_workflow_server::public::graph_run::{GraphRunScope, PgGraphRunStore};
+use erpx_workflow_server::public::graph_action::{owner_action, owner_catalogue_for};
 use erpx_workflow_server::public::graph_revision::PgGraphRevisionStore;
+use erpx_workflow_server::public::routing_attention::FlowKind;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use sqlx::PgConnection;
@@ -104,10 +109,14 @@ fn require_rollback_versions(
     current: Option<i64>,
 ) -> Result<(), BusinessError> {
     let current = current.ok_or_else(no_active)?;
-    if target == current {
+    if expected < 0 || expected > MAX_VERSION {
         return Err(invalid());
     }
-    require_expected_version(expected, Some(current))
+    require_expected_version(expected, Some(current))?;
+    if target < 1 || target > MAX_VERSION || target == current {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn unavailable() -> BusinessError {
@@ -180,9 +189,6 @@ fn rollback_input(body: &[u8]) -> Result<(i64, i64), BusinessError> {
     let parsed: RollbackBody = serde_json::from_slice(body).map_err(|_| invalid())?;
     let expected = integer(Some(&parsed.expected_version))?;
     let target = integer(Some(&parsed.target_version))?;
-    if expected < 0 || expected > MAX_VERSION || target < 1 || target > MAX_VERSION {
-        return Err(invalid());
-    }
     Ok((expected, target))
 }
 
@@ -207,6 +213,7 @@ fn permission(kind: Kind) -> &'static str {
     match kind {
         Kind::Current => READ_PERMISSION,
         Kind::Publish | Kind::Rollback => PUBLISH_PERMISSION,
+        Kind::Run => GRAPH_READ_PERMISSION,
     }
 }
 
@@ -220,7 +227,7 @@ fn access_request(kind: Kind) -> WorkAuthorizationRequest {
 }
 
 fn is_mutation(kind: Kind) -> bool {
-    !matches!(kind, Kind::Current)
+    matches!(kind, Kind::Publish | Kind::Rollback)
 }
 
 fn published_json(published: &PublishedGraph) -> Result<Value, BusinessError> {
@@ -233,6 +240,65 @@ fn published_json(published: &PublishedGraph) -> Result<Value, BusinessError> {
     }))
 }
 
+fn current_json(published: &PublishedGraph, can_publish: bool) -> Result<Value, BusinessError> {
+    let mut value = published_json(published)?;
+    let object = value.as_object_mut().ok_or_else(unavailable)?;
+    let _ = object.insert("canPublish".to_owned(), Value::Bool(can_publish));
+    Ok(value)
+}
+
+fn installed_workflows(scope: &GraphPublicationScope, selected: Option<&str>) -> Vec<String> {
+    match selected {
+        Some(workflow) if require_entitled_scope(scope, workflow).is_ok() => {
+            vec![scope.workflow.clone()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn run_json(run: &RunView) -> Value {
+    serde_json::json!({
+        "product": run.product,
+        "workflow": run.workflow,
+        "runKey": run.run_key,
+        "status": run.status,
+        "version": run.version,
+        "startNode": run.start_node,
+        "cursorNode": run.cursor_node,
+        "cursorSeq": run.cursor_seq,
+        "createdAt": run.created_at,
+        "updatedAt": run.updated_at,
+        "steps": run.steps,
+    })
+}
+
+const GRAPH_EDITOR_HEADER: &str = "x-erpx-graph-editor";
+
+fn graph_editor_opt_in(headers: &HeaderMap) -> Result<bool, BusinessError> {
+    match unique_request_header(headers, GRAPH_EDITOR_HEADER)? {
+        None => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(invalid()),
+    }
+}
+
+fn absent_current_json(
+    scope: &GraphPublicationScope,
+    editor: bool,
+    can_publish: bool,
+) -> Value {
+    if editor {
+        serde_json::json!({
+            "product": scope.product,
+            "workflow": scope.workflow,
+            "unpublished": true,
+            "canPublish": can_publish,
+        })
+    } else {
+        Value::Null
+    }
+}
+
 #[derive(Clone, Copy)]
 struct GraphPublicationSources(Kind);
 
@@ -241,6 +307,11 @@ fn lock_statement(kind: Kind) -> &'static str {
         Kind::Current => {
             "LOCK TABLE public.workflow_graph_revisions,public.workflow_graph_active \
              IN SHARE MODE"
+        }
+        Kind::Run => {
+            "LOCK TABLE public.workflow_graph_runs,public.workflow_graph_run_steps,\
+             public.workflow_graph_subflow_steps,public.workflow_graph_migrations,\
+             public.default_workflow_selections IN SHARE MODE"
         }
         Kind::Publish | Kind::Rollback => {
             "LOCK TABLE public.workflow_graph_revisions,public.workflow_graph_active \
@@ -289,107 +360,66 @@ fn registry_unavailable() -> BusinessError {
     )
 }
 
-fn require_compiled_owner_contracts(
+fn action_not_installed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FLOW_ACTION_NOT_INSTALLED",
+        "This workflow action is not installed for the target kind.",
+    )
+}
+
+fn declared_owner_actions(
     document: &GraphDocument,
-    installed: Option<&InstalledActions>,
-) -> Result<(), BusinessError> {
-    struct Declared {
-        node_id: String,
-        kind: NodeKind,
-        operation: String,
-        schema_version: u32,
-        fields: Vec<String>,
-        output_fields: Vec<String>,
-    }
-    fn declared_fields(config: &Value, key: &str) -> Result<Vec<String>, BusinessError> {
-        let items = config
-            .get(key)
-            .and_then(Value::as_array)
-            .ok_or_else(invalid)?;
-        let mut fields = Vec::with_capacity(items.len());
-        for item in items {
-            let field = item.as_str().ok_or_else(invalid)?;
-            if field.is_empty() || fields.iter().any(|seen| seen == field) {
-                return Err(invalid());
-            }
-            fields.push(field.to_owned());
-        }
-        Ok(fields)
-    }
-    let mut declared: Vec<Declared> = Vec::new();
+) -> Result<Vec<(FlowKind, String)>, BusinessError> {
+    let mut declared = Vec::new();
     for node in &document.nodes {
         if !matches!(node.kind, NodeKind::Task | NodeKind::Approval) {
             continue;
         }
-        let Some(config) = &node.config else {
+        let Some(operation) = node
+            .config
+            .as_ref()
+            .and_then(|config| config.get("operation"))
+        else {
             continue;
         };
-        let Some(operation) = config.get("operation") else {
-            continue;
-        };
-        let operation = operation.as_str().ok_or_else(invalid)?.to_owned();
-        let schema_version = config
-            .get("schemaVersion")
-            .and_then(Value::as_u64)
-            .and_then(|version| u32::try_from(version).ok())
-            .ok_or_else(invalid)?;
-        declared.push(Declared {
-            node_id: node.id.clone(),
-            kind: node.kind,
-            operation,
-            schema_version,
-            fields: declared_fields(config, "fields")?,
-            output_fields: declared_fields(config, "outputFields")?,
-        });
+        let operation = operation.as_str().ok_or_else(invalid)?;
+        let (kind, action) = owner_action(operation, &node.id, None).ok_or_else(invalid)?;
+        if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
+            return Err(invalid());
+        }
+        declared.push((kind, action));
     }
+    Ok(declared)
+}
+
+fn require_owner_catalogue(
+    document: &GraphDocument,
+    installed: Option<&InstalledActions>,
+) -> Result<(), BusinessError> {
+    let declared = declared_owner_actions(document)?;
     if declared.is_empty() {
         return Ok(());
     }
     let installed = installed.ok_or_else(registry_unavailable)?;
-    let catalogue = owner_catalogue().map_err(|_| registry_unavailable())?;
-    let field_refs: Vec<Vec<&str>> = declared
+    let catalogue = owner_catalogue_for(installed).map_err(|_| action_not_installed())?;
+    if declared
         .iter()
-        .map(|declared| declared.fields.iter().map(String::as_str).collect())
-        .collect();
-    let output_refs: Vec<Vec<&str>> = declared
-        .iter()
-        .map(|declared| {
-            declared
-                .output_fields
-                .iter()
-                .map(String::as_str)
-                .collect()
-        })
-        .collect();
-    let bindings: Vec<OwnerActionBinding<'_>> = declared
-        .iter()
-        .zip(&field_refs)
-        .zip(&output_refs)
-        .map(|((declared, fields), output_fields)| OwnerActionBinding {
-            node_id: &declared.node_id,
-            operation: &declared.operation,
-            record_id: &declared.node_id,
-            schema_version: declared.schema_version,
-            fields: fields.as_slice(),
-            output_fields: output_fields.as_slice(),
-        })
-        .collect();
-    let projected = GraphDocument {
-        schema_version: document.schema_version,
-        nodes: declared
-            .iter()
-            .map(|declared| GraphNode {
-                id: declared.node_id.clone(),
-                kind: declared.kind,
-                label: None,
-                config: None,
-            })
-            .collect(),
-        edges: Vec::new(),
-    };
-    compile_owner_actions_for_install(&projected, &bindings, &catalogue, installed)
-        .map_err(|error| error.business())?;
+        .any(|(kind, action)| catalogue.get(*kind, action).is_none())
+    {
+        return Err(action_not_installed());
+    }
     Ok(())
+}
+
+fn contracts_allow(
+    document: &GraphDocument,
+    installed: Option<&InstalledActions>,
+) -> bool {
+    require_owner_catalogue(document, installed).is_ok()
+        && require_compiled_owner_contracts(document, installed).is_ok()
+        && require_current_owner_contracts(document).is_ok()
+        && require_trusted_installed_owner_actions(document, installed).is_ok()
 }
 
 fn require_publish_contracts(
@@ -399,7 +429,10 @@ fn require_publish_contracts(
     installed: Option<&InstalledActions>,
 ) -> Result<(), BusinessError> {
     require_expected_version(expected, current)?;
-    require_compiled_owner_contracts(document, installed)
+    require_owner_catalogue(document, installed)?;
+    require_compiled_owner_contracts(document, installed)?;
+    require_current_owner_contracts(document)?;
+    require_trusted_installed_owner_actions(document, installed)
 }
 
 const SELECTION_LOCK: &str = "SELECT workflow FROM default_workflow_selections \
@@ -418,6 +451,27 @@ fn require_entitled(
     }
 }
 
+fn publish_allowed(
+    actor: &GraphPublicationActor,
+    scope: &GraphPublicationScope,
+    selected: Option<&str>,
+    has_publish_permission: bool,
+) -> bool {
+    has_publish_permission && require_entitled(actor, scope, selected).is_ok()
+}
+
+fn publish_allowed_for_document(
+    actor: &GraphPublicationActor,
+    scope: &GraphPublicationScope,
+    selected: Option<&str>,
+    has_publish_permission: bool,
+    document: &GraphDocument,
+    installed: Option<&InstalledActions>,
+) -> bool {
+    publish_allowed(actor, scope, selected, has_publish_permission)
+        && contracts_allow(document, installed)
+}
+
 async fn selected_workflow(
     connection: &mut PgConnection,
     scope: &GraphPublicationScope,
@@ -434,6 +488,49 @@ async fn selected_workflow(
     Ok(selection.map(|selection| selection.workflow))
 }
 
+async fn current_can_publish(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    actor: &GraphPublicationActor,
+    scope: &GraphPublicationScope,
+    document: Option<&GraphDocument>,
+    installed: Option<&InstalledActions>,
+) -> bool {
+    if current.require_permission(PUBLISH_PERMISSION).is_err() {
+        return false;
+    }
+    match selected_workflow(connection, scope).await {
+        Ok(selected) => match document {
+            Some(document) => publish_allowed_for_document(
+                actor,
+                scope,
+                selected.as_deref(),
+                true,
+                document,
+                installed,
+            ),
+            None => publish_allowed(actor, scope, selected.as_deref(), true),
+        },
+        Err(_) => false,
+    }
+}
+
+fn require_consistent_subflow_pins(
+    scope: &GraphPublicationScope,
+    document: &GraphDocument,
+) -> Result<(), BusinessError> {
+    for node in &document.nodes {
+        if node.kind != NodeKind::Subflow {
+            continue;
+        }
+        let pin = document.subflow_pin(&node.id).ok_or_else(invalid)?;
+        if pin.workflow_id == scope.workflow {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn publish_precheck(
     actor: &GraphPublicationActor,
     scope: &GraphPublicationScope,
@@ -444,7 +541,8 @@ fn publish_precheck(
     installed: Option<&InstalledActions>,
 ) -> Result<(), BusinessError> {
     require_entitled(actor, scope, selected)?;
-    require_publish_contracts(expected, current, document, installed)
+    require_publish_contracts(expected, current, document, installed)?;
+    require_consistent_subflow_pins(scope, document)
 }
 
 fn rollback_precheck(
@@ -527,8 +625,25 @@ impl<C: Clock + Send + Sync + 'static> GraphPublicationService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        self.current_editor(host, proof, input, product, workflow, false)
+            .await
+    }
+
+    async fn current_editor<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        product: String,
+        workflow: String,
+        editor: bool,
+    ) -> Result<Value, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
+        let installed = self.installed.clone();
         self.execute(
             Kind::Current,
             host,
@@ -537,8 +652,10 @@ impl<C: Clock + Send + Sync + 'static> GraphPublicationService<C> {
             move |connection, current| {
                 let holding = holding.clone();
                 let company = company.clone();
+                let installed = installed.clone();
                 let product = product.clone();
                 let workflow = workflow.clone();
+                let editor = editor;
                 Box::pin(async move {
                     let actor = check_context(current, &holding, &company, READ_PERMISSION)
                         .map_err(PgTransactionError::Business)?;
@@ -554,9 +671,34 @@ impl<C: Clock + Send + Sync + 'static> GraphPublicationService<C> {
                         GraphPublicationGateway::current_in(connection, &actor, &scope).await?;
                     match published {
                         Some(published) => {
-                            published_json(&published).map_err(PgTransactionError::Business)
+                            let allowed = current_can_publish(
+                                connection,
+                                current,
+                                &actor,
+                                &scope,
+                                Some(&published.document),
+                                trusted_installed(&installed),
+                            )
+                            .await;
+                            current_json(&published, allowed)
+                                .map_err(PgTransactionError::Business)
                         }
-                        None => Ok(Value::Null),
+                        None => {
+                            let allowed = if editor {
+                                current_can_publish(
+                                    connection,
+                                    current,
+                                    &actor,
+                                    &scope,
+                                    None,
+                                    trusted_installed(&installed),
+                                )
+                                .await
+                            } else {
+                                false
+                            };
+                            Ok(absent_current_json(&scope, editor, allowed))
+                        }
                     }
                 })
             },
@@ -710,6 +852,115 @@ impl<C: Clock + Send + Sync + 'static> GraphPublicationService<C> {
         )
         .await
     }
+
+    pub async fn run_status<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        product: String,
+        workflow: String,
+        run_key: String,
+    ) -> Result<Value, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let ingress_holding = holding.clone();
+        let ingress_company = company.clone();
+        let callbacks = SelectedTransportCallbacks::<
+            _,
+            (String, String, String),
+            BusinessError,
+            _,
+        >::new::<Value>(
+            move |selected: &SelectedWorkIngress<'_>| -> SelectedIngressFuture<
+                (String, String, String),
+                BusinessError,
+            > {
+                let scoped = selected.holding_id() == &ingress_holding
+                    && selected.company_id() == &ingress_company;
+                let product = product.clone();
+                let workflow = workflow.clone();
+                let run_key = run_key.clone();
+                Box::pin(async move {
+                    if !scoped {
+                        return Err(scope());
+                    }
+                    if !valid_scope_id(&product)
+                        || !valid_scope_id(&workflow)
+                        || !valid_scope_id(&run_key)
+                    {
+                        return Err(invalid());
+                    }
+                    Ok((product, workflow, run_key))
+                })
+            },
+            |_, error| Err(error),
+            move |connection, current, (product, workflow, run_key): (String, String, String)| {
+                let holding = holding.clone();
+                let company = company.clone();
+                let clock = clock.clone();
+                Box::pin(async move {
+                    let actor = check_context(current, &holding, &company, GRAPH_READ_PERMISSION)
+                        .map_err(PgTransactionError::Business)?;
+                    let scope = GraphPublicationScope {
+                        company: actor.company.clone(),
+                        product: product.clone(),
+                        workflow: workflow.clone(),
+                    };
+                    let selected = selected_workflow(connection, &scope).await?;
+                    let workflows = installed_workflows(&scope, selected.as_deref());
+                    let run_scope = GraphRunScope {
+                        company: actor.company.clone(),
+                        product,
+                        workflow,
+                        run_key,
+                    };
+                    let now = clock.now().get();
+                    let store = PgGraphRunStore::new();
+                    let decision = crate::graph_monitor::load_decision(
+                        &store,
+                        connection,
+                        current,
+                        run_scope.product.clone(),
+                        workflows,
+                        &run_scope,
+                        now,
+                    )
+                    .await?;
+                    match &decision {
+                        MonitorDecision::Granted(Some(run)) => Ok(Ok(run_json(run))),
+                        MonitorDecision::Granted(None) => Ok(Err(not_found())),
+                        MonitorDecision::Denied { error, .. } => {
+                            let error = error.clone();
+                            decision
+                                .record_denied(connection)
+                                .await
+                                .map_err(PgTransactionError::Business)?;
+                            Ok(Err(error))
+                        }
+                    }
+                })
+            },
+        );
+        match self
+            .authorizer
+            .execute_with_selected_transport_ingress_deferred(
+                host,
+                proof,
+                input,
+                (access_request(Kind::Run), GraphPublicationSources(Kind::Run)),
+                callbacks,
+            )
+            .await?
+        {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 pub struct GraphPublicationTarget<C> {
@@ -763,6 +1014,10 @@ pub fn graph_publication_router<C: Clock + Send + Sync + 'static>(
             "/api/v1/holdings/{holding_slug}/workflows/{product}/{workflow}/graph/publication/rollback",
             post(rollback_handler::<C>),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/workflows/{product}/{workflow}/graph/runs/{run_key}",
+            get(run_handler::<C>),
+        )
         .with_state(Arc::new(GraphPublicationState {
             policy,
             scopes,
@@ -775,6 +1030,7 @@ enum Kind {
     Current,
     Publish,
     Rollback,
+    Run,
 }
 
 fn workspace_input(
@@ -804,7 +1060,7 @@ async fn current_handler<C: Clock + Send + Sync + 'static>(
     Path((slug, product, workflow)): Path<(String, String, String)>,
     request: Request,
 ) -> Response {
-    handle(state, slug, product, workflow, request, Kind::Current).await
+    handle(state, slug, product, workflow, None, request, Kind::Current).await
 }
 
 async fn publish_handler<C: Clock + Send + Sync + 'static>(
@@ -812,7 +1068,7 @@ async fn publish_handler<C: Clock + Send + Sync + 'static>(
     Path((slug, product, workflow)): Path<(String, String, String)>,
     request: Request,
 ) -> Response {
-    handle(state, slug, product, workflow, request, Kind::Publish).await
+    handle(state, slug, product, workflow, None, request, Kind::Publish).await
 }
 
 async fn rollback_handler<C: Clock + Send + Sync + 'static>(
@@ -820,7 +1076,24 @@ async fn rollback_handler<C: Clock + Send + Sync + 'static>(
     Path((slug, product, workflow)): Path<(String, String, String)>,
     request: Request,
 ) -> Response {
-    handle(state, slug, product, workflow, request, Kind::Rollback).await
+    handle(state, slug, product, workflow, None, request, Kind::Rollback).await
+}
+
+async fn run_handler<C: Clock + Send + Sync + 'static>(
+    State(state): State<Arc<GraphPublicationState<C>>>,
+    Path((slug, product, workflow, run_key)): Path<(String, String, String, String)>,
+    request: Request,
+) -> Response {
+    handle(
+        state,
+        slug,
+        product,
+        workflow,
+        Some(run_key),
+        request,
+        Kind::Run,
+    )
+    .await
 }
 
 async fn handle<C: Clock + Send + Sync + 'static>(
@@ -828,6 +1101,7 @@ async fn handle<C: Clock + Send + Sync + 'static>(
     slug: String,
     product: String,
     workflow: String,
+    run_key: Option<String>,
     request: Request,
     kind: Kind,
 ) -> Response {
@@ -865,8 +1139,9 @@ async fn handle<C: Clock + Send + Sync + 'static>(
         let service = target.service.clone();
         let data = match kind {
             Kind::Current => {
+                let editor = graph_editor_opt_in(request.headers())?;
                 service
-                    .current(&host, proof, input, product, workflow)
+                    .current_editor(&host, proof, input, product, workflow, editor)
                     .await
             }
             Kind::Publish => {
@@ -881,12 +1156,18 @@ async fn handle<C: Clock + Send + Sync + 'static>(
                     .rollback(&host, proof, input, product, workflow, body)
                     .await
             }
+            Kind::Run => {
+                let run_key = run_key.ok_or_else(not_found)?;
+                service
+                    .run_status(&host, proof, input, product, workflow, run_key)
+                    .await
+            }
         };
         data.map_err(business)
     }
     .await;
     let status = match kind {
-        Kind::Current => StatusCode::OK,
+        Kind::Current | Kind::Run => StatusCode::OK,
         Kind::Publish | Kind::Rollback => StatusCode::CREATED,
     };
     match result {
@@ -1114,9 +1395,15 @@ mod tests {
             rollback_input(br#"{"expectedVersion":3,"targetVersion":1}"#).unwrap(),
             (3, 1)
         );
+        assert_eq!(
+            rollback_input(br#"{"expectedVersion":3,"targetVersion":0}"#).unwrap(),
+            (3, 0)
+        );
+        assert_eq!(
+            rollback_input(br#"{"expectedVersion":-1,"targetVersion":1}"#).unwrap(),
+            (-1, 1)
+        );
         for body in [
-            br#"{"expectedVersion":3,"targetVersion":0}"#.as_slice(),
-            br#"{"expectedVersion":-1,"targetVersion":1}"#.as_slice(),
             br#"{"expectedVersion":3,"targetVersion":1.5}"#.as_slice(),
             br#"{"expectedVersion":3,"targetVersion":1,"companyId":"c"}"#.as_slice(),
         ] {
@@ -1514,27 +1801,33 @@ mod tests {
     }
 
     #[test]
-    fn publish_and_rollback_reject_versions_above_the_storage_bound() {
+    fn versions_above_the_storage_bound_are_invalid() {
         let body = publish_body(serde_json::json!(MAX_VERSION + 1), None);
         assert_eq!(
             publish_input(&body).unwrap_err().code,
             "GRAPH_PUBLICATION_INVALID"
         );
-        for body in [
-            format!(r#"{{"expectedVersion":{},"targetVersion":1}}"#, MAX_VERSION + 1),
-            format!(r#"{{"expectedVersion":3,"targetVersion":{}}}"#, MAX_VERSION + 1),
-        ] {
-            assert_eq!(
-                rollback_input(body.as_bytes()).unwrap_err().code,
-                "GRAPH_PUBLICATION_INVALID",
-                "{body}"
-            );
-        }
+        let body = format!(r#"{{"expectedVersion":{},"targetVersion":1}}"#, MAX_VERSION + 1);
+        let (expected, target) = rollback_input(body.as_bytes()).unwrap();
+        assert_eq!((expected, target), (MAX_VERSION + 1, 1));
+        let error = require_rollback_versions(expected, target, Some(3)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let body = format!(r#"{{"expectedVersion":3,"targetVersion":{}}}"#, MAX_VERSION + 1);
+        let (expected, target) = rollback_input(body.as_bytes()).unwrap();
+        assert_eq!((expected, target), (3, MAX_VERSION + 1));
+        let error = require_rollback_versions(expected, target, Some(3)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
     }
 
     #[test]
-    fn rollback_invalid_target_precedes_stale_expected_version() {
+    fn rollback_stale_expected_version_precedes_invalid_target() {
         let error = require_rollback_versions(2, 3, Some(3)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(failure(error).status(), StatusCode::CONFLICT);
+        let error = require_rollback_versions(3, 3, Some(3)).unwrap_err();
         assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
         assert_eq!(error.kind, FailureKind::InvalidInput);
         assert_eq!(failure(error).status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -1544,6 +1837,49 @@ mod tests {
         assert_eq!(failure(error).status(), StatusCode::CONFLICT);
         assert_eq!(require_rollback_versions(3, 1, Some(3)), Ok(()));
         let error = require_rollback_versions(0, 1, None).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_NO_ACTIVE");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        for target in [0, -1, MAX_VERSION + 1] {
+            let error = require_rollback_versions(2, target, Some(3)).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_STALE", "{target}");
+            assert_eq!(error.kind, FailureKind::Conflict, "{target}");
+            assert_eq!(failure(error).status(), StatusCode::CONFLICT, "{target}");
+            let error = require_rollback_versions(3, target, Some(3)).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID", "{target}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{target}");
+            let error = require_rollback_versions(3, target, None).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_NO_ACTIVE", "{target}");
+        }
+        for expected in [-1, MAX_VERSION + 1] {
+            let error = require_rollback_versions(expected, 1, Some(3)).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID", "{expected}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{expected}");
+            let error = require_rollback_versions(expected, 1, None).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_NO_ACTIVE", "{expected}");
+        }
+        let actor = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: company(),
+        };
+        let entitled = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        for target in [0, MAX_VERSION + 1] {
+            let error =
+                rollback_precheck(&actor, &entitled, Some("approve"), 2, target, Some(3))
+                    .unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_STALE", "{target}");
+            assert_eq!(error.kind, FailureKind::Conflict, "{target}");
+            assert_eq!(failure(error).status(), StatusCode::CONFLICT, "{target}");
+            let error =
+                rollback_precheck(&actor, &entitled, None, 2, target, Some(3)).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_SCOPE_NOT_ENTITLED", "{target}");
+            assert_eq!(error.kind, FailureKind::Forbidden, "{target}");
+            assert_eq!(failure(error).status(), StatusCode::FORBIDDEN, "{target}");
+        }
+        let error = rollback_precheck(&actor, &entitled, Some("approve"), 3, 0, None).unwrap_err();
         assert_eq!(error.code, "GRAPH_PUBLICATION_NO_ACTIVE");
         assert_eq!(error.kind, FailureKind::InvalidInput);
     }
@@ -1628,5 +1964,534 @@ mod tests {
             rollback_precheck(&actor, &entitled, Some("approve"), 3, 1, Some(3)),
             Ok(())
         );
+    }
+
+    #[test]
+    fn current_object_augments_only_can_publish() {
+        let (_, document) = publish_input(&publish_body(serde_json::json!(0), None)).unwrap();
+        let published = PublishedGraph {
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 3,
+            pointer_version: 5,
+            document,
+        };
+        let allowed = current_json(&published, true).unwrap();
+        assert_eq!(allowed["canPublish"], serde_json::json!(true));
+        assert_eq!(allowed["product"], serde_json::json!("finance"));
+        assert_eq!(allowed["workflow"], serde_json::json!("approve"));
+        assert_eq!(allowed["version"], serde_json::json!(3));
+        assert_eq!(allowed["pointerVersion"], serde_json::json!(5));
+        assert!(allowed["document"].is_object());
+        let denied = current_json(&published, false).unwrap();
+        assert_eq!(denied["canPublish"], serde_json::json!(false));
+        let plain = published_json(&published).unwrap();
+        assert!(plain.get("canPublish").is_none());
+    }
+
+    #[test]
+    fn can_publish_requires_permission_and_entitlement() {
+        assert_eq!(permission(Kind::Publish), PUBLISH_PERMISSION);
+        let actor = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: company(),
+        };
+        let scope = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        assert!(publish_allowed(&actor, &scope, Some("approve"), true));
+        assert!(!publish_allowed(&actor, &scope, Some("approve"), false));
+        assert!(!publish_allowed(&actor, &scope, Some("other"), true));
+        assert!(!publish_allowed(&actor, &scope, None, true));
+        let other = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: CompanyId::new("other").unwrap(),
+        };
+        assert!(!publish_allowed(&other, &scope, Some("approve"), true));
+    }
+
+    #[test]
+    fn owner_catalogue_gate_uses_installed_discovery_and_fails_closed() {
+        let declared = |config: Value| {
+            let mut value = document();
+            value["nodes"][1]["config"] = config;
+            let body = serde_json::to_vec(&serde_json::json!({
+                "expectedVersion": 3,
+                "document": value,
+            }))
+            .unwrap();
+            publish_input(&body).unwrap().1
+        };
+        let journal = declared(serde_json::json!({
+            "operation": "finance.journal.post",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion"],
+            "outputFields": ["id", "status", "version"],
+        }));
+        let settle = declared(serde_json::json!({
+            "operation": "commerce.invoice.settle",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion", "date", "amount", "reference"],
+            "outputFields": ["id", "outstandingMinor", "paymentId"],
+        }));
+        let (_, plain) = publish_input(&publish_body(serde_json::json!(0), None)).unwrap();
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let stale = InstalledActions::new([(FlowKind::Journal, "reverse".to_owned())]);
+        assert_eq!(require_owner_catalogue(&journal, Some(&journal_only)), Ok(()));
+        assert_eq!(
+            require_owner_catalogue(&journal, Some(&InstalledActions::default()))
+                .unwrap_err()
+                .code,
+            "FLOW_ACTION_NOT_INSTALLED"
+        );
+        assert_eq!(
+            require_owner_catalogue(&journal, Some(&stale)).unwrap_err().code,
+            "FLOW_ACTION_NOT_INSTALLED"
+        );
+        assert_eq!(
+            require_owner_catalogue(&journal, None).unwrap_err().code,
+            "GRAPH_PUBLICATION_REGISTRY_UNAVAILABLE"
+        );
+        let error = require_owner_catalogue(&settle, Some(&journal_only)).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(require_owner_catalogue(&plain, None), Ok(()));
+        assert_eq!(
+            require_owner_catalogue(&plain, Some(&InstalledActions::default())),
+            Ok(())
+        );
+        assert_eq!(
+            require_publish_contracts(2, Some(3), &settle, None).unwrap_err().code,
+            "GRAPH_PUBLICATION_STALE"
+        );
+        assert_eq!(
+            require_publish_contracts(3, Some(3), &settle, Some(&journal_only))
+                .unwrap_err()
+                .code,
+            "FLOW_ACTION_NOT_INSTALLED"
+        );
+        assert_eq!(
+            require_publish_contracts(3, Some(3), &journal, Some(&journal_only)),
+            Ok(())
+        );
+        let actor = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: company(),
+        };
+        let scope = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        assert!(publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("approve"),
+            true,
+            &journal,
+            Some(&journal_only),
+        ));
+        assert!(!publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("approve"),
+            true,
+            &settle,
+            Some(&journal_only),
+        ));
+        assert!(!publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("approve"),
+            true,
+            &journal,
+            None,
+        ));
+        assert!(publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("approve"),
+            true,
+            &plain,
+            None,
+        ));
+        assert!(!publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("other"),
+            true,
+            &journal,
+            Some(&journal_only),
+        ));
+    }
+
+    #[test]
+    fn can_publish_rejects_stale_editor_contracts() {
+        let declared = |config: Value| {
+            let mut value = document();
+            value["nodes"][1]["config"] = config;
+            let body = serde_json::to_vec(&serde_json::json!({
+                "expectedVersion": 3,
+                "document": value,
+            }))
+            .unwrap();
+            publish_input(&body).unwrap().1
+        };
+        let actor = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: company(),
+        };
+        let scope = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let stale = declared(serde_json::json!({
+            "operation": "finance.journal.post",
+            "schemaVersion": 99,
+            "fields": ["expectedVersion"],
+            "outputFields": ["id", "status", "version"],
+        }));
+        assert_eq!(require_owner_catalogue(&stale, Some(&journal_only)), Ok(()));
+        assert!(!publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("approve"),
+            true,
+            &stale,
+            Some(&journal_only),
+        ));
+        let current = declared(serde_json::json!({
+            "operation": "finance.journal.post",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion"],
+            "outputFields": ["id", "status", "version"],
+        }));
+        assert!(publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("approve"),
+            true,
+            &current,
+            Some(&journal_only),
+        ));
+        let nested = declared(serde_json::json!({
+            "operation": "finance.journal.post",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion"],
+            "outputFields": ["id", "status", "version"],
+            "outer": {"operation": "nested"},
+        }));
+        assert!(!publish_allowed_for_document(
+            &actor,
+            &scope,
+            Some("approve"),
+            true,
+            &nested,
+            Some(&journal_only),
+        ));
+    }
+
+    #[test]
+    fn graph_editor_opt_in_requires_one_exact_header() {
+        assert_eq!(graph_editor_opt_in(&HeaderMap::new()), Ok(false));
+        let mut headers = HeaderMap::new();
+        headers.insert(GRAPH_EDITOR_HEADER, HeaderValue::from_static("1"));
+        assert_eq!(graph_editor_opt_in(&headers), Ok(true));
+        assert_eq!(permission(Kind::Current), READ_PERMISSION);
+        assert!(!is_mutation(Kind::Current));
+        for value in ["0", "true", "yes", "2", "1,1", ""] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                GRAPH_EDITOR_HEADER,
+                HeaderValue::from_str(value).unwrap(),
+            );
+            let error = graph_editor_opt_in(&headers).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID", "{value}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{value}");
+        }
+        let mut duplicate = HeaderMap::new();
+        duplicate.insert(GRAPH_EDITOR_HEADER, HeaderValue::from_static("1"));
+        duplicate.append(GRAPH_EDITOR_HEADER, HeaderValue::from_static("1"));
+        let error = graph_editor_opt_in(&duplicate).unwrap_err();
+        assert_eq!(error.code, "AMBIGUOUS_REQUEST_AUTHORITY");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+    }
+
+    #[test]
+    fn absent_current_defaults_to_null_and_opted_in_carries_exact_scope() {
+        let scope = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        assert_eq!(absent_current_json(&scope, false, true), Value::Null);
+        assert_eq!(absent_current_json(&scope, false, false), Value::Null);
+        let allowed = absent_current_json(&scope, true, true);
+        assert_eq!(
+            allowed,
+            serde_json::json!({
+                "product": "finance",
+                "workflow": "approve",
+                "unpublished": true,
+                "canPublish": true,
+            })
+        );
+        assert_eq!(allowed.as_object().unwrap().len(), 4);
+        let denied = absent_current_json(&scope, true, false);
+        assert_eq!(denied["unpublished"], serde_json::json!(true));
+        assert_eq!(denied["canPublish"], serde_json::json!(false));
+        assert_eq!(denied["product"], serde_json::json!("finance"));
+        assert_eq!(denied["workflow"], serde_json::json!("approve"));
+        for key in ["version", "pointerVersion", "document", "company"] {
+            assert!(denied.get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn publish_precheck_rejects_self_pinning_subflow_pin() {
+        let pin_document = |workflow: &str| {
+            let mut value = document();
+            value["nodes"][1] = serde_json::json!({
+                "id": "t",
+                "kind": "subflow",
+                "config": {
+                    "workflowId": workflow,
+                    "version": 1,
+                    "digest": "a".repeat(64),
+                },
+            });
+            let body =
+                serde_json::to_vec(&serde_json::json!({"expectedVersion": 3, "document": value}))
+                    .unwrap();
+            publish_input(&body).unwrap().1
+        };
+        let actor = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: company(),
+        };
+        let entitled = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        let self_pinned = pin_document("approve");
+        let error = publish_precheck(
+            &actor,
+            &entitled,
+            Some("approve"),
+            3,
+            Some(3),
+            &self_pinned,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_SUBFLOW_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(failure(error).status(), StatusCode::SERVICE_UNAVAILABLE);
+        let error = publish_precheck(
+            &actor,
+            &entitled,
+            Some("approve"),
+            2,
+            Some(3),
+            &self_pinned,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        let error = publish_precheck(&actor, &entitled, None, 3, Some(3), &self_pinned, None)
+            .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_SCOPE_NOT_ENTITLED");
+        let error = publish_precheck(
+            &actor,
+            &entitled,
+            Some("approve"),
+            3,
+            Some(3),
+            &pin_document("child-approve"),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_SUBFLOW_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn publish_precheck_rejects_unapproved_activation_shape_after_fresh_version() {
+        use erpx_workflow_server::public::routing_attention::FlowKind;
+        let mut value = document();
+        value["nodes"][1]["config"] = serde_json::json!({
+            "operation": "finance.journal.post",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion"],
+            "outputFields": ["id", "status", "version"],
+            "outer": {"operation": "nested"},
+        });
+        let body = serde_json::to_vec(&serde_json::json!({
+            "expectedVersion": 3,
+            "document": value,
+        }))
+        .unwrap();
+        let (_, declared) = publish_input(&body).unwrap();
+        let actor = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: company(),
+        };
+        let entitled = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        let trusted = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        assert_eq!(
+            require_compiled_owner_contracts(&declared, Some(&trusted)),
+            Ok(())
+        );
+        let error = publish_precheck(
+            &actor,
+            &entitled,
+            Some("approve"),
+            3,
+            Some(3),
+            &declared,
+            Some(&trusted),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let error = publish_precheck(
+            &actor,
+            &entitled,
+            Some("approve"),
+            2,
+            Some(3),
+            &declared,
+            Some(&trusted),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn run_status_requires_graph_read_and_is_a_non_mutating_read() {
+        use std::collections::BTreeSet;
+        assert_eq!(permission(Kind::Run), "workflow.graph.read");
+        assert_eq!(permission(Kind::Run), crate::graph_monitor::READ_PERMISSION);
+        assert_eq!(permission(Kind::Current), "organization.read");
+        for kind in [Kind::Publish, Kind::Rollback] {
+            assert_eq!(permission(kind), "organization.manage");
+        }
+        let access = access_request(Kind::Run);
+        let graph_read = BTreeSet::from(["workflow.graph.read".to_owned()]);
+        assert!(access.permission.is_satisfied_by(&graph_read));
+        for denied in [
+            BTreeSet::new(),
+            BTreeSet::from(["organization.read".to_owned()]),
+            BTreeSet::from(["organization.manage".to_owned()]),
+        ] {
+            assert!(!access.permission.is_satisfied_by(&denied));
+        }
+        assert_eq!(access.module, None);
+        assert_eq!(access.destination, "workflow");
+        assert!(access.api);
+        assert!(!is_mutation(Kind::Run));
+        assert!(!is_mutation(Kind::Current));
+        for kind in [Kind::Publish, Kind::Rollback] {
+            assert!(is_mutation(kind), "{}", permission(kind));
+        }
+        let unstamped = resolves(HeaderMap::new(), is_mutation(Kind::Run)).unwrap();
+        assert_eq!(unstamped.company_id, company());
+        assert!(unstamped.expected.is_none());
+        assert!(!unstamped.mutation);
+        for headers in [
+            stamped(Some("company"), None, None, None),
+            stamped(None, Some("7"), None, None),
+            stamped(Some("company"), Some("7"), Some("grant-a"), None),
+        ] {
+            let error = resolves(headers, is_mutation(Kind::Run)).unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_eq!(failure(error).status(), StatusCode::CONFLICT);
+        }
+        let stamped_request = resolves(complete(), is_mutation(Kind::Run)).unwrap();
+        assert!(stamped_request.expected.is_some());
+        assert!(!stamped_request.mutation);
+        let denied = BusinessError::new(
+            FailureKind::Forbidden,
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        );
+        assert_eq!(failure(denied).status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn run_status_unknown_scope_yields_no_installed_workflows() {
+        let scope = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        assert_eq!(
+            installed_workflows(&scope, Some("approve")),
+            vec!["approve".to_owned()]
+        );
+        assert!(installed_workflows(&scope, Some("other")).is_empty());
+        assert!(installed_workflows(&scope, None).is_empty());
+        let statement = lock_statement(Kind::Run);
+        assert!(statement.contains("workflow_graph_runs"), "{statement}");
+        assert!(statement.ends_with("IN SHARE MODE"), "{statement}");
+        assert!(lock_statement(Kind::Current).contains("workflow_graph_revisions"));
+    }
+
+    #[test]
+    fn run_status_projection_is_redacted_status_only() {
+        let run = RunView {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            run_key: "run-1".to_owned(),
+            start_node: "a".to_owned(),
+            version: 3,
+            status: "running".to_owned(),
+            cursor_node: Some("b".to_owned()),
+            cursor_seq: 2,
+            lease_held: true,
+            lease_fence: 9,
+            created_at: 900,
+            updated_at: 950,
+            steps: vec!["a".to_owned()],
+            sensitivity: crate::graph_monitor::Sensitivity::Sensitive,
+        };
+        let projected = run_json(&run);
+        assert_eq!(
+            projected,
+            serde_json::json!({
+                "product": "finance",
+                "workflow": "approve",
+                "runKey": "run-1",
+                "status": "running",
+                "version": 3,
+                "startNode": "a",
+                "cursorNode": "b",
+                "cursorSeq": 2,
+                "createdAt": 900,
+                "updatedAt": 950,
+                "steps": ["a"],
+            })
+        );
+        let text = projected.to_string();
+        for leaked in ["lease", "company", "sensitivity", "token", "payload", "checkpoint"] {
+            assert!(!text.contains(leaked), "{leaked}");
+        }
+        let mut resting = run.clone();
+        resting.cursor_node = None;
+        resting.status = "pending".to_owned();
+        let projected = run_json(&resting);
+        assert_eq!(projected["cursorNode"], Value::Null);
+        assert_eq!(projected["status"], "pending");
     }
 }
