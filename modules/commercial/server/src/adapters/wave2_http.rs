@@ -17,6 +17,7 @@ const BODY_LIMIT: usize = 16 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 
 pub type GrantSaveHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -47,6 +48,26 @@ pub trait GrantSaveHttpBackend: Send + Sync {
         &'a self,
         request: GrantSaveHttpRequest<'a>,
     ) -> GrantSaveHttpFuture<'a, GrantSaveHttpResponse>;
+
+    fn plan<'a>(
+        &'a self,
+        request: GrantSaveHttpRequest<'a>,
+    ) -> GrantSaveHttpFuture<'a, GrantSaveHttpResponse> {
+        Box::pin(async move {
+            let input = crate::domain::wave2::GrantSaveInput::parse(request.body)?;
+            let actor = caller(request.headers)?;
+            bind(&actor, request.headers, request.key, &input)?;
+            let plan = input.plan()?;
+            Ok(GrantSaveHttpResponse {
+                data: serde_json::json!({
+                    "companyId": input.company_id,
+                    "packageId": input.package_id,
+                    "expectedVersion": plan.expected_version,
+                    "nextVersion": plan.next_version,
+                }),
+            })
+        })
+    }
 }
 
 pub struct GrantSaveHttpTarget {
@@ -272,6 +293,40 @@ fn caller(headers: &HeaderMap) -> Result<String, BusinessError> {
         })
 }
 
+fn scope(headers: &HeaderMap) -> Result<String, BusinessError> {
+    unique_header(headers, CONTEXT_COMPANY)?
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Forbidden,
+                "COMMERCIAL_WAVE2_SCOPE_REQUIRED",
+                "Use a current Company package assignment.",
+            )
+        })
+}
+
+fn bind(
+    actor: &str,
+    headers: &HeaderMap,
+    key: Option<&CommandKey>,
+    input: &crate::domain::wave2::GrantSaveInput,
+) -> Result<(), BusinessError> {
+    if scope(headers)? != input.company_id {
+        return Err(malformed());
+    }
+    let key = key.ok_or_else(|| {
+        BusinessError::invalid(
+            "COMMAND_KEY_REQUIRED",
+            "Use a valid Idempotency-Key for this action.",
+        )
+    })?;
+    if actor != input.actor_id || key.as_str() != input.idempotency_key {
+        return Err(crate::domain::wave2::invalid());
+    }
+    Ok(())
+}
+
 async fn plan(
     State(state): State<Arc<GrantSaveHttpState>>,
     Path(slug): Path<String>,
@@ -283,17 +338,15 @@ async fn plan(
         if origin != target.origin {
             return Err(forbidden());
         }
-        let _actor = caller(request.headers())?;
+        let actor = caller(request.headers())?;
         let key = mutation_key(request.headers())?;
         let headers = request.headers().clone();
         let body = bounded_body(request).await?;
-        body.get("companyId")
-            .and_then(|value| value.as_str())
-            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
-            .ok_or_else(malformed)?;
+        let input = crate::domain::wave2::GrantSaveInput::parse(&body)?;
+        bind(&actor, &headers, Some(&key), &input)?;
         let reply = target
             .backend
-            .save(GrantSaveHttpRequest {
+            .plan(GrantSaveHttpRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: &headers,
@@ -425,19 +478,93 @@ mod tests {
         )
         .await;
         assert_eq!(forbidden.0, 403);
+        let plan_body = r#"{"companyId":"c","packageId":"p","packageVersion":1,"state":"active","startsAt":1000,"endsAt":null,"version":2,"reason":"grant","evidence":"reviewed","updatedAt":1001,"actorId":"user-1","idempotencyKey":"grant-save-key-0123456789","requestHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","beforeJson":null,"afterJson":"{\"state\":\"active\"}"}"#;
         let planned = http(
             addr,
             format!(
-                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-key-3\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
+                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-save-key-0123456789\r\nx-erpx-context-user: user-1\r\nx-erpx-context-company: c\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{plan_body}",
+                plan_body.len()
             ),
         )
         .await;
         assert_eq!(planned.0, 200);
-        assert_eq!(planned.1["data"]["version"], 1);
+        assert_eq!(planned.1["data"]["companyId"], "c");
+        assert_eq!(planned.1["data"]["packageId"], "p");
+        assert_eq!(planned.1["data"]["expectedVersion"], 1);
+        assert_eq!(planned.1["data"]["nextVersion"], 2);
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            &["grant-key-1".to_owned(), "grant-key-3".to_owned()]
+            &["grant-key-1".to_owned()]
+        );
+        let actor_mismatch = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-save-key-0123456789\r\nx-erpx-context-user: user-2\r\nx-erpx-context-company: c\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{plan_body}",
+                plan_body.len()
+            ),
+        )
+        .await;
+        assert_eq!(actor_mismatch.0, 422);
+        assert_eq!(
+            actor_mismatch.1["error"]["code"],
+            "COMMERCIAL_GRANT_SAVE_INVALID"
+        );
+        let key_mismatch = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-key-9\r\nx-erpx-context-user: user-1\r\nx-erpx-context-company: c\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{plan_body}",
+                plan_body.len()
+            ),
+        )
+        .await;
+        assert_eq!(key_mismatch.0, 422);
+        assert_eq!(
+            key_mismatch.1["error"]["code"],
+            "COMMERCIAL_GRANT_SAVE_INVALID"
+        );
+        let scope_mismatch = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-save-key-0123456789\r\nx-erpx-context-user: user-1\r\nx-erpx-context-company: other\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{plan_body}",
+                plan_body.len()
+            ),
+        )
+        .await;
+        assert_eq!(scope_mismatch.0, 422);
+        assert_eq!(
+            scope_mismatch.1["error"]["code"],
+            "COMMERCIAL_WAVE2_REQUEST_INVALID"
+        );
+        let scope_missing = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-save-key-0123456789\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{plan_body}",
+                plan_body.len()
+            ),
+        )
+        .await;
+        assert_eq!(scope_missing.0, 403);
+        assert_eq!(
+            scope_missing.1["error"]["code"],
+            "COMMERCIAL_WAVE2_SCOPE_REQUIRED"
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["grant-key-1".to_owned()]
+        );
+        let saved_after_plan = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/grant-save HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-key-5\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert_eq!(saved_after_plan.0, 200);
+        assert_eq!(saved_after_plan.1["data"]["version"], 1);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["grant-key-1".to_owned(), "grant-key-5".to_owned()]
         );
         let planned_forbidden = http(
             addr,
