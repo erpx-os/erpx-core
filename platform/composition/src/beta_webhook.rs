@@ -16,6 +16,7 @@ use erpx_billing_server::public::beta_webhook_http::{
     BetaSubscriptionRetriever, BetaWebhookBackend, BetaWebhookFuture, BetaWebhookTarget,
     apply_legacy_stripe_event,
 };
+use erpx_billing_server::public::jobs::ATTENTION_ATTEMPTS;
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseBinding, DatabaseManifest, DatabasePool, PoolLimits, connect_pool,
 };
@@ -161,8 +162,10 @@ impl BetaLegacyApplyBackend for BetaWebhookBindBackend {
 /// `GET https://api.stripe.com/v1/<path>` retriever for the jobs drain:
 /// `sk_test_`-gated (else 503 `BILLING_NOT_CONFIGURED`), 15 s timeout,
 /// `Stripe-Version: 2025-02-24.acacia`; non-2xx or transport failure maps
-/// to 503 `BILLING_UNAVAILABLE`. Only schema-valid subscription items
-/// (`legacyStripeObjectSchema`) are returned; a missing or non-array
+/// to 503 `BILLING_UNAVAILABLE`. The response must be an object whose
+/// `data`, when present, is an array of schema-valid subscription items
+/// (`legacyStripeObjectSchema`); any invalid shape fails closed with
+/// 503 `BILLING_UNAVAILABLE` so the drain retries, while a missing
 /// `data` yields an empty list.
 pub struct BetaStripeSubscriptionRetriever {
     secret_key: Option<String>,
@@ -210,6 +213,24 @@ fn beta_subscription(value: &serde_json::Value) -> Option<BetaSubscription> {
     })
 }
 
+fn beta_subscriptions(value: &serde_json::Value) -> Result<Vec<BetaSubscription>, BusinessError> {
+    let object = value.as_object().ok_or_else(unavailable)?;
+    if object.get("id").is_some_and(|v| !v.is_string())
+        || object.get("url").is_some_and(|v| !v.is_string())
+        || object.get("livemode").is_some_and(|v| !v.is_boolean())
+    {
+        return Err(unavailable());
+    }
+    match object.get("data") {
+        None => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .map(|item| beta_subscription(item).ok_or_else(unavailable))
+            .collect(),
+        Some(_) => Err(unavailable()),
+    }
+}
+
 impl BetaSubscriptionRetriever for BetaStripeSubscriptionRetriever {
     fn retrieve<'a>(&'a self, path: &'a str) -> BetaWebhookFuture<'a, Vec<BetaSubscription>> {
         Box::pin(async move {
@@ -234,11 +255,7 @@ impl BetaSubscriptionRetriever for BetaStripeSubscriptionRetriever {
                 return Err(unavailable());
             }
             let value: serde_json::Value = response.json().await.map_err(|_| unavailable())?;
-            Ok(value
-                .get("data")
-                .and_then(serde_json::Value::as_array)
-                .map(|items| items.iter().filter_map(beta_subscription).collect())
-                .unwrap_or_default())
+            beta_subscriptions(&value)
         })
     }
 }
@@ -264,7 +281,7 @@ pub fn beta_webhook_target(
 /// matches a billing account belong to the per-Holding billing drain, not
 /// this one. No `ORDER BY` in TS; kept verbatim. Columns narrowed to the
 /// two the TS `BillingInboxRow` reads.
-const LEGACY_EVENTS_SQL: &str = "SELECT id,payload_json FROM stripe_inbox WHERE state='pending' AND next_at<=$1 AND NOT EXISTS(SELECT 1 FROM billing_accounts a WHERE a.customer_id=stripe_inbox.payload_json::jsonb #>> '{data,object,customer}') LIMIT 20";
+const LEGACY_EVENTS_SQL: &str = "SELECT id,payload_json FROM stripe_inbox WHERE state='pending' AND next_at<=$1 AND (attempts<$2 OR last_error IS NULL) AND NOT EXISTS(SELECT 1 FROM billing_accounts a WHERE a.customer_id=stripe_inbox.payload_json::jsonb #>> '{data,object,customer}') LIMIT 20";
 
 /// TS `jobs_retry_legacy_event` bind (`$n` form): attempts+1, reschedule,
 /// record the error. No state guard in TS; an applied row keeps its state.
@@ -302,6 +319,7 @@ pub async fn drain_legacy_beta_events(
     let now = clock.now().get();
     let rows: Vec<(String, String)> = sqlx::query_as(LEGACY_EVENTS_SQL)
         .bind(now)
+        .bind(ATTENTION_ATTEMPTS)
         .fetch_all(control.raw())
         .await
         .map_err(|_| unavailable())?;
@@ -421,6 +439,51 @@ mod tests {
     }
 
     #[test]
+    fn subscription_list_fails_closed_on_invalid_shape() {
+        let valid_item = json!({
+            "id": "sub_1", "livemode": true, "created": 2, "status": "active"
+        });
+        assert!(beta_subscriptions(&json!({}))
+            .expect("missing data")
+            .is_empty());
+        assert!(beta_subscriptions(&json!({"data": []}))
+            .expect("empty data")
+            .is_empty());
+        assert_eq!(
+            beta_subscriptions(&json!({"data": [valid_item.clone()]}))
+                .expect("valid item")
+                .len(),
+            1
+        );
+        assert_eq!(
+            beta_subscriptions(&json!({"data": null}))
+                .expect_err("null data")
+                .code,
+            "BILLING_UNAVAILABLE"
+        );
+        assert!(beta_subscriptions(&json!({"data": {}})).is_err());
+        assert!(beta_subscriptions(&json!("sub_1")).is_err());
+        assert!(beta_subscriptions(&json!([])).is_err());
+        assert!(beta_subscriptions(&json!({"data": [null]})).is_err());
+        assert!(beta_subscriptions(&json!({"data": [{"id": "sub_1"}]})).is_err());
+        assert!(beta_subscriptions(&json!({"id": 1})).is_err());
+        assert!(beta_subscriptions(&json!({"url": 1})).is_err());
+        assert!(beta_subscriptions(&json!({"livemode": 1})).is_err());
+        assert!(beta_subscriptions(&json!({"id": null})).is_err());
+        assert!(beta_subscriptions(&json!({"url": null})).is_err());
+        assert!(beta_subscriptions(&json!({"livemode": null})).is_err());
+        assert!(beta_subscriptions(&json!({"url": 123, "data": [valid_item.clone()]})).is_err());
+        assert!(
+            beta_subscriptions(&json!({
+                "id": "cus_1", "url": "https://example.com", "livemode": false, "data": []
+            }))
+            .expect("valid top-level fields")
+            .is_empty()
+        );
+        assert!(beta_subscriptions(&json!({"data": [valid_item, {"id": "sub_2"}]})).is_err());
+    }
+
+    #[test]
     fn inbox_payload_parse_requires_event_shape() {
         let event = parse_inbox_payload(
             r#"{"id":"evt_1","type":"invoice.paid","created":100,"data":{"object":{"customer":"cus_1"}}}"#,
@@ -435,6 +498,8 @@ mod tests {
     #[test]
     fn legacy_drain_sql_keeps_ts_selection_and_retry_shape() {
         assert!(LEGACY_EVENTS_SQL.contains("state='pending' AND next_at<=$1"));
+        assert!(LEGACY_EVENTS_SQL.contains("(attempts<$2 OR last_error IS NULL)"));
+        assert_eq!(ATTENTION_ATTEMPTS, 5);
         assert!(LEGACY_EVENTS_SQL.contains("NOT EXISTS(SELECT 1 FROM billing_accounts a"));
         assert!(LEGACY_EVENTS_SQL.ends_with("LIMIT 20"));
         assert_eq!(

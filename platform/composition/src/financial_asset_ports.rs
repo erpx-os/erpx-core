@@ -48,7 +48,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -1074,6 +1074,8 @@ async fn write_receipt(
     Ok(())
 }
 
+const SETUP_BEGIN: &str = "BEGIN ISOLATION LEVEL SERIALIZABLE";
+
 impl AssetPostingPrerequisitePort for FinancialAssetPorts {
     fn confirm<'a>(
         &'a self,
@@ -1091,13 +1093,13 @@ impl AssetPostingPrerequisitePort for FinancialAssetPorts {
             });
             let now = self.clock.now().get();
             let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
-            sqlx::query("BEGIN ISOLATION LEVEL SERIALIZABLE")
-                .execute(&mut *connection)
+            let mut tx = connection
+                .begin_with(SETUP_BEGIN)
                 .await
                 .map_err(|_| unavailable())?;
             let outcome = self
                 .confirm_in_tx(
-                    &mut connection,
+                    &mut *tx,
                     actor,
                     request,
                     key,
@@ -1109,14 +1111,11 @@ impl AssetPostingPrerequisitePort for FinancialAssetPorts {
                 .await;
             match outcome {
                 Ok(result) => {
-                    sqlx::query("COMMIT")
-                        .execute(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable())?;
+                    tx.commit().await.map_err(|_| unavailable())?;
                     Ok(result)
                 }
                 Err(error) => {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                    let _ = tx.rollback().await;
                     Err(error)
                 }
             }
@@ -1364,7 +1363,12 @@ impl FinancialAssetPorts {
 
 #[cfg(test)]
 mod tests {
-    use super::{decimal2_minor, minor_decimal};
+    use super::{SETUP_BEGIN, decimal2_minor, minor_decimal};
+
+    #[test]
+    fn setup_begin_is_serializable() {
+        assert_eq!(SETUP_BEGIN, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    }
 
     #[test]
     fn decimal2_minor_parses_scale_two_amounts() {

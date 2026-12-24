@@ -13,7 +13,7 @@ use axum::{
     routing::post,
 };
 use erpx_catalog::{
-    Ed25519Trust, Manifest, ProductId, TrustError, TrustPort, TrustSnapshot, TrustedEntry,
+    Ed25519Trust, Manifest, ProductId, Surface, TrustError, TrustPort, TrustSnapshot, TrustedEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,7 @@ pub const TRUST_ENV: &str = "ERPX_CATALOG_TRUST_CONFIG";
 pub const MAX_BODY: usize = 1_048_576;
 const MAX_CONFIG: usize = 1_048_576;
 const MAX_PACKAGE: usize = 512 * 1024 * 1024;
+const HOST_API_MAJOR: u32 = 3;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,11 +90,17 @@ struct Pin {
 pub struct TrustedPolicy {
     pins: Vec<Pin>,
     trust: Ed25519Trust,
-    now: u64,
+    snapshot: TrustSnapshot,
 }
 
 impl TrustedPolicy {
     pub fn verify(&self, manifest: &Manifest, package: &[u8]) -> Result<Verdict, Fail> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .map_err(|_| Fail::Stale)?;
+        let trust =
+            Ed25519Trust::from_snapshot(self.snapshot.clone(), now).map_err(|_| Fail::Stale)?;
         let pinned: Vec<&Pin> = self
             .pins
             .iter()
@@ -112,7 +119,7 @@ impl TrustedPolicy {
         if pinned.iter().all(|pin| {
             pin.entry
                 .expires_at
-                .is_some_and(|expires_at| self.now >= expires_at)
+                .is_some_and(|expires_at| now >= expires_at)
         }) {
             return Ok(Verdict::Expired);
         }
@@ -135,7 +142,7 @@ impl TrustedPolicy {
                 return Ok(Verdict::UnapprovedModule);
             }
         }
-        let verdict = match self.trust.package(package).verify(manifest) {
+        let verdict = match trust.package(package).verify(manifest) {
             Ok(_) => Verdict::Valid,
             Err(TrustError::DigestMismatch) => Verdict::DigestMismatch,
             Err(TrustError::Revoked) => Verdict::Revoked,
@@ -241,6 +248,12 @@ pub fn verify_product_files_with_policy(
     }
     if manifest.signature.as_deref().is_none_or(str::is_empty) {
         return Err("PRODUCT_UNSIGNED".to_owned());
+    }
+    if !manifest.surfaces.contains(&Surface::Standalone) {
+        return Err("PRODUCT_SURFACE_UNSUPPORTED".to_owned());
+    }
+    if !manifest.decide_install(HOST_API_MAJOR).is_allowed() {
+        return Err("PRODUCT_API_INCOMPATIBLE".to_owned());
     }
     let package = read_bounded(package_path, MAX_PACKAGE, "PRODUCT_PACKAGE_UNAVAILABLE")?;
     let policy = load(&Cfg {
@@ -356,12 +369,13 @@ fn load(cfg: &Cfg) -> Result<TrustedPolicy, Fail> {
         .map(|duration| duration.as_secs())
         .map_err(|_| Fail::Stale)?;
     let entries: Vec<TrustedEntry> = pins.iter().map(|pin| pin.entry.clone()).collect();
-    let trust = Ed25519Trust::from_snapshot(
-        TrustSnapshot::new(entries, snapshot.issued_at_unix, snapshot.max_age_secs),
-        now,
-    )
-    .map_err(|_| Fail::Stale)?;
-    Ok(TrustedPolicy { pins, trust, now })
+    let snapshot = TrustSnapshot::new(entries, snapshot.issued_at_unix, snapshot.max_age_secs);
+    let trust = Ed25519Trust::from_snapshot(snapshot.clone(), now).map_err(|_| Fail::Stale)?;
+    Ok(TrustedPolicy {
+        pins,
+        trust,
+        snapshot,
+    })
 }
 
 pub fn load_trusted_policy(path: &Path) -> Result<TrustedPolicy, Fail> {
@@ -419,7 +433,7 @@ impl Fail {
 
 #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
 mod bound {
-    use super::{Cfg, Input, Manifest, PATH, Verdict, core, fail, out};
+    use super::{Cfg, HOST_API_MAJOR, Input, Manifest, PATH, Surface, Verdict, core, fail, out};
     use crate::http_scope::BusinessScopeSlugs;
     use axum::{
         extract::{Request, State},
@@ -560,21 +574,48 @@ mod bound {
         }
     }
 
+    fn launch_compatible(manifest: &Manifest) -> bool {
+        manifest.decide_install(HOST_API_MAJOR).is_allowed()
+    }
+
+    fn shell_launchable(manifest: &Manifest) -> bool {
+        launch_compatible(manifest) && manifest.surfaces.contains(&Surface::Shell)
+    }
+
     fn company_selector(headers: &HeaderMap, holding_id: &str) -> Option<CompanyId> {
         let cookie = format!("erpx_company_{holding_id}=");
-        let from_cookie = headers
+        let mut cookies: Vec<&str> = Vec::new();
+        for value in headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok())
             .flat_map(|value| value.split(';'))
             .map(str::trim)
-            .find_map(|pair| pair.strip_prefix(cookie.as_str()))
-            .filter(|value| !value.is_empty());
-        let value = from_cookie.or_else(|| {
-            headers
-                .get("x-erpx-requested-company")
-                .and_then(|value| value.to_str().ok())
-        })?;
+            .filter_map(|pair| pair.strip_prefix(cookie.as_str()))
+            .filter(|value| !value.is_empty())
+        {
+            if !cookies.contains(&value) {
+                cookies.push(value);
+            }
+        }
+        let mut requested: Vec<&str> = Vec::new();
+        for value in headers
+            .get_all("x-erpx-requested-company")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+        {
+            if !requested.contains(&value) {
+                requested.push(value);
+            }
+        }
+        if cookies.len() > 1 || requested.len() > 1 {
+            return None;
+        }
+        let value = cookies
+            .first()
+            .copied()
+            .or_else(|| requested.first().copied())?;
         CompanyId::new(value).ok()
     }
 
@@ -624,7 +665,7 @@ mod bound {
                 &host,
                 proof,
                 HoldingWorkspaceRequest {
-                    company_id: company,
+                    company_id: company.clone(),
                     branch_slug: branch,
                     department_slug: department,
                     expected: None,
@@ -656,7 +697,7 @@ mod bound {
             Ok(facts) => facts,
             Err(error) => return business_response(tx_business(error)),
         };
-        core_bound(&state, request, facts, holding_id).await
+        core_bound(&state, request, facts, holding_id, company).await
     }
 
     async fn core_bound(
@@ -664,6 +705,7 @@ mod bound {
         request: Request,
         facts: Facts,
         holding_id: HoldingId,
+        requested: CompanyId,
     ) -> axum::response::Response {
         let bytes = match axum::body::to_bytes(request.into_body(), super::MAX_BODY).await {
             Ok(bytes) => bytes,
@@ -705,6 +747,9 @@ mod bound {
         if facts.holding_id != holding_id {
             return denied();
         }
+        if facts.company_id != requested {
+            return denied();
+        }
         if !manifest.companies.is_empty()
             && !manifest
                 .companies
@@ -720,7 +765,113 @@ mod bound {
         {
             return denied();
         }
+        if !shell_launchable(&manifest) {
+            return denied();
+        }
         core(&state.cfg, &manifest, &package)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Manifest, Surface, company_selector, launch_compatible, shell_launchable};
+        use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+
+        fn picked(headers: &HeaderMap) -> Option<String> {
+            company_selector(headers, "h001").map(|company| company.as_str().to_owned())
+        }
+
+        fn manifest(provides: u32, requires: u32) -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "product_id": "external.example.kitchen",
+                "owner": "kitchen-team",
+                "publisher": "Example Kitchen Ltd",
+                "version": "1.4.0",
+                "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "provides_api_major": provides,
+                "requires_api_major_min": requires,
+                "surfaces": ["standalone"],
+                "permissions": ["kitchen.read"],
+                "routes": ["/kitchen"],
+                "entrypoint": "/kitchen",
+                "depends_on": [],
+                "companies": ["acme"],
+                "migration": {"id": "kitchen-0001", "reversible": true}
+            }))
+            .unwrap()
+        }
+
+        #[test]
+        fn bound_company_selector_rejects_contradictory_cookies() {
+            let mut headers = HeaderMap::new();
+            headers.append(
+                header::COOKIE,
+                HeaderValue::from_static("erpx_company_h001=acme; erpx_company_h001=northstar"),
+            );
+            headers.append(
+                HeaderName::from_static("x-erpx-requested-company"),
+                HeaderValue::from_static("acme"),
+            );
+            assert_eq!(picked(&headers), None);
+        }
+
+        #[test]
+        fn bound_company_selector_rejects_contradictory_requested_headers() {
+            let mut headers = HeaderMap::new();
+            headers.append(
+                HeaderName::from_static("x-erpx-requested-company"),
+                HeaderValue::from_static("acme"),
+            );
+            headers.append(
+                HeaderName::from_static("x-erpx-requested-company"),
+                HeaderValue::from_static("northstar"),
+            );
+            assert_eq!(picked(&headers), None);
+        }
+
+        #[test]
+        fn bound_company_selector_cookie_precedence_and_duplicates() {
+            let mut headers = HeaderMap::new();
+            headers.append(
+                header::COOKIE,
+                HeaderValue::from_static(
+                    "erpx_company_h001=; erpx_company_h001=acme; erpx_company_h001=acme; erpx_company_h002=northstar",
+                ),
+            );
+            headers.append(
+                HeaderName::from_static("x-erpx-requested-company"),
+                HeaderValue::from_static("northstar"),
+            );
+            headers.append(
+                HeaderName::from_static("x-erpx-requested-company"),
+                HeaderValue::from_static("northstar"),
+            );
+            assert_eq!(picked(&headers).as_deref(), Some("acme"));
+        }
+
+        #[test]
+        fn bound_launch_compatible_rejects_unsupported_api_major() {
+            assert!(launch_compatible(&manifest(3, 2)));
+            assert!(launch_compatible(&manifest(2, 2)));
+            assert!(!launch_compatible(&manifest(1, 2)));
+            assert!(!launch_compatible(&manifest(4, 2)));
+            assert!(!launch_compatible(&manifest(3, 1)));
+            assert!(!launch_compatible(&manifest(3, 4)));
+        }
+
+        #[test]
+        fn bound_shell_launchable_requires_shell_surface_and_preserves_n1() {
+            let mut current = manifest(3, 2);
+            assert!(!shell_launchable(&current));
+            current.surfaces.push(Surface::Shell);
+            assert!(shell_launchable(&current));
+            let mut previous = manifest(2, 2);
+            previous.surfaces.push(Surface::Shell);
+            assert!(shell_launchable(&previous));
+            let mut unsupported = manifest(1, 2);
+            unsupported.surfaces.push(Surface::Shell);
+            assert!(!shell_launchable(&unsupported));
+        }
     }
 }
 
@@ -868,5 +1019,171 @@ mod tests {
             policy.approved_roots("p", "o", &super::ProductId::new("other.product").unwrap()),
             None
         );
+    }
+
+    const PKG: &[u8] = b"package";
+
+    fn signed(provides: u32) -> (super::Manifest, String) {
+        use erpx_catalog::{RingSeal, SealPort as _, sign};
+        let key = RingSeal.generate().unwrap();
+        let mut manifest = super::Manifest {
+            schema: 1,
+            product_id: super::ProductId::new("finance").unwrap(),
+            owner: "o".to_owned(),
+            publisher: "p".to_owned(),
+            version: erpx_catalog::Version::new(1, 4, 0),
+            digest: erpx_catalog::package_digest(PKG),
+            signature: None,
+            provides_api_major: provides,
+            requires_api_major_min: 2,
+            surfaces: vec![erpx_catalog::Surface::Standalone],
+            permissions: vec![],
+            routes: vec!["/finance".to_owned()],
+            entrypoint: "/finance".to_owned(),
+            depends_on: vec![],
+            companies: vec![],
+            migration: erpx_catalog::Migration {
+                id: "m1".to_owned(),
+                reversible: true,
+            },
+            default_workflow: None,
+        };
+        manifest.signature = Some(sign(key.pkcs8(), &manifest).unwrap());
+        (manifest, hex::encode(key.public_key()))
+    }
+
+    #[test]
+    fn reused_policy_rejects_stale_snapshot() {
+        let (manifest, _) = signed(3);
+        let policy = super::TrustedPolicy {
+            pins: vec![],
+            trust: erpx_catalog::Ed25519Trust::new(vec![], now()),
+            snapshot: erpx_catalog::TrustSnapshot::new(vec![], now() - 7200, 3600),
+        };
+        assert!(matches!(policy.verify(&manifest, PKG), Err(Fail::Stale)));
+    }
+
+    #[test]
+    fn reused_policy_rejects_removed_product_grant() {
+        let (manifest, _) = signed(3);
+        let policy = super::TrustedPolicy {
+            pins: vec![],
+            trust: erpx_catalog::Ed25519Trust::new(vec![], now()),
+            snapshot: erpx_catalog::TrustSnapshot::new(vec![], now(), 3600),
+        };
+        assert!(matches!(
+            policy.verify(&manifest, PKG),
+            Ok(super::Verdict::UnknownSigner)
+        ));
+    }
+
+    #[test]
+    fn reused_policy_rejects_expired_entry() {
+        let (manifest, hex) = signed(3);
+        let entry = erpx_catalog::TrustedEntry::new(
+            "p",
+            "o",
+            super::ProductId::new("finance").unwrap(),
+            &hex,
+        )
+        .unwrap()
+        .expires_at(now() - 60);
+        let policy = super::TrustedPolicy {
+            pins: vec![super::Pin {
+                entry: entry.clone(),
+                roots: None,
+            }],
+            trust: erpx_catalog::Ed25519Trust::new(vec![entry.clone()], 0),
+            snapshot: erpx_catalog::TrustSnapshot::new(vec![entry], now(), 3600),
+        };
+        assert!(matches!(
+            policy.verify(&manifest, PKG),
+            Ok(super::Verdict::Expired)
+        ));
+    }
+
+    #[test]
+    fn policy_preserves_signed_n_minus_1_release() {
+        let (manifest, hex) = signed(2);
+        let path = write(
+            "erpx-catalog-verify-trust-n1.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[{{\"publisher\":\"p\",\"owner\":\"o\",\"product_id\":\"finance\",\"public_key_hex\":\"{}\"}}]}}",
+                now(),
+                hex
+            ),
+        );
+        let loaded = load_trusted_policy(&path);
+        let _ = std::fs::remove_file(&path);
+        let policy = loaded.unwrap_or_else(|_| panic!("fresh policy"));
+        assert!(matches!(
+            policy.verify(&manifest, PKG),
+            Ok(super::Verdict::Valid)
+        ));
+    }
+
+    fn file_case(
+        tag: &str,
+        manifest: &super::Manifest,
+        hex: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let mp = write(
+            &format!("erpx-catalog-verify-file-{tag}-manifest.json"),
+            manifest.to_json().unwrap(),
+        );
+        let pp = write(
+            &format!("erpx-catalog-verify-file-{tag}-package.bin"),
+            String::from_utf8_lossy(PKG).into_owned(),
+        );
+        let tp = write(
+            &format!("erpx-catalog-verify-file-{tag}-trust.json"),
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[{{\"publisher\":\"p\",\"owner\":\"o\",\"product_id\":\"finance\",\"public_key_hex\":\"{}\"}}]}}",
+                now(),
+                hex
+            ),
+        );
+        (mp, pp, tp)
+    }
+
+    #[test]
+    fn file_verify_rejects_wrong_product_surface_and_api_preserving_n1() {
+        let (n1, hex) = signed(2);
+        let (mp, pp, tp) = file_case("n1", &n1, &hex);
+        assert!(
+            super::verify_product_files_with_policy("finance", &mp, &pp, &tp).is_ok()
+        );
+        assert_eq!(
+            super::verify_product_files_with_policy("other.product", &mp, &pp, &tp)
+                .err()
+                .expect("wrong product"),
+            "PRODUCT_MISMATCH"
+        );
+        let _ = std::fs::remove_file(&mp);
+        let _ = std::fs::remove_file(&pp);
+        let _ = std::fs::remove_file(&tp);
+        let (mut shell_only, hex) = signed(3);
+        shell_only.surfaces = vec![super::Surface::Shell];
+        let (mp, pp, tp) = file_case("shell", &shell_only, &hex);
+        assert_eq!(
+            super::verify_product_files_with_policy("finance", &mp, &pp, &tp)
+                .err()
+                .expect("shell only"),
+            "PRODUCT_SURFACE_UNSUPPORTED"
+        );
+        let _ = std::fs::remove_file(&mp);
+        let _ = std::fs::remove_file(&pp);
+        let _ = std::fs::remove_file(&tp);
+        let (old, hex) = signed(1);
+        let (mp, pp, tp) = file_case("old", &old, &hex);
+        assert_eq!(
+            super::verify_product_files_with_policy("finance", &mp, &pp, &tp)
+                .err()
+                .expect("unsupported api"),
+            "PRODUCT_API_INCOMPATIBLE"
+        );
+        let _ = std::fs::remove_file(&mp);
+        let _ = std::fs::remove_file(&pp);
+        let _ = std::fs::remove_file(&tp);
     }
 }
