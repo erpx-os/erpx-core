@@ -283,8 +283,9 @@ pub(crate) async fn request_access(
     let member = handlers
         .iter()
         .any(|handler| handler.user_id == current.user_id().as_str());
-    let assigned = text("assignee_user_id")
-        .is_some_and(|id| current.same_person_user_raw(id));
+    let assigned = member
+        && text("assignee_user_id")
+            .is_some_and(|id| current.same_person_user_raw(id));
     let own = ["requester_user_id", "created_by"]
         .iter()
         .any(|key| text(key).is_some_and(|id| current.same_person_user_raw(id)));
@@ -347,7 +348,7 @@ pub(crate) async fn request_access(
         == RfqPriorReviewer::Yes;
     // The retained reader first requires workspace membership (or a designated
     // step), then a relationship to this row. Keep both gates in that order.
-    if !(in_scope && service_member) && !designated && !owner {
+    if !(in_scope && service_member) && !designated {
         return Ok(None);
     }
     if !(own || owner || member || approver || prior) {
@@ -549,8 +550,12 @@ async fn read_detail(
         .handlers
         .iter()
         .any(|handler| handler.get("responsibility").and_then(Value::as_str) == Some("lead"));
+    let actor_lead = access.handlers.iter().any(|handler| {
+        handler.get("user_id").and_then(Value::as_str) == Some(current.user_id().as_str())
+            && handler.get("responsibility").and_then(Value::as_str) == Some("lead")
+    });
     if access.member
-        && lead
+        && actor_lead
         && ["queued", "in_progress", "waiting_requester"].contains(&state)
     {
         actions.push("assign");
@@ -670,6 +675,16 @@ async fn read_detail(
         "approval": access.approver,
         "team": access.member,
     });
+    let visible_handlers = if access.member || access.owner {
+        access.handlers.clone()
+    } else {
+        Vec::new()
+    };
+    let visible_pool = if access.owner {
+        access.pool.clone()
+    } else {
+        Vec::new()
+    };
     let mut detail = json!({
         "request": row,
         "items": items,
@@ -678,8 +693,8 @@ async fn read_detail(
         "responsibleQueue": responsible,
         "assigneeName": assignee_name,
         "nextAction": next,
-        "handlers": access.handlers,
-        "approvers": access.pool,
+        "handlers": visible_handlers,
+        "approvers": visible_pool,
         "events": events,
         "attachments": attachments,
         "children": children,
@@ -760,19 +775,34 @@ async fn read_list(
 ) -> Result<Value, Error> {
     let workspace = current.selection().workspace();
     let company = workspace.company_id.as_str();
-    let images: Vec<String> = sqlx::query_scalar(
-        "SELECT to_jsonb(r)::text FROM employee_requests r WHERE r.company_id=$1 \
-         AND ($2::text IS NULL OR r.branch_id=$2) \
-         AND ($3::text IS NULL OR r.department_id=$3) \
-         ORDER BY r.updated_at DESC,r.id LIMIT 150",
+    let owner = rfq_request_service_owner(
+        &mut *connection,
+        current.selection().assignment().id.as_str(),
+        company,
+        policy_now,
     )
-    .bind(company)
-    .bind(workspace.branch_id.as_ref().map(|id| id.as_str()))
-    .bind(workspace.department_id.as_ref().map(|id| id.as_str()))
-    .fetch_all(&mut *connection)
+    .await?;
+    let ids = erpx_identity_access_server::public::control_read_plan::list_employee_request_candidate_ids(
+        &mut *connection,
+        company,
+        workspace.branch_id.as_ref().map(|id| id.as_str()),
+        workspace.department_id.as_ref().map(|id| id.as_str()),
+        owner,
+        current.user_id().as_str(),
+    )
     .await?;
     let mut visible = Vec::new();
-    for image in images {
+    for id in ids {
+        let image: Option<String> = sqlx::query_scalar(
+            "SELECT to_jsonb(r)::text FROM employee_requests r WHERE r.id=$1 AND r.company_id=$2",
+        )
+        .bind(&id)
+        .bind(company)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some(image) = image else {
+            continue;
+        };
         let row: Value = serde_json::from_str(&image).map_err(|_| invalid_row())?;
         if request_access(&mut *connection, current, &row, policy_now)
             .await?

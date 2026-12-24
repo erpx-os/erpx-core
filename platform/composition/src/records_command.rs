@@ -70,6 +70,25 @@ fn unavailable() -> BusinessError {
     )
 }
 
+fn outcome_unknown() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "RECORDS_WRITE_OUTCOME_UNKNOWN",
+        "The Records write outcome is unknown. Retry with the same command key to resolve it.",
+    )
+}
+
+fn resolve_outcome(error: Error) -> Error {
+    match error {
+        PgTransactionError::Persistence(error)
+            if error.code == "TRANSACTION_COMMIT_AMBIGUOUS" =>
+        {
+            PgTransactionError::Business(outcome_unknown())
+        }
+        other => other,
+    }
+}
+
 fn scope() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -1571,6 +1590,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 
     pub async fn update<Input>(
@@ -1707,6 +1727,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 
     pub async fn archive<Input>(
@@ -1821,6 +1842,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 
     pub async fn reference<Input>(
@@ -1927,6 +1949,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 
     pub async fn mention_with_context<Input>(
@@ -2040,6 +2063,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 
     pub(crate) async fn suggestion_with_context<Input>(
@@ -2138,6 +2162,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 
     pub async fn transition<Input>(
@@ -2277,6 +2302,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 }
 
@@ -2906,6 +2932,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 }
 
@@ -3803,6 +3830,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 }
 
@@ -4956,6 +4984,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 }
 
@@ -5645,6 +5674,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
     }
 }
 
@@ -6031,5 +6061,43 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                 },
             )
             .await
+            .map_err(resolve_outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::PersistenceError;
+
+    #[test]
+    fn ambiguous_commit_becomes_outcome_unknown() {
+        let error = resolve_outcome(PgTransactionError::Persistence(
+            PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS"),
+        ));
+        let PgTransactionError::Business(error) = error else {
+            panic!("ambiguous commit must resolve to a business outcome");
+        };
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "RECORDS_WRITE_OUTCOME_UNKNOWN");
+    }
+
+    #[test]
+    fn business_and_retryable_persistence_pass_through() {
+        let business = BusinessError::invalid("RECORD_INVALID", "Invalid.");
+        let PgTransactionError::Business(error) =
+            resolve_outcome(PgTransactionError::Business(business.clone()))
+        else {
+            panic!("business errors must pass through");
+        };
+        assert_eq!(error, business);
+        let retryable = PgTransactionError::Persistence(PersistenceError::serialization_failure(
+            "RECORDS_WRITE_SER",
+        ));
+        let PgTransactionError::Persistence(error) = resolve_outcome(retryable) else {
+            panic!("retryable persistence must pass through");
+        };
+        assert!(error.retryable());
+        assert_eq!(error.code, "RECORDS_WRITE_SER");
     }
 }

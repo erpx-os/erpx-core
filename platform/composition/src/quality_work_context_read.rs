@@ -278,6 +278,8 @@ fn metric_json(row: &erpx_quality_server::public::quality_read::QualityMetric) -
         "unit": row.unit,
         "minimum": row.minimum,
         "maximum": row.maximum,
+        "minimumValue": row.minimum,
+        "maximumValue": row.maximum,
         "ordinal": row.ordinal,
     })
 }
@@ -620,7 +622,7 @@ fn valid_slug(value: &str) -> bool {
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .bytes()
             .any(|byte| matches!(byte, b'\x00'..=b'\x1f' | b'\x7f'))
@@ -803,4 +805,39 @@ pub fn quality_work_context_router<C: Clock + Send + Sync + 'static>(
             scopes,
             targets: configured,
         })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_quality_server::public::quality_read::QualityMetric;
+
+    #[test]
+    fn hold_id_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"ก".repeat(200)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"ก".repeat(201)));
+        assert!(!valid_id(&"😀".repeat(201)));
+        assert!(!valid_id(""));
+        assert!(!valid_id("bad\u{1}id"));
+    }
+
+    #[test]
+    fn detail_core_metric_carries_bound_aliases() {
+        let row = QualityMetric {
+            id: "metric".into(),
+            spec_id: Some("spec".into()),
+            code: "temperature".into(),
+            label: "Temperature".into(),
+            unit: "C".into(),
+            minimum: Some("2.5".into()),
+            maximum: None,
+            ordinal: 1,
+        };
+        let value = metric_json(&row);
+        assert_eq!(value["minimum"], "2.5");
+        assert_eq!(value["minimumValue"], "2.5");
+        assert!(value["maximum"].is_null());
+        assert!(value.get("maximumValue").is_some_and(|v| v.is_null()));
+    }
 }

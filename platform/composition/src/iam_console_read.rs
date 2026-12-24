@@ -47,6 +47,19 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     }
 }
 
+fn company_hint(value: Option<&str>, pinned: &CompanyId) -> Result<CompanyId, BusinessError> {
+    match value {
+        Some(value) if !value.is_empty() => {
+            let company = CompanyId::new(value)?;
+            if company != *pinned {
+                return Err(scope());
+            }
+            Ok(company)
+        }
+        _ => Ok(pinned.clone()),
+    }
+}
+
 fn resolve_actor(
     user_id: &str,
     verified_holding: &HoldingId,
@@ -108,14 +121,10 @@ impl MyAccessSession for IamConsoleReadSession {
                 return Err(not_found());
             }
             let (branch_slug, department_slug) = self.scopes.slugs(request.headers)?;
-            let selected = unique_request_header(request.headers, "x-erpx-context-company")?
-                .filter(|value| !value.is_empty() && value.len() <= 200)
-                .map(|value| CompanyId::new(value))
-                .transpose()?;
-            let company = selected.unwrap_or_else(|| self.company.clone());
-            if company != self.company {
-                return Err(scope());
-            }
+            let company = company_hint(
+                unique_request_header(request.headers, "x-erpx-context-company")?,
+                &self.company,
+            )?;
             let workspace = HoldingWorkspaceRequest {
                 company_id: company,
                 branch_slug,
@@ -215,6 +224,34 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "COMPANY_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn absent_or_empty_company_hint_uses_pinned_company() {
+        assert_eq!(company_hint(None, &company()).unwrap(), company());
+        assert_eq!(company_hint(Some(""), &company()).unwrap(), company());
+    }
+
+    #[test]
+    fn matching_company_hint_passes_and_mismatch_is_scope_denied() {
+        assert_eq!(
+            company_hint(Some("acme-co"), &company()).unwrap(),
+            company()
+        );
+        let error = company_hint(Some("other-co"), &company()).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "COMPANY_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn oversized_company_hint_fails_typed_validation_not_pinned_default() {
+        let oversized = "a".repeat(201);
+        let error = company_hint(Some(&oversized), &company()).unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "INVALID_IDENTIFIER");
+        let error = company_hint(Some("bad\u{1}co"), &company()).unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "INVALID_IDENTIFIER");
     }
 
     #[test]
