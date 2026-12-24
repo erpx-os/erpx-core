@@ -496,6 +496,25 @@ fn entries_read_allowed_denied_missing_and_reread() {
                 "ACCESS_OBJECT_NOT_FOUND",
                 FailureKind::NotFound,
             );
+            for foreign_node in ["foreign", "foreign-branch"] {
+                denied_business(
+                    entries(
+                        &holding,
+                        &control,
+                        allowed.clone(),
+                        Some(foreign_node),
+                        "",
+                        None,
+                    )
+                    .await,
+                    "ACCESS_OBJECT_NOT_FOUND",
+                    FailureKind::NotFound,
+                );
+            }
+            let after_denied = entries(&holding, &control, allowed.clone(), None, "", None)
+                .await
+                .unwrap();
+            assert_eq!(after_denied, first);
             denied_business(
                 entries(
                     &holding,

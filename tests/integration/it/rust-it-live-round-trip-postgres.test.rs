@@ -308,6 +308,79 @@ async fn it_live_round_trip_entries_detail_denied_and_foreign() {
         assert_eq!(status, 404, "{crossed}");
         assert_eq!(crossed["error"]["code"], "ACCESS_OBJECT_NOT_FOUND");
 
+        let (status, reverse) = get(
+            addr,
+            &format!("{base}/objects/person:foreign-person"),
+            "company",
+            "fixture-a",
+            "finance-fixture-a",
+            "iam.read",
+        )
+        .await;
+        assert_eq!(status, 404, "{reverse}");
+        assert_eq!(reverse["error"]["code"], "ACCESS_OBJECT_NOT_FOUND");
+
+        let (status, searched) = get(
+            addr,
+            &format!("{base}/entries?q=foreign"),
+            "company",
+            "fixture-a",
+            "finance-fixture-a",
+            "iam.read",
+        )
+        .await;
+        assert_eq!(status, 200, "{searched}");
+        assert!(ids(&searched).is_empty(), "{searched}");
+        assert_eq!(searched["data"]["total"].as_i64().unwrap(), 0);
+
+        let (status, compared) = get(
+            addr,
+            &format!("{base}/compare?assignment=assignment-foreign"),
+            "company",
+            "fixture-a",
+            "finance-fixture-a",
+            "iam.read",
+        )
+        .await;
+        assert_eq!(status, 404, "{compared}");
+        assert_eq!(compared["error"]["code"], "ACCESS_OBJECT_NOT_FOUND");
+
+        let (status, foreign_detail) = get(
+            addr,
+            &format!("{base}/objects/person:foreign-person"),
+            "foreign",
+            "foreign",
+            "assignment-foreign",
+            "iam.read",
+        )
+        .await;
+        assert_eq!(status, 200, "{foreign_detail}");
+        assert_eq!(foreign_detail["data"]["entry"]["label"], "Foreign Person");
+
+        let (status, reread) = get(
+            addr,
+            &format!("{base}/objects/person:person-target"),
+            "company",
+            "fixture-a",
+            "finance-fixture-a",
+            "iam.read",
+        )
+        .await;
+        assert_eq!(status, 200, "{reread}");
+        assert_eq!(reread["data"]["entry"]["label"], "Target Person Renamed");
+        assert_eq!(
+            reread["data"]["assignments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            assignments
+                .iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>()
+        );
+
         let (status, wrong) = get(
             addr,
             "/api/v1/holdings/other/people/access/entries",
