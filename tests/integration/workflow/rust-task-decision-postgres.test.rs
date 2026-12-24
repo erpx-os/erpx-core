@@ -127,6 +127,19 @@ async fn execute(
     version: i64,
     key: &str,
 ) -> Result<CommandOutcome, Error> {
+    execute_with_authority(pool, user, false, task, action, note, version, key).await
+}
+
+async fn execute_with_authority(
+    pool: &DatabasePool,
+    user: &str,
+    deny: bool,
+    task: &str,
+    action: &str,
+    note: &str,
+    version: i64,
+    key: &str,
+) -> Result<CommandOutcome, Error> {
     let input = serde_json::json!({
         "action": action,
         "note": note,
@@ -147,7 +160,7 @@ async fn execute(
                 input: CommandJson::parse(&input).unwrap(),
             };
             Box::pin(async move {
-                let mut authority = Authority { user, deny: false };
+                let mut authority = Authority { user, deny };
                 let mut eligibility = NamedTaskEligibility;
                 execute_task_decision(
                     CompanyId::new("company").unwrap(),
@@ -311,6 +324,126 @@ async fn two_step_task_approval_persists_receipt_decision_audit_outbox_and_notif
         .unwrap();
         assert!(messages.contains(&"Approval complete".into()));
         assert!(messages.contains(&"Task ready".into()));
+
+        let before: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events),\
+             (SELECT count(*) FROM approval_decisions)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(before, (2, 2, 2, 2));
+        let notes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_notifications WHERE record_id='task-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+
+        let replay = execute(
+            &pool,
+            "next-approver",
+            "task-1",
+            "approve",
+            "",
+            5,
+            "task:approve:0002",
+        )
+        .await
+        .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(replay.result, second.result);
+        let denied = execute_with_authority(
+            &pool,
+            "next-approver",
+            true,
+            "task-1",
+            "approve",
+            "",
+            5,
+            "task:approve:0002",
+        )
+        .await
+        .err()
+        .expect("expected a policy failure");
+        assert_eq!(business(denied).code, "TEST_CURRENT_AUTHORITY_DENIED");
+        let dup = execute(
+            &pool,
+            "next-approver",
+            "task-1",
+            "approve",
+            "",
+            6,
+            "task:approve:done",
+        )
+        .await
+        .err()
+        .expect("expected a policy failure");
+        assert_eq!(business(dup).code, "TASK_NOT_AWAITING_APPROVAL");
+        let stale = execute(
+            &pool,
+            "approver",
+            "task-1",
+            "approve",
+            "",
+            6,
+            "task:approve:stale-actor",
+        )
+        .await
+        .err()
+        .expect("expected a policy failure");
+        assert_eq!(business(stale).code, "TASK_NOT_AWAITING_APPROVAL");
+        let old = execute(
+            &pool,
+            "next-approver",
+            "task-1",
+            "approve",
+            "",
+            5,
+            "task:approve:stale-version",
+        )
+        .await
+        .err()
+        .expect("expected a policy failure");
+        assert_eq!(business(old).code, "TASK_NOT_AWAITING_APPROVAL");
+
+        let after: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events),\
+             (SELECT count(*) FROM approval_decisions)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after, before);
+        let task: (String, i64) =
+            sqlx::query_as("SELECT state,version FROM staff_tasks WHERE id='task-1'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(task, ("ready".into(), 6));
+        let instance: (String, i64, i64) = sqlx::query_as(
+            "SELECT state,current_step,version FROM approval_instances WHERE id='approval-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(instance, ("approved".into(), 1, 4));
+        let steps: Vec<String> = sqlx::query_scalar(
+            "SELECT state FROM approval_steps WHERE instance_id='approval-1' ORDER BY ordinal",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(steps, vec!["approved".to_owned(), "approved".to_owned()]);
+        let notes_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_notifications WHERE record_id='task-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(notes_after, notes);
     })
     .await;
 }

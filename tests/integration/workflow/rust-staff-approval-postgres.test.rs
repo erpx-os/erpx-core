@@ -308,8 +308,7 @@ async fn open_view_decide_order_reaches_final_and_replays_idempotently() {
             "task-1",
         )
         .await
-        .err()
-        .expect("expected an idempotency failure");
+        .expect_err("expected an idempotency failure");
         assert_eq!(business(conflicting).code, "IDEMPOTENCY_CONFLICT");
         let decisions: i64 =
             sqlx::query_scalar("SELECT count(*) FROM approval_decisions WHERE instance_id=$1")
@@ -351,8 +350,7 @@ async fn reject_pool_self_approval_and_reason_policy_refusals_leave_no_decision(
         assert!(pool_view.can_decide);
         let missing_reason = decide(&pool, "bob", "reject", " ", 1, "decision:empty", "task-2")
             .await
-            .err()
-            .expect("expected a reason failure");
+            .expect_err("expected a reason failure");
         assert_eq!(business(missing_reason).code, "REASON_REQUIRED");
         let reject = decide(
             &pool,
@@ -409,8 +407,7 @@ async fn reject_pool_self_approval_and_reason_policy_refusals_leave_no_decision(
             "task-3",
         )
         .await
-        .err()
-        .expect("expected a self-approval failure");
+        .expect_err("expected a self-approval failure");
         assert_eq!(business(self_requester).code, "SELF_APPROVAL");
 
         open(
@@ -437,8 +434,7 @@ async fn reject_pool_self_approval_and_reason_policy_refusals_leave_no_decision(
             "task-4",
         )
         .await
-        .err()
-        .expect("expected a self-approval failure");
+        .expect_err("expected a self-approval failure");
         assert_eq!(business(self_assignee).code, "SELF_APPROVAL");
         assert_eq!(
             instance(&pool, "approval-open:0003").await,
@@ -496,13 +492,11 @@ async fn stale_version_and_unprivileged_actor_are_refused() {
             "task-5",
         )
         .await
-        .err()
-        .expect("expected a stale failure");
+        .expect_err("expected a stale failure");
         assert_eq!(business(stale).code, "TASK_APPROVAL_CHANGED");
         let other = decide(&pool, "carol", "approve", "", 7, "decision:other", "task-5")
             .await
-            .err()
-            .expect("expected an eligibility failure");
+            .expect_err("expected an eligibility failure");
         assert_eq!(business(other).code, "CURRENT_APPROVER_REQUIRED");
         assert_eq!(
             instance(&pool, "approval-open:0005").await,
@@ -687,8 +681,7 @@ async fn blocked_route_refuses_before_any_write() {
                 })
             })
             .await
-            .err()
-            .expect("blocked staff route must be refused");
+            .expect_err("blocked staff route must be refused");
         let refused = business(error);
         assert_eq!(refused.code, "APPROVAL_ROUTE_BLOCKED");
         assert_eq!(refused.message, "The approval route is blocked.");
@@ -914,8 +907,7 @@ async fn revoked_current_approver_cannot_decide_after_replacement() {
             "task-revoked-assignment",
         )
         .await
-        .err()
-        .expect("expected a revoked-approver failure");
+        .expect_err("expected a revoked-approver failure");
         assert_eq!(business(denied).code, "CURRENT_APPROVER_REQUIRED");
         assert_eq!(
             instance(&pool, "approval-open:revoked:0002").await,
@@ -947,8 +939,7 @@ async fn revoked_current_approver_cannot_decide_after_replacement() {
             "task-revoked-assignment",
         )
         .await
-        .err()
-        .expect("expected a revoked-approver failure on the next step");
+        .expect_err("expected a revoked-approver failure on the next step");
         assert_eq!(business(denied_next).code, "CURRENT_APPROVER_REQUIRED");
         assert_eq!(
             instance(&pool, "approval-open:revoked:0002").await,

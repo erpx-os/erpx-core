@@ -153,16 +153,26 @@ async fn view(
         .await
 }
 
-async fn decide(
-    pool: &DatabasePool,
-    user: &str,
-    action: &str,
-    note: &str,
+struct DecideCallArgs<'a> {
+    user: &'a str,
+    action: &'a str,
+    note: &'a str,
     version: i64,
-    key: &str,
-    record: &str,
-    kind: &str,
-) -> Result<StaffDecision, Error> {
+    key: &'a str,
+    record: &'a str,
+    kind: &'a str,
+}
+
+async fn decide(pool: &DatabasePool, args: DecideCallArgs<'_>) -> Result<StaffDecision, Error> {
+    let DecideCallArgs {
+        user,
+        action,
+        note,
+        version,
+        key,
+        record,
+        kind,
+    } = args;
     let user = user.to_owned();
     let approve = action == "approve";
     let note = note.to_owned();
@@ -296,13 +306,15 @@ async fn expense_open_view_decide_close_reaches_final_and_replays_idempotently()
 
         let first_decision = decide(
             &pool,
-            "alice",
-            "approve",
-            "",
-            1,
-            "decision:expense:0001",
-            "expense-1",
-            "expense",
+            DecideCallArgs {
+                user: "alice",
+                action: "approve",
+                note: "",
+                version: 1,
+                key: "decision:expense:0001",
+                record: "expense-1",
+                kind: "expense",
+            },
         )
         .await
         .unwrap();
@@ -311,13 +323,15 @@ async fn expense_open_view_decide_close_reaches_final_and_replays_idempotently()
 
         let final_decision = decide(
             &pool,
-            "bob",
-            "approve",
-            "",
-            2,
-            "decision:expense:0002",
-            "expense-1",
-            "expense",
+            DecideCallArgs {
+                user: "bob",
+                action: "approve",
+                note: "",
+                version: 2,
+                key: "decision:expense:0002",
+                record: "expense-1",
+                kind: "expense",
+            },
         )
         .await
         .unwrap();
@@ -326,13 +340,15 @@ async fn expense_open_view_decide_close_reaches_final_and_replays_idempotently()
 
         let replay = decide(
             &pool,
-            "bob",
-            "approve",
-            "",
-            2,
-            "decision:expense:0002",
-            "expense-1",
-            "expense",
+            DecideCallArgs {
+                user: "bob",
+                action: "approve",
+                note: "",
+                version: 2,
+                key: "decision:expense:0002",
+                record: "expense-1",
+                kind: "expense",
+            },
         )
         .await
         .unwrap();
@@ -419,13 +435,15 @@ async fn leave_overtime_and_leave_cancellation_cycles_are_isolated() {
 
             let decision = decide(
                 &pool,
-                "alice",
-                "approve",
-                "",
-                1,
-                &format!("decision:{key}"),
-                "record-shared",
-                kind,
+                DecideCallArgs {
+                    user: "alice",
+                    action: "approve",
+                    note: "",
+                    version: 1,
+                    key: &format!("decision:{key}"),
+                    record: "record-shared",
+                    kind,
+                },
             )
             .await
             .unwrap();
@@ -463,17 +481,18 @@ async fn leave_overtime_and_leave_cancellation_cycles_are_isolated() {
         );
         let self_decision = decide(
             &pool,
-            "requester",
-            "approve",
-            "",
-            1,
-            "decision:self:0001",
-            "expense-self",
-            "expense",
+            DecideCallArgs {
+                user: "requester",
+                action: "approve",
+                note: "",
+                version: 1,
+                key: "decision:self:0001",
+                record: "expense-self",
+                kind: "expense",
+            },
         )
         .await
-        .err()
-        .expect("self-approval must be refused");
+        .expect_err("self-approval must be refused");
         assert_eq!(business(self_decision).code, "SELF_APPROVAL");
         assert_eq!(instance(&pool, &self_id).await, ("pending".into(), 0, 1));
     })
@@ -495,8 +514,7 @@ async fn legal_and_unknown_kinds_are_refused_before_any_write() {
             ),
         )
         .await
-        .err()
-        .expect("legal must stay in the Legal owner");
+        .expect_err("legal must stay in the Legal owner");
         assert_eq!(business(legal).code, "LEGAL_OWNER_REQUIRED");
         let unknown = open(
             &pool,
@@ -509,13 +527,11 @@ async fn legal_and_unknown_kinds_are_refused_before_any_write() {
             ),
         )
         .await
-        .err()
-        .expect("unknown kinds must be refused");
+        .expect_err("unknown kinds must be refused");
         assert_eq!(business(unknown).code, "OWNER_APPROVAL_KIND_INVALID");
         let legal_view = view(&pool, "alice", "admin", "legal-1", "legal")
             .await
-            .err()
-            .expect("legal view must stay in the Legal owner");
+            .expect_err("legal view must stay in the Legal owner");
         assert_eq!(business(legal_view).code, "LEGAL_OWNER_REQUIRED");
         let rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM approval_instances WHERE company_id='company'",
@@ -693,31 +709,33 @@ async fn stale_version_and_missing_reason_leave_no_decision() {
         .unwrap();
         let stale = decide(
             &pool,
-            "alice",
-            "approve",
-            "",
-            99,
-            "decision:stale:0001",
-            "expense-2",
-            "expense",
+            DecideCallArgs {
+                user: "alice",
+                action: "approve",
+                note: "",
+                version: 99,
+                key: "decision:stale:0001",
+                record: "expense-2",
+                kind: "expense",
+            },
         )
         .await
-        .err()
-        .expect("stale version must be refused");
+        .expect_err("stale version must be refused");
         assert_eq!(business(stale).code, "TASK_APPROVAL_CHANGED");
         let missing_reason = decide(
             &pool,
-            "alice",
-            "reject",
-            " ",
-            1,
-            "decision:empty:0001",
-            "expense-2",
-            "expense",
+            DecideCallArgs {
+                user: "alice",
+                action: "reject",
+                note: " ",
+                version: 1,
+                key: "decision:empty:0001",
+                record: "expense-2",
+                kind: "expense",
+            },
         )
         .await
-        .err()
-        .expect("reject needs a reason");
+        .expect_err("reject needs a reason");
         assert_eq!(business(missing_reason).code, "REASON_REQUIRED");
         assert_eq!(instance(&pool, &id).await, ("pending".into(), 0, 1));
         let decisions: i64 =
@@ -758,8 +776,7 @@ async fn blocked_route_refuses_before_any_write_and_before_replay() {
         blocked.blocked_reason = Some("No manager is available.".into());
         let error = open(&pool, "expense-blocked", blocked)
             .await
-            .err()
-            .expect("blocked route must be refused");
+            .expect_err("blocked route must be refused");
         let refused = business(error);
         assert_eq!(refused.code, "APPROVAL_ROUTE_BLOCKED");
         assert_eq!(
@@ -787,8 +804,7 @@ async fn blocked_route_refuses_before_any_write_and_before_replay() {
         replay_blocked.blocked_reason = Some("No manager is available.".into());
         let error = open(&pool, "expense-blocked", replay_blocked)
             .await
-            .err()
-            .expect("blocked must win over replay");
+            .expect_err("blocked must win over replay");
         assert_eq!(business(error).code, "APPROVAL_ROUTE_BLOCKED");
         assert_eq!(instance(&pool, &incumbent).await, ("pending".into(), 0, 1));
 
@@ -977,7 +993,7 @@ async fn open_guards_and_notifications_stage_in_unit() {
             .expect_err("ghost staff guard must deny in-unit");
         match denied {
             PgTransactionError::Persistence(error) => {
-                assert_eq!(error.sql_state().as_deref(), Some("23514"), "{error:?}");
+                assert_eq!(error.sql_state(), Some("23514"), "{error:?}");
             }
             other => panic!("expected persistence denial, got {other:?}"),
         }
@@ -1122,7 +1138,7 @@ async fn decision_guards_and_notifications_stage_in_unit() {
             .expect_err("stale version must deny in-unit");
         match denied {
             PgTransactionError::Persistence(error) => {
-                assert_eq!(error.sql_state().as_deref(), Some("23514"), "{error:?}");
+                assert_eq!(error.sql_state(), Some("23514"), "{error:?}");
             }
             other => panic!("expected persistence denial, got {other:?}"),
         }
@@ -1205,8 +1221,7 @@ async fn override_decision_records_actor_swap_and_replays() {
             false,
         )
         .await
-        .err()
-        .expect("ineligible override must refuse");
+        .expect_err("ineligible override must refuse");
         assert_eq!(business(denied).code, "CURRENT_APPROVER_REQUIRED");
         assert_eq!(instance(&pool, &id).await, ("pending".into(), 0, 1));
 
@@ -1221,8 +1236,7 @@ async fn override_decision_records_actor_swap_and_replays() {
             true,
         )
         .await
-        .err()
-        .expect("short override reason must refuse");
+        .expect_err("short override reason must refuse");
         assert_eq!(business(short).code, "REASON_REQUIRED");
         assert_eq!(instance(&pool, &id).await, ("pending".into(), 0, 1));
 
@@ -1348,7 +1362,7 @@ async fn override_staged_guard_denies_requester_actor() {
             .expect_err("requester override must deny at guard36");
         match denied {
             PgTransactionError::Persistence(error) => {
-                assert_eq!(error.sql_state().as_deref(), Some("23514"), "{error:?}");
+                assert_eq!(error.sql_state(), Some("23514"), "{error:?}");
             }
             other => panic!("expected persistence denial, got {other:?}"),
         }
@@ -1476,13 +1490,15 @@ async fn plain_decision_evidence_recorded_verbatim_and_replays() {
         .unwrap();
         decide(
             &pool,
-            "alice",
-            "approve",
-            "",
-            1,
-            "decision:legacy:0001",
-            "expense-legacy",
-            "expense",
+            DecideCallArgs {
+                user: "alice",
+                action: "approve",
+                note: "",
+                version: 1,
+                key: "decision:legacy:0001",
+                record: "expense-legacy",
+                kind: "expense",
+            },
         )
         .await
         .unwrap();
@@ -1624,8 +1640,7 @@ async fn staged_guard_executor_maps_stale_version_and_passes_fresh() {
         // WORK_CONTEXT_CHANGED (not raw persistence 23514).
         let stale = run_decision_executor(&pool, id.clone(), 99, false)
             .await
-            .err()
-            .expect("stale version must deny");
+            .expect_err("stale version must deny");
         let refused = business(stale);
         assert_eq!(refused.code, "WORK_CONTEXT_CHANGED");
         assert_eq!(
@@ -1717,7 +1732,8 @@ async fn decision_notification_executor_lands_exact_rows_refuses_misalignment_an
         .await
         .unwrap();
         assert_eq!(planned, 3);
-        let rows: Vec<(String, String, String, String, String, i64, String, i64)> = sqlx::query_as(
+        type PlannedRow = (String, String, String, String, String, i64, String, i64);
+        let rows: Vec<PlannedRow> = sqlx::query_as(
             "SELECT id,company_id,user_id,record_type,record_id,record_version,message,created_at \
                  FROM staff_notifications WHERE id LIKE 'dn-adv-%' ORDER BY id",
         )
@@ -1818,8 +1834,7 @@ async fn decision_notification_executor_lands_exact_rows_refuses_misalignment_an
             vec!["dn-bad-1".into(), "dn-bad-2".into()],
         )
         .await
-        .err()
-        .expect("misaligned notification ids must refuse");
+        .expect_err("misaligned notification ids must refuse");
         assert_eq!(
             business(refused).code,
             "APPROVAL_DECISION_GUARD_INPUT_INVALID"
@@ -1953,9 +1968,149 @@ async fn current_approval_reads_latest_instance_and_expense_batch_views_dedupe_a
                 })
             })
             .await
-            .err()
-            .expect("over-cap batch must refuse");
+            .expect_err("over-cap batch must refuse");
         assert_eq!(business(refused).code, "EXPENSE_BATCH_TOO_LARGE");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn malformed_persisted_snapshot_fails_closed_before_any_decision_statement() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        let id = open(
+            &pool,
+            "expense-snapshot",
+            request(
+                "open:snapshot:0001",
+                "request",
+                "expense",
+                vec![step("alice", &[])],
+            ),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE approval_steps SET route_snapshot_json='[1,2]' \
+             WHERE instance_id=$1 AND ordinal=0",
+        )
+        .bind(&id)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let persisted: Option<String> = sqlx::query_scalar(
+            "SELECT route_snapshot_json FROM approval_steps \
+             WHERE instance_id=$1 AND ordinal=0",
+        )
+        .bind(&id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(persisted.as_deref(), Some("[1,2]"));
+
+        async fn attempt(
+            pool: &DatabasePool,
+            instance_id: String,
+            snapshot: Option<String>,
+        ) -> Result<StaffDecision, Error> {
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |c| {
+                    let instance_id = instance_id.clone();
+                    let snapshot = snapshot.clone();
+                    Box::pin(async move {
+                        let step = step_with_snapshot("alice", &[], snapshot.as_deref());
+                        let port = StubGuardPort;
+                        let decision_port = StubDecisionPort;
+                        let facts = ApprovalDecisionGuardFacts {
+                            key: "decision:snapshot:0001",
+                            company_id: "company",
+                            kind: "expense",
+                            record_id: "expense-snapshot",
+                            actor_user_id: "alice",
+                            actor_assignment_id: "assignment",
+                            actor_role: "admin",
+                            approve: true,
+                            is_override: false,
+                            instance_id: &instance_id,
+                            instance_version: 1,
+                            instance_requester_user_id: "requester",
+                            instance_assignee_user_id: None,
+                            instance_branch_id: None,
+                            instance_department_id: None,
+                            step: &step,
+                            step_id: "approval-open:snapshot:0001-0",
+                            step_ordinal: 0,
+                            step_pool_present: false,
+                            record_version: 1,
+                            now: 200,
+                            authority_snapshot_guard: None,
+                            has_next: false,
+                            next_recipients: &[],
+                        };
+                        stage_and_execute_decision_guards(c, &port, &decision_port, &facts)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
+                        Ok(prepare_owner_decision(
+                            c,
+                            PrepareOwnerDecision {
+                                company_id: "company",
+                                user_id: "alice",
+                                role: "admin",
+                                key: "decision:snapshot:0001",
+                                record_id: "expense-snapshot",
+                                approve: true,
+                                note: "",
+                                expected_version: 1,
+                                now: 200,
+                                kind: "expense",
+                            },
+                        )
+                        .await?)
+                    })
+                })
+                .await
+        }
+
+        let refused = attempt(&pool, id.clone(), persisted)
+            .await
+            .expect_err("malformed persisted snapshot must fail closed");
+        let refused = business(refused);
+        assert_eq!(refused.code, "APPROVAL_DECISION_GUARD_INPUT_INVALID");
+        assert_eq!(refused.message, "The approval step snapshot is malformed.");
+        assert_eq!(instance(&pool, &id).await, ("pending".into(), 0, 1));
+        let decisions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM approval_decisions WHERE instance_id=$1")
+                .bind(&id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(decisions, 0);
+        let assertions: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_assertions WHERE command_id='decision:snapshot:0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(assertions, 0);
+
+        sqlx::query(
+            "UPDATE approval_steps SET route_snapshot_json=NULL \
+             WHERE instance_id=$1 AND ordinal=0",
+        )
+        .bind(&id)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let decided = attempt(&pool, id.clone(), None).await.unwrap();
+        assert!(decided.final_decision);
+        assert_eq!(instance(&pool, &id).await, ("approved".into(), 0, 2));
+        let decisions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM approval_decisions WHERE instance_id=$1")
+                .bind(&id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(decisions, 1);
     })
     .await;
 }

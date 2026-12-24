@@ -68,7 +68,7 @@ async fn route_assignment_and_action_commit_with_exact_versions_and_event_images
 #[path = "../../support/workflow/command-actor.rs"]
 mod actor_fixture;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
-use erpx_platform_shared_server::public::{Clock, CompanyId, IdentifierSource, RecordId, TimestampMillis};
+use erpx_platform_shared_server::public::{Clock, CompanyId, IdentifierSource, RecordId, TimestampMillis, UserId};
 use erpx_workflow_server::public::commands::*;
 use erpx_workflow_server::public::service_initial_count_receipt::*;
 use sqlx::PgConnection;
@@ -90,7 +90,9 @@ fn fixture_actor() -> CommandActor {
         r#"{"userId":"maker","assignmentId":"assignment","role":"holding_owner","companyId":"company","branchId":null,"departmentId":null,"authority":{"sessionId":"session","revision":1,"assignmentVersion":1}}"#,
     )
 }
-struct FixtureAuthority;
+struct FixtureAuthority {
+    actor: CommandActor,
+}
 impl PgCommandAuthority for FixtureAuthority {
     async fn lock_sources(
         &mut self,
@@ -104,7 +106,7 @@ impl PgCommandAuthority for FixtureAuthority {
         _: &mut PgConnection,
         _: &WorkflowRequest,
     ) -> Result<CommandActor, Error> {
-        Ok(fixture_actor())
+        Ok(self.actor.clone())
     }
     async fn verify_command(
         &mut self,
@@ -183,15 +185,21 @@ async fn committed_1062_source_receipt_and_exact_ledger_replay_are_reciprocal() 
   let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");let migrations=load_migrations(root,MigrationTrack::HoldingWrite).await.unwrap();migrate_database(&pool,MigrationTrack::HoldingWrite,&migrations).await.unwrap();seed_committed_service_mapping(&pool).await;
   for expected_replay in [false,true] {PgUnitOfWork::new(pool.clone()).run::<_,BusinessError,_>(TransactionOptions::default(),move|c|Box::pin(async move{
    let command=WorkflowRequest{key:"count-key".into(),operation:"inventory.count.create".into(),record_id:"count-count-key".into(),input:CommandJson::parse(r#"{"expectedVersion":0,"contextKey":"fixture","input":{"warehouseId":"warehouse","countDate":"2026-01-10","reason":"Actual count","lines":[{"productId":"product","countedQuantity":"0","allocations":[]}]}}"#)?};
-   let mut authority=FixtureAuthority;let mut ids=IdFixture;let mut effects=CountFixtureEffects;let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
+   let mut authority=FixtureAuthority{actor:fixture_actor()};let mut ids=IdFixture;let mut effects=CountFixtureEffects;let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
    let outcome=ledger.execute(&command,&mut effects).await?;assert_eq!(outcome.replayed,expected_replay);assert!(outcome.result.as_str().contains("_serviceInitialPhysicalStockCount"));Ok(())
   })).await.unwrap();}
   let conflict=PgUnitOfWork::new(pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),|c|Box::pin(async move{
    let command=WorkflowRequest{key:"count-key".into(),operation:"inventory.count.create".into(),record_id:"count-count-key".into(),input:CommandJson::parse(r#"{"expectedVersion":0,"contextKey":"different","input":{"warehouseId":"warehouse","countDate":"2026-01-10","reason":"Actual count","lines":[{"productId":"product","countedQuantity":"0","allocations":[]}]}}"#)?};
-   let mut authority=FixtureAuthority;let mut ids=IdFixture;let mut effects=CountFixtureEffects;let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
+   let mut authority=FixtureAuthority{actor:fixture_actor()};let mut ids=IdFixture;let mut effects=CountFixtureEffects;let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
    let _=ledger.execute(&command,&mut effects).await?;Ok(())
   })).await;
   assert!(matches!(conflict,Err(PgTransactionError::Business(e)) if e.code=="IDEMPOTENCY_CONFLICT"));
+  let denied=PgUnitOfWork::new(pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),|c|Box::pin(async move{
+   let command=WorkflowRequest{key:"count-key".into(),operation:"inventory.count.create".into(),record_id:"count-count-key".into(),input:CommandJson::parse(r#"{"expectedVersion":0,"contextKey":"fixture","input":{"warehouseId":"warehouse","countDate":"2026-01-10","reason":"Actual count","lines":[{"productId":"product","countedQuantity":"0","allocations":[]}]}}"#)?};
+   let mut other=fixture_actor();other.user_id=UserId::new("other").unwrap();let mut authority=FixtureAuthority{actor:other};let mut ids=IdFixture;let mut effects=CountFixtureEffects;let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
+   let _=ledger.execute(&command,&mut effects).await?;Ok(())
+  })).await;
+  assert!(matches!(denied,Err(PgTransactionError::Business(e)) if e.code=="IDEMPOTENCY_CONFLICT"));
   let tamper=sqlx::query("UPDATE command_receipts SET result_json='{}' WHERE command_id='count-key'").execute(pool.raw()).await;
   assert!(tamper.is_err());
   let count:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM command_receipts WHERE command_id='count-key'),(SELECT count(*) FROM inventory_service_initial_physical_sources WHERE count_id='count-count-key'),(SELECT count(*) FROM inventory_count_lines WHERE count_id='count-count-key')").fetch_one(pool.raw()).await.unwrap();assert_eq!(count,(1,1,1));
@@ -281,7 +289,7 @@ async fn assignment_ledger_replay_does_not_duplicate_route_or_flow_event() {
   let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");let migrations=load_migrations(root,MigrationTrack::HoldingWrite).await.unwrap();migrate_database(&pool,MigrationTrack::HoldingWrite,&migrations).await.unwrap();
   for expected in [false,true] {PgUnitOfWork::new(pool.clone()).run::<_,BusinessError,_>(TransactionOptions::default(),move|c|Box::pin(async move{
    let input=normalize_stock_count_assignment(r#"{"stepKey":"submitted","userId":"reviewer","expectedVersion":0,"recordVersion":1,"reason":"Assign review","saveDefault":false}"#)?;
-   let command=WorkflowRequest{key:"assign-key".into(),operation:"flow.assign".into(),record_id:"count-example".into(),input};let mut authority=FixtureAuthority;let mut ids=IdFixture;let mut effects=AssignmentFixtureEffects{witness:None};let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
+   let command=WorkflowRequest{key:"assign-key".into(),operation:"flow.assign".into(),record_id:"count-example".into(),input};let mut authority=FixtureAuthority{actor:fixture_actor()};let mut ids=IdFixture;let mut effects=AssignmentFixtureEffects{witness:None};let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
    let result=ledger.execute(&command,&mut effects).await?;assert_eq!(result.replayed,expected);assert_eq!(result.result.as_str(),r#"{"id":"count-example","version":2}"#);Ok(())
   })).await.unwrap();}
   let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT version FROM flow_routes WHERE record_id='count-example' AND kind='stock_count'),(SELECT count(*) FROM flow_events WHERE command_id='assign-key'),(SELECT count(*) FROM command_receipts WHERE command_id='assign-key')").fetch_one(pool.raw()).await.unwrap();assert_eq!(counts,(2,1,1));
@@ -312,7 +320,7 @@ async fn assignment_unplanned_handoff_trigger_rejects_and_rolls_back_receipt_rou
   sqlx::raw_sql("CREATE FUNCTION fixture_flow_false_handoff() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.next_step_key:='submitted'; NEW.next_user_id:='unexpected'; RETURN NEW; END $$; CREATE TRIGGER fixture_flow_false_handoff BEFORE INSERT ON flow_events FOR EACH ROW EXECUTE FUNCTION fixture_flow_false_handoff()").execute(pool.raw()).await.unwrap();
   let result=PgUnitOfWork::new(pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),|c|Box::pin(async move{
    let input=normalize_stock_count_assignment(r#"{"stepKey":"submitted","userId":"reviewer","expectedVersion":0,"recordVersion":1,"reason":"Assign review","saveDefault":false}"#)?;
-   let command=WorkflowRequest{key:"assign-key".into(),operation:"flow.assign".into(),record_id:"count-example".into(),input};let mut authority=FixtureAuthority;let mut ids=IdFixture;let mut effects=AssignmentFixtureEffects{witness:None};let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
+   let command=WorkflowRequest{key:"assign-key".into(),operation:"flow.assign".into(),record_id:"count-example".into(),input};let mut authority=FixtureAuthority{actor:fixture_actor()};let mut ids=IdFixture;let mut effects=AssignmentFixtureEffects{witness:None};let mut ledger=PgCommandLedger::new(CompanyId::new("company").unwrap(),c,&mut authority,&ClockFixture,&mut ids);
    let _=ledger.execute(&command,&mut effects).await?;Ok(())
   })).await;
   assert!(matches!(result,Err(PgTransactionError::Business(e)) if e.code=="FLOW_PRIMARY_REQUIRED"));
@@ -446,7 +454,7 @@ async fn planned_count_command_rejects_corruption_before_retaining_ledger_rows()
   let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");let migrations=load_migrations(root,MigrationTrack::HoldingWrite).await.unwrap();migrate_database(&pool,MigrationTrack::HoldingWrite,&migrations).await.unwrap();
   sqlx::raw_sql("CREATE FUNCTION fixture_corrupt_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.actor_id:='tampered'; RETURN NEW; END $$; CREATE TRIGGER fixture_corrupt_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fixture_corrupt_audit()").execute(pool.raw()).await.unwrap();
   let result=PgUnitOfWork::new(pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),|c|Box::pin(async move{
-   let request=WorkflowRequest{key:"count-evidence-fixture".into(),operation:"inventory.count.approve".into(),record_id:"count-fixture".into(),input:CommandJson::parse(r#"{"expectedVersion":1}"#)?};let generated=CountCommandGeneratedIds::default();let clock=CountCommandClock::sample(&ClockFixture)?;let mut raw_ids=IdFixture;let mut ids=generated.wrap(&mut raw_ids);let mut authority=FixtureAuthority;let mut effects=PlannedLedgerFixture{generated:&generated,clock,plan:None};PgCommandLedger::new(CompanyId::new("company")?,c,&mut authority,&clock,&mut ids).execute(&request,&mut effects).await?;Ok(())
+   let request=WorkflowRequest{key:"count-evidence-fixture".into(),operation:"inventory.count.approve".into(),record_id:"count-fixture".into(),input:CommandJson::parse(r#"{"expectedVersion":1}"#)?};let generated=CountCommandGeneratedIds::default();let clock=CountCommandClock::sample(&ClockFixture)?;let mut raw_ids=IdFixture;let mut ids=generated.wrap(&mut raw_ids);let mut authority=FixtureAuthority{actor:fixture_actor()};let mut effects=PlannedLedgerFixture{generated:&generated,clock,plan:None};PgCommandLedger::new(CompanyId::new("company")?,c,&mut authority,&clock,&mut ids).execute(&request,&mut effects).await?;Ok(())
   })).await;assert!(matches!(result,Err(PgTransactionError::Business(e)) if e.code=="SERVICE_INITIAL_PHYSICAL_STOCK_SOURCE_CHANGED"));
   let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM command_receipts WHERE command_id='count-evidence-fixture'),(SELECT count(*) FROM audit_events WHERE command_id='count-evidence-fixture'),(SELECT count(*) FROM outbox_events WHERE command_id='count-evidence-fixture')").fetch_one(pool.raw()).await.unwrap();assert_eq!(counts,(0,0,0));
  }).await;
@@ -473,7 +481,7 @@ async fn count_revision_evidence_checks_ordinary_ledger_without_flow_or_decision
                 let clock = CountCommandClock::sample(&ClockFixture)?;
                 let mut raw_ids = IdFixture;
                 let mut ids = generated.wrap(&mut raw_ids);
-                let mut authority = FixtureAuthority;
+                let mut authority = FixtureAuthority { actor: fixture_actor() };
                 let mut effects = PlannedLedgerFixture { generated: &generated, clock, plan: None };
                 PgCommandLedger::new(CompanyId::new("company")?, c, &mut authority, &clock, &mut ids)
                     .execute(&request, &mut effects).await?;

@@ -147,3 +147,50 @@ async fn conflicting_projection_receipt_cannot_be_acknowledged_as_idempotent_rep
   let checkpoints:i64=sqlx::query_scalar("SELECT count(*) FROM projection_checkpoints").fetch_one(read.raw()).await.unwrap();assert_eq!(checkpoints,0);
  }).await;
 }
+
+#[tokio::test]
+async fn ambiguous_flow_source_rolls_back_without_projection() {
+    fixture::with_database(2,|write|async move{
+  fixture::with_database(2,move|read|async move{
+   let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");let migrations=load_migrations(&root,MigrationTrack::HoldingWrite).await.unwrap();let before:Vec<_>=migrations.iter().filter(|m| !m.name().starts_with("1077_")).cloned().collect();migrate_database(&write,MigrationTrack::HoldingWrite,&before).await.unwrap();
+   sqlx::query("INSERT INTO command_receipts(command_id,operation,record_id,actor_id,request_hash,result_json,created_at,authority_json) VALUES('create','inventory.count.create','same','actor','hash','[]',1,'{}')").execute(write.raw()).await.unwrap();
+   sqlx::query("INSERT INTO command_receipts(command_id,operation,record_id,actor_id,request_hash,result_json,created_at,authority_json) VALUES('conflict','flow.assign','same','actor','hash','{\"_servicePartsPrerequisite\":{}}',1,'{\"companyId\":\"company\"}')").execute(write.raw()).await.unwrap();
+   sqlx::query("INSERT INTO flow_events(id,command_id,company_id,kind,record_id,step_key,action,actor_user_id,actor_name,reason,record_version,created_at) VALUES('conflict','conflict','company','stock_count','same','draft','assign','actor','Actor','reason',1,1),('extra','conflict','company','expense','same','draft','assign','actor','Actor','reason',1,1)").execute(write.raw()).await.unwrap();
+   sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES('conflict','conflict','flow.assign','flow_assign','same',1,'{\"id\":\"same\",\"version\":1,\"companyId\":\"company\"}',1)").execute(write.raw()).await.unwrap();
+   migrate_database(&write,MigrationTrack::HoldingWrite,&migrations).await.unwrap();
+   let read_migrations=load_migrations(&root,MigrationTrack::HoldingRead).await.unwrap();migrate_database(&read,MigrationTrack::HoldingRead,&read_migrations).await.unwrap();
+   let mut query=sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT ");query.push(SERVICE_COUNT_OUTBOX_QUARANTINE).push(",").push(SERVICE_COUNT_OUTBOX_AMBIGUOUS).push(",").push(SERVICE_COUNT_OUTBOX_ELIGIBLE).push(" FROM outbox_events e WHERE e.id='conflict'");
+   let classified:(bool,bool,bool)=query.build_query_as().fetch_one(write.raw()).await.unwrap();assert_eq!(classified,(true,true,false));
+   let event=ServiceCountEvent{id:"conflict".into(),aggregate_id:"same".into(),aggregate_version:1,attempts:1,lease_token:"worker-token".into()};
+   {let mut tx=read.raw().begin().await.unwrap();project(&mut tx,&event,10).await.unwrap();tx.rollback().await.unwrap();}
+   let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM projection_receipts").fetch_one(read.raw()).await.unwrap();assert_eq!(receipts,0);
+   let checkpoints:i64=sqlx::query_scalar("SELECT count(*) FROM projection_checkpoints").fetch_one(read.raw()).await.unwrap();assert_eq!(checkpoints,0);
+   assert!(erpx_platform_composition::field_dependency_worker::run_once(write.raw(),read.raw(),"worker-token",10).await.unwrap());
+   let (code,processed,attempts):(Option<String>,Option<i64>,i64)=sqlx::query_as("SELECT last_error,processed_at,attempts FROM outbox_events WHERE id='conflict'").fetch_one(write.raw()).await.unwrap();assert_eq!(code.as_deref(),Some("SOURCE_AMBIGUOUS"));assert_eq!(processed,None);assert_eq!(attempts,1);
+   let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM projection_receipts").fetch_one(read.raw()).await.unwrap();assert_eq!(receipts,0);
+   let checkpoints:i64=sqlx::query_scalar("SELECT count(*) FROM projection_checkpoints").fetch_one(read.raw()).await.unwrap();assert_eq!(checkpoints,0);
+   let flows:i64=sqlx::query_scalar("SELECT count(*) FROM flow_events WHERE command_id='conflict'").fetch_one(write.raw()).await.unwrap();assert_eq!(flows,2);
+  }).await;
+ }).await;
+}
+
+#[tokio::test]
+async fn dead_letter_retry_denies_changed_actor_after_success_without_repeated_effects() {
+    fixture::with_database(2,|pool|async move{
+  let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");let migrations=load_migrations(root,MigrationTrack::HoldingWrite).await.unwrap();migrate_database(&pool,MigrationTrack::HoldingWrite,&migrations).await.unwrap();
+  sqlx::query("INSERT INTO command_receipts(command_id,operation,record_id,actor_id,request_hash,result_json,created_at,authority_json) VALUES('retry-create','inventory.count.create','retry-count','actor','hash','[]',1,'{\"companyId\":\"company\"}')").execute(pool.raw()).await.unwrap();
+  sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES('retry-event','retry-create','inventory.count.create','inventory_count','retry-count',1,'{\"companyId\":\"company\"}',1)").execute(pool.raw()).await.unwrap();
+  let mut c=pool.raw().acquire().await.unwrap();
+  let eligible="EXISTS(SELECT 1 FROM command_receipts r WHERE r.command_id=e.command_id AND r.actor_id='actor' AND (CASE WHEN r.authority_json IS JSON OBJECT THEN r.authority_json::jsonb ELSE '{}'::jsonb END)->>'companyId'=e.payload_json::jsonb->>'companyId')";
+  let mut now=1000i64;let mut dead=0i64;
+  for n in 1..=6 {let event=claim(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,&format!("retry-lease-{n}"),now).await.unwrap().unwrap();assert_eq!(event.attempts,n);assert!(fail(&mut c,&event,now,"SOURCE_INVALID").await.unwrap());dead=now;now+=60_001;}
+  let retry=|audit:&str,dead_at:i64,at:i64|DeadLetterRetry{event_id:"retry-event",dead_letter_at:dead_at,now:at,holding_id:"h001",reason:"Retry after correcting native owner evidence",audit_id:audit};
+  assert!(retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,&retry("retry-audit-1",dead,now)).await.unwrap());
+  assert!(!retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,&retry("retry-audit-2",dead,now)).await.unwrap());
+  let (attempts,dead_at,audits,error):(i64,Option<i64>,i64,Option<String>)=sqlx::query_as("SELECT attempts,dead_letter_at,(SELECT count(*) FROM audit_events WHERE action='runtime.job.retry' AND record_id='retry-event'),last_error FROM outbox_events WHERE id='retry-event'").fetch_one(&mut *c).await.unwrap();assert_eq!((attempts,dead_at,audits,error.as_deref()),(0,None,1,None));
+  for n in 1..=6 {let event=claim(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,&format!("retry-again-{n}"),now).await.unwrap().unwrap();assert_eq!(event.attempts,n);assert!(fail(&mut c,&event,now,"SOURCE_INVALID").await.unwrap());dead=now;now+=60_001;}
+  sqlx::query("UPDATE command_receipts SET actor_id='other-user' WHERE command_id='retry-create'").execute(&mut *c).await.unwrap();
+  assert!(!retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,&retry("retry-audit-3",dead,now)).await.unwrap());
+  let (attempts,dead_at,audits,error):(i64,Option<i64>,i64,Option<String>)=sqlx::query_as("SELECT attempts,dead_letter_at,(SELECT count(*) FROM audit_events WHERE action='runtime.job.retry' AND record_id='retry-event'),last_error FROM outbox_events WHERE id='retry-event'").fetch_one(&mut *c).await.unwrap();assert_eq!((attempts,dead_at,audits,error.as_deref()),(6,Some(dead),1,Some("SOURCE_INVALID")));
+ }).await;
+}

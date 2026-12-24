@@ -1,18 +1,23 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_platform_composition::graph_outbox::{
-    Dispatch, GraphOutboxIntent, Reconciled, Recorded, StoredIntent, dispatch, load_intent, plan,
-    reconcile, record,
+    Dispatch, GraphOutboxIntent, PendingDispatch, PendingDispatchStatus, Reconciled, Recorded,
+    StoredIntent, dispatch, dispatch_pending, load_intent, plan, reconcile, record,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
 use erpx_workflow_server::public::graph::GraphDocument;
+
+use erpx_workflow_server::public::graph_revision::ActivateArgs;
 use erpx_workflow_server::public::graph_revision::{
     GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
-use erpx_workflow_server::public::graph_run::{GraphRun, GraphRunScope, PgGraphRunStore};
+use erpx_workflow_server::public::graph_run::RunCompleteStepArgs;
+use erpx_workflow_server::public::graph_run::{
+    CheckpointStatus, GraphRun, GraphRunScope, PgGraphRunStore,
+};
 use sqlx::Connection;
 use std::path::Path;
 use std::sync::Arc;
@@ -101,7 +106,17 @@ async fn prepare_in_company(
         {
             GraphRevisionInsert::Inserted => {
                 revisions
-                    .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+                    .activate(
+                        &mut *tx,
+                        ActivateArgs {
+                            company: &company,
+                            product: "finance",
+                            workflow: "approve",
+                            target_version: 1,
+                            expected_pointer: 0,
+                            now: 100,
+                        },
+                    )
                     .await
                     .unwrap();
             }
@@ -145,14 +160,16 @@ async fn prepare_in_company(
         let run = store
             .complete_step(
                 &mut *tx,
-                &run_scope,
-                OWNER,
-                leased.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some("a"),
-                now,
+                RunCompleteStepArgs {
+                    scope: &run_scope,
+                    owner_token: OWNER,
+                    expected_revision: leased.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some("a"),
+                    now,
+                },
             )
             .await
             .unwrap();
@@ -177,7 +194,17 @@ async fn complete_on(
     let store = PgGraphRunStore::new();
     let run = store
         .complete_step(
-            &mut *tx, run_scope, OWNER, revision, node_id, step_key, output, next_node, now,
+            &mut *tx,
+            RunCompleteStepArgs {
+                scope: run_scope,
+                owner_token: OWNER,
+                expected_revision: revision,
+                node_id,
+                step_key,
+                output,
+                next_node,
+                now,
+            },
         )
         .await
         .unwrap();
@@ -346,6 +373,7 @@ async fn concurrent_dispatch_sends_exactly_once() {
                 Dispatch::Sent(view) => {
                     assert_eq!(view.claim_token, None);
                     assert_eq!(view.claim_until, None);
+                    assert_eq!(view.claim_fence, 1);
                     sent += 1;
                 }
                 Dispatch::Claimed(_) | Dispatch::Duplicate(_) => refused += 1,
@@ -363,6 +391,7 @@ async fn concurrent_dispatch_sends_exactly_once() {
         let current = stored(&pool, &run_scope, &value.id).await.unwrap();
         assert_eq!(current.claim_token, None);
         assert_eq!(current.claim_until, None);
+        assert_eq!(current.claim_fence, 1);
     })
     .await;
 }
@@ -415,7 +444,8 @@ async fn lost_response_is_uncertain_until_reconciled() {
         let uncertain = stored(&pool, &run_scope, &value.id).await.unwrap();
         assert!(uncertain.uncertain_at.is_some());
         assert_eq!(uncertain.claim_token, None);
-        assert_eq!(uncertain.claim_fence, 0);
+        assert_eq!(uncertain.claim_until, None);
+        assert_eq!(uncertain.claim_fence, 1);
         let fence: i64 =
             sqlx::query_scalar("SELECT graph_claim_fence FROM outbox_events WHERE id=$1")
                 .bind(&value.id)
@@ -444,6 +474,8 @@ async fn lost_response_is_uncertain_until_reconciled() {
         assert!(matches!(retried, Dispatch::Uncertain(_)));
         if let Dispatch::Uncertain(view) = &retried {
             assert_eq!(view.claim_token, None);
+            assert_eq!(view.claim_until, None);
+            assert_eq!(view.claim_fence, 1);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let mut stale = holder.clone();
@@ -572,7 +604,7 @@ async fn confirmed_remote_action_persist_failure_reconciles_without_duplicate() 
             assert_eq!(view.id, value.id);
             assert_eq!(view.claim_token, None);
             assert_eq!(view.claim_until, None);
-            assert_eq!(view.claim_fence, 0);
+            assert_eq!(view.claim_fence, 1);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(published_at(&pool, &value.id).await, None);
@@ -587,7 +619,9 @@ async fn confirmed_remote_action_persist_failure_reconciles_without_duplicate() 
         holder.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
         let uncertain = stored(&pool, &run_scope, &value.id).await.unwrap();
         assert!(uncertain.uncertain_at.is_some());
-        assert_eq!(uncertain.claim_fence, 0);
+        assert_eq!(uncertain.claim_token, None);
+        assert_eq!(uncertain.claim_until, None);
+        assert_eq!(uncertain.claim_fence, 1);
         let retry_calls = Arc::clone(&calls);
         let retried = dispatch(
             pool.raw(),
@@ -607,6 +641,11 @@ async fn confirmed_remote_action_persist_failure_reconciles_without_duplicate() 
         .await
         .unwrap();
         assert!(matches!(retried, Dispatch::Uncertain(_)));
+        if let Dispatch::Uncertain(view) = &retried {
+            assert_eq!(view.claim_token, None);
+            assert_eq!(view.claim_until, None);
+            assert_eq!(view.claim_fence, 1);
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         for foreign in [scope("company-2", "run-1"), scope("company-1", "run-other")] {
             let error =
@@ -1841,6 +1880,7 @@ async fn fenced_reclaim_after_release_is_idempotent() {
         assert!(result.is_err());
         let mut first = first_captured.lock().unwrap().clone().unwrap();
         assert_eq!(first.claim_token, None);
+        assert_eq!(first.claim_until, None);
         assert_eq!(first.claim_fence, 1);
         first.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
         assert_eq!(claim_fence(&pool, &value.id).await, 1);
@@ -1853,6 +1893,7 @@ async fn fenced_reclaim_after_release_is_idempotent() {
             other => panic!("expected release, got {other:?}"),
         };
         assert_eq!(released_intent.claim_token, None);
+        assert_eq!(released_intent.claim_until, None);
         assert_eq!(released_intent.uncertain_at, None);
         assert_eq!(released_intent.claim_fence, 1);
         let error = match reconcile(pool.raw(), &store, &run_scope, &first, true, now + 2_000).await
@@ -1893,6 +1934,7 @@ async fn fenced_reclaim_after_release_is_idempotent() {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         let mut second = second_captured.lock().unwrap().clone().unwrap();
         assert_eq!(second.claim_token, None);
+        assert_eq!(second.claim_until, None);
         assert_eq!(second.claim_fence, 2);
         second.claim_token = Some("claim-token-two-0123456789abcdef".to_owned());
         assert_eq!(claim_fence(&pool, &value.id).await, 2);
@@ -1933,6 +1975,7 @@ async fn fenced_reclaim_after_release_is_idempotent() {
             other => panic!("expected delivery, got {other:?}"),
         };
         assert_eq!(delivered_intent.claim_token, None);
+        assert_eq!(delivered_intent.claim_until, None);
         assert_eq!(delivered_intent.uncertain_at, None);
         assert_eq!(delivered_intent.claim_fence, 2);
         assert!(published_at(&pool, &value.id).await.is_some());
@@ -2079,10 +2122,7 @@ async fn durable_replay_contradictory_inputs_denied() {
         assert!(matches!(sent, Dispatch::Sent(_)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let published = published_at(&pool, &stored_value.id).await.unwrap();
-        assert_eq!(
-            processed_at(&pool, &stored_value.id).await,
-            Some(published)
-        );
+        assert_eq!(processed_at(&pool, &stored_value.id).await, Some(published));
         let durable = stored(&pool, &run_scope, &stored_value.id).await.unwrap();
         let replayed = record_attempt(&pool, &value, revision, now + 2_000)
             .await
@@ -2091,23 +2131,17 @@ async fn durable_replay_contradictory_inputs_denied() {
         assert_eq!(stored_of(&replayed), durable);
         let mut contradictory = value.clone();
         contradictory.command_id = "cmd-b".to_owned();
-        contradictory.payload =
-            "{\"a\":9,\"b\":1,\"target_company_id\":\"company-1\"}".to_owned();
+        contradictory.payload = "{\"a\":9,\"b\":1,\"target_company_id\":\"company-1\"}".to_owned();
         assert_eq!(plan(&contradictory).unwrap().id, stored_value.id);
-        let error = match record_attempt_with(
-            &pool,
-            &contradictory,
-            revision,
-            "out-other",
-            now + 3_000,
-        )
-        .await
-        {
-            Ok(recorded) => {
-                panic!("contradictory durable replay unexpectedly allowed: {recorded:?}")
-            }
-            Err(error) => business(error),
-        };
+        let error =
+            match record_attempt_with(&pool, &contradictory, revision, "out-other", now + 3_000)
+                .await
+            {
+                Ok(recorded) => {
+                    panic!("contradictory durable replay unexpectedly allowed: {recorded:?}")
+                }
+                Err(error) => business(error),
+            };
         assert_eq!(error.code, "GRAPH_OUTBOX_PAYLOAD_CONFLICT");
         assert_eq!(error.kind, FailureKind::Conflict);
         let error =
@@ -2229,11 +2263,16 @@ async fn generic_dispatch_denies_native_field_runtime_events() {
             .await
             .unwrap_err();
         assert_eq!(
-            denied.as_database_error().and_then(|error| error.code()).as_deref(),
+            denied
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref(),
             Some("23514")
         );
         assert_eq!(
-            denied.as_database_error().and_then(|error| error.constraint()),
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
             Some("native_outbox_runtime_required")
         );
         {
@@ -2261,7 +2300,9 @@ async fn generic_dispatch_denies_native_field_runtime_events() {
             .await
             .unwrap_err();
         assert_eq!(
-            denied.as_database_error().and_then(|error| error.constraint()),
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
             Some("native_outbox_runtime_required")
         );
         let leaked: Option<String> =
@@ -2367,18 +2408,22 @@ async fn stale_ack_after_lease_reassignment_denied_current_owner_delivers_once()
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(claim_fence(&pool, &value.id).await, 2);
         assert_eq!(published_at(&pool, &value.id).await, None);
-        assert!(stored(&pool, &run_scope, &value.id)
-            .await
-            .unwrap()
-            .uncertain_at
-            .is_some());
+        assert!(
+            stored(&pool, &run_scope, &value.id)
+                .await
+                .unwrap()
+                .uncertain_at
+                .is_some()
+        );
         let mut stale = captured.lock().unwrap().clone().unwrap();
         assert_eq!(stale.claim_fence, 1);
         assert_eq!(stale.claim_token, None);
+        assert_eq!(stale.claim_until, None);
         stale.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
         let mut current = second_captured.lock().unwrap().clone().unwrap();
         assert_eq!(current.claim_fence, 2);
         assert_eq!(current.claim_token, None);
+        assert_eq!(current.claim_until, None);
         current.claim_token = Some("claim-token-two-0123456789abcdef".to_owned());
         for delivered in [true, false] {
             let error = match reconcile(
@@ -2399,11 +2444,13 @@ async fn stale_ack_after_lease_reassignment_denied_current_owner_delivers_once()
             assert_eq!(published_at(&pool, &value.id).await, None);
             assert_eq!(processed_at(&pool, &value.id).await, None);
             assert_eq!(claim_fence(&pool, &value.id).await, 2);
-            assert!(stored(&pool, &run_scope, &value.id)
-                .await
-                .unwrap()
-                .uncertain_at
-                .is_some());
+            assert!(
+                stored(&pool, &run_scope, &value.id)
+                    .await
+                    .unwrap()
+                    .uncertain_at
+                    .is_some()
+            );
             assert_eq!(calls.load(Ordering::SeqCst), 2);
         }
         let mut expected = current.clone();
@@ -2411,9 +2458,16 @@ async fn stale_ack_after_lease_reassignment_denied_current_owner_delivers_once()
         expected.claim_until = None;
         expected.uncertain_at = None;
         assert_eq!(
-            reconcile(pool.raw(), &store, &run_scope, &current, true, db_now(&pool).await)
-                .await
-                .unwrap(),
+            reconcile(
+                pool.raw(),
+                &store,
+                &run_scope,
+                &current,
+                true,
+                db_now(&pool).await
+            )
+            .await
+            .unwrap(),
             Reconciled::Delivered(expected)
         );
         let published = published_at(&pool, &value.id).await.unwrap();
@@ -2512,14 +2566,16 @@ async fn backdated_client_complete_step_denied_after_real_lease_expiry() {
             let result = store
                 .complete_step(
                     &mut *tx,
-                    &run_scope,
-                    OWNER,
-                    revision,
-                    "a",
-                    "k-a",
-                    "out-a",
-                    Some("b"),
-                    backdated,
+                    RunCompleteStepArgs {
+                        scope: &run_scope,
+                        owner_token: OWNER,
+                        expected_revision: revision,
+                        node_id: "a",
+                        step_key: "k-a",
+                        output: "out-a",
+                        next_node: Some("b"),
+                        now: backdated,
+                    },
                 )
                 .await;
             match result {
@@ -2570,14 +2626,16 @@ async fn backdated_client_complete_step_denied_after_real_lease_expiry() {
             let result = store
                 .complete_step(
                     &mut *tx,
-                    &run_scope,
-                    OWNER,
-                    reacquired.checkpoint.revision(),
-                    "a",
-                    "k-a",
-                    "out-a",
-                    Some("b"),
-                    fresh,
+                    RunCompleteStepArgs {
+                        scope: &run_scope,
+                        owner_token: OWNER,
+                        expected_revision: reacquired.checkpoint.revision(),
+                        node_id: "a",
+                        step_key: "k-a",
+                        output: "out-a",
+                        next_node: Some("b"),
+                        now: fresh,
+                    },
                 )
                 .await;
             match result {
@@ -2598,14 +2656,16 @@ async fn backdated_client_complete_step_denied_after_real_lease_expiry() {
             let run = store
                 .complete_step(
                     &mut *tx,
-                    &run_scope,
-                    NEW_OWNER,
-                    reacquired.checkpoint.revision(),
-                    "a",
-                    "k-a",
-                    "out-a",
-                    Some("b"),
-                    fresh,
+                    RunCompleteStepArgs {
+                        scope: &run_scope,
+                        owner_token: NEW_OWNER,
+                        expected_revision: reacquired.checkpoint.revision(),
+                        node_id: "a",
+                        step_key: "k-a",
+                        output: "out-a",
+                        next_node: Some("b"),
+                        now: fresh,
+                    },
                 )
                 .await
                 .unwrap();
@@ -2720,17 +2780,15 @@ async fn persisted_delivery_lost_response_reconciles_without_second_effect() {
         };
         assert_eq!(error.code, "SENDER_LOST");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            receiver.lock().unwrap().clone(),
-            vec![value.id.clone()]
-        );
+        assert_eq!(receiver.lock().unwrap().clone(), vec![value.id.clone()]);
         assert_eq!(published_at(&pool, &value.id).await, None);
         assert_eq!(processed_at(&pool, &value.id).await, None);
         assert_eq!(claim_fence(&pool, &value.id).await, 1);
         let uncertain = stored(&pool, &run_scope, &value.id).await.unwrap();
         assert!(uncertain.uncertain_at.is_some());
         assert_eq!(uncertain.claim_token, None);
-        assert_eq!(uncertain.claim_fence, 0);
+        assert_eq!(uncertain.claim_until, None);
+        assert_eq!(uncertain.claim_fence, 1);
         let mut holder = captured.lock().unwrap().clone().unwrap();
         assert_eq!(holder.id, value.id);
         assert_eq!(holder.id, uncertain.id);
@@ -2738,16 +2796,15 @@ async fn persisted_delivery_lost_response_reconciles_without_second_effect() {
         assert_eq!(holder.claim_token, None);
         assert_eq!(holder.claim_until, None);
         assert_eq!(holder.claim_fence, 1);
-        assert_eq!(
-            receiver.lock().unwrap().clone(),
-            vec![holder.id.clone()]
-        );
+        assert_eq!(receiver.lock().unwrap().clone(), vec![holder.id.clone()]);
         holder.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
         let restarted = PgGraphRunStore::new();
         let reloaded = stored(&pool, &run_scope, &value.id).await.unwrap();
         assert_eq!(reloaded.id, holder.id);
         assert_eq!(reloaded.payload, holder.payload);
         assert_eq!(reloaded.claim_token, None);
+        assert_eq!(reloaded.claim_until, None);
+        assert_eq!(reloaded.claim_fence, 1);
         let retry_calls = Arc::clone(&calls);
         let retry_receiver = Arc::clone(&receiver);
         let retried = dispatch(
@@ -2781,18 +2838,22 @@ async fn persisted_delivery_lost_response_reconciles_without_second_effect() {
         expected.claim_until = None;
         expected.uncertain_at = None;
         assert_eq!(
-            reconcile(pool.raw(), &restarted, &run_scope, &holder, true, now + 2_000)
-                .await
-                .unwrap(),
+            reconcile(
+                pool.raw(),
+                &restarted,
+                &run_scope,
+                &holder,
+                true,
+                now + 2_000
+            )
+            .await
+            .unwrap(),
             Reconciled::Delivered(expected)
         );
         let published = published_at(&pool, &value.id).await.unwrap();
         assert_eq!(processed_at(&pool, &value.id).await, Some(published));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            receiver.lock().unwrap().clone(),
-            vec![value.id.clone()]
-        );
+        assert_eq!(receiver.lock().unwrap().clone(), vec![value.id.clone()]);
         let duplicate = reconcile(
             pool.raw(),
             &restarted,
@@ -2834,6 +2895,108 @@ async fn persisted_delivery_lost_response_reconciles_without_second_effect() {
         assert_eq!(published_at(&pool, &value.id).await, Some(published));
         assert_eq!(processed_at(&pool, &value.id).await, Some(published));
         assert_eq!(claim_fence(&pool, &value.id).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn record_replay_during_unknown_outcome_settles_without_duplicate() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let (run_scope, revision) = prepare(&pool, "run-1").await;
+        let value = intent(&run_scope, PAYLOAD);
+        let now = db_now(&pool).await;
+        let started = record_attempt(&pool, &value, revision, now).await.unwrap();
+        assert!(matches!(started, Recorded::Started { .. }));
+        let stored_value = stored_of(&started);
+        let store = PgGraphRunStore::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::new(std::sync::Mutex::new(None::<StoredIntent>));
+        let receiver = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sender_calls = Arc::clone(&calls);
+        let result = dispatch(
+            pool.raw(),
+            &store,
+            &run_scope,
+            &stored_value.id,
+            "claim-token-one-0123456789abcdef",
+            now + 1_000,
+            {
+                let captured = Arc::clone(&captured);
+                let receiver = Arc::clone(&receiver);
+                move |sent: StoredIntent| {
+                    let sender_calls = Arc::clone(&sender_calls);
+                    let captured = Arc::clone(&captured);
+                    let receiver = Arc::clone(&receiver);
+                    async move {
+                        *captured.lock().unwrap() = Some(sent.clone());
+                        sender_calls.fetch_add(1, Ordering::SeqCst);
+                        let mut ledger = receiver.lock().unwrap();
+                        if !ledger.contains(&sent.id) {
+                            ledger.push(sent.id.clone());
+                        }
+                        drop(ledger);
+                        Err(BusinessError::new(
+                            FailureKind::Unavailable,
+                            "SENDER_LOST",
+                            "The sender response was lost.",
+                        ))
+                    }
+                }
+            },
+        )
+        .await;
+        let error = match result {
+            Ok(outcome) => panic!("lost response unexpectedly dispatched: {outcome:?}"),
+            Err(error) => business(error),
+        };
+        assert_eq!(error.code, "SENDER_LOST");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().clone(), vec![stored_value.id.clone()]);
+        let uncertain = stored(&pool, &run_scope, &stored_value.id).await.unwrap();
+        assert!(uncertain.uncertain_at.is_some());
+        assert_eq!(claim_fence(&pool, &stored_value.id).await, 1);
+        let replayed = record_attempt(&pool, &value, revision, now + 2_000)
+            .await
+            .unwrap();
+        assert!(matches!(replayed, Recorded::Replayed { .. }));
+        assert_eq!(stored_of(&replayed), uncertain);
+        assert_eq!(outbox_count(&pool).await, 1);
+        assert_eq!(step_count(&pool, "run-1", "a").await, 1);
+        assert_eq!(published_at(&pool, &stored_value.id).await, None);
+        assert_eq!(processed_at(&pool, &stored_value.id).await, None);
+        assert_eq!(claim_fence(&pool, &stored_value.id).await, 1);
+        assert_eq!(
+            stored(&pool, &run_scope, &stored_value.id).await.unwrap(),
+            uncertain
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().clone(), vec![stored_value.id.clone()]);
+        let mut holder = captured.lock().unwrap().clone().unwrap();
+        holder.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
+        let mut expected = holder.clone();
+        expected.claim_token = None;
+        expected.claim_until = None;
+        expected.uncertain_at = None;
+        assert_eq!(
+            reconcile(
+                pool.raw(),
+                &store,
+                &run_scope,
+                &holder,
+                true,
+                now + 3_000
+            )
+            .await
+            .unwrap(),
+            Reconciled::Delivered(expected)
+        );
+        let published = published_at(&pool, &stored_value.id).await.unwrap();
+        assert_eq!(processed_at(&pool, &stored_value.id).await, Some(published));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().clone(), vec![stored_value.id.clone()]);
+        assert_eq!(outbox_count(&pool).await, 1);
+        assert_eq!(step_count(&pool, "run-1", "a").await, 1);
     })
     .await;
 }
@@ -3099,6 +3262,577 @@ async fn reclaimed_dispatch_preserves_stable_command_without_duplicate_effect() 
         let current = stored(&pool, &run_scope, &value.id).await.unwrap();
         assert_eq!(current.command_id, value.command_id);
         assert_eq!(current.payload, value.payload);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mismatched_replay_during_unknown_outcome_preserves_single_owner_effect() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let (run_scope, revision) = prepare(&pool, "run-1").await;
+        let value = intent(&run_scope, PAYLOAD);
+        let now = db_now(&pool).await;
+        let started = record_attempt(&pool, &value, revision, now).await.unwrap();
+        assert!(matches!(started, Recorded::Started { .. }));
+        let stored_value = stored_of(&started);
+        let store = PgGraphRunStore::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::new(std::sync::Mutex::new(None::<StoredIntent>));
+        let receiver = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sender_calls = Arc::clone(&calls);
+        let result = dispatch(
+            pool.raw(),
+            &store,
+            &run_scope,
+            &stored_value.id,
+            "claim-token-one-0123456789abcdef",
+            now + 1_000,
+            {
+                let captured = Arc::clone(&captured);
+                let receiver = Arc::clone(&receiver);
+                move |sent: StoredIntent| {
+                    let sender_calls = Arc::clone(&sender_calls);
+                    let captured = Arc::clone(&captured);
+                    let receiver = Arc::clone(&receiver);
+                    async move {
+                        *captured.lock().unwrap() = Some(sent.clone());
+                        sender_calls.fetch_add(1, Ordering::SeqCst);
+                        receiver.lock().unwrap().push(sent.id.clone());
+                        Err(BusinessError::new(
+                            FailureKind::Unavailable,
+                            "SENDER_LOST",
+                            "The sender response was lost.",
+                        ))
+                    }
+                }
+            },
+        )
+        .await;
+        let error = match result {
+            Ok(outcome) => panic!("lost response unexpectedly dispatched: {outcome:?}"),
+            Err(error) => business(error),
+        };
+        assert_eq!(error.code, "SENDER_LOST");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().clone(), vec![stored_value.id.clone()]);
+        let uncertain = stored(&pool, &run_scope, &stored_value.id).await.unwrap();
+        assert!(uncertain.uncertain_at.is_some());
+        assert_eq!(claim_fence(&pool, &stored_value.id).await, 1);
+        let mismatched =
+            intent(&run_scope, "{\"a\":9,\"b\":1,\"target_company_id\":\"company-1\"}");
+        assert_eq!(plan(&mismatched).unwrap().id, stored_value.id);
+        assert_eq!(mismatched.command_id, stored_value.command_id);
+        assert_ne!(plan(&mismatched).unwrap().payload, stored_value.payload);
+        let error = match record_attempt(&pool, &mismatched, revision, now + 2_000).await {
+            Ok(recorded) => {
+                panic!("mismatched replay during unknown outcome unexpectedly recorded: {recorded:?}")
+            }
+            Err(error) => business(error),
+        };
+        assert_eq!(error.code, "GRAPH_OUTBOX_PAYLOAD_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(outbox_count(&pool).await, 1);
+        assert_eq!(step_count(&pool, "run-1", "a").await, 1);
+        assert_eq!(published_at(&pool, &stored_value.id).await, None);
+        assert_eq!(processed_at(&pool, &stored_value.id).await, None);
+        assert_eq!(claim_fence(&pool, &stored_value.id).await, 1);
+        assert_eq!(
+            stored(&pool, &run_scope, &stored_value.id).await.unwrap(),
+            uncertain
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().clone(), vec![stored_value.id.clone()]);
+        let mut holder = captured.lock().unwrap().clone().unwrap();
+        holder.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
+        let mut expected = holder.clone();
+        expected.claim_token = None;
+        expected.claim_until = None;
+        expected.uncertain_at = None;
+        assert_eq!(
+            reconcile(
+                pool.raw(),
+                &store,
+                &run_scope,
+                &holder,
+                true,
+                now + 3_000
+            )
+            .await
+            .unwrap(),
+            Reconciled::Delivered(expected)
+        );
+        let published = published_at(&pool, &stored_value.id).await.unwrap();
+        assert_eq!(processed_at(&pool, &stored_value.id).await, Some(published));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().clone(), vec![stored_value.id.clone()]);
+        assert_eq!(outbox_count(&pool).await, 1);
+        assert_eq!(step_count(&pool, "run-1", "a").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn generic_pending_owner_rows_do_not_starve_ready_claimed_unknown_never_send() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        let (owner_scope, owner_revision) = prepare(&pool, "run-owner").await;
+        let mut owner_intent = intent(&owner_scope, PAYLOAD);
+        owner_intent.event_type = "field.order.created".to_owned();
+        let now = db_now(&pool).await;
+        let started = record_attempt(&pool, &owner_intent, owner_revision, now)
+            .await
+            .unwrap();
+        assert!(matches!(started, Recorded::Started { .. }));
+        let owner = stored_of(&started);
+        let owned: bool = sqlx::query_scalar(
+            "SELECT erpx_native_outbox_owned(o) FROM outbox_events o WHERE id=$1",
+        )
+        .bind(&owner.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(owned);
+        let (claimed_scope, claimed) = seed_intent(&pool, "run-claimed").await;
+        let claimed_until = db_now(&pool).await + 600_000;
+        sqlx::query(
+            "UPDATE outbox_events \
+             SET graph_claim_token=$2,graph_claim_until=$3,graph_claim_fence=1 \
+             WHERE id=$1",
+        )
+        .bind(&claimed.id)
+        .bind("claim-token-nine-0123456789abcdef")
+        .bind(claimed_until)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let claimed_until_db: i64 =
+            sqlx::query_scalar("SELECT graph_claim_until FROM outbox_events WHERE id=$1")
+                .bind(&claimed.id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert!(claimed_until_db > db_now(&pool).await);
+        let (unknown_scope, unknown) = seed_intent(&pool, "run-unknown").await;
+        sqlx::query(
+            "UPDATE outbox_events \
+             SET graph_uncertain_at=$2,graph_claim_token=$3,graph_claim_until=$4,\
+             graph_claim_fence=1 \
+             WHERE id=$1",
+        )
+        .bind(&unknown.id)
+        .bind(db_now(&pool).await)
+        .bind("claim-token-nine-0123456789abcdef")
+        .bind(db_now(&pool).await + 600_000)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert!(stored(&pool, &unknown_scope, &unknown.id)
+            .await
+            .unwrap()
+            .uncertain_at
+            .is_some());
+        let (ready_scope, ready) = seed_intent(&pool, "run-ready").await;
+        assert_eq!(outbox_count(&pool).await, 4);
+        let store = PgGraphRunStore::new();
+        let sent_ids = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sender_ids = Arc::clone(&sent_ids);
+        let report = dispatch_pending(
+            pool.raw(),
+            &store,
+            &[owner_scope, claimed_scope, unknown_scope.clone(), ready_scope],
+            3,
+            "claim-token-one-0123456789abcdef",
+            db_now(&pool).await,
+            move |sent: StoredIntent| {
+                let sender_ids = Arc::clone(&sender_ids);
+                async move {
+                    sender_ids.lock().unwrap().push(sent.id);
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report,
+            vec![
+                PendingDispatch {
+                    id: claimed.id.clone(),
+                    status: PendingDispatchStatus::Claimed,
+                    code: None,
+                },
+                PendingDispatch {
+                    id: unknown.id.clone(),
+                    status: PendingDispatchStatus::Uncertain,
+                    code: None,
+                },
+                PendingDispatch {
+                    id: ready.id.clone(),
+                    status: PendingDispatchStatus::Sent,
+                    code: None,
+                },
+            ]
+        );
+        assert_eq!(sent_ids.lock().unwrap().clone(), vec![ready.id.clone()]);
+        assert_eq!(published_at(&pool, &owner.id).await, None);
+        assert_eq!(published_at(&pool, &claimed.id).await, None);
+        assert_eq!(published_at(&pool, &unknown.id).await, None);
+        assert!(published_at(&pool, &ready.id).await.is_some());
+        assert_eq!(
+            processed_at(&pool, &ready.id).await,
+            published_at(&pool, &ready.id).await
+        );
+        assert_eq!(claim_fence(&pool, &owner.id).await, 0);
+        assert_eq!(claim_fence(&pool, &claimed.id).await, 1);
+        assert!(stored(&pool, &unknown_scope, &unknown.id)
+            .await
+            .unwrap()
+            .uncertain_at
+            .is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replayed_command_mismatch_during_unknown_cannot_materialize_second_owner_command() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let (run_scope, revision) = prepare(&pool, "run-1").await;
+        let value = intent(&run_scope, PAYLOAD);
+        let now = db_now(&pool).await;
+        let started = record_attempt(&pool, &value, revision, now).await.unwrap();
+        assert!(matches!(started, Recorded::Started { .. }));
+        let stored_value = stored_of(&started);
+        let store = PgGraphRunStore::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::new(std::sync::Mutex::new(None::<StoredIntent>));
+        let receiver = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let sender_calls = Arc::clone(&calls);
+        let result = dispatch(
+            pool.raw(),
+            &store,
+            &run_scope,
+            &stored_value.id,
+            "claim-token-one-0123456789abcdef",
+            now + 1_000,
+            {
+                let captured = Arc::clone(&captured);
+                let receiver = Arc::clone(&receiver);
+                move |sent: StoredIntent| {
+                    let sender_calls = Arc::clone(&sender_calls);
+                    let captured = Arc::clone(&captured);
+                    let receiver = Arc::clone(&receiver);
+                    async move {
+                        sender_calls.fetch_add(1, Ordering::SeqCst);
+                        let key = (sent.id.clone(), sent.command_id.clone());
+                        *captured.lock().unwrap() = Some(sent);
+                        let mut ledger = receiver.lock().unwrap();
+                        if !ledger.contains(&key) {
+                            ledger.push(key);
+                        }
+                        drop(ledger);
+                        Err(BusinessError::new(
+                            FailureKind::Unavailable,
+                            "SENDER_LOST",
+                            "The sender response was lost.",
+                        ))
+                    }
+                }
+            },
+        )
+        .await;
+        let error = match result {
+            Ok(outcome) => panic!("lost response unexpectedly dispatched: {outcome:?}"),
+            Err(error) => business(error),
+        };
+        assert_eq!(error.code, "SENDER_LOST");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            receiver.lock().unwrap().clone(),
+            vec![(stored_value.id.clone(), stored_value.command_id.clone())]
+        );
+        let uncertain = stored(&pool, &run_scope, &stored_value.id).await.unwrap();
+        assert!(uncertain.uncertain_at.is_some());
+        assert_eq!(uncertain.command_id, stored_value.command_id);
+        assert_eq!(claim_fence(&pool, &stored_value.id).await, 1);
+        let mut mismatched = value.clone();
+        mismatched.command_id = "cmd-b".to_owned();
+        assert_eq!(plan(&mismatched).unwrap().id, stored_value.id);
+        assert_eq!(plan(&mismatched).unwrap().payload, stored_value.payload);
+        assert_ne!(mismatched.command_id, stored_value.command_id);
+        let error = match record_attempt(&pool, &mismatched, revision, now + 2_000).await {
+            Ok(recorded) => panic!(
+                "command-mismatched replay during unknown outcome unexpectedly recorded: {recorded:?}"
+            ),
+            Err(error) => business(error),
+        };
+        assert_eq!(error.code, "GRAPH_OUTBOX_PAYLOAD_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let foreign: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE command_id=$1")
+                .bind(&mismatched.command_id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(foreign, 0);
+        assert_eq!(outbox_count(&pool).await, 1);
+        assert_eq!(step_count(&pool, "run-1", "a").await, 1);
+        assert_eq!(published_at(&pool, &stored_value.id).await, None);
+        assert_eq!(processed_at(&pool, &stored_value.id).await, None);
+        assert_eq!(claim_fence(&pool, &stored_value.id).await, 1);
+        assert_eq!(
+            stored(&pool, &run_scope, &stored_value.id).await.unwrap(),
+            uncertain
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            receiver.lock().unwrap().clone(),
+            vec![(stored_value.id.clone(), stored_value.command_id.clone())]
+        );
+        let mut holder = captured.lock().unwrap().clone().unwrap();
+        assert_eq!(holder.command_id, stored_value.command_id);
+        holder.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
+        let mut forged = holder.clone();
+        forged.command_id = mismatched.command_id.clone();
+        assert_eq!(forged.payload, holder.payload);
+        for delivered in [true, false] {
+            let error =
+                match reconcile(pool.raw(), &store, &run_scope, &forged, delivered, now + 3_000)
+                    .await
+                {
+                    Ok(outcome) => {
+                        panic!("command-mismatched holder unexpectedly reconciled: {outcome:?}")
+                    }
+                    Err(error) => business(error),
+                };
+            assert_eq!(error.code, "GRAPH_OUTBOX_PAYLOAD_CONFLICT");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(published_at(&pool, &stored_value.id).await, None);
+            assert_eq!(processed_at(&pool, &stored_value.id).await, None);
+            assert_eq!(claim_fence(&pool, &stored_value.id).await, 1);
+            assert_eq!(
+                stored(&pool, &run_scope, &stored_value.id).await.unwrap(),
+                uncertain
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                receiver.lock().unwrap().clone(),
+                vec![(stored_value.id.clone(), stored_value.command_id.clone())]
+            );
+        }
+        let retry_calls = Arc::clone(&calls);
+        let retry_receiver = Arc::clone(&receiver);
+        let retried = dispatch(
+            pool.raw(),
+            &store,
+            &run_scope,
+            &stored_value.id,
+            "claim-token-two-0123456789abcdef",
+            now + 4_000,
+            move |sent: StoredIntent| {
+                let retry_calls = Arc::clone(&retry_calls);
+                let retry_receiver = Arc::clone(&retry_receiver);
+                async move {
+                    retry_calls.fetch_add(1, Ordering::SeqCst);
+                    let mut ledger = retry_receiver.lock().unwrap();
+                    if !ledger.contains(&(sent.id.clone(), sent.command_id.clone())) {
+                        ledger.push((sent.id, sent.command_id));
+                    }
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(retried, Dispatch::Uncertain(_)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().len(), 1);
+        let mut expected = holder.clone();
+        expected.claim_token = None;
+        expected.claim_until = None;
+        expected.uncertain_at = None;
+        assert_eq!(
+            reconcile(pool.raw(), &store, &run_scope, &holder, true, now + 5_000)
+                .await
+                .unwrap(),
+            Reconciled::Delivered(expected)
+        );
+        let published = published_at(&pool, &stored_value.id).await.unwrap();
+        assert_eq!(processed_at(&pool, &stored_value.id).await, Some(published));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            receiver.lock().unwrap().clone(),
+            vec![(stored_value.id.clone(), stored_value.command_id.clone())]
+        );
+        let again_calls = Arc::clone(&calls);
+        let again_receiver = Arc::clone(&receiver);
+        let again = dispatch(
+            pool.raw(),
+            &store,
+            &run_scope,
+            &stored_value.id,
+            "claim-token-three-0123456789abcd",
+            now + 6_000,
+            move |sent: StoredIntent| {
+                let again_calls = Arc::clone(&again_calls);
+                let again_receiver = Arc::clone(&again_receiver);
+                async move {
+                    again_calls.fetch_add(1, Ordering::SeqCst);
+                    let mut ledger = again_receiver.lock().unwrap();
+                    if !ledger.contains(&(sent.id.clone(), sent.command_id.clone())) {
+                        ledger.push((sent.id, sent.command_id));
+                    }
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(again, Dispatch::Duplicate(_)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(receiver.lock().unwrap().len(), 1);
+        assert_eq!(published_at(&pool, &stored_value.id).await, Some(published));
+        assert_eq!(outbox_count(&pool).await, 1);
+        assert_eq!(step_count(&pool, "run-1", "a").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn late_ack_after_owner_release_denied_without_second_effect() {
+    fixture::with_database(4, |pool| async move {
+        let (run_scope, value) = seed_intent(&pool, "run-1").await;
+        let store = PgGraphRunStore::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::new(std::sync::Mutex::new(None::<StoredIntent>));
+        let receiver = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let sender_calls = Arc::clone(&calls);
+        let result = dispatch(
+            pool.raw(),
+            &store,
+            &run_scope,
+            &value.id,
+            "claim-token-one-0123456789abcdef",
+            db_now(&pool).await,
+            {
+                let captured = Arc::clone(&captured);
+                let receiver = Arc::clone(&receiver);
+                move |sent: StoredIntent| {
+                    let sender_calls = Arc::clone(&sender_calls);
+                    let captured = Arc::clone(&captured);
+                    let receiver = Arc::clone(&receiver);
+                    async move {
+                        *captured.lock().unwrap() = Some(sent.clone());
+                        sender_calls.fetch_add(1, Ordering::SeqCst);
+                        let key = (sent.id.clone(), sent.command_id.clone());
+                        let mut ledger = receiver.lock().unwrap();
+                        if !ledger.contains(&key) {
+                            ledger.push(key);
+                        }
+                        drop(ledger);
+                        Err(BusinessError::new(
+                            FailureKind::Unavailable,
+                            "SENDER_LOST",
+                            "The sender response was lost.",
+                        ))
+                    }
+                }
+            },
+        )
+        .await;
+        let error = match result {
+            Ok(outcome) => panic!("lost send unexpectedly settled: {outcome:?}"),
+            Err(error) => business(error),
+        };
+        assert_eq!(error.code, "SENDER_LOST");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            receiver.lock().unwrap().clone(),
+            vec![(value.id.clone(), value.command_id.clone())]
+        );
+        assert_eq!(published_at(&pool, &value.id).await, None);
+        assert_eq!(claim_fence(&pool, &value.id).await, 1);
+        let mut holder = captured.lock().unwrap().clone().unwrap();
+        holder.claim_token = Some("claim-token-one-0123456789abcdef".to_owned());
+        let released = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let run = store
+                .release_lease(&mut *tx, &run_scope, OWNER, db_now(&pool).await)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(released.checkpoint.status(), CheckpointStatus::Waiting);
+        assert_eq!(released.checkpoint.current_node(), Some("b"));
+        assert_eq!(released.lease_token, None);
+        assert_eq!(released.lease_until, None);
+        assert!(released.cursor_seq > value.aggregate_version);
+        let persisted = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let run = store.load(&mut *tx, &run_scope).await.unwrap().unwrap();
+            tx.rollback().await.unwrap();
+            run
+        };
+        assert_eq!(persisted.checkpoint.status(), CheckpointStatus::Waiting);
+        assert_eq!(persisted.checkpoint.revision(), released.checkpoint.revision());
+        assert_eq!(persisted.cursor_seq, released.cursor_seq);
+        assert_eq!(persisted.lease_token, None);
+        for delivered in [true, false] {
+            let error =
+                match reconcile(pool.raw(), &store, &run_scope, &holder, delivered, db_now(&pool).await).await
+                {
+                    Ok(outcome) => panic!("late ack after release unexpectedly reconciled: {outcome:?}"),
+                    Err(error) => business(error),
+                };
+            assert_eq!(error.code, "GRAPH_OUTBOX_STALE_VERSION");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(published_at(&pool, &value.id).await, None);
+            assert_eq!(processed_at(&pool, &value.id).await, None);
+            assert_eq!(claim_fence(&pool, &value.id).await, 1);
+            assert!(stored(&pool, &run_scope, &value.id).await.unwrap().uncertain_at.is_some());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(receiver.lock().unwrap().len(), 1);
+        }
+        let retry_calls = Arc::clone(&calls);
+        let retry_receiver = Arc::clone(&receiver);
+        let retried = dispatch(
+            pool.raw(),
+            &store,
+            &run_scope,
+            &value.id,
+            "claim-token-two-0123456789abcdef",
+            db_now(&pool).await,
+            move |sent: StoredIntent| {
+                let retry_calls = Arc::clone(&retry_calls);
+                let retry_receiver = Arc::clone(&retry_receiver);
+                async move {
+                    retry_calls.fetch_add(1, Ordering::SeqCst);
+                    let key = (sent.id.clone(), sent.command_id.clone());
+                    let mut ledger = retry_receiver.lock().unwrap();
+                    if !ledger.contains(&key) {
+                        ledger.push(key);
+                    }
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(retried, Dispatch::Uncertain(_)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            receiver.lock().unwrap().clone(),
+            vec![(value.id.clone(), value.command_id.clone())]
+        );
+        assert_eq!(published_at(&pool, &value.id).await, None);
+        assert_eq!(processed_at(&pool, &value.id).await, None);
+        assert_eq!(claim_fence(&pool, &value.id).await, 1);
+        assert_eq!(outbox_count(&pool).await, 1);
+        assert_eq!(step_count(&pool, "run-1", "a").await, 1);
     })
     .await;
 }

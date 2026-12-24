@@ -120,6 +120,19 @@ async fn initialize_committed(pool: &DatabasePool, company: &CompanyId) -> Outco
     outcome
 }
 
+async fn initialize_with_catalogue(
+    pool: &DatabasePool,
+    company: &CompanyId,
+    catalogue: &Catalogue,
+) -> Result<Outcome, Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let mut store = PgDefaultWorkflowSelectionStore::new();
+    let outcome = initialize(&mut *tx, &mut store, company, "finance", catalogue).await;
+    tx.commit().await.unwrap();
+    outcome
+}
+
 async fn initialize_racing_rival(pool: &DatabasePool, rival_sql: &'static str) -> Outcome {
     let rival = pool.raw().acquire().await.unwrap();
     let mut connection = pool.raw().acquire().await.unwrap();
@@ -185,6 +198,55 @@ async fn require_committed(
         require_active_selection(&mut *tx, &mut store, company, "finance", catalogue).await;
     tx.commit().await.unwrap();
     result
+}
+
+async fn tx_row(
+    connection: &mut PgConnection,
+    company_id: &str,
+) -> Option<(String, i64, String)> {
+    sqlx::query_as(
+        "SELECT workflow,version,origin FROM default_workflow_selections \
+         WHERE company_id=$1 AND product='finance'",
+    )
+    .bind(company_id)
+    .fetch_optional(connection)
+    .await
+    .unwrap()
+}
+
+struct RequireOutcome {
+    result: Result<Selection, Error>,
+    gated_runs: usize,
+    seen: Option<(String, i64, String)>,
+}
+
+async fn require_gated(pool: &DatabasePool, tenant: &CompanyId) -> RequireOutcome {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let mut store = PgDefaultWorkflowSelectionStore::new();
+    let mut gated_runs = 0;
+    let result = match require_active_selection(
+        &mut *tx,
+        &mut store,
+        tenant,
+        "finance",
+        &catalogue(),
+    )
+    .await
+    {
+        Ok(selection) => {
+            gated_runs += 1;
+            Ok(selection)
+        }
+        Err(error) => Err(error),
+    };
+    let seen = tx_row(&mut *tx, tenant.as_str()).await;
+    tx.rollback().await.unwrap();
+    RequireOutcome {
+        result,
+        gated_runs,
+        seen,
+    }
 }
 
 async fn insert_selection(
@@ -589,12 +651,66 @@ async fn require_correct_published_selection_without_writing() {
         assert_eq!(selection.workflow, "custom");
         assert_eq!(selection.version, 2);
         assert_eq!(selection.origin, Origin::Published);
-        let selection = require_committed(&pool, &company(), &Catalogue::default())
-            .await
-            .unwrap();
-        assert_eq!(selection.workflow, "custom");
-        assert_eq!(selection.version, 2);
-        assert_eq!(selection.origin, Origin::Published);
+        let error = business(
+            require_committed(&pool, &company(), &Catalogue::default())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reinstall_rejects_published_without_published_default_without_override() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "custom", 2, "published").await;
+        let error = business(
+            initialize_with_catalogue(&pool, &company(), &Catalogue::default())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let ambiguous = Catalogue::new([
+            WorkflowDefault::new("finance", "a", 1).unwrap(),
+            WorkflowDefault::new("finance", "b", 1).unwrap(),
+        ])
+        .unwrap();
+        let error = business(
+            initialize_with_catalogue(&pool, &company(), &ambiguous)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_AMBIGUOUS");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let outcome = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(outcome, Outcome::Preserved(ref taken) if taken.workflow == "custom" && taken.version == 2 && taken.origin == Origin::Published),
+            "{outcome:?}"
+        );
         assert_eq!(
             stored_row(&pool).await,
             ("custom".to_owned(), 2, "published".to_owned())
@@ -661,6 +777,77 @@ async fn require_stale_default_selection_denies_without_writing() {
             ("legacy".to_owned(), 3, "default".to_owned())
         );
         assert_eq!(selection_count(&pool).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pg_require_active_selection_gates_without_implicit_write() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let absent = require_gated(&pool, &company()).await;
+        let error = business(absent.result.unwrap_err());
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(absent.gated_runs, 0);
+        assert_eq!(absent.seen, None);
+        assert_eq!(selection_count(&pool).await, 0);
+        insert_selection(&pool, "company-2", "custom", 2, "published").await;
+        let other_only = require_gated(&pool, &company()).await;
+        let error = business(other_only.result.unwrap_err());
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(other_only.gated_runs, 0);
+        assert_eq!(other_only.seen, None);
+        assert_eq!(selection_count(&pool).await, 0);
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(count_for(&pool, "company-2").await, 1);
+        insert_selection(&pool, "company-1", "approve", 2, "default").await;
+        let stale = require_gated(&pool, &company()).await;
+        let error = business(stale.result.unwrap_err());
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(stale.gated_runs, 0);
+        assert_eq!(
+            stale.seen,
+            Some(("approve".to_owned(), 2, "default".to_owned()))
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 2, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        sqlx::query(
+            "UPDATE default_workflow_selections SET workflow='custom',version=2,origin='published' \
+             WHERE company_id='company-1' AND product='finance'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let published = require_gated(&pool, &company()).await;
+        let selection = published.result.unwrap();
+        assert_eq!(selection.product, "finance");
+        assert_eq!(selection.workflow, "custom");
+        assert_eq!(selection.version, 2);
+        assert_eq!(selection.origin, Origin::Published);
+        assert_eq!(published.gated_runs, 1);
+        assert_eq!(
+            published.seen,
+            Some(("custom".to_owned(), 2, "published".to_owned()))
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(count_for(&pool, "company-2").await, 1);
     })
     .await;
 }
@@ -1198,11 +1385,11 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.insert_revision(&mut *tx, &rev1).await.unwrap(),
+                store.insert_revision(&mut tx, &rev1).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             assert_eq!(
-                store.revision(&mut *tx, &tenant, "finance", "approve", 1).await.unwrap(),
+                store.revision(&mut tx, &tenant, "finance", "approve", 1).await.unwrap(),
                 Some(rev1.clone())
             );
             tx.commit().await.unwrap();
@@ -1211,7 +1398,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.insert_revision(&mut *tx, &rev1).await.unwrap(),
+                store.insert_revision(&mut tx, &rev1).await.unwrap(),
                 GraphRevisionInsert::Replayed
             );
             tx.commit().await.unwrap();
@@ -1220,7 +1407,7 @@ async fn graph_revision_store_round_trip() {
         {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
-            let error = business(store.insert_revision(&mut *tx, &conflicting).await.unwrap_err());
+            let error = business(store.insert_revision(&mut tx, &conflicting).await.unwrap_err());
             assert_eq!(error.code, "GRAPH_REVISION_CONFLICT");
             assert_eq!(error.kind, FailureKind::Conflict);
             tx.rollback().await.unwrap();
@@ -1229,19 +1416,19 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.revision(&mut *tx, &tenant, "finance", "approve", 1).await.unwrap(),
+                store.revision(&mut tx, &tenant, "finance", "approve", 1).await.unwrap(),
                 Some(rev1.clone())
             );
             assert_eq!(
-                store.revision(&mut *tx, &other, "finance", "approve", 1).await.unwrap(),
+                store.revision(&mut tx, &other, "finance", "approve", 1).await.unwrap(),
                 None
             );
             assert_eq!(
-                store.active(&mut *tx, &other, "finance", "approve").await.unwrap(),
+                store.active(&mut tx, &other, "finance", "approve").await.unwrap(),
                 None
             );
             assert_eq!(
-                store.revision(&mut *tx, &tenant, "finance", "approve", 2).await.unwrap(),
+                store.revision(&mut tx, &tenant, "finance", "approve", 2).await.unwrap(),
                 None
             );
             tx.rollback().await.unwrap();
@@ -1251,11 +1438,11 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.insert_revision(&mut *tx, &rev2).await.unwrap(),
+                store.insert_revision(&mut tx, &rev2).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             assert_eq!(
-                store.revision(&mut *tx, &tenant, "finance", "approve", 2).await.unwrap(),
+                store.revision(&mut tx, &tenant, "finance", "approve", 2).await.unwrap(),
                 Some(rev2.clone())
             );
             tx.rollback().await.unwrap();
@@ -1264,7 +1451,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.revision(&mut *tx, &tenant, "finance", "approve", 2).await.unwrap(),
+                store.revision(&mut tx, &tenant, "finance", "approve", 2).await.unwrap(),
                 None
             );
             tx.rollback().await.unwrap();
@@ -1274,7 +1461,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.insert_revision(&mut *tx, &rev2).await.unwrap(),
+                store.insert_revision(&mut tx, &rev2).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             tx.commit().await.unwrap();
@@ -1316,7 +1503,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.active(&mut *tx, &tenant, "finance", "approve").await.unwrap(),
+                store.active(&mut tx, &tenant, "finance", "approve").await.unwrap(),
                 Some(pointer(2, 2, 100, 200))
             );
             tx.rollback().await.unwrap();
@@ -1351,11 +1538,11 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.active(&mut *tx, &tenant, "finance", "approve").await.unwrap(),
+                store.active(&mut tx, &tenant, "finance", "approve").await.unwrap(),
                 Some(pointer(1, 3, 100, 300))
             );
             assert_eq!(
-                store.revision(&mut *tx, &tenant, "finance", "approve", 2).await.unwrap(),
+                store.revision(&mut tx, &tenant, "finance", "approve", 2).await.unwrap(),
                 Some(rev2.clone())
             );
             tx.rollback().await.unwrap();
@@ -1369,7 +1556,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.insert_revision(&mut *tx, &rev_other).await.unwrap(),
+                store.insert_revision(&mut tx, &rev_other).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
             tx.commit().await.unwrap();
@@ -1396,7 +1583,7 @@ async fn graph_revision_store_round_trip() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
-                store.active(&mut *tx, &other, "finance", "approve").await.unwrap(),
+                store.active(&mut tx, &other, "finance", "approve").await.unwrap(),
                 None
             );
             tx.rollback().await.unwrap();
@@ -1443,7 +1630,7 @@ async fn graph_revision_legacy_high_precision_activation_rejected_without_write(
                 let mut tx = connection.begin().await.unwrap();
                 let error = business(
                     store
-                        .revision(&mut *tx, &tenant, "finance", "approve", version)
+                        .revision(&mut tx, &tenant, "finance", "approve", version)
                         .await
                         .unwrap_err(),
                 );
@@ -1528,7 +1715,7 @@ async fn graph_revision_legacy_lossy_decimal_round_trip_rejected_without_pointer
             let mut tx = connection.begin().await.unwrap();
             let error = business(
                 store
-                    .revision(&mut *tx, &tenant, "finance", "approve", 1)
+                    .revision(&mut tx, &tenant, "finance", "approve", 1)
                     .await
                     .unwrap_err(),
             );
@@ -1576,7 +1763,7 @@ async fn graph_revision_legacy_lossy_decimal_round_trip_rejected_without_pointer
             let mut tx = connection.begin().await.unwrap();
             assert_eq!(
                 store
-                    .revision(&mut *tx, &tenant, "finance", "approve", version)
+                    .revision(&mut tx, &tenant, "finance", "approve", version)
                     .await
                     .unwrap(),
                 Some(expected)
@@ -1904,7 +2091,7 @@ async fn graph_run_insert_checks_denied_without_writing() {
         insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 1)
             .await
             .unwrap();
-        let cases: [(&str, Option<&str>, i64, Option<&str>, Option<i64>, i64, i64); 5] = [
+        let cases: [GraphRunCase<'_>; 5] = [
             ("bogus", None, 0, None, None, 100, 100),
             ("pending", Some("start"), 0, None, None, 100, 100),
             ("pending", None, 0, Some("tok"), None, 100, 100),
@@ -2369,7 +2556,7 @@ async fn graph_run_pg_store() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let result = store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            let result = store.start(&mut tx, &scope, "s", base + 1_000).await.unwrap();
             tx.commit().await.unwrap();
             result
         };
@@ -2399,7 +2586,7 @@ async fn graph_run_pg_store() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let result = store.start(&mut *tx, &scope, "s", base + 2_000).await.unwrap();
+            let result = store.start(&mut tx, &scope, "s", base + 2_000).await.unwrap();
             tx.commit().await.unwrap();
             result
         };
@@ -2411,7 +2598,7 @@ async fn graph_run_pg_store() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .acquire_lease(&mut *tx, &scope, "owner-1-token-0001", base + 3_000, base + 603_000)
+                .acquire_lease(&mut tx, &scope, "owner-1-token-0001", base + 3_000, base + 603_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2435,7 +2622,7 @@ async fn graph_run_pg_store() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .acquire_lease(&mut *tx, &scope, "owner-2-token-0002", base + 4_000, base + 604_000)
+                    .acquire_lease(&mut tx, &scope, "owner-2-token-0002", base + 4_000, base + 604_000)
                     .await
                     .unwrap_err(),
             );
@@ -2498,12 +2685,12 @@ async fn graph_run_pg_store() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            let run = store.load(&mut tx, &scope).await.unwrap().unwrap();
             let other = GraphRunScope {
                 company: CompanyId::new("company-2").unwrap(),
                 ..scope.clone()
             };
-            assert_eq!(store.load(&mut *tx, &other).await.unwrap(), None);
+            assert_eq!(store.load(&mut tx, &other).await.unwrap(), None);
             tx.rollback().await.unwrap();
             run
         };
@@ -2593,7 +2780,7 @@ async fn graph_run_pg_store() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .acquire_lease(&mut *tx, &scope, "owner-2-token-0002", base + 10_000, base + 610_000)
+                .acquire_lease(&mut tx, &scope, "owner-2-token-0002", base + 10_000, base + 610_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2679,7 +2866,7 @@ async fn graph_run_pg_store() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            let run = store.load(&mut tx, &scope).await.unwrap().unwrap();
             tx.rollback().await.unwrap();
             run
         };
@@ -2746,7 +2933,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let (run, start) = store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            let (run, start) = store.start(&mut tx, &scope, "s", base + 1_000).await.unwrap();
             tx.commit().await.unwrap();
             assert_eq!(start, GraphRunStart::Started);
             assert_eq!(run.start_node, "s");
@@ -2760,7 +2947,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .acquire_lease(&mut *tx, &scope, token, base + 2_000, until)
+                    .acquire_lease(&mut tx, &scope, token, base + 2_000, until)
                     .await
                     .unwrap_err(),
             );
@@ -2772,7 +2959,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .acquire_lease(&mut tx, &scope, OWNER, base + 2_000, base + 602_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2807,7 +2994,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let error = business(store.start(&mut *tx, &scope, "u", base + 4_000).await.unwrap_err());
+            let error = business(store.start(&mut tx, &scope, "u", base + 4_000).await.unwrap_err());
             assert_eq!(error.code, "GRAPH_RUN_START_CONFLICT");
             tx.rollback().await.unwrap();
         }
@@ -2815,7 +3002,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let (run, start) = store.start(&mut *tx, &scope, "s", base + 4_000).await.unwrap();
+            let (run, start) = store.start(&mut tx, &scope, "s", base + 4_000).await.unwrap();
             tx.commit().await.unwrap();
             assert_eq!(start, GraphRunStart::Replayed);
             assert_eq!(run.start_node, "s");
@@ -2877,7 +3064,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            let run = store.load(&mut tx, &scope).await.unwrap().unwrap();
             tx.rollback().await.unwrap();
             run
         };
@@ -2896,7 +3083,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let store = PgGraphRunStore::new();
             let run = store
                 .finish(
-                    &mut *tx,
+                    &mut tx,
                     &scope,
                     OWNER,
                     loaded.checkpoint.revision(),
@@ -2914,7 +3101,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            let run = store.load(&mut tx, &scope).await.unwrap().unwrap();
             tx.rollback().await.unwrap();
             run
         };
@@ -2924,7 +3111,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let store = PgGraphRunStore::new();
             let run = store
                 .finish(
-                    &mut *tx,
+                    &mut tx,
                     &scope,
                     OWNER,
                     fin_loaded.checkpoint.revision(),
@@ -2943,7 +3130,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let error = business(
                 store
                     .finish(
-                        &mut *tx,
+                        &mut tx,
                         &scope,
                         OWNER,
                         fin_loaded.checkpoint.revision() - 1,
@@ -2986,7 +3173,7 @@ async fn graph_run_nonalphabetical_replay_and_membership_guards() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .acquire_lease(&mut *tx, &scope, OTHER, base + 14_000, base + 614_000)
+                    .acquire_lease(&mut tx, &scope, OTHER, base + 14_000, base + 614_000)
                     .await
                     .unwrap_err(),
             );
@@ -3166,7 +3353,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            store.start(&mut tx, &scope, "s", base + 1_000).await.unwrap();
             tx.commit().await.unwrap();
         }
         let claimed = {
@@ -3174,7 +3361,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .acquire_lease(&mut tx, &scope, OWNER, base + 2_000, base + 602_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3188,7 +3375,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .acquire_lease(&mut *tx, &scope, OTHER, base - 3_600_000, base)
+                    .acquire_lease(&mut tx, &scope, OTHER, base - 3_600_000, base)
                     .await
                     .unwrap_err(),
             );
@@ -3202,7 +3389,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .acquire_lease(&mut *tx, &scope, OTHER, base + 603_000, base + 1_203_000)
+                    .acquire_lease(&mut tx, &scope, OTHER, base + 603_000, base + 1_203_000)
                     .await
                     .unwrap_err(),
             );
@@ -3246,7 +3433,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let error = business(
                 store
                     .finish(
-                        &mut *tx,
+                        &mut tx,
                         &scope,
                         OWNER,
                         claimed.checkpoint.revision(),
@@ -3266,7 +3453,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let store = PgGraphRunStore::new();
             let error = business(
                 store
-                    .release_lease(&mut *tx, &scope, OWNER, base - 61_000)
+                    .release_lease(&mut tx, &scope, OWNER, base - 61_000)
                     .await
                     .unwrap_err(),
             );
@@ -3280,7 +3467,7 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
             let run = store
-                .acquire_lease(&mut *tx, &scope, OTHER, base + 4_000, base + 604_000)
+                .acquire_lease(&mut tx, &scope, OTHER, base + 4_000, base + 604_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3375,9 +3562,9 @@ async fn graph_run_non_edge_completion_leaves_run_unchanged() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            store.start(&mut tx, &scope, "s", base + 1_000).await.unwrap();
             let claimed = store
-                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .acquire_lease(&mut tx, &scope, OWNER, base + 2_000, base + 602_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -3409,7 +3596,7 @@ async fn graph_run_non_edge_completion_leaves_run_unchanged() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let store = PgGraphRunStore::new();
-            let loaded = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            let loaded = store.load(&mut tx, &scope).await.unwrap().unwrap();
             tx.rollback().await.unwrap();
             loaded
         };

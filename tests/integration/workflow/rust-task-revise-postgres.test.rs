@@ -130,9 +130,19 @@ async fn execute(
     payload: &str,
     allow: bool,
 ) -> Result<CommandOutcome, Error> {
+    execute_keyed(pool, &format!("task:revise:{task}"), user, task, payload, allow).await
+}
+async fn execute_keyed(
+    pool: &DatabasePool,
+    key: &str,
+    user: &str,
+    task: &str,
+    payload: &str,
+    allow: bool,
+) -> Result<CommandOutcome, Error> {
     let operation = "task.revise".to_owned();
     let task = task.to_owned();
-    let key = format!("task:revise:{task}");
+    let key = key.to_owned();
     let user = user.to_owned();
     let payload = payload.to_owned();
     PgUnitOfWork::new(pool.clone())
@@ -224,6 +234,36 @@ async fn task_revise_updates_draft_configuration_and_persists_receipt_audit_and_
         .unwrap();
         assert!(replay.replayed);
         assert_eq!(replay.result, first.result);
+        let denied = execute(
+            &pool,
+            "other",
+            "task-1",
+            &input(
+                "Revised task",
+                &["approver"],
+                Some(1_893_463_200_000),
+                "Material revision",
+                1,
+            ),
+            true,
+        )
+        .await
+        .err()
+        .expect("a changed user cannot replay another actor's receipt");
+        assert_eq!(business(denied).code, "IDEMPOTENCY_CONFLICT");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
+        let version: i64 = sqlx::query_scalar("SELECT version FROM staff_tasks WHERE id='task-1'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(version, 2);
 
         let ordinary = execute(
             &pool,
@@ -342,13 +382,113 @@ async fn task_revise_policy_failures_leave_no_receipt() {
         .err()
         .expect("only the creator manages configuration");
         assert_eq!(business(unauthorized).code, "TASK_CREATOR_REQUIRED");
-        let receipts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM command_receipts WHERE command_id='task:revise:0001'",
-        )
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM command_receipts")
         .fetch_one(pool.raw())
         .await
         .unwrap();
         assert_eq!(receipts, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn task_revise_stale_version_cannot_reactivate_prior_approvals() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "UPDATE staff_tasks SET start_approvers_json='[\"prior-approver\"]' WHERE id='task-1';\
+             INSERT INTO approval_instances\
+             (id,company_id,record_type,record_id,phase,cycle,requester_user_id,assignee_user_id,state,current_step,version,created_at,updated_at) VALUES \
+             ('prior-approval','company','task','task-1','start',1,'creator','assignee','approved',0,2,1,1);\
+             INSERT INTO approval_steps(id,instance_id,ordinal,approver_user_id,authority,state) VALUES \
+             ('prior-step','prior-approval',0,'prior-approver','named','approved');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let revised = execute(
+            &pool,
+            "creator",
+            "task-1",
+            &input(
+                "Revised task",
+                &["approver"],
+                Some(1_893_463_200_000),
+                "Material revision",
+                1,
+            ),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(!revised.replayed);
+        let stale = execute_keyed(
+            &pool,
+            "task:revise:task-1:stale",
+            "creator",
+            "task-1",
+            &input(
+                "Stale restored",
+                &["prior-approver"],
+                Some(1_893_463_200_000),
+                "Restore prior approvals",
+                1,
+            ),
+            true,
+        )
+        .await
+        .err()
+        .expect("stale revision cannot restore prior approvals");
+        assert_eq!(
+            business(stale).code,
+            "TASK_REVISION_REQUIRES_APPROVAL_RESTART"
+        );
+        let row: (String, String, String, i64) = sqlx::query_as(
+            "SELECT title,start_approvers_json,state,version \
+             FROM staff_tasks WHERE id='task-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(row.0, "Revised task");
+        assert_eq!(row.1, "[\"approver\"]");
+        assert_eq!(row.2, "draft");
+        assert_eq!(row.3, 2);
+        let prior: (String, i64, String) = sqlx::query_as(
+            "SELECT i.state,i.version,s.state FROM approval_instances i \
+             JOIN approval_steps s ON s.instance_id=i.id WHERE i.id='prior-approval'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(prior.0, "superseded");
+        assert_eq!(prior.1, 3);
+        assert_eq!(prior.2, "approved");
+        let decisions: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT id,action,actor_user_id,reviewed_version FROM approval_decisions \
+             WHERE command_id='task:revise:task-1' AND instance_id='prior-approval'",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            decisions,
+            vec![(
+                "task:revise:task-1-prior-approval".into(),
+                "revise".into(),
+                "creator".into(),
+                1
+            )]
+        );
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events),\
+             (SELECT count(*) FROM approval_instances WHERE record_id='task-1')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1, 1));
     })
     .await;
 }
