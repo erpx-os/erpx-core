@@ -22,9 +22,10 @@
 .ppl-row-title{display:block;font-weight:600;overflow-wrap:anywhere}
 .ppl-row-sub{display:block;font-size:13px;color:var(--ui-muted,#586577);overflow-wrap:anywhere}
 .ppl-row-amount{font-variant-numeric:tabular-nums;white-space:nowrap;min-width:0;overflow-wrap:anywhere}
-.ppl-btn{background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border:0;border-radius:var(--ui-radius-md,9px);padding:10px 16px;cursor:pointer;font-size:14px;min-height:var(--ui-control-height,44px);max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;transition:background-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))}
+.ppl-btn{background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border:0;border-radius:var(--ui-radius-md,9px);padding:10px 16px;cursor:pointer;font-size:14px;min-height:var(--ui-control-height,44px);max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;text-decoration:none;transition:background-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))}
 .ppl-btn-ghost{background:none;color:var(--ui-brand,#2f69f5);border:1px solid var(--ui-line-strong,#b9c4d1)}
 .ppl-btn:disabled{opacity:.45;cursor:not-allowed}
+.ppl-root a.ppl-btn{display:inline-flex;align-items:center;justify-content:center}
 .ppl-pager{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
 .ppl-pager-label{font-size:14px;color:var(--ui-muted,#586577)}
 .ppl-error{color:var(--ui-red,#a43f39);font-size:14px}
@@ -53,7 +54,7 @@
 .ppl-days ul{margin:8px 0;padding-left:20px}
 .ppl-days li{padding:2px 0}
 .ppl-input:disabled{opacity:.6;cursor:not-allowed}
-.ppl-root button:focus-visible,.ppl-root input:focus-visible,.ppl-root select:focus-visible,.ppl-root textarea:focus-visible,.ppl-root summary:focus-visible{outline:3px solid var(--ui-brand,#2f69f5);outline-offset:2px}
+.ppl-root a:focus-visible,.ppl-root button:focus-visible,.ppl-root input:focus-visible,.ppl-root select:focus-visible,.ppl-root textarea:focus-visible,.ppl-root summary:focus-visible{outline:3px solid var(--ui-brand,#2f69f5);outline-offset:2px}
 .ppl-eyebrow,.ppl-h2,.ppl-muted,.ppl-label,.ppl-tile-label,.ppl-tile-caption,.ppl-count,.ppl-pager-label,.ppl-notice-title,.ppl-empty-title,.ppl-signin-title,.ppl-error,.ppl-check{overflow-wrap:anywhere}
 .ppl-row span{min-width:0}
 .ppl-days li,.ppl-days summary{overflow-wrap:anywhere;min-width:0}

@@ -48,6 +48,7 @@ use crate::port::{
     RosterTemplate, RosterWeek, Run, RunApprove, RunApproved, RunCalculate, RunCalculated,
     RunCancel, RunCancelled, CORRECTION_ACTIONS, RunCorrection, RunCorrectionDecision,
     RunCorrectionRequest, RunCorrectionView, RunCreate, RunDetail, RunPage, RunPost, RunPosted,
+    RunReadiness, RunReadinessBlocker,
     RunSubmitReview, RunSubmitted,
     BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail, BenefitElection,
     BenefitElectionCreate, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace,
@@ -124,6 +125,39 @@ pub fn scoped_view<'a, T>(
     match value {
         Some((tag, result)) if *tag == scope => view(Some(result)),
         _ => View::Wait,
+    }
+}
+
+pub fn view_error<'a, T>(
+    value: Option<&'a (usize, Result<T, PeopleError>)>,
+    scope: usize,
+) -> Option<&'a PeopleError> {
+    match scoped_view(value, scope) {
+        View::Fail(error) => Some(error),
+        _ => None,
+    }
+}
+
+pub fn view_waiting<T>(
+    value: Option<&(usize, Result<T, PeopleError>)>,
+    scope: usize,
+) -> bool {
+    matches!(scoped_view(value, scope), View::Wait)
+}
+
+pub fn home_error<'a, T, U>(
+    people: Option<&'a (usize, Result<T, PeopleError>)>,
+    runs: Option<&'a (usize, Result<U, PeopleError>)>,
+    scope: usize,
+) -> Option<&'a PeopleError> {
+    let people_error = view_error(people, scope);
+    let runs_error = view_error(runs, scope);
+    match (people_error, runs_error) {
+        (Some(PeopleError::Unauthorized), _) => people_error,
+        (_, Some(PeopleError::Unauthorized)) => runs_error,
+        (Some(error), _) if retryable(error) => Some(error),
+        (_, Some(error)) if retryable(error) => Some(error),
+        _ => None,
     }
 }
 
@@ -228,6 +262,44 @@ where
         }
         _ => true,
     }
+}
+
+pub const UNKNOWN_TEXT: &str =
+    "Previous submission outcome is unknown — resubmit the same preview to retry safely";
+pub const IN_FLIGHT_TEXT: &str =
+    "Previous submission is still in progress — wait for it to finish before previewing a changed draft";
+
+pub fn submit_unknown<D, T>(paired: &Option<(D, Result<T, PeopleError>)>, held: &Option<D>) -> bool
+where
+    D: PartialEq,
+{
+    let Some(held) = held else {
+        return false;
+    };
+    match paired {
+        Some((draft, Err(PeopleError::Unavailable(_)))) if held == draft => true,
+        _ => false,
+    }
+}
+
+pub fn submit_unsettled<D, T>(paired: &Option<(D, Result<T, PeopleError>)>, held: &Option<D>) -> bool
+where
+    D: PartialEq,
+{
+    let Some(held) = held else {
+        return false;
+    };
+    match paired {
+        Some((draft, Ok(_))) if held == draft => false,
+        Some((draft, Err(error))) if held == draft && !matches!(error, PeopleError::Unavailable(_)) => {
+            false
+        }
+        _ => true,
+    }
+}
+
+pub fn sibling_blocked<T>(held: bool, result: &Option<Result<T, PeopleError>>) -> bool {
+    held && (result.is_none() || matches!(result, Some(Err(PeopleError::Unavailable(_)))))
 }
 
 pub fn person_row(person: &Person) -> Row {
@@ -634,6 +706,13 @@ pub fn PeopleHome(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let (run_value, run_caption) = tile(scoped_view((*got_runs).as_ref(), scope_now), |page: &RunPage| {
         page.items.len()
     });
+    let failed = home_error((*got_people).as_ref(), (*got_runs).as_ref(), scope_now);
+    let retry_home = Callback::new(move |_: ()| {
+        let mut p = people;
+        p.restart();
+        let mut r = runs;
+        r.restart();
+    });
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -649,6 +728,9 @@ pub fn PeopleHome(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                     span { class: "ppl-tile-value", "{run_value}" }
                     span { class: "ppl-tile-caption", "{run_caption}" }
                 }
+            }
+            if let Some(error) = failed {
+                {fail_block(error, retry_home)}
             }
         }
     }
@@ -1037,6 +1119,42 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
             {PersonManageForm(port.clone(), id.clone())}
             {PersonAccessPanel(port.clone(), id.clone())}
         }
+    }
+}
+
+pub fn person_record_section_ok(section: &str) -> bool {
+    matches!(section, "" | "profile" | "work" | "pay" | "access")
+}
+
+pub fn person_record_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/directory")
+}
+
+fn person_record_denied(holding_slug: &str) -> Element {
+    let back = person_record_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Person", holding_slug)}
+            section { class: "ppl-card", aria_label: "Person record",
+                {not_found("Person")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to people" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PersonRecordSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if person_record_section_ok(&section) {
+        PersonRecord(port, holding_slug, id)
+    } else {
+        person_record_denied(&holding_slug)
     }
 }
 
@@ -3320,6 +3438,207 @@ fn run_post_view(
     }
 }
 
+pub fn run_readiness_selected(readiness: &RunReadiness, id: &str, version: i64) -> bool {
+    readiness.run_id == id && readiness.version == version
+}
+
+pub fn run_readiness_source_line(readiness: &RunReadiness) -> &'static str {
+    if readiness.source_fresh {
+        "Source inputs match the preview"
+    } else {
+        "Source inputs changed; recalculate before review"
+    }
+}
+
+pub fn run_readiness_next(readiness: &RunReadiness) -> Option<&'static str> {
+    match readiness.status.as_str() {
+        "draft" | "calculating" | "failed" => {
+            if readiness.ready_to_calculate {
+                Some("Next: calculate the payroll preview.")
+            } else {
+                Some("Resolve the blockers above, then calculate the payroll preview.")
+            }
+        }
+        "preview" => {
+            if readiness.ready_to_submit
+                && readiness
+                    .input_digest
+                    .as_deref()
+                    .is_some_and(run_digest_ok)
+            {
+                Some("Next: submit for review.")
+            } else {
+                Some("Recalculate the preview before submitting for review.")
+            }
+        }
+        "in_review" => Some("Awaiting an independent approver."),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ReadinessState {
+    Wait,
+    Fail(PeopleError),
+    Unavailable,
+    Ready(RunReadiness),
+}
+
+pub fn readiness_snapshot(
+    fetched: Option<&(usize, Option<(String, i64)>, Result<Option<RunReadiness>, PeopleError>)>,
+    scope: usize,
+    id: &str,
+    version: i64,
+) -> ReadinessState {
+    match fetched {
+        Some((tag, key, result)) if *tag == scope && key.as_ref() == Some(&(id.to_owned(), version)) => {
+            match result {
+                Ok(Some(readiness)) => {
+                    if run_readiness_selected(readiness, id, version) {
+                        ReadinessState::Ready(readiness.clone())
+                    } else {
+                        ReadinessState::Wait
+                    }
+                }
+                Ok(None) => ReadinessState::Unavailable,
+                Err(error) => ReadinessState::Fail(error.clone()),
+            }
+        }
+        _ => ReadinessState::Wait,
+    }
+}
+
+pub fn run_readiness_visible(state: &str) -> bool {
+    matches!(
+        state,
+        "draft" | "calculating" | "preview" | "failed" | "in_review"
+    )
+}
+
+pub fn run_readiness_blockers_shown<'a>(
+    readiness: &'a RunReadiness,
+    show_all: bool,
+) -> Vec<(usize, &'a RunReadinessBlocker)> {
+    let total = readiness.blockers.len();
+    let shown = if show_all { total } else { total.min(5) };
+    readiness.blockers.iter().take(shown).enumerate().collect()
+}
+
+pub fn run_readiness_source_href(
+    holding_slug: &str,
+    blocker: &RunReadinessBlocker,
+) -> Option<String> {
+    let href = blocker.href.as_deref()?;
+    if holding_slug.is_empty()
+        || holding_slug.contains('/')
+        || holding_slug.contains('\\')
+        || href.len() > 2048
+        || href.contains('\\')
+        || href.contains("//")
+        || href.contains(':')
+        || href.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        || href.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return None;
+    }
+    let base = format!("/holdings/{holding_slug}");
+    let prefix = format!("{base}/");
+    let mut resolved = if href.starts_with(&prefix) {
+        href.to_owned()
+    } else if href.starts_with("/people/") {
+        format!("{base}{href}")
+    } else {
+        return None;
+    };
+    if blocker.code == "COST_ASSIGNMENT_UNVERIFIED" {
+        resolved.push_str("#payroll-cost-assignments");
+    }
+    Some(resolved)
+}
+
+pub fn can_calculate_run_ready(detail: &RunDetail, readiness: Option<&RunReadiness>) -> bool {
+    can_calculate_run(detail)
+        && readiness.is_some_and(|ready| {
+            run_readiness_selected(ready, &detail.id, detail.version)
+                && ready.ready_to_calculate
+        })
+}
+
+pub fn can_submit_run_ready(detail: &RunDetail, readiness: Option<&RunReadiness>) -> bool {
+    can_submit_run_review(detail)
+        && readiness.is_some_and(|ready| {
+            run_readiness_selected(ready, &detail.id, detail.version)
+                && ready.ready_to_submit
+                && ready.source_fresh
+        })
+}
+
+#[allow(non_snake_case)]
+pub fn RunReadinessPanel(
+    holding_slug: String,
+    run_id: String,
+    version: i64,
+    state: ReadinessState,
+    retry: Callback<()>,
+) -> Element {
+    let mut show_all = use_signal(|| false);
+    let mut seen = use_signal(|| (run_id.clone(), version));
+    if *seen.peek() != (run_id.clone(), version) {
+        seen.set((run_id.clone(), version));
+        show_all.set(false);
+    }
+    let show = *show_all.read();
+    let retry_ready = Callback::new(move |_: ()| retry.call(()));
+    rsx! {
+        section { class: "ppl-card", aria_label: "Readiness and next action",
+            p { class: "ppl-label ppl-section-label", "Readiness and next action" }
+            match &state {
+                ReadinessState::Wait => rsx! { p { class: "ppl-muted", "Checking source data…" } },
+                ReadinessState::Fail(error) => fail_block(error, retry_ready),
+                ReadinessState::Unavailable => rsx! {
+                    p { class: "ppl-muted", "Readiness is unavailable for this run." }
+                },
+                ReadinessState::Ready(readiness) => {
+                    if !run_readiness_selected(readiness, &run_id, version) {
+                        rsx! { p { class: "ppl-muted", "Loading…" } }
+                    } else {
+                        rsx! {
+                            p { class: "ppl-muted", "{run_readiness_source_line(readiness)}" }
+                            if readiness.blockers.is_empty() {
+                                p { class: "ppl-muted", "No blocking issues" }
+                            }
+                            if !readiness.blockers.is_empty() {
+                                ul { class: "ppl-blockers",
+                                    for (index, blocker) in run_readiness_blockers_shown(readiness, show) {
+                                        li { key: "{blocker.code}:{index}",
+                                            "{blocker.message}"
+                                            if let Some(href) = run_readiness_source_href(&holding_slug, blocker) {
+                                                " · "
+                                                a { href: "{href}", "Open source" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if readiness.blockers.len() > 5 {
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    aria_expanded: "{show}",
+                                    onclick: move |_| { let now = *show_all.read(); show_all.set(!now); },
+                                    if show { "Show fewer issues" } else { "Show {readiness.blockers.len() - 5} more issues" }
+                                }
+                            }
+                            if let Some(next) = run_readiness_next(readiness) {
+                                p { class: "ppl-muted", "{next}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut scope_sig = use_signal(|| port_scope(&port));
@@ -3854,6 +4173,19 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             (fetched, p.get_run_detail(&want).await)
         }
     });
+    let mut ready_key = use_signal(|| None::<(String, i64)>);
+    let eighth = port.clone();
+    let run_ready = use_resource(move || {
+        let p = eighth.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let key = ready_key.read().clone();
+            match &key {
+                Some((want, _version)) => (fetched, key.clone(), p.get_run_readiness(want).await),
+                None => (fetched, key, Ok(None)),
+            }
+        }
+    });
     let mut calc_held = use_signal(|| None::<RunCalculateDraft>);
     let mut calc_error = use_signal(String::new);
     let fourth = port.clone();
@@ -3962,6 +4294,23 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
         View::Ready(Some(run)) => Some(run.clone()),
         _ => None,
     };
+    let ready_want = detail_run_now.clone().map(|run| (run.id.clone(), run.version));
+    if *ready_key.peek() != ready_want {
+        ready_key.set(ready_want);
+    }
+    let got_ready = run_ready.read();
+    let ready_snap = match &detail_run_now {
+        Some(run) => readiness_snapshot((*got_ready).as_ref(), scope_now, &run.id, run.version),
+        None => ReadinessState::Wait,
+    };
+    let ready_gate = match &ready_snap {
+        ReadinessState::Ready(ready) => Some(ready.clone()),
+        _ => None,
+    };
+    let retry_ready = Callback::new(move |_: ()| {
+        let mut r = run_ready;
+        r.restart();
+    });
     let approve_run_now = {
         let run_now = detail_run_now.clone();
         let want_now = id.clone();
@@ -4075,6 +4424,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let submit_calc_now = {
         let detail_now = detail_now.clone();
         let want_now = id.clone();
+        let ready_now = ready_gate.clone();
         let calc_res = run_calc;
         Callback::new(move |_: ()| {
             if calc_held.read().is_some() && (*calc_res.read()).is_none() {
@@ -4084,6 +4434,10 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             let Some(detail_val) = detail_now.clone() else {
                 return;
             };
+            if !can_calculate_run_ready(&detail_val, ready_now.as_ref()) {
+                calc_error.set("Reload the payroll run before calculating it.".to_owned());
+                return;
+            }
             let held_now = calc_held.read().clone();
             match plan_run_calculate(&held_now, &detail_val, &want_now) {
                 Some(draft) => {
@@ -4107,6 +4461,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let submit_review_now = {
         let detail_now = detail_now.clone();
         let want_now = id.clone();
+        let ready_now = ready_gate.clone();
         let submit_res = run_submit;
         Callback::new(move |_: ()| {
             if submit_held.read().is_some() && (*submit_res.read()).is_none() {
@@ -4116,6 +4471,11 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             let Some(detail_val) = detail_now.clone() else {
                 return;
             };
+            if !can_submit_run_ready(&detail_val, ready_now.as_ref()) {
+                submit_error
+                    .set("Refresh the payroll preview before submitting review.".to_owned());
+                return;
+            }
             let held_now = submit_held.read().clone();
             match plan_run_submit_review(&held_now, &detail_val, &want_now) {
                 Some(draft) => {
@@ -4234,6 +4594,8 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
         r.restart();
         let mut d = detail_res;
         d.restart();
+        let mut rr = run_ready;
+        rr.restart();
     });
     rsx! {
         div { class: "ppl-root",
@@ -4249,6 +4611,15 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                         } else {
                             rsx! {
                                 {run_detail(run)}
+                                if run_readiness_visible(&run.state) {
+                                    {RunReadinessPanel(
+                                        holding_slug.clone(),
+                                        run.id.clone(),
+                                        run.version,
+                                        ready_snap.clone(),
+                                        retry_ready,
+                                    )}
+                                }
                                 div { class: "ppl-form-actions",
                                     button {
                                         class: "ppl-btn ppl-btn-ghost",
@@ -4274,7 +4645,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                                             p { class: "ppl-error", role: "alert", "{calc_note}" }
                                         }
                                         {run_calculate_view(
-                                            can_calculate_run(detail),
+                                            can_calculate_run_ready(detail, ready_gate.as_ref()),
                                             calc_done.as_ref().filter(|done| done.id == run.id),
                                             calc_call_error.as_ref(),
                                             calculating,
@@ -4285,7 +4656,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                                             p { class: "ppl-error", role: "alert", "{submit_note}" }
                                         }
                                         {run_submit_view(
-                                            can_submit_run_review(detail),
+                                            can_submit_run_ready(detail, ready_gate.as_ref()),
                                             submit_done.as_ref().filter(|done| done.id == run.id),
                                             submit_call_error.as_ref(),
                                             submitting,
@@ -4361,6 +4732,42 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                 }
             }
         }
+    }
+}
+
+pub fn run_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn run_record_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/payroll/runs")
+}
+
+fn run_record_denied(holding_slug: &str) -> Element {
+    let back = run_record_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Payroll run", holding_slug)}
+            section { class: "ppl-card", aria_label: "Payroll run record",
+                {not_found("Payroll run")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to payroll runs" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RunRecordSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if run_record_section_ok(&section) {
+        RunRecord(port, holding_slug, id)
+    } else {
+        run_record_denied(&holding_slug)
     }
 }
 
@@ -4990,6 +5397,11 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         _ => None,
     };
     let deciding = decide_held_now.is_some() && decide_result.is_none();
+    let cancel_unknown =
+        matches!(cancel_result, Some(Err(PeopleError::Unavailable(_))));
+    let decide_unknown =
+        matches!(decide_result, Some(Err(PeopleError::Unavailable(_))));
+    let manage_busy = cancelling || deciding;
     let decide_note_text = decide_note.read().clone();
     let decide_note_err = decide_error.read().clone();
     let retry_detail = Callback::new(move |_: ()| {
@@ -5068,12 +5480,24 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     };
     let confirm_cancel = {
         let cancel_res = cancel;
+        let decide_res = decide;
         let ready = detail_ready.clone();
         let want = manage_id.clone();
         let reason_now = cancel_reason_text.clone();
         let done_now = cancelled.clone();
         Callback::new(move |_: ()| {
             if cancel_held.read().is_some() && (*cancel_res.read()).is_none() {
+                return;
+            }
+            let sib_held = decide_held.read().clone();
+            let sib_paired = (*decide_res.read()).clone().flatten();
+            let sib_result = match (&sib_paired, &sib_held) {
+                (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+                    Some(result.clone())
+                }
+                _ => None,
+            };
+            if sibling_blocked(sib_held.is_some(), &sib_result) {
                 return;
             }
             if done_now.is_some() {
@@ -5112,12 +5536,24 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     };
     let confirm_decide = {
         let decide_res = decide;
+        let cancel_res = cancel;
         let ready = detail_ready.clone();
         let want = manage_id.clone();
         let note_now = decide_note_text.clone();
         let done_now = decided.clone();
         Callback::new(move |action: String| {
             if decide_held.read().is_some() && (*decide_res.read()).is_none() {
+                return;
+            }
+            let sib_held = cancel_held.read().clone();
+            let sib_paired = (*cancel_res.read()).clone().flatten();
+            let sib_result = match (&sib_paired, &sib_held) {
+                (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+                    Some(result.clone())
+                }
+                _ => None,
+            };
+            if sibling_blocked(sib_held.is_some(), &sib_result) {
                 return;
             }
             if done_now.is_some() {
@@ -5218,21 +5654,21 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         summary.upcoming.clone(),
                         manage_now,
                         &manage_id,
-                        cancelling,
+                        manage_busy,
                     )}
                     {leave_group(
                         "Pending leave",
                         summary.pending.clone(),
                         manage_now,
                         &manage_id,
-                        cancelling,
+                        manage_busy,
                     )}
                     {leave_group(
                         "Leave history",
                         summary.history.clone(),
                         manage_now,
                         &manage_id,
-                        cancelling,
+                        manage_busy,
                     )}
                     if !summary.holidays.is_empty() {
                         p { class: "ppl-label ppl-section-label", "Upcoming holidays" }
@@ -5251,7 +5687,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                 h2 { class: "ppl-h2", "Leave request" }
                                 button {
                                     class: "ppl-btn ppl-btn-ghost",
-                                    disabled: cancelling,
+                                    disabled: manage_busy,
                                     onclick: move |_| close_manage.call(false),
                                     "Close"
                                 }
@@ -5329,7 +5765,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                             class: "ppl-input ppl-textarea",
                                             placeholder: "Explain why this leave should be cancelled.",
                                             value: "{cancel_reason_text}",
-                                            disabled: cancelling,
+                                            disabled: manage_busy,
                                             maxlength: "2048",
                                             oninput: move |event| cancel_reason.set(event.value()),
                                         }
@@ -5350,7 +5786,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                     div { class: "ppl-form-actions",
                                         button {
                                             class: "ppl-btn",
-                                            disabled: cancelling,
+                                            disabled: manage_busy || decide_unknown,
                                             onclick: move |_| confirm_cancel.call(()),
                                             if cancelling {
                                                 "Cancelling…"
@@ -5370,7 +5806,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                                 class: "ppl-input ppl-textarea",
                                                 placeholder: "Add a note for the requester.",
                                                 value: "{decide_note_text}",
-                                                disabled: deciding,
+                                                disabled: manage_busy,
                                                 maxlength: "2048",
                                                 oninput: move |event| decide_note.set(event.value()),
                                             }
@@ -5393,7 +5829,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                                 button {
                                                     key: "{action}",
                                                     class: "ppl-btn",
-                                                    disabled: deciding,
+                                                    disabled: manage_busy || cancel_unknown,
                                                     onclick: move |_| confirm_decide.call(action.to_owned()),
                                                     if deciding {
                                                         "Updating…"
@@ -7074,10 +7510,16 @@ fn payslip_browser(
             "Issued employee payslips will appear here after a payroll run is posted.",
         )
     };
+    let recoveries = payslip_recovery_list_path(&holding_slug);
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
             {head(title, &holding_slug)}
+            if run_id.is_none() {
+                p {
+                    a { class: "ppl-btn ppl-btn-ghost", href: "{recoveries}", "My specific payroll recovery agreements" }
+                }
+            }
             section { class: "ppl-card", aria_label: "Payslips",
                 h2 { class: "ppl-h2", "{title}" }
                 if waiting {
@@ -7252,6 +7694,7 @@ pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
     let got_export = export.read();
     let paired = (*got_export).clone().flatten();
     let exporting = asked.is_some() && paired.is_none();
+    let back = payslip_record_list_path(&holding_slug);
     let fetch_now = {
         let ready_now = ready.clone();
         let target = id.clone();
@@ -7281,7 +7724,10 @@ pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(found) => {
                         if !selected_payslip(found, &id) {
-                            rsx! { p { class: "ppl-muted", "Loading…" } }
+                            rsx! {
+                                {not_found("Issued payslip")}
+                                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to payslips" }
+                            }
                         } else {
                             rsx! {
                                 {payslip_detail_view(found)}
@@ -7292,6 +7738,55 @@ pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                 }
             }
         }
+    }
+}
+
+pub fn payslip_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn payslip_record_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/payslips")
+}
+
+pub fn payslip_recovery_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/payroll/recoveries")
+}
+
+fn payslip_record_denied(holding_slug: &str) -> Element {
+    let back = payslip_record_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Issued payslip", holding_slug)}
+            section { class: "ppl-card", aria_label: "Payslip record",
+                {not_found("Issued payslip")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to payslips" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PayslipRecordPane(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    PayslipRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn PayslipRecordSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if payslip_record_section_ok(&section) {
+        PayslipRecordPane(port, holding_slug, id)
+    } else {
+        payslip_record_denied(&holding_slug)
     }
 }
 
@@ -7420,6 +7915,10 @@ pub fn benefit_history_allows(purchase: Option<&BenefitPurchase>) -> bool {
 
 pub fn benefit_retry_allowed(purchase: Option<&BenefitPurchase>) -> bool {
     benefit_history_allows(purchase)
+}
+
+pub fn benefit_admin_visible(personal: bool) -> bool {
+    !personal
 }
 
 fn benefit_review_role(workspace: &BenefitWorkspace) -> bool {
@@ -7562,6 +8061,32 @@ pub fn benefit_record_act_allowed(workspace: &BenefitWorkspace) -> bool {
 
 pub fn benefit_election_act_allowed(detail: &BenefitDetail) -> bool {
     !election_actions(detail).is_empty()
+}
+
+pub fn benefit_self_edit(detail: &BenefitDetail) -> bool {
+    detail.is_owner && matches!(detail.election.status.as_str(), "elected" | "submitted")
+}
+
+pub fn benefit_provider_docs_visible(detail: &BenefitDetail) -> bool {
+    detail.can_manage_documents
+        || (detail.is_owner
+            && matches!(
+                detail.election.status.as_str(),
+                "acknowledged" | "released"
+            ))
+}
+
+pub fn benefit_booklet_editable(detail: &BenefitDetail) -> bool {
+    detail.can_manage_documents && benefit_purchase_allows(detail.purchase.as_ref(), true)
+}
+
+pub fn benefit_election_docs_editable(detail: &BenefitDetail) -> bool {
+    (detail.can_manage_documents || benefit_self_edit(detail))
+        && benefit_purchase_allows(detail.purchase.as_ref(), false)
+}
+
+pub fn benefit_provider_docs_editable(detail: &BenefitDetail) -> bool {
+    detail.can_manage_documents && benefit_purchase_allows(detail.purchase.as_ref(), false)
 }
 
 pub fn benefit_act_inputs_visible(
@@ -7856,14 +8381,40 @@ fn benefit_detail_view(detail: &BenefitDetail) -> Element {
     let history: Vec<String> = detail
         .history
         .iter()
-        .map(|event| join_bits(&[&event.action, &event.status, &event.actor_id, &event.reason]))
+        .map(|event| {
+            format!(
+                "Version {} · {}",
+                event.version,
+                join_bits(&[&event.action, &event.status, &event.actor_id, &event.reason])
+            )
+        })
         .collect();
+    let booklet_editable = benefit_booklet_editable(detail);
+    let election_docs_editable = benefit_election_docs_editable(detail);
+    let provider_docs_visible = benefit_provider_docs_visible(detail);
+    let provider_docs_editable = benefit_provider_docs_editable(detail);
+    let booklet_text = if booklet_editable {
+        "Plan documents are editable."
+    } else {
+        "Plan documents are read-only."
+    };
+    let election_docs_text = if election_docs_editable {
+        "Election documents are editable."
+    } else {
+        "Election documents are read-only."
+    };
+    let provider_docs_text = if provider_docs_editable {
+        "Provider documents are editable."
+    } else {
+        "Provider documents are read-only."
+    };
     rsx! {
         dl { class: "ppl-fields",
             div { class: "ppl-field", dt { "Plan" } dd { "{election.plan_name}" } }
             div { class: "ppl-field", dt { "Employee" } dd { "{election.employee_name}" } }
             div { class: "ppl-field", dt { "Coverage" } dd { "{election.coverage_type}" } }
             div { class: "ppl-field", dt { "Status" } dd { "{election.status}" } }
+            div { class: "ppl-field", dt { "Version" } dd { "{election.version}" } }
             div { class: "ppl-field", dt { "Employee deduction" } dd { "{money(election.employee_deduction_minor, &election.currency)}" } }
             div { class: "ppl-field", dt { "Employer cost" } dd { "{money(election.employer_cost_minor, &election.currency)}" } }
             div { class: "ppl-field", dt { "Effective from" } dd { "{election.effective_from}" } }
@@ -7875,7 +8426,18 @@ fn benefit_detail_view(detail: &BenefitDetail) -> Element {
             }
         }
         if let Some(payroll) = &detail.payroll {
-            p { class: "ppl-muted", "Payroll input {payroll.status} · {money(payroll.employee_deduction_minor, &payroll.currency)}" }
+            p { class: "ppl-muted", "Payroll input {payroll.status} · Released from election version {payroll.source_election_version} · {money(payroll.employee_deduction_minor, &payroll.currency)}" }
+        }
+        p { class: "ppl-label ppl-section-label", "Plan booklet" }
+        p { class: "ppl-muted", "Review the controlled plan booklet or coverage guide for the current plan revision. Published plan documents are self-visible to active employees." }
+        p { class: "ppl-muted", "{booklet_text}" }
+        p { class: "ppl-label ppl-section-label", "Election documents" }
+        p { class: "ppl-muted", "Review employee coverage-selection documents and later controlled revisions. Only the employee owner and dedicated Benefits document roles can access these files." }
+        p { class: "ppl-muted", "{election_docs_text}" }
+        if provider_docs_visible {
+            p { class: "ppl-label ppl-section-label", "Provider documents" }
+            p { class: "ppl-muted", "Review the provider acknowledgement, receipt, or coverage confirmation. Provider proof becomes self-visible only after acknowledgement is recorded." }
+            p { class: "ppl-muted", "{provider_docs_text}" }
         }
         if !actions.is_empty() {
             p { class: "ppl-muted", "Available actions: {actions}" }
@@ -8033,6 +8595,11 @@ fn benefits_browser(
         _ => None,
     };
     let detail_waiting = want.is_some() && (*got_detail).is_none();
+    let detail_missing = want.is_some()
+        && detail_ready.is_none()
+        && detail_error.is_none()
+        && !detail_waiting;
+    let admin_visible = benefit_admin_visible(personal);
     let clear_filters = Callback::new(move |_: ()| {
         query.set(String::new());
         status_pick.set(String::new());
@@ -8352,10 +8919,12 @@ fn benefits_browser(
             style { "{CSS}" }
             {head(title, &holding_slug)}
             section { class: "ppl-tiles", aria_label: "Benefits summary",
-                div { class: "ppl-tile",
-                    span { class: "ppl-tile-label", "Benefit plans" }
-                    span { class: "ppl-tile-value", "{plan_value}" }
-                    span { class: "ppl-tile-caption", "{plan_caption}" }
+                if admin_visible {
+                    div { class: "ppl-tile",
+                        span { class: "ppl-tile-label", "Benefit plans" }
+                        span { class: "ppl-tile-value", "{plan_value}" }
+                        span { class: "ppl-tile-caption", "{plan_caption}" }
+                    }
                 }
                 div { class: "ppl-tile",
                     span { class: "ppl-tile-label", "Elections" }
@@ -8376,6 +8945,7 @@ fn benefits_browser(
                         p { class: "ppl-muted", "{note}" }
                     }
                 }
+                if admin_visible {
                 section { class: "ppl-card", aria_label: "Record actions",
                     h2 { class: "ppl-h2", "Record actions" }
                     if act_inputs_visible {
@@ -8425,6 +8995,8 @@ fn benefits_browser(
                         }
                     }
                 }
+                }
+                if admin_visible {
                 section { class: "ppl-card", aria_label: "Benefit plans",
                     h2 { class: "ppl-h2", "Benefit plans" }
                     if found.plans.is_empty() {
@@ -8456,6 +9028,8 @@ fn benefits_browser(
                         }
                     }
                 }
+                }
+                if admin_visible {
                 section { class: "ppl-card", aria_label: "Enrollment windows",
                     h2 { class: "ppl-h2", "Enrollment windows" }
                     if found.windows.is_empty() {
@@ -8486,6 +9060,7 @@ fn benefits_browser(
                             }
                         }
                     }
+                }
                 }
                 section { class: "ppl-card", aria_label: "Benefit elections",
                     h2 { class: "ppl-h2", "Elections" }
@@ -8569,7 +9144,7 @@ fn benefits_browser(
                         }
                     }
                     {pager(filtered_total, page_now, prev_page, next_page)}
-                    if found.can_write && benefit_purchase_allows(found.purchase.as_ref(), true) {
+                    if admin_visible && found.can_write && benefit_purchase_allows(found.purchase.as_ref(), true) {
                         div { class: "ppl-form",
                             p { class: "ppl-label ppl-section-label", "Enroll" }
                             div { class: "ppl-fields",
@@ -8659,6 +9234,7 @@ fn benefits_browser(
                         }
                     }
                 }
+                if admin_visible {
                 section { class: "ppl-card", aria_label: "Dependents",
                     h2 { class: "ppl-h2", "Dependents" }
                     if found.dependents.is_empty() {
@@ -8755,6 +9331,7 @@ fn benefits_browser(
                         }
                     }
                 }
+                }
             }
             if want.is_some() {
                 section { class: "ppl-card ppl-detail", aria_label: "Benefit election record",
@@ -8772,22 +9349,27 @@ fn benefits_browser(
                     if let Some(error) = &detail_error {
                         {fail_block(error, retry_detail)}
                     }
+                    if detail_missing {
+                        {not_found("Benefit election")}
+                    }
                     if let Some(found) = &detail_ready {
                         {benefit_detail_view(found)}
-                        div { class: "ppl-form-actions",
-                            for action in election_actions(found) {
-                                button {
-                                    key: "{action}",
-                                    class: "ppl-btn ppl-btn-ghost",
-                                    disabled: act_busy,
-                                    onclick: move |_| act_election_now.call(action.to_owned()),
-                                    "{benefit_action_label(action)}"
+                        if admin_visible {
+                            div { class: "ppl-form-actions",
+                                for action in election_actions(found) {
+                                    button {
+                                        key: "{action}",
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        disabled: act_busy,
+                                        onclick: move |_| act_election_now.call(action.to_owned()),
+                                        "{benefit_action_label(action)}"
+                                    }
                                 }
                             }
-                        }
-                        if let Some(done) = &act_done {
-                            if done.id == found.election.id {
-                                p { class: "ppl-muted", aria_live: "polite", "Updated — {done.status} (version {done.version})" }
+                            if let Some(done) = &act_done {
+                                if done.id == found.election.id {
+                                    p { class: "ppl-muted", aria_live: "polite", "Updated — {done.status} (version {done.version})" }
+                                }
                             }
                         }
                     }
@@ -12878,6 +13460,169 @@ pub fn relationship_team_row(team: &RelationshipTeam) -> Row {
     }
 }
 
+pub fn relationship_section_ok(section: &str) -> bool {
+    matches!(section, "" | "users" | "organizations" | "teams")
+}
+
+pub fn relationship_section_shows(section: &str, part: &str) -> bool {
+    match section {
+        "" => matches!(part, "subjects" | "organizations" | "teams" | "units"),
+        "users" => part == "subjects",
+        "organizations" => part == "organizations",
+        "teams" => part == "teams",
+        _ => false,
+    }
+}
+
+pub fn relationship_section_operation(section: &str) -> &'static str {
+    match section {
+        "teams" => "team",
+        "users" => "subject",
+        _ => "organization",
+    }
+}
+
+pub fn relationship_external_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/external")
+}
+
+pub fn filter_relationship_organizations(
+    organizations: &[RelationshipOrganization],
+    query: &str,
+) -> Vec<RelationshipOrganization> {
+    let needle = query.trim().to_lowercase();
+    organizations
+        .iter()
+        .filter(|org| needle.is_empty() || org.name.to_lowercase().contains(&needle))
+        .cloned()
+        .collect()
+}
+
+pub fn filter_relationship_teams(
+    teams: &[RelationshipTeam],
+    query: &str,
+) -> Vec<RelationshipTeam> {
+    let needle = query.trim().to_lowercase();
+    teams
+        .iter()
+        .filter(|team| needle.is_empty() || team.name.to_lowercase().contains(&needle))
+        .cloned()
+        .collect()
+}
+
+pub fn relationship_organization_kind_label(kind: &str) -> &'static str {
+    if kind == "independent" {
+        "Independent contractor"
+    } else {
+        "External organization"
+    }
+}
+
+pub fn relationship_organization_user_count(
+    organization_id: &str,
+    subjects: &[RelationshipSubject],
+) -> usize {
+    subjects
+        .iter()
+        .filter(|subject| subject.organization_id.as_deref() == Some(organization_id))
+        .count()
+}
+
+pub fn relationship_organization_section_row(
+    org: &RelationshipOrganization,
+    subjects: &[RelationshipSubject],
+) -> Row {
+    Row {
+        id: org.id.clone(),
+        title: org.name.clone(),
+        sub: join_bits(&[
+            relationship_organization_kind_label(org.kind.as_str()),
+            &format!(
+                "{} users",
+                relationship_organization_user_count(&org.id, subjects)
+            ),
+        ]),
+        amount: format!("v{}", org.version),
+    }
+}
+
+pub fn relationship_team_organization_name(
+    team: &RelationshipTeam,
+    organizations: &[RelationshipOrganization],
+) -> String {
+    organizations
+        .iter()
+        .find(|org| org.id == team.organization_id)
+        .map(|org| org.name.clone())
+        .unwrap_or_else(|| team.organization_id.clone())
+}
+
+pub fn relationship_team_department_name(
+    team: &RelationshipTeam,
+    units: &[crate::port::RelationshipUnit],
+) -> String {
+    match &team.department_id {
+        Some(id) => units
+            .iter()
+            .find(|unit| &unit.id == id)
+            .map(|unit| unit.name.clone())
+            .unwrap_or_else(|| "No department".to_owned()),
+        None => "No department".to_owned(),
+    }
+}
+
+pub fn relationship_team_member_names(
+    team_id: &str,
+    subjects: &[RelationshipSubject],
+) -> Vec<String> {
+    subjects
+        .iter()
+        .filter(|subject| subject.team_id.as_deref() == Some(team_id))
+        .map(|subject| subject.name.clone())
+        .collect()
+}
+
+pub fn relationship_team_section_row(
+    team: &RelationshipTeam,
+    organizations: &[RelationshipOrganization],
+    units: &[crate::port::RelationshipUnit],
+    subjects: &[RelationshipSubject],
+) -> Row {
+    let members = relationship_team_member_names(&team.id, subjects);
+    let member_text = if members.is_empty() {
+        "No members".to_owned()
+    } else {
+        members.join(", ")
+    };
+    Row {
+        id: team.id.clone(),
+        title: team.name.clone(),
+        sub: join_bits(&[
+            &relationship_team_organization_name(team, organizations),
+            &format!(
+                "Works with: {}",
+                relationship_team_department_name(team, units)
+            ),
+            &member_text,
+        ]),
+        amount: format!("v{}", team.version),
+    }
+}
+
+fn relationship_section_denied(holding_slug: &str) -> Element {
+    let back = relationship_external_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("External relationships", holding_slug)}
+            section { class: "ppl-card", aria_label: "External relationships",
+                {not_found("External relationships")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to external relationships" }
+            }
+        }
+    }
+}
+
 pub fn relationship_unit_row(unit: &crate::port::RelationshipUnit) -> Row {
     Row {
         id: unit.id.clone(),
@@ -12925,6 +13670,29 @@ pub fn filter_relationships(
         })
         .cloned()
         .collect()
+}
+
+pub fn relationship_classification_initial(preset: &str) -> Option<String> {
+    let preset = preset.trim();
+    if preset.is_empty() {
+        None
+    } else {
+        Some(preset.to_owned())
+    }
+}
+
+pub fn relationship_classification_pick(pick: Option<&str>, classifications: &[String]) -> String {
+    if let Some(pick) = pick {
+        return pick.trim().to_owned();
+    }
+    if classifications
+        .iter()
+        .any(|classification| classification.trim().eq_ignore_ascii_case("external"))
+    {
+        "external".to_owned()
+    } else {
+        String::new()
+    }
 }
 
 pub fn selected_relationship_subject(subject: &RelationshipSubject, id: &str) -> bool {
@@ -13132,6 +13900,40 @@ pub fn plan_relationship_apply(
 
 #[allow(non_snake_case)]
 pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    relationships_list_inner(port, holding_slug, String::new(), String::new())
+}
+
+#[allow(non_snake_case)]
+pub fn RelationshipsUnclassified(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    relationships_list_inner(
+        port,
+        holding_slug,
+        "users".to_owned(),
+        "unclassified".to_owned(),
+    )
+}
+
+#[allow(non_snake_case)]
+pub fn RelationshipsSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    section: String,
+) -> Element {
+    if relationship_section_ok(&section) {
+        relationships_list_inner(port, holding_slug, section, String::new())
+    } else {
+        relationship_section_denied(&holding_slug)
+    }
+}
+
+fn relationships_list_inner(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    section: String,
+    classification_preset: String,
+) -> Element {
+    let section_now = section.clone();
+    let default_op = relationship_section_operation(&section).to_owned();
     let mut scope_sig = use_signal(|| port_scope(&port));
     let scope_now = port_scope(&port);
     let first = port.clone();
@@ -13140,9 +13942,11 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
         async move { let fetched = *scope_sig.read(); (fetched, p.get_relationships().await) }
     });
     let mut query = use_signal(String::new);
-    let mut class_pick = use_signal(String::new);
+    let preset_init = classification_preset.clone();
+    let mut class_pick =
+        use_signal(move || relationship_classification_initial(&preset_init));
     let mut page_no = use_signal(|| 0usize);
-    let mut op_pick = use_signal(|| "organization".to_owned());
+    let mut op_pick = use_signal(move || default_op.clone());
     let mut id_text = use_signal(String::new);
     let mut ver_text = use_signal(|| "0".to_owned());
     let mut name_text = use_signal(String::new);
@@ -13176,7 +13980,7 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now);
         query.set(String::new());
-        class_pick.set(String::new());
+        class_pick.set(relationship_classification_initial(&classification_preset));
         page_no.set(0);
         preview_held.set(None);
         submit_held.set(None);
@@ -13211,16 +14015,23 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
     let snapshot_ref = snapshot_now.as_ref().unwrap_or(&empty_snapshot);
     let total = snapshot_ref.subjects.len();
     let query_text = query.read().clone();
-    let class_text = class_pick.read().clone();
+    let class_options = classifications_of(snapshot_ref);
+    let class_default = if classification_preset.trim().is_empty() {
+        relationship_classification_pick(None, &class_options)
+    } else {
+        classification_preset.trim().to_owned()
+    };
+    let class_text =
+        relationship_classification_pick(class_pick.read().as_deref(), &class_options);
     let filtered = filter_relationships(&snapshot_ref.subjects, &query_text, &class_text);
     let filtered_total = filtered.len();
     let page_now = clamp_page(filtered_total, *page_no.read());
     let page_subjects = page_slice(&filtered, page_now);
-    let class_options = classifications_of(snapshot_ref);
-    let filtered_active = !query_text.trim().is_empty() || !class_text.trim().is_empty();
+    let filtered_active = !query_text.trim().is_empty() || class_text != class_default;
+    let preset_clear = classification_preset.clone();
     let clear_filters = Callback::new(move |_: ()| {
         query.set(String::new());
-        class_pick.set(String::new());
+        class_pick.set(relationship_classification_initial(&preset_clear));
         page_no.set(0);
     });
     let prev_page = Callback::new(move |_: ()| {
@@ -13357,6 +14168,24 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
     let organizations_now = snapshot_ref.organizations.clone();
     let teams_now = snapshot_ref.teams.clone();
     let units_now = snapshot_ref.units.clone();
+    let subjects_now = snapshot_ref.subjects.clone();
+    let orgs_view = if section_now == "organizations" {
+        filter_relationship_organizations(&organizations_now, &query_text)
+    } else {
+        organizations_now.clone()
+    };
+    let teams_view = if section_now == "teams" {
+        filter_relationship_teams(&teams_now, &query_text)
+    } else {
+        teams_now.clone()
+    };
+    let (rel_wait, rel_loaded, rel_error) = match scoped_view((*got).as_ref(), scope_now) {
+        View::Wait => (true, false, None),
+        View::Fail(error) => (false, false, Some(error.clone())),
+        View::Ready(_) => (false, true, None),
+    };
+    let query_text_org = query_text.clone();
+    let query_text_team = query_text.clone();
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -13377,9 +14206,18 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
                                 class: "ppl-input",
                                 value: "{form_now.operation}",
                                 onchange: move |event| op_pick.set(event.value()),
-                                option { value: "organization", "Organization" }
-                                option { value: "team", "Team" }
-                                option { value: "subject", "Subject" }
+                                if section_now != "teams" {
+                                    option { value: "organization", "Organization" }
+                                }
+                                if section_now.is_empty()
+                                    || section_now == "users"
+                                    || section_now == "teams"
+                                {
+                                    option { value: "team", "Team" }
+                                }
+                                if section_now.is_empty() || section_now == "users" {
+                                    option { value: "subject", "Subject" }
+                                }
                             }
                         }
                         div { class: "ppl-field",
@@ -13550,6 +14388,7 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
                     }
                 }
             }
+            if relationship_section_shows(&section_now, "subjects") {
             section { class: "ppl-card", aria_label: "People relationships",
                 h2 { class: "ppl-h2", "Subjects" }
                 match scoped_view((*got).as_ref(), scope_now) {
@@ -13580,7 +14419,7 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
                                             class: "ppl-input",
                                             value: "{class_text}",
                                             onchange: move |event| {
-                                                class_pick.set(event.value());
+                                                class_pick.set(Some(event.value()));
                                                 page_no.set(0);
                                             },
                                             option { value: "", "All classifications" }
@@ -13659,13 +14498,61 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
                     },
                 }
             }
-            if !organizations_now.is_empty() {
+            }
+            if relationship_section_shows(&section_now, "organizations")
+                && (section_now == "organizations" || !organizations_now.is_empty())
+            {
                 section { class: "ppl-card", aria_label: "External organizations",
                     h2 { class: "ppl-h2", "Organizations" }
+                    if section_now == "organizations" {
+                        if rel_wait {
+                            p { class: "ppl-muted", "Loading…" }
+                        }
+                        if let Some(error) = &rel_error {
+                            {fail_block(error, retry_list)}
+                        }
+                        if rel_loaded {
+                            div { class: "ppl-filters", role: "search",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-rel-org-search", "Search organizations" }
+                                    input {
+                                        id: "ppl-rel-org-search",
+                                        class: "ppl-input",
+                                        r#type: "search",
+                                        placeholder: "Organization name",
+                                        value: "{query_text_org}",
+                                        oninput: move |event| {
+                                            query.set(event.value());
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                        if rel_loaded && organizations_now.is_empty() {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-muted", "Add an external organization or an independent contractor affiliation." }
+                            }
+                        }
+                        if rel_loaded && !organizations_now.is_empty() && orgs_view.is_empty() {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-empty-title", "No organizations match" }
+                                p { class: "ppl-muted", "Try a different search or clear the search." }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| clear_filters.call(()),
+                                    "Clear search"
+                                }
+                            }
+                        }
+                    }
                     div { class: "ppl-rows",
-                        for org in organizations_now.clone() {
+                        for org in orgs_view.clone() {
                             {
-                                let row = relationship_organization_row(&org);
+                                let row = if section_now == "organizations" {
+                                    relationship_organization_section_row(&org, &subjects_now)
+                                } else {
+                                    relationship_organization_row(&org)
+                                };
                                 rsx! {
                                     div { key: "{row.id}", class: "ppl-row",
                                         span {
@@ -13703,18 +14590,73 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
                     }
                 }
             }
-            if !teams_now.is_empty() {
+            if relationship_section_shows(&section_now, "teams")
+                && (section_now == "teams" || !teams_now.is_empty())
+            {
                 section { class: "ppl-card", aria_label: "External teams",
                     h2 { class: "ppl-h2", "Teams" }
+                    if section_now == "teams" {
+                        if rel_wait {
+                            p { class: "ppl-muted", "Loading…" }
+                        }
+                        if let Some(error) = &rel_error {
+                            {fail_block(error, retry_list)}
+                        }
+                        if rel_loaded {
+                            div { class: "ppl-filters", role: "search",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-rel-team-search", "Search teams" }
+                                    input {
+                                        id: "ppl-rel-team-search",
+                                        class: "ppl-input",
+                                        r#type: "search",
+                                        placeholder: "Team name",
+                                        value: "{query_text_team}",
+                                        oninput: move |event| {
+                                            query.set(event.value());
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                        if rel_loaded && teams_now.is_empty() {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-muted", "No external teams. Create an organization first, then a team." }
+                            }
+                        }
+                        if rel_loaded && !teams_now.is_empty() && teams_view.is_empty() {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-empty-title", "No teams match" }
+                                p { class: "ppl-muted", "Try a different search or clear the search." }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| clear_filters.call(()),
+                                    "Clear search"
+                                }
+                            }
+                        }
+                    }
                     div { class: "ppl-rows",
-                        for team in teams_now.clone() {
+                        for team in teams_view.clone() {
                             {
-                                let row = relationship_team_row(&team);
+                                let row = if section_now == "teams" {
+                                    relationship_team_section_row(
+                                        &team,
+                                        &organizations_now,
+                                        &units_now,
+                                        &subjects_now,
+                                    )
+                                } else {
+                                    relationship_team_row(&team)
+                                };
                                 rsx! {
                                     div { key: "{row.id}", class: "ppl-row",
                                         span {
                                             span { class: "ppl-row-title", "{row.title}" }
                                             span { class: "ppl-row-sub", "{row.sub}" }
+                                            if section_now == "teams" {
+                                                span { class: "ppl-row-sub", "Team membership does not grant access." }
+                                            }
                                         }
                                         span { class: "ppl-row-amount", "{row.amount}" }
                                         if can_manage_now {
@@ -13746,7 +14688,7 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
                     }
                 }
             }
-            if !units_now.is_empty() {
+            if relationship_section_shows(&section_now, "units") && !units_now.is_empty() {
                 section { class: "ppl-card", aria_label: "Company units",
                     h2 { class: "ppl-h2", "Units" }
                     div { class: "ppl-rows",
@@ -14765,6 +15707,50 @@ mod tests {
     }
 
     #[test]
+    fn home_error_shows_first_retryable_failure_in_scope() {
+        let people_ok = (9usize, Ok(PersonPage { items: Vec::new() }));
+        let runs_ok = (9usize, Ok(RunPage { items: Vec::new() }));
+        let down = || PeopleError::Unavailable("down".to_owned());
+        let people_down: (usize, Result<PersonPage, PeopleError>) = (9usize, Err(down()));
+        let runs_down: (usize, Result<RunPage, PeopleError>) = (9usize, Err(down()));
+        assert_eq!(
+            home_error(Some(&people_down), Some(&runs_down), 9),
+            Some(&PeopleError::Unavailable("down".to_owned()))
+        );
+        assert_eq!(
+            home_error(Some(&people_ok), Some(&runs_down), 9),
+            Some(&PeopleError::Unavailable("down".to_owned()))
+        );
+        let people_denied: (usize, Result<PersonPage, PeopleError>) =
+            (9usize, Err(PeopleError::Unauthorized));
+        assert_eq!(
+            home_error(Some(&people_denied), Some(&runs_ok), 9),
+            Some(&PeopleError::Unauthorized)
+        );
+        let runs_denied: (usize, Result<RunPage, PeopleError>) =
+            (9usize, Err(PeopleError::Unauthorized));
+        assert_eq!(
+            home_error(Some(&people_down), Some(&runs_denied), 9),
+            Some(&PeopleError::Unauthorized)
+        );
+        assert_eq!(
+            home_error(Some(&people_denied), Some(&runs_down), 9),
+            Some(&PeopleError::Unauthorized)
+        );
+        let people_gone: (usize, Result<PersonPage, PeopleError>) =
+            (9usize, Err(PeopleError::NotFound));
+        assert_eq!(
+            home_error(Some(&people_gone), Some(&runs_down), 9),
+            Some(&PeopleError::Unavailable("down".to_owned()))
+        );
+        assert_eq!(home_error(Some(&people_gone), Some(&runs_ok), 9), None);
+        let stale_people: (usize, Result<PersonPage, PeopleError>) = (7usize, Err(down()));
+        let stale_runs: (usize, Result<RunPage, PeopleError>) = (7usize, Err(down()));
+        assert_eq!(home_error(Some(&stale_people), Some(&stale_runs), 9), None);
+        assert_eq!(home_error::<PersonPage, RunPage>(None, None, 9), None);
+    }
+
+    #[test]
     fn topic_view_hides_previous_scope_and_topic() {
         let data = HrTopicData {
             topic: "levels".to_owned(),
@@ -14787,6 +15773,58 @@ mod tests {
         assert!(topic_view(&stale_fail, 9, "levels").is_none());
         let none = None;
         assert!(topic_view(&none, 9, "levels").is_none());
+    }
+
+    #[test]
+    fn hr_topic_ready_only_on_loaded_topic() {
+        let data = HrTopicData {
+            topic: "levels".to_owned(),
+            rows: Vec::new(),
+        };
+        assert!(hr_topic_ready(&Some(Ok(data))));
+        assert!(!hr_topic_ready(&Some(Err(PeopleError::NotFound))));
+        assert!(!hr_topic_ready(&Some(Err(PeopleError::Unauthorized))));
+        assert!(!hr_topic_ready(&Some(Err(PeopleError::Unavailable(
+            "down".to_owned()
+        )))));
+        let none: Option<Result<HrTopicData, PeopleError>> = None;
+        assert!(!hr_topic_ready(&none));
+    }
+
+    #[test]
+    fn can_open_hr_topic_only_for_granted_topics() {
+        let topics = vec!["levels".to_owned(), "leave".to_owned()];
+        assert!(can_open_hr_topic(&topics, "levels"));
+        assert!(can_open_hr_topic(&topics, " leave "));
+        assert!(!can_open_hr_topic(&topics, "pay-groups"));
+        assert!(!can_open_hr_topic(&topics, ""));
+        assert!(!can_open_hr_topic(&[], "levels"));
+    }
+
+    #[test]
+    fn hr_settings_section_accepts_only_index_and_current_topics() {
+        assert!(hr_settings_section_ok(""));
+        assert!(hr_settings_section_ok("calendars"));
+        assert!(hr_settings_section_ok("leave"));
+        assert!(!hr_settings_section_ok("bogus"));
+        assert!(!hr_settings_section_ok(" calendars"));
+        assert!(!hr_settings_section_ok("calendars/extra"));
+        assert_eq!(
+            hr_settings_list_path("acme"),
+            "/holdings/acme/people-organization/people/hr-settings"
+        );
+    }
+
+    #[test]
+    fn hr_settings_initial_topic_preselects_only_list_topics() {
+        assert_eq!(hr_settings_initial_topic("leave"), "leave");
+        assert_eq!(hr_settings_initial_topic("pay-groups"), "pay-groups");
+        assert_eq!(hr_settings_initial_topic("levels"), "levels");
+        assert_eq!(hr_settings_initial_topic(""), "");
+        assert_eq!(hr_settings_initial_topic("calendars"), "");
+        assert_eq!(hr_settings_initial_topic("bogus"), "");
+        assert_eq!(hr_settings_initial_topic(" leave"), "");
+        assert_eq!(hr_settings_initial_topic("leave/extra"), "");
     }
 
     #[test]
@@ -15148,6 +16186,39 @@ mod tests {
         let missing: Option<(String, Result<String, PeopleError>)> =
             Some(("a".to_owned(), Err(PeopleError::NotFound)));
         assert!(!submit_blocked(&missing, &held, true));
+        assert!(!submit_unsettled::<String, String>(&None, &None));
+        assert!(submit_unsettled(&None, &held));
+        assert!(submit_unsettled(&unknown, &held));
+        assert!(!submit_unsettled(&invalid, &held));
+        assert!(!submit_unsettled(&expired, &held));
+        assert!(!submit_unsettled(&done, &held));
+        assert!(submit_unsettled(&stale, &held));
+        assert!(!submit_unsettled(&missing, &held));
+        assert!(!submit_unknown::<String, String>(&None, &None));
+        assert!(!submit_unknown(&None, &held));
+        assert!(submit_unknown(&unknown, &held));
+        assert!(!submit_unknown(&invalid, &held));
+        assert!(!submit_unknown(&done, &held));
+        assert!(!submit_unknown(&stale, &held));
+        let stale_unknown: Option<(String, Result<String, PeopleError>)> =
+            Some(("b".to_owned(), Err(PeopleError::Unavailable("x".to_owned()))));
+        assert!(!submit_unknown(&stale_unknown, &held));
+        assert!(submit_unsettled(&stale_unknown, &held));
+        assert_ne!(IN_FLIGHT_TEXT, UNKNOWN_TEXT);
+    }
+
+    #[test]
+    fn sibling_blocked_in_flight_and_unknown_outcome() {
+        assert!(!sibling_blocked::<String>(false, &None));
+        assert!(sibling_blocked::<String>(true, &None));
+        let unknown = Some(Err(PeopleError::Unavailable("x".to_owned())));
+        assert!(sibling_blocked(true, &unknown));
+        let invalid = Some(Err(PeopleError::Invalid("x".to_owned())));
+        assert!(!sibling_blocked(true, &invalid));
+        let expired = Some(Err(PeopleError::Unauthorized));
+        assert!(!sibling_blocked(true, &expired));
+        let done = Some(Ok("done".to_owned()));
+        assert!(!sibling_blocked(true, &done));
     }
 
     #[test]
@@ -15712,6 +16783,185 @@ mod tests {
     }
 
     #[test]
+    fn run_readiness_lines_match_server_status_and_flags() {
+        let readiness = |status: &str,
+                         ready_to_calculate: bool,
+                         ready_to_submit: bool,
+                         source_fresh: bool,
+                         digest: Option<String>|
+         -> RunReadiness {
+            RunReadiness {
+                run_id: "run-1".to_owned(),
+                status: status.to_owned(),
+                version: 2,
+                input_digest: digest,
+                ready_to_calculate,
+                ready_to_submit,
+                ready_to_approve: false,
+                source_fresh,
+                blockers: Vec::new(),
+            }
+        };
+        let draft = readiness("draft", true, false, true, None);
+        assert!(run_readiness_selected(&draft, "run-1", 2));
+        assert!(!run_readiness_selected(&draft, "run-2", 2));
+        assert!(!run_readiness_selected(&draft, "run-1", 3));
+        assert_eq!(
+            run_readiness_source_line(&draft),
+            "Source inputs match the preview"
+        );
+        assert_eq!(
+            run_readiness_next(&draft),
+            Some("Next: calculate the payroll preview.")
+        );
+        let blocked = readiness("failed", false, false, false, None);
+        assert_eq!(
+            run_readiness_source_line(&blocked),
+            "Source inputs changed; recalculate before review"
+        );
+        assert_eq!(
+            run_readiness_next(&blocked),
+            Some("Resolve the blockers above, then calculate the payroll preview.")
+        );
+        let preview = readiness("preview", true, true, true, Some("a".repeat(64)));
+        assert_eq!(run_readiness_next(&preview), Some("Next: submit for review."));
+        let stale = readiness("preview", true, true, true, None);
+        assert_eq!(
+            run_readiness_next(&stale),
+            Some("Recalculate the preview before submitting for review.")
+        );
+        let in_review = readiness("in_review", true, false, true, Some("a".repeat(64)));
+        assert_eq!(
+            run_readiness_next(&in_review),
+            Some("Awaiting an independent approver.")
+        );
+        let posted = readiness("posted", false, false, true, Some("a".repeat(64)));
+        assert_eq!(run_readiness_next(&posted), None);
+    }
+
+    #[test]
+    fn run_readiness_visible_gates_hrefs_caps_and_action_flags() {
+        for state in ["draft", "calculating", "preview", "failed", "in_review"] {
+            assert!(run_readiness_visible(state), "{state}");
+        }
+        for state in ["approved", "posted", "cancelled", ""] {
+            assert!(!run_readiness_visible(state), "{state}");
+        }
+
+        let blocker = |code: &str, href: Option<&str>| RunReadinessBlocker {
+            code: code.to_owned(),
+            message: "Missing.".to_owned(),
+            href: href.map(|value| value.to_owned()),
+        };
+        assert_eq!(
+            run_readiness_source_href(
+                "acme",
+                &blocker("COMPENSATION_MISSING", Some("/people/person-9"))
+            )
+            .as_deref(),
+            Some("/holdings/acme/people/person-9")
+        );
+        assert_eq!(
+            run_readiness_source_href(
+                "acme",
+                &blocker(
+                    "TIME_COST_EVIDENCE_MISSING",
+                    Some("/holdings/acme/people-organization/people/directory")
+                )
+            )
+            .as_deref(),
+            Some("/holdings/acme/people-organization/people/directory")
+        );
+        assert_eq!(
+            run_readiness_source_href(
+                "acme",
+                &blocker("COST_ASSIGNMENT_UNVERIFIED", Some("/people/person-9"))
+            )
+            .as_deref(),
+            Some("/holdings/acme/people/person-9#payroll-cost-assignments")
+        );
+        for bad in [
+            "https://evil.example/people/x",
+            "//evil.example/x",
+            "/holdings/other/people/x",
+            "javascript:alert(1)",
+            "/people/../secret",
+            "/api/v1/holdings/acme/people",
+        ] {
+            assert_eq!(
+                run_readiness_source_href("acme", &blocker("X", Some(bad))),
+                None,
+                "{bad}"
+            );
+        }
+        assert_eq!(run_readiness_source_href("acme", &blocker("X", None)), None);
+
+        let ready = |blockers: Vec<RunReadinessBlocker>| RunReadiness {
+            run_id: "run-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 2,
+            input_digest: None,
+            ready_to_calculate: true,
+            ready_to_submit: false,
+            ready_to_approve: false,
+            source_fresh: true,
+            blockers,
+        };
+        let many = ready(
+            (0..7)
+                .map(|index| {
+                    let mut item = blocker("B", None);
+                    item.message = format!("Issue {index}");
+                    item
+                })
+                .collect(),
+        );
+        let capped = run_readiness_blockers_shown(&many, false);
+        assert_eq!(capped.len(), 5);
+        assert_eq!(capped[0].0, 0);
+        assert_eq!(capped[4].0, 4);
+        assert_eq!(run_readiness_blockers_shown(&many, true).len(), 7);
+
+        let key = Some(("run-1".to_owned(), 2));
+        let fetched = (1usize, key.clone(), Ok(Some(ready(Vec::new()))));
+        let snap = readiness_snapshot(Some(&fetched), 1, "run-1", 2);
+        assert!(matches!(snap, ReadinessState::Ready(_)));
+        let stale = readiness_snapshot(Some(&fetched), 1, "run-1", 3);
+        assert!(matches!(stale, ReadinessState::Wait));
+        let other_scope = readiness_snapshot(Some(&fetched), 2, "run-1", 2);
+        assert!(matches!(other_scope, ReadinessState::Wait));
+        let empty = (1usize, key, Ok(None));
+        let missing = readiness_snapshot(Some(&empty), 1, "run-1", 2);
+        assert!(matches!(missing, ReadinessState::Unavailable));
+        let unkeyed = (1usize, None, Ok(None));
+        let pending = readiness_snapshot(Some(&unkeyed), 1, "run-1", 2);
+        assert!(matches!(pending, ReadinessState::Wait));
+
+        let draft = run_detail("draft", "preview", 2);
+        let calc_ready = ready(Vec::new());
+        assert!(can_calculate_run_ready(&draft, Some(&calc_ready)));
+        assert!(!can_calculate_run_ready(&draft, None));
+        let mut stale_calc = calc_ready.clone();
+        stale_calc.version = 1;
+        assert!(!can_calculate_run_ready(&draft, Some(&stale_calc)));
+        let mut blocked_calc = calc_ready.clone();
+        blocked_calc.ready_to_calculate = false;
+        assert!(!can_calculate_run_ready(&draft, Some(&blocked_calc)));
+
+        let preview = run_detail("preview", "production", 2);
+        let mut submit_ready = ready(Vec::new());
+        submit_ready.status = "preview".to_owned();
+        submit_ready.ready_to_submit = true;
+        submit_ready.source_fresh = false;
+        assert!(!can_submit_run_ready(&preview, Some(&submit_ready)));
+        submit_ready.source_fresh = true;
+        assert!(can_submit_run_ready(&preview, Some(&submit_ready)));
+        submit_ready.version = 99;
+        assert!(!can_submit_run_ready(&preview, Some(&submit_ready)));
+        assert!(!can_submit_run_ready(&preview, None));
+    }
+
+    #[test]
     fn run_lifecycle_plans_validate_and_reuse_keys() {
         let preview = run_detail("preview", "production", 2);
         let calc = plan_run_calculate(&None, &preview, "run-1").expect("calc draft");
@@ -15968,15 +17218,24 @@ pub fn can_request_advance(workspace: &AdvanceWorkspace, engagement_id: &str) ->
     advance_option(workspace, engagement_id).is_some()
 }
 
-pub fn can_decide_advance(item: &AdvanceItem, action: &str) -> bool {
-    item.status == "pending" && ADVANCE_DECIDE_ACTIONS.contains(&action.trim())
+pub fn can_decide_advance(_workspace: &AdvanceWorkspace, item: &AdvanceItem, action: &str) -> bool {
+    if item.status != "pending" || !ADVANCE_DECIDE_ACTIONS.contains(&action.trim()) {
+        return false;
+    }
+    if item.requested_by.trim().is_empty() {
+        return false;
+    }
+    false
 }
 
-pub fn advance_decide_actions(item: &AdvanceItem) -> Vec<&'static str> {
-    if item.status != "pending" {
-        return Vec::new();
-    }
-    ADVANCE_DECIDE_ACTIONS.to_vec()
+pub fn advance_decide_actions(
+    workspace: &AdvanceWorkspace,
+    item: &AdvanceItem,
+) -> Vec<&'static str> {
+    ADVANCE_DECIDE_ACTIONS
+        .into_iter()
+        .filter(|action| can_decide_advance(workspace, item, action))
+        .collect()
 }
 
 fn amount_minor_of(value: &str) -> Option<i64> {
@@ -16079,8 +17338,8 @@ pub struct AdvanceDecideForm {
 }
 
 impl AdvanceDecideForm {
-    pub fn error(&self, item: &AdvanceItem) -> Option<String> {
-        if !can_decide_advance(item, &self.action) {
+    pub fn error(&self, workspace: &AdvanceWorkspace, item: &AdvanceItem) -> Option<String> {
+        if !can_decide_advance(workspace, item, &self.action) {
             return Some("This advance cannot take that decision now.".to_owned());
         }
         let reason = self.reason.trim();
@@ -16090,12 +17349,16 @@ impl AdvanceDecideForm {
         None
     }
 
-    pub fn ok(&self, item: &AdvanceItem) -> bool {
-        self.error(item).is_none()
+    pub fn ok(&self, workspace: &AdvanceWorkspace, item: &AdvanceItem) -> bool {
+        self.error(workspace, item).is_none()
     }
 
-    pub fn request(&self, item: &AdvanceItem) -> Option<AdvanceDecision> {
-        if !self.ok(item) {
+    pub fn request(
+        &self,
+        workspace: &AdvanceWorkspace,
+        item: &AdvanceItem,
+    ) -> Option<AdvanceDecision> {
+        if !self.ok(workspace, item) {
             return None;
         }
         Some(AdvanceDecision {
@@ -16115,10 +17378,11 @@ pub struct AdvanceDecideDraft {
 
 pub fn plan_advance_decide(
     current: &Option<AdvanceDecideDraft>,
+    workspace: &AdvanceWorkspace,
     item: &AdvanceItem,
     form: &AdvanceDecideForm,
 ) -> Option<AdvanceDecideDraft> {
-    let req = form.request(item)?;
+    let req = form.request(workspace, item)?;
     if let Some(held) = current {
         if held.req == req && key_ok(&held.key) {
             return Some(held.clone());
@@ -16165,6 +17429,12 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         state_pick.set(String::new());
         page_no.set(0);
         held.set(None);
+        f_engagement.set(String::new());
+        f_amount.set(String::new());
+        f_count.set("3".to_owned());
+        f_first.set(String::new());
+        f_reason.set(String::new());
+        note.set(String::new());
     }
     let second = port.clone();
     let sent = use_resource(move || {
@@ -16225,6 +17495,10 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         _ => None,
     };
     let busy = held_now.is_some() && result_now.is_none();
+    let refresh_list = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
     let done_text = match &result_now {
         Some(Ok(done)) => Some(format!("Advance requested · {} · version {}", done.id, done.version)),
         _ => None,
@@ -16365,6 +17639,9 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                         {pager(filtered_total, page_now, prev_page, next_page)}
                         if let Some(found) = &workspace_now {
+                            if found.options.is_empty() {
+                                p { class: "ppl-muted", "No active pay-group engagement is available for an advance." }
+                            }
                             if !found.options.is_empty() {
                                 h3 { class: "ppl-h2", "Request an advance" }
                                 div { class: "ppl-filters",
@@ -16429,6 +17706,11 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                 }
                                 if let Some(text) = done_text {
                                     p { class: "ppl-muted", role: "status", "{text}" }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| refresh_list.call(()),
+                                        "Refresh advances"
+                                    }
                                 }
                                 if let Some(text) = error_text {
                                     p { class: "ppl-error", role: "alert", "{text}" }
@@ -16466,6 +17748,9 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now);
         held.set(None);
+        f_action.set("approve".to_owned());
+        f_reason.set(String::new());
+        note.set(String::new());
     }
     let second = port.clone();
     let sent = use_resource(move || {
@@ -16501,6 +17786,10 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
         _ => None,
     };
     let busy = held_now.is_some() && result_now.is_none();
+    let refresh_record = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
     let done_text = match &result_now {
         Some(Ok(done)) => Some(format!("Decision recorded · {} · version {}", done.status, done.version)),
         _ => None,
@@ -16511,6 +17800,7 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
     };
     let submit = {
         let item_snap = item_now.clone();
+        let workspace_snap = workspace_now.clone();
         let sent_res = sent;
         Callback::new(move |_: ()| {
             if held.read().is_some() && (*sent_res.read()).is_none() {
@@ -16520,12 +17810,15 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
             let Some(item) = item_snap.clone() else {
                 return;
             };
+            let Some(workspace) = workspace_snap.clone() else {
+                return;
+            };
             let form = AdvanceDecideForm {
                 action: f_action.read().clone(),
                 reason: f_reason.read().clone(),
             };
             let held_now = held.read().clone();
-            match plan_advance_decide(&held_now, &item, &form) {
+            match plan_advance_decide(&held_now, &workspace, &item, &form) {
                 Some(draft) => {
                     let paired = (*sent_res.read()).clone().flatten();
                     let replacing = held_now.as_ref() != Some(&draft);
@@ -16540,13 +17833,20 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                 }
                 None => {
                     note.set(
-                        form.error(&item)
+                        form.error(&workspace, &item)
                             .unwrap_or_else(|| "Review this decision and try again.".to_owned()),
                     );
                 }
             }
         })
     };
+    let actions_now = match (&workspace_now, &item_now) {
+        (Some(workspace), Some(item)) => advance_decide_actions(workspace, item),
+        _ => Vec::new(),
+    };
+    if !actions_now.is_empty() && !actions_now.contains(&f_action.read().trim()) {
+        f_action.set(actions_now[0].to_owned());
+    }
     let f_action_text = f_action.read().clone();
     let f_reason_text = f_reason.read().clone();
     let note_text = note.read().clone();
@@ -16562,7 +17862,7 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                         if let Some(item) = &item_now {
                             {advance_detail(item)}
                             {
-                                let actions = advance_decide_actions(item);
+                                let actions = actions_now.clone();
                                 if !actions.is_empty() {
                                     rsx! {
                                         h3 { class: "ppl-h2", "Decide this advance" }
@@ -16601,11 +17901,16 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                             }
                             if let Some(text) = done_text {
                                 p { class: "ppl-muted", role: "status", "{text}" }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| refresh_record.call(()),
+                                    "Refresh advance"
+                                }
                             }
                             if let Some(text) = error_text {
                                 p { class: "ppl-error", role: "alert", "{text}" }
                             }
-                            if item.status == "pending" {
+                            if !actions_now.is_empty() {
                                 div { class: "ppl-form-actions",
                                     button {
                                         class: "ppl-btn",
@@ -16622,6 +17927,74 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod advance_tests {
+    use super::*;
+
+    fn item(status: &str, requested_by: &str) -> AdvanceItem {
+        AdvanceItem {
+            id: "advance-1".to_owned(),
+            engagement_id: "engagement-1".to_owned(),
+            person_id: "person-1".to_owned(),
+            status: status.to_owned(),
+            version: 1,
+            amount_minor: 100000,
+            installment_count: 3,
+            first_deduction_period: "2026-02-01".to_owned(),
+            currency: "THB".to_owned(),
+            reason: "School fees due this term".to_owned(),
+            requested_by: requested_by.to_owned(),
+            legal_name: "Ada Lovelace".to_owned(),
+            job_title: "Cashier".to_owned(),
+            pay_group_id: Some("group-1".to_owned()),
+        }
+    }
+
+    fn workspace() -> AdvanceWorkspace {
+        AdvanceWorkspace {
+            items: Vec::new(),
+            options: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn decide_fails_closed_without_actor_evidence() {
+        let pending = item("pending", "requester-1");
+        let found = workspace();
+        assert!(!can_decide_advance(&found, &pending, "approve"));
+        assert!(!can_decide_advance(&found, &pending, "reject"));
+        assert!(!can_decide_advance(&found, &pending, "cancel"));
+        assert!(!can_decide_advance(&found, &pending, "hold"));
+        assert!(advance_decide_actions(&found, &pending).is_empty());
+
+        let unrequested = item("pending", "");
+        assert!(advance_decide_actions(&found, &unrequested).is_empty());
+
+        let settled = item("approved", "requester-1");
+        assert!(advance_decide_actions(&found, &settled).is_empty());
+    }
+
+    #[test]
+    fn decide_form_rejects_all_actions_without_actor_evidence() {
+        let pending = item("pending", "requester-1");
+        let found = workspace();
+        let form = AdvanceDecideForm {
+            action: "approve".to_owned(),
+            reason: "Checked confirmed pay".to_owned(),
+        };
+        assert!(form.error(&found, &pending).is_some());
+        assert_eq!(form.request(&found, &pending), None);
+        assert_eq!(plan_advance_decide(&None, &found, &pending, &form), None);
+
+        let cancel = AdvanceDecideForm {
+            action: "cancel".to_owned(),
+            reason: "Withdrawn before review".to_owned(),
+        };
+        assert!(cancel.error(&found, &pending).is_some());
+        assert!(cancel.request(&found, &pending).is_none());
     }
 }
 
@@ -16690,6 +18063,8 @@ pub fn selected_recovery<'a>(
 
 pub fn can_consent_recovery(item: &RecoveryItem) -> bool {
     item.status == "consent_pending"
+        && !item.employee_user_id.trim().is_empty()
+        && !item.legal_name.trim().is_empty()
 }
 
 pub fn can_review_recovery(item: &RecoveryItem, action: &str) -> bool {
@@ -16711,7 +18086,20 @@ pub fn recovery_review_actions(item: &RecoveryItem) -> Vec<&'static str> {
 }
 
 pub fn can_recognize_recovery(item: &RecoveryItem) -> bool {
-    item.status == "approved" && item.journal_id.is_none()
+    item.status == "approved"
+        && item.journal_id.is_none()
+        && item.reviewed_by.is_some()
+        && item
+            .legal_basis_ref
+            .as_deref()
+            .is_some_and(|basis| !basis.trim().is_empty())
+}
+
+pub fn posted_recovery_runs(runs: &[Run]) -> Vec<Run> {
+    runs.iter()
+        .filter(|run| run.state == "posted")
+        .cloned()
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -16732,6 +18120,9 @@ impl RecoveryRequestForm {
         let Some(run) = run else {
             return Some("Choose the posted payroll run for this recovery.".to_owned());
         };
+        if run.state != "posted" {
+            return Some("Choose the posted payroll run for this recovery.".to_owned());
+        }
         if run.version < 1 {
             return Some("Reload the current payroll run before requesting a recovery.".to_owned());
         }
@@ -17016,6 +18407,9 @@ fn recovery_detail(item: &RecoveryItem, events: usize) -> Element {
             div { class: "ppl-field", dt { "Schedule" } dd { "{item.installment_count} from {item.first_deduction_period}" } }
             div { class: "ppl-field", dt { "Status" } dd { "{item.status} · version {item.version}" } }
             div { class: "ppl-field", dt { "Source" } dd { "{item.source_ref} · run {item.original_run_id}" } }
+            div { class: "ppl-field", dt { "Reason" } dd { "{item.reason}" } }
+            div { class: "ppl-field", dt { "Lawful basis" } dd { "{item.legal_basis_ref.as_deref().unwrap_or_default()}" } }
+            div { class: "ppl-field", dt { "Journal" } dd { "{item.journal_id.as_deref().unwrap_or_default()}" } }
             div { class: "ppl-field", dt { "Events" } dd { "{events}" } }
         }
     }
@@ -17079,6 +18473,7 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
         View::Ready(page) => page.items.clone(),
         _ => Vec::new(),
     };
+    let posted_now = posted_recovery_runs(&runs_now);
     let total = workspace_now.as_ref().map(|found| found.items.len()).unwrap_or(0);
     let query_text = query.read().clone();
     let state_text = state_pick.read().clone();
@@ -17270,7 +18665,7 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
                             }
                         }
                         {pager(filtered_total, page_now, prev_page, next_page)}
-                        if !runs_now.is_empty() {
+                        if !posted_now.is_empty() {
                             h3 { class: "ppl-h2", "Request a recovery" }
                             div { class: "ppl-filters",
                                 div { class: "ppl-filter",
@@ -17281,7 +18676,7 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
                                         value: "{f_run_text}",
                                         onchange: move |event| f_run.set(event.value()),
                                         option { value: "", "Choose posted run" }
-                                        for run in runs_now.clone() {
+                                        for run in posted_now.clone() {
                                             option { key: "{run.id}", value: "{run.id}", "{run_range(&run)} · {run.state}" }
                                         }
                                     }
@@ -17824,6 +19219,110 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_case_tests {
+    use super::*;
+
+    fn run(state: &str) -> Run {
+        Run {
+            id: "run-1".to_owned(),
+            pay_group_id: "group-1".to_owned(),
+            period_start: "2026-01-01".to_owned(),
+            period_end: "2026-01-31".to_owned(),
+            pay_date: "2026-02-05".to_owned(),
+            currency: "THB".to_owned(),
+            state: state.to_owned(),
+            net_minor: Some(100000),
+            version: 2,
+        }
+    }
+
+    fn item(status: &str) -> RecoveryItem {
+        RecoveryItem {
+            id: "recovery-1".to_owned(),
+            status: status.to_owned(),
+            version: 1,
+            employee_user_id: "employee-1".to_owned(),
+            person_id: "person-1".to_owned(),
+            engagement_id: "engagement-1".to_owned(),
+            requested_by: "requester-1".to_owned(),
+            reviewed_by: None,
+            amount_minor: 100000,
+            installment_count: 2,
+            first_deduction_period: "2026-02-01".to_owned(),
+            reason: "Duplicate wage payment recovered".to_owned(),
+            source_ref: "bank-ref-001".to_owned(),
+            original_run_id: "run-1".to_owned(),
+            original_item_id: "item-1".to_owned(),
+            journal_id: None,
+            legal_basis_ref: None,
+            legal_name: "Ada Lovelace".to_owned(),
+        }
+    }
+
+    fn request_form() -> RecoveryRequestForm {
+        RecoveryRequestForm {
+            run_id: "run-1".to_owned(),
+            original_item_id: "item-1".to_owned(),
+            source_ref: "bank-ref-001".to_owned(),
+            amount_minor: "100000".to_owned(),
+            installment_count: "2".to_owned(),
+            first_deduction_period: "2026-02-01".to_owned(),
+            reason: "Duplicate wage payment recovered".to_owned(),
+            evidence_ref: "bank-statement-001".to_owned(),
+        }
+    }
+
+    #[test]
+    fn recovery_request_requires_posted_run() {
+        let form = request_form();
+        let draft = [run("draft")];
+        assert_eq!(
+            form.error(&draft).as_deref(),
+            Some("Choose the posted payroll run for this recovery.")
+        );
+        assert!(!form.ok(&draft));
+        assert!(form.request(&draft).is_none());
+        let posted = [run("posted")];
+        assert!(form.error(&posted).is_none());
+        assert!(form.ok(&posted));
+        assert!(form.request(&posted).is_some());
+        let mixed = [run("draft"), run("posted")];
+        let listed = posted_recovery_runs(&mixed);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, "posted");
+    }
+
+    #[test]
+    fn recovery_sections_fail_closed_without_identity_or_review() {
+        let pending = item("consent_pending");
+        assert!(can_consent_recovery(&pending));
+        let anonymous = RecoveryItem {
+            employee_user_id: String::new(),
+            ..item("consent_pending")
+        };
+        assert!(!can_consent_recovery(&anonymous));
+        let unnamed = RecoveryItem {
+            legal_name: String::new(),
+            ..item("consent_pending")
+        };
+        assert!(!can_consent_recovery(&unnamed));
+        let approved = item("approved");
+        assert!(!can_recognize_recovery(&approved));
+        let reviewed = RecoveryItem {
+            reviewed_by: Some("reviewer-1".to_owned()),
+            legal_basis_ref: Some("labour-protection-76".to_owned()),
+            ..item("approved")
+        };
+        assert!(can_recognize_recovery(&reviewed));
+        let journaled = RecoveryItem {
+            journal_id: Some("journal-1".to_owned()),
+            ..reviewed.clone()
+        };
+        assert!(!can_recognize_recovery(&journaled));
     }
 }
 
@@ -18901,8 +20400,21 @@ pub fn can_open_hr_topic(topics: &[String], topic: &str) -> bool {
     topics.iter().any(|found| found == topic.trim())
 }
 
+pub fn hr_topic_ready(data: &Option<Result<HrTopicData, PeopleError>>) -> bool {
+    matches!(data, Some(Ok(_)))
+}
+
 #[allow(non_snake_case)]
 pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    hr_settings_list(port, holding_slug, String::new())
+}
+
+fn hr_settings_list(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    initial_topic: String,
+) -> Element {
+    let initial_topic = hr_settings_initial_topic(&initial_topic);
     let mut scope_sig = use_signal(|| port_scope(&port));
     let scope_now = port_scope(&port);
     let first = port.clone();
@@ -18910,12 +20422,12 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
         let p = first.clone();
         async move { let fetched = *scope_sig.read(); (fetched, p.list_hr_topics().await) }
     });
-    let mut topic_pick = use_signal(String::new);
+    let mut topic_pick = use_signal(|| initial_topic.clone());
     let mut query = use_signal(String::new);
     let mut page_no = use_signal(|| 0usize);
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now);
-        topic_pick.set(String::new());
+        topic_pick.set(initial_topic.clone());
         query.set(String::new());
         page_no.set(0);
     }
@@ -18937,6 +20449,14 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
+    if let Some(topics) = &topics_now {
+        let picked = topic_pick.peek().clone();
+        if !picked.is_empty() && !can_open_hr_topic(topics, &picked) {
+            topic_pick.set(String::new());
+            query.set(String::new());
+            page_no.set(0);
+        }
+    }
     let got_topic = topic_res.read();
     let topic_text = topic_pick.read().clone();
     let topic_data =
@@ -18945,6 +20465,7 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
+    let topic_ready = hr_topic_ready(&topic_data);
     let rows_now = topic_data
         .as_ref()
         .and_then(|result| result.as_ref().ok().cloned())
@@ -19025,10 +20546,10 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                                     if let Some(error) = &topic_error {
                                         {fail_block(error, retry_topic)}
                                     }
-                                    if topic_data.is_some() {
+                                    if topic_ready {
                                         p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered_total} of {rows_now.len()} records" }
                                     }
-                                    if filtered_total == 0 && topic_data.is_some() {
+                                    if filtered_total == 0 && topic_ready {
                                         div { class: "ppl-empty",
                                             p { class: "ppl-empty-title", "No records in this topic" }
                                             p { class: "ppl-muted", "Current records for this topic will appear here." }
@@ -19063,6 +20584,99 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                 }
             }
         }
+    }
+}
+
+pub fn hr_settings_section_ok(section: &str) -> bool {
+    section.is_empty() || HR_TOPICS.contains(&section)
+}
+
+pub fn hr_settings_initial_topic(section: &str) -> String {
+    if section == "calendars" || !hr_settings_section_ok(section) {
+        String::new()
+    } else {
+        section.to_owned()
+    }
+}
+
+pub fn hr_settings_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/hr-settings")
+}
+
+fn hr_settings_denied(holding_slug: &str) -> Element {
+    let back = hr_settings_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("HR settings", holding_slug)}
+            section { class: "ppl-card", aria_label: "HR settings",
+                {not_found("HR settings")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to HR settings" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn HrCalendarsSection(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let topics_res = use_resource(move || {
+        let p = first.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_hr_topics().await) }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let gate = {
+        let got_topics = topics_res.read();
+        match scoped_view((*got_topics).as_ref(), scope_now) {
+            View::Ready(found) => Some(Ok(can_open_hr_topic(found, "calendars"))),
+            View::Fail(error) => Some(Err(error.clone())),
+            View::Wait => None,
+        }
+    };
+    let retry_topics = Callback::new(move |_: ()| {
+        let mut r = topics_res;
+        r.restart();
+    });
+    match gate {
+        None => rsx! {
+            div { class: "ppl-root",
+                style { "{CSS}" }
+                {head("HR settings", &holding_slug)}
+                section { class: "ppl-card", aria_label: "HR settings",
+                    p { class: "ppl-muted", "Loading…" }
+                }
+            }
+        },
+        Some(Err(error)) => rsx! {
+            div { class: "ppl-root",
+                style { "{CSS}" }
+                {head("HR settings", &holding_slug)}
+                section { class: "ppl-card", aria_label: "HR settings",
+                    {fail_block(&error, retry_topics)}
+                }
+            }
+        },
+        Some(Ok(true)) => LeaveAdmin(port, holding_slug),
+        Some(Ok(false)) => hr_settings_denied(&holding_slug),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HrSettingsSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    section: String,
+) -> Element {
+    if section == "calendars" {
+        HrCalendarsSection(port, holding_slug)
+    } else if hr_settings_section_ok(&section) {
+        hr_settings_list(port, holding_slug, hr_settings_initial_topic(&section))
+    } else {
+        hr_settings_denied(&holding_slug)
     }
 }
 
@@ -20237,12 +21851,19 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let submit_preview = {
         let data_snap = data_now.clone();
         let p_sent_res = p_sent;
+        let s_sent_res = s_sent;
         Callback::new(move |_: ()| {
             if p_held.read().is_some() && (*p_sent_res.read()).is_none() {
                 return;
             }
             p_note.set(String::new());
-            s_held.set(None);
+            let s_held_now = s_held.read().clone();
+            let s_paired = (*s_sent_res.read()).clone().flatten();
+            let unsettled = submit_unsettled(&s_paired, &s_held_now);
+            let unknown = submit_unknown(&s_paired, &s_held_now);
+            if !unsettled && s_held_now.is_some() {
+                s_held.set(None);
+            }
             let Some(found) = data_snap.clone() else {
                 return;
             };
@@ -20260,13 +21881,24 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                 Some(draft) => {
                     let paired = (*p_sent_res.read()).clone().flatten();
                     let replacing = held_now.as_ref() != Some(&draft);
-                    if !submit_blocked(&paired, &held_now, replacing) {
+                    if unsettled && replacing {
+                        p_note.set(if unknown { UNKNOWN_TEXT } else { IN_FLIGHT_TEXT }.to_owned());
+                    } else if !submit_blocked(&paired, &held_now, replacing) {
                         let same = !replacing;
                         p_held.set(Some(draft));
                         if same {
                             let mut r = p_sent_res;
                             r.restart();
                         }
+                    } else {
+                        p_note.set(
+                            if submit_unknown(&paired, &held_now) {
+                                UNKNOWN_TEXT
+                            } else {
+                                IN_FLIGHT_TEXT
+                            }
+                            .to_owned(),
+                        );
                     }
                 }
                 None => {
@@ -20294,9 +21926,18 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = s_held.read().clone();
             match plan_move_batch_submit(&held_now, &draft, &preview) {
                 Some(submit_draft) => {
-                    s_held.set(Some(submit_draft));
-                    let mut r = s_sent_res;
-                    r.restart();
+                    let paired = (*s_sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&submit_draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        s_held.set(Some(submit_draft));
+                        if same {
+                            let mut r = s_sent_res;
+                            r.restart();
+                        }
+                    } else {
+                        s_note.set(UNKNOWN_TEXT.to_owned());
+                    }
                 }
                 None => {
                     s_note.set("This batch preview is not ready to submit.".to_owned());
@@ -20428,7 +22069,7 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                 div { class: "ppl-form-actions",
                                     button {
                                         class: "ppl-btn",
-                                        disabled: p_busy,
+                                        disabled: p_busy || s_busy,
                                         onclick: move |_| submit_preview.call(()),
                                         if p_busy { "Previewing…" } else { "Preview batch" }
                                     }
@@ -20941,12 +22582,19 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
     let preview_cb = {
         let data_snap = data_now.clone();
         let p_sent_res = p_sent;
+        let s_sent_res = s_sent;
         Callback::new(move |_: ()| {
             if p_held.read().is_some() && (*p_sent_res.read()).is_none() {
                 return;
             }
             p_note.set(String::new());
-            s_held.set(None);
+            let s_held_now = s_held.read().clone();
+            let s_paired = (*s_sent_res.read()).clone().flatten();
+            let unsettled = submit_unsettled(&s_paired, &s_held_now);
+            let unknown = submit_unknown(&s_paired, &s_held_now);
+            if !unsettled && s_held_now.is_some() {
+                s_held.set(None);
+            }
             let Some(found) = data_snap.clone() else {
                 return;
             };
@@ -20972,13 +22620,24 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
                 Some(draft) => {
                     let paired = (*p_sent_res.read()).clone().flatten();
                     let replacing = held_now.as_ref() != Some(&draft);
-                    if !submit_blocked(&paired, &held_now, replacing) {
+                    if unsettled && replacing {
+                        p_note.set(if unknown { UNKNOWN_TEXT } else { IN_FLIGHT_TEXT }.to_owned());
+                    } else if !submit_blocked(&paired, &held_now, replacing) {
                         let same = !replacing;
                         p_held.set(Some(draft));
                         if same {
                             let mut r = p_sent_res;
                             r.restart();
                         }
+                    } else {
+                        p_note.set(
+                            if submit_unknown(&paired, &held_now) {
+                                UNKNOWN_TEXT
+                            } else {
+                                IN_FLIGHT_TEXT
+                            }
+                            .to_owned(),
+                        );
                     }
                 }
                 None => {
@@ -21030,6 +22689,8 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
                             let mut r = d_sent_res;
                             r.restart();
                         }
+                    } else {
+                        d_note.set(UNKNOWN_TEXT.to_owned());
                     }
                 }
                 None => {
@@ -21059,9 +22720,18 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
             let held_now = s_held.read().clone();
             match plan_lifecycle_submit(&held_now, &draft, &preview) {
                 Some(submit_draft) => {
-                    s_held.set(Some(submit_draft));
-                    let mut r = s_sent_res;
-                    r.restart();
+                    let paired = (*s_sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&submit_draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        s_held.set(Some(submit_draft));
+                        if same {
+                            let mut r = s_sent_res;
+                            r.restart();
+                        }
+                    } else {
+                        s_note.set(UNKNOWN_TEXT.to_owned());
+                    }
                 }
                 None => {
                     s_note.set(
@@ -21384,7 +23054,7 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
                                 div { class: "ppl-form-actions",
                                     button {
                                         class: "ppl-btn",
-                                        disabled: p_busy,
+                                        disabled: p_busy || s_busy,
                                         onclick: move |_| preview_cb.call(()),
                                         if p_busy { "Previewing…" } else { "Preview case" }
                                     }
@@ -21625,9 +23295,13 @@ pub fn plan_lifecycle_rehire(
     Some(LifecycleRehireDraft { req, key })
 }
 
+pub fn can_read_lifecycle_settings(topics: &[String]) -> bool {
+    topics.iter().any(|topic| topic == "lifecycle")
+}
+
 pub fn can_save_lifecycle_settings(data: &LifecycleData, topics: &[String]) -> bool {
     data.can_manage
-        && topics.iter().any(|topic| topic == "lifecycle")
+        && can_read_lifecycle_settings(topics)
         && lifecycle_purchase_allows(data.purchase.as_ref(), true)
 }
 
@@ -21739,7 +23413,7 @@ pub fn lifecycle_settings_owner_label(data: &LifecycleData) -> String {
             .iter()
             .find(|owner| &owner.id == id)
             .map(|owner| owner.name.clone())
-            .unwrap_or_else(|| id.clone()),
+            .unwrap_or_else(|| "Assigned".to_owned()),
     }
 }
 
@@ -21845,6 +23519,12 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
         let mut r = loaded;
         r.restart();
     });
+    let retry_topics = Callback::new(move |_: ()| {
+        let mut r = topics_res;
+        r.restart();
+    });
+    let topics_error = view_error((*got_topics).as_ref(), scope_now).cloned();
+    let topics_waiting = view_waiting((*got_topics).as_ref(), scope_now);
     let c_held_now = c_held.read().clone();
     let c_paired = (*c_sent.read()).clone().flatten();
     let c_result = match (&c_paired, &c_held_now) {
@@ -22142,7 +23822,13 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                     }
                                 }
                             }
-                            if can_save_lifecycle_settings(found, &topics_now) {
+                            if topics_waiting {
+                                p { class: "ppl-muted", "Loading…" }
+                            }
+                            if let Some(error) = &topics_error {
+                                {fail_block(error, retry_topics)}
+                            }
+                            if can_read_lifecycle_settings(&topics_now) {
                                 h3 { class: "ppl-h2", "Lifecycle handoff settings" }
                                 dl { class: "ppl-fields",
                                     div { class: "ppl-field",
@@ -22154,6 +23840,7 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                         dd { "{found.settings.onboarding_tasks.len()} onboarding · {found.settings.offboarding_tasks.len()} offboarding" }
                                     }
                                 }
+                                if can_save_lifecycle_settings(found, &topics_now) {
                                 div { class: "ppl-filters",
                                     div { class: "ppl-filter",
                                         label { class: "ppl-label", r#for: "ppl-lifecycle-settings-owner", "IT owner" }
@@ -22209,6 +23896,7 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                         if s_busy { "Saving…" } else { "Save lifecycle handoff" }
                                     }
                                 }
+                                }
                             }
                         }
                     },
@@ -22216,6 +23904,24 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             }
         }
     }
+}
+
+pub const POSTED_PAYROLL_ROW_CAP: usize = 121;
+
+pub fn posted_payroll_cap_reached(collected: usize) -> bool {
+    collected >= POSTED_PAYROLL_ROW_CAP
+}
+
+pub fn posted_payroll_visible(
+    summary: Option<&(usize, Result<PayrollSummary, PeopleError>)>,
+    months: Option<&(usize, Result<Vec<PayrollMonthRow>, PeopleError>)>,
+    scope: usize,
+) -> bool {
+    matches!(scoped_view(summary, scope), View::Ready(_))
+        && !matches!(
+            scoped_view(months, scope),
+            View::Fail(PeopleError::Forbidden(_))
+        )
 }
 
 pub fn payroll_summary_tiles(summary: &PayrollSummary) -> Vec<(String, String)> {
@@ -22226,6 +23932,34 @@ pub fn payroll_summary_tiles(summary: &PayrollSummary) -> Vec<(String, String)> 
         ("Payroll runs".to_owned(), summary.payroll_runs.to_string()),
         ("Pending leave".to_owned(), summary.pending_leave.to_string()),
     ]
+}
+
+pub fn posted_payroll_months(runs: &[Run]) -> Vec<String> {
+    let mut months = distinct(
+        runs.iter()
+            .filter(|run| run.state.trim() == "posted")
+            .filter_map(|run| {
+                let month = run.pay_date.trim().get(..7)?;
+                payroll_month_ok(month).then(|| month.to_owned())
+            }),
+    );
+    months.reverse();
+    months
+}
+
+pub fn sort_posted_payroll_rows(mut rows: Vec<PayrollMonthRow>) -> Vec<PayrollMonthRow> {
+    rows.sort_by(|left, right| {
+        right
+            .pay_month
+            .cmp(&left.pay_month)
+            .then_with(|| left.currency.cmp(&right.currency))
+    });
+    rows.truncate(POSTED_PAYROLL_ROW_CAP);
+    rows
+}
+
+pub fn payroll_month_record_path(holding_slug: &str, pay_month: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/payroll/records/payroll_month/{pay_month}")
 }
 
 pub fn named_rows(rows: &[NamedRow]) -> Vec<Row> {
@@ -22258,12 +23992,45 @@ pub fn PayrollDashboard(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
     });
     let got_summary = summary_res.read();
     let got_runs = runs_res.read();
+    let runs_now: Vec<Run> = match scoped_view((*got_runs).as_ref(), scope_now) {
+        View::Ready(page) => page.items.clone(),
+        _ => Vec::new(),
+    };
+    let months_now = posted_payroll_months(&runs_now);
+    let mut months_sig = use_signal(Vec::<String>::new);
+    if *months_sig.peek() != months_now {
+        months_sig.set(months_now);
+    }
+    let third = port.clone();
+    let months_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let months = months_sig.read().clone();
+            let mut rows: Vec<PayrollMonthRow> = Vec::new();
+            for month in &months {
+                match p.get_payroll_month(month).await {
+                    Ok(found) => rows.extend(found),
+                    Err(error) => return (fetched, Err(error)),
+                }
+                if posted_payroll_cap_reached(rows.len()) {
+                    break;
+                }
+            }
+            (fetched, Ok(sort_posted_payroll_rows(rows)))
+        }
+    });
+    let got_months = months_res.read();
     let retry_summary = Callback::new(move |_: ()| {
         let mut r = summary_res;
         r.restart();
     });
     let retry_runs = Callback::new(move |_: ()| {
         let mut r = runs_res;
+        r.restart();
+    });
+    let retry_months = Callback::new(move |_: ()| {
+        let mut r = months_res;
         r.restart();
     });
     rsx! {
@@ -22311,6 +24078,38 @@ pub fn PayrollDashboard(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
                             }
                         }
                     },
+                }
+            }
+            if posted_payroll_visible(
+                (*got_summary).as_ref(),
+                (*got_months).as_ref(),
+                scope_now,
+            ) {
+                section { class: "ppl-card", aria_label: "Posted payroll by pay month",
+                    h2 { class: "ppl-h2", "Posted payroll by pay month" }
+                    p { class: "ppl-muted", "Company totals from posted payroll items. Corrections use their actual payment month and employee identities remain in the restricted run detail." }
+                    match scoped_view((*got_months).as_ref(), scope_now) {
+                        View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_months),
+                        View::Ready(rows) => rsx! {
+                            if rows.is_empty() {
+                                p { class: "ppl-muted", "No payroll has been posted." }
+                            }
+                            div { class: "ppl-rows",
+                                for row in rows.iter().cloned() {
+                                    div { key: "{row.pay_month}-{row.currency}", class: "ppl-row",
+                                        span {
+                                            span { class: "ppl-row-title",
+                                                a { href: "{payroll_month_record_path(&holding_slug, &row.pay_month)}", "{row.pay_month}" }
+                                            }
+                                            span { class: "ppl-row-sub", "{row.currency} · {row.run_count} runs · {row.headcount} people · Gross {money(row.gross_minor, &row.currency)} · Deductions {money(row.deductions_minor, &row.currency)} · Employer cost {money(row.employer_cost_minor, &row.currency)}" }
+                                        }
+                                        span { class: "ppl-row-amount", "{money(row.net_minor, &row.currency)}" }
+                                    }
+                                }
+                            }
+                        },
+                    }
                 }
             }
         }
@@ -22663,6 +24462,24 @@ fn thai_profile_detail(profile: &ThaiProfileRow, employees: &[ThaiEmployeeRow]) 
     }
 }
 
+pub fn payroll_settings_access<T, U>(options: &View<T>, thai: &View<U>) -> (bool, bool, bool) {
+    let options_denied = match options {
+        View::Fail(error) => **error == PeopleError::Unauthorized,
+        _ => false,
+    };
+    let thai_denied = match thai {
+        View::Fail(error) => **error == PeopleError::Unauthorized,
+        _ => false,
+    };
+    match (options, thai) {
+        (View::Wait, _) | (_, View::Wait) => (false, false, false),
+        _ => {
+            let denied = options_denied && thai_denied;
+            (denied, options_denied, thai_denied)
+        }
+    }
+}
+
 pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut scope_sig = use_signal(|| port_scope(&port));
     let scope_now = port_scope(&port);
@@ -22735,6 +24552,11 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     });
     let got_options = options_res.read();
     let got_thai = thai_res.read();
+    let (settings_denied, hide_options, hide_thai) = payroll_settings_access(
+        &scoped_view((*got_options).as_ref(), scope_now),
+        &scoped_view((*got_thai).as_ref(), scope_now),
+    );
+    let settings_denied_error = PeopleError::Unauthorized;
     let thai_now = match scoped_view((*got_thai).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
@@ -22814,6 +24636,12 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let retry_thai = Callback::new(move |_: ()| {
         let mut r = thai_res;
         r.restart();
+    });
+    let retry_settings = Callback::new(move |_: ()| {
+        let mut options = options_res;
+        options.restart();
+        let mut thai = thai_res;
+        thai.restart();
     });
     let thai_clear_filters = Callback::new(move |_: ()| {
         thai_query.set(String::new());
@@ -22956,11 +24784,18 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
         div { class: "ppl-root",
             style { "{CSS}" }
             {head("Payroll settings", &holding_slug)}
+            if settings_denied {
+                section { class: "ppl-card", aria_label: "Payroll settings",
+                    {fail_block(&settings_denied_error, retry_settings)}
+                }
+            }
+            if !settings_denied && !hide_options {
             section { class: "ppl-card", aria_label: "Posting options",
                 h2 { class: "ppl-h2", "Posting options" }
                 p { class: "ppl-muted", "Finance posting setup visible at Company scope." }
                 match scoped_view((*got_options).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) if *error == PeopleError::Unauthorized => rsx! {},
                     View::Fail(error) => fail_block(error, retry_options),
                     View::Ready(found) => rsx! {
                         {
@@ -22992,11 +24827,14 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                     },
                 }
             }
+            }
+            if !settings_denied && !hide_thai {
             section { class: "ppl-card", aria_label: "Thai payroll configuration",
                 h2 { class: "ppl-h2", "Thai payroll configuration" }
                 p { class: "ppl-muted", "Verified Thai statutory evidence for one tax year per employee. A draft is approved by a different person with compensation approval; an approved profile is later superseded. Amounts are entered in minor units." }
                 match scoped_view((*got_thai).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) if *error == PeopleError::Unauthorized => rsx! {},
                     View::Fail(error) => fail_block(error, retry_thai),
                     View::Ready(found) => rsx! {
                         if thai_total > 0 {
@@ -23327,6 +25165,7 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                         }
                     },
                 }
+            }
             }
         }
     }
@@ -24249,17 +26088,26 @@ pub fn explorer_rows(data: &LifecycleData, kind: &str) -> Vec<Row> {
             }
             rows
         }
-        "unassigned" => data
-            .roster
-            .iter()
-            .filter(|person| person.position_id.is_none())
-            .map(|person| Row {
-                id: person.person_id.clone(),
-                title: person.name.clone(),
-                sub: person.status.clone(),
-                amount: String::new(),
-            })
-            .collect(),
+        "unassigned" => {
+            if !data
+                .roster
+                .iter()
+                .any(|person| person.position_id.is_none())
+            {
+                Vec::new()
+            } else {
+                data.nodes
+                    .iter()
+                    .filter(|node| node.kind == "company")
+                    .map(|node| Row {
+                        id: node.id.clone(),
+                        title: node.name.clone(),
+                        sub: "Without position".to_owned(),
+                        amount: String::new(),
+                    })
+                    .collect()
+            }
+        }
         kind => data
             .nodes
             .iter()
@@ -24454,6 +26302,314 @@ pub fn ExplorerList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     }
 }
 
+pub fn unassigned_record_section_ok(section: &str) -> bool {
+    matches!(section, "" | "overview" | "positions")
+}
+
+pub fn unassigned_record_tab(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("Overview"),
+        "positions" => Some("Positions"),
+        _ => None,
+    }
+}
+
+pub fn unassigned_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/directory/unassigned")
+}
+
+fn unassigned_record_denied(holding_slug: &str) -> Element {
+    let back = unassigned_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Unassigned person", holding_slug)}
+            section { class: "ppl-card", aria_label: "Unassigned person record",
+                {not_found("Unassigned person")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to unassigned people" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn UnassignedRecord(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    explorer_section: String,
+) -> Element {
+    match unassigned_record_tab(&explorer_section) {
+        Some(tab) if record_id_ok(id.trim()) => {
+            UnassignedRecordDetail(port, holding_slug, id, tab.to_owned())
+        }
+        _ => unassigned_record_denied(&holding_slug),
+    }
+}
+
+#[allow(non_snake_case)]
+fn UnassignedRecordDetail(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    tab: String,
+) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let mut tab_pick = use_signal(|| tab.clone());
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let want_id = id.trim().to_owned();
+    let first = port.clone();
+    let detail_res = use_resource(move || {
+        let p = first.clone();
+        let want = want_id.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let active_tab = tab_pick.read().clone();
+            if want.is_empty() || active_tab.is_empty() {
+                return None;
+            }
+            let result = p.get_explorer_detail("unassigned", &want, &active_tab).await;
+            Some((fetched, "unassigned".to_owned(), want, active_tab, result))
+        }
+    });
+    let got_detail = detail_res.read();
+    let tab_text = tab_pick.read().clone();
+    let detail_now = explorer_view(
+        &(*got_detail).clone().flatten(),
+        scope_now,
+        "unassigned",
+        id.trim(),
+        &tab_text,
+    )
+    .cloned();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let open_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let id_text = id.trim().to_owned();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Unassigned person", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Unassigned person record",
+                h2 { class: "ppl-h2", "Unassigned person" }
+                match &detail_now {
+                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    Some(Err(error)) if *error == PeopleError::NotFound => {
+                        rsx! {
+                            div {
+                                {not_found("Unassigned person")}
+                                a {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    href: "{unassigned_list_path(&holding_slug)}",
+                                    "Back to unassigned people"
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(error)) => fail_block(error, retry_detail),
+                    Some(Ok(detail))
+                        if detail.kind == "unassigned"
+                            && detail.id == id_text
+                            && detail.tab == tab_text =>
+                    {
+                        rsx! {
+                            p { class: "ppl-muted", "Opened {detail.kind} {detail.id} · {detail.tab}" }
+                            div { class: "ppl-filters",
+                                for tab_name in detail.tabs.clone() {
+                                    button {
+                                        key: "{tab_name}",
+                                        class: if tab_name == tab_text { "ppl-btn" } else { "ppl-btn ppl-btn-ghost" },
+                                        disabled: !can_open_explorer_tab(detail, &tab_name),
+                                        onclick: {
+                                            let next_tab = tab_name.clone();
+                                            move |_| {
+                                                tab_pick.set(next_tab.clone());
+                                                open_detail.call(());
+                                            }
+                                        },
+                                        "{tab_name}"
+                                    }
+                                }
+                            }
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{unassigned_list_path(&holding_slug)}",
+                                "Back to unassigned people"
+                            }
+                        }
+                    }
+                    Some(Ok(_)) => rsx! {
+                        div {
+                            {not_found("Unassigned person")}
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{unassigned_list_path(&holding_slug)}",
+                                "Back to unassigned people"
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn branch_record_section_ok(section: &str) -> bool {
+    matches!(
+        section,
+        "" | "overview" | "people" | "positions" | "changes" | "settings"
+    )
+}
+
+pub fn branch_record_tab(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("Overview"),
+        "people" => Some("People"),
+        "positions" => Some("Positions"),
+        "changes" => Some("Changes"),
+        "settings" => Some("Settings"),
+        _ => None,
+    }
+}
+
+pub fn branch_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/directory/branch")
+}
+
+fn branch_record_denied(holding_slug: &str) -> Element {
+    let back = branch_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Branch", holding_slug)}
+            section { class: "ppl-card", aria_label: "Branch record",
+                {not_found("Branch")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to branches" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BranchRecord(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    explorer_section: String,
+) -> Element {
+    match branch_record_tab(&explorer_section) {
+        Some(tab) if record_id_ok(id.trim()) => {
+            BranchRecordDetail(port, holding_slug, id, tab.to_owned())
+        }
+        _ => branch_record_denied(&holding_slug),
+    }
+}
+
+#[allow(non_snake_case)]
+fn BranchRecordDetail(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    tab: String,
+) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let mut tab_pick = use_signal(|| tab.clone());
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let want_id = id.trim().to_owned();
+    let first = port.clone();
+    let detail_res = use_resource(move || {
+        let p = first.clone();
+        let want = want_id.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let active_tab = tab_pick.read().clone();
+            if want.is_empty() || active_tab.is_empty() {
+                return None;
+            }
+            let result = p.get_explorer_detail("branch", &want, &active_tab).await;
+            Some((fetched, "branch".to_owned(), want, active_tab, result))
+        }
+    });
+    let got_detail = detail_res.read();
+    let tab_text = tab_pick.read().clone();
+    let detail_now = explorer_view(
+        &(*got_detail).clone().flatten(),
+        scope_now,
+        "branch",
+        id.trim(),
+        &tab_text,
+    )
+    .cloned();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let open_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let id_text = id.trim().to_owned();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Branch", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Branch record",
+                h2 { class: "ppl-h2", "Branch record" }
+                match &detail_now {
+                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    Some(Err(error)) if *error == PeopleError::NotFound => {
+                        {not_found("Branch")}
+                    }
+                    Some(Err(error)) => fail_block(error, retry_detail),
+                    Some(Ok(detail))
+                        if detail.kind == "branch"
+                            && detail.id == id_text
+                            && detail.tab == tab_text =>
+                    {
+                        rsx! {
+                            p { class: "ppl-muted", "Opened {detail.kind} {detail.id} · {detail.tab}" }
+                            div { class: "ppl-filters",
+                                for tab_name in detail.tabs.clone() {
+                                    button {
+                                        key: "{tab_name}",
+                                        class: if tab_name == tab_text { "ppl-btn" } else { "ppl-btn ppl-btn-ghost" },
+                                        disabled: !can_open_explorer_tab(detail, &tab_name),
+                                        onclick: {
+                                            let next_tab = tab_name.clone();
+                                            move |_| {
+                                                tab_pick.set(next_tab.clone());
+                                                open_detail.call(());
+                                            }
+                                        },
+                                        "{tab_name}"
+                                    }
+                                }
+                            }
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{branch_list_path(&holding_slug)}",
+                                "Back to branches"
+                            }
+                        }
+                    }
+                    Some(Ok(_)) => not_found("Branch"),
+                }
+            }
+        }
+    }
+}
+
 pub fn company_record_section_ok(section: &str) -> bool {
     matches!(
         section,
@@ -24611,6 +26767,336 @@ fn CompanyRecordDetail(
                                 class: "ppl-btn ppl-btn-ghost",
                                 href: "{company_list_path(&holding_slug)}",
                                 "Back to companies"
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn team_record_section_ok(section: &str) -> bool {
+    matches!(
+        section,
+        "" | "overview" | "people" | "positions" | "approvals"
+    )
+}
+
+pub fn team_record_tab(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("Overview"),
+        "people" => Some("People"),
+        "positions" => Some("Positions"),
+        "approvals" => Some("Approvals"),
+        _ => None,
+    }
+}
+
+pub fn team_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/directory/team")
+}
+
+fn team_record_denied(holding_slug: &str) -> Element {
+    let back = team_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Team", holding_slug)}
+            section { class: "ppl-card", aria_label: "Team record",
+                {not_found("Team")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to teams" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TeamRecord(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    explorer_section: String,
+) -> Element {
+    match team_record_tab(&explorer_section) {
+        Some(tab) if record_id_ok(id.trim()) => {
+            TeamRecordDetail(port, holding_slug, id, tab.to_owned())
+        }
+        _ => team_record_denied(&holding_slug),
+    }
+}
+
+#[allow(non_snake_case)]
+fn TeamRecordDetail(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    tab: String,
+) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let mut tab_pick = use_signal(|| tab.clone());
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let want_id = id.trim().to_owned();
+    let first = port.clone();
+    let detail_res = use_resource(move || {
+        let p = first.clone();
+        let want = want_id.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let active_tab = tab_pick.read().clone();
+            if want.is_empty() || active_tab.is_empty() {
+                return None;
+            }
+            let result = p.get_explorer_detail("team", &want, &active_tab).await;
+            Some((fetched, "team".to_owned(), want, active_tab, result))
+        }
+    });
+    let got_detail = detail_res.read();
+    let tab_text = tab_pick.read().clone();
+    let detail_now = explorer_view(
+        &(*got_detail).clone().flatten(),
+        scope_now,
+        "team",
+        id.trim(),
+        &tab_text,
+    )
+    .cloned();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let open_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let id_text = id.trim().to_owned();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Team", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Team record",
+                h2 { class: "ppl-h2", "Team record" }
+                match &detail_now {
+                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    Some(Err(error)) if *error == PeopleError::NotFound => {
+                        rsx! {
+                            div {
+                                {not_found("Team")}
+                                a {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    href: "{team_list_path(&holding_slug)}",
+                                    "Back to teams"
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(error)) => fail_block(error, retry_detail),
+                    Some(Ok(detail))
+                        if detail.kind == "team"
+                            && detail.id == id_text
+                            && detail.tab == tab_text =>
+                    {
+                        rsx! {
+                            p { class: "ppl-muted", "Opened {detail.kind} {detail.id} · {detail.tab}" }
+                            div { class: "ppl-filters",
+                                for tab_name in detail.tabs.clone() {
+                                    button {
+                                        key: "{tab_name}",
+                                        class: if tab_name == tab_text { "ppl-btn" } else { "ppl-btn ppl-btn-ghost" },
+                                        disabled: !can_open_explorer_tab(detail, &tab_name),
+                                        onclick: {
+                                            let next_tab = tab_name.clone();
+                                            move |_| {
+                                                tab_pick.set(next_tab.clone());
+                                                open_detail.call(());
+                                            }
+                                        },
+                                        "{tab_name}"
+                                    }
+                                }
+                            }
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{team_list_path(&holding_slug)}",
+                                "Back to teams"
+                            }
+                        }
+                    }
+                    Some(Ok(_)) => rsx! {
+                        div {
+                            {not_found("Team")}
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{team_list_path(&holding_slug)}",
+                                "Back to teams"
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn person_explorer_record_section_ok(section: &str) -> bool {
+    matches!(
+        section,
+        "" | "profile" | "employment" | "compensation" | "history" | "working-time"
+    )
+}
+
+pub fn person_explorer_record_tab(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "profile" | "working-time" => Some("Profile"),
+        "employment" => Some("Employment"),
+        "compensation" => Some("Compensation"),
+        "history" => Some("History"),
+        _ => None,
+    }
+}
+
+pub fn person_explorer_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/directory/person")
+}
+
+fn person_explorer_record_denied(holding_slug: &str) -> Element {
+    let back = person_explorer_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Person", holding_slug)}
+            section { class: "ppl-card", aria_label: "Person explorer record",
+                {not_found("Person explorer")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to people" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PersonExplorerRecord(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    explorer_section: String,
+) -> Element {
+    match person_explorer_record_tab(&explorer_section) {
+        Some(tab) if record_id_ok(id.trim()) => {
+            PersonExplorerRecordDetail(port, holding_slug, id, tab.to_owned())
+        }
+        _ => person_explorer_record_denied(&holding_slug),
+    }
+}
+
+#[allow(non_snake_case)]
+fn PersonExplorerRecordDetail(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    tab: String,
+) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let mut tab_pick = use_signal(|| tab.clone());
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let want_id = id.trim().to_owned();
+    let first = port.clone();
+    let detail_res = use_resource(move || {
+        let p = first.clone();
+        let want = want_id.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let active_tab = tab_pick.read().clone();
+            if want.is_empty() || active_tab.is_empty() {
+                return None;
+            }
+            let result = p.get_explorer_detail("person", &want, &active_tab).await;
+            Some((fetched, "person".to_owned(), want, active_tab, result))
+        }
+    });
+    let got_detail = detail_res.read();
+    let tab_text = tab_pick.read().clone();
+    let detail_now = explorer_view(
+        &(*got_detail).clone().flatten(),
+        scope_now,
+        "person",
+        id.trim(),
+        &tab_text,
+    )
+    .cloned();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let open_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let id_text = id.trim().to_owned();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Person", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Person explorer record",
+                h2 { class: "ppl-h2", "Person explorer" }
+                match &detail_now {
+                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    Some(Err(error)) if *error == PeopleError::NotFound => {
+                        rsx! {
+                            div {
+                                {not_found("Person explorer")}
+                                a {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    href: "{person_explorer_list_path(&holding_slug)}",
+                                    "Back to people"
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(error)) => fail_block(error, retry_detail),
+                    Some(Ok(detail))
+                        if detail.kind == "person"
+                            && detail.id == id_text
+                            && detail.tab == tab_text =>
+                    {
+                        rsx! {
+                            p { class: "ppl-muted", "Opened {detail.kind} {detail.id} · {detail.tab}" }
+                            div { class: "ppl-filters",
+                                for tab_name in detail.tabs.clone() {
+                                    button {
+                                        key: "{tab_name}",
+                                        class: if tab_name == tab_text { "ppl-btn" } else { "ppl-btn ppl-btn-ghost" },
+                                        disabled: !can_open_explorer_tab(detail, &tab_name),
+                                        onclick: {
+                                            let next_tab = tab_name.clone();
+                                            move |_| {
+                                                tab_pick.set(next_tab.clone());
+                                                open_detail.call(());
+                                            }
+                                        },
+                                        "{tab_name}"
+                                    }
+                                }
+                            }
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{person_explorer_list_path(&holding_slug)}",
+                                "Back to people"
+                            }
+                        }
+                    }
+                    Some(Ok(_)) => rsx! {
+                        div {
+                            {not_found("Person explorer")}
+                            a {
+                                class: "ppl-btn ppl-btn-ghost",
+                                href: "{person_explorer_list_path(&holding_slug)}",
+                                "Back to people"
                             }
                         }
                     },
@@ -32380,6 +34866,65 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
     }
 }
 
+pub fn clearance_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn clearance_record_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/clearance")
+}
+
+fn clearance_record_denied(holding_slug: &str) -> Element {
+    let back = clearance_record_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Retirement clearance", holding_slug)}
+            section { class: "ppl-card", aria_label: "Clearance record",
+                {not_found("Clearance case")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to retirement clearance" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ClearanceRecordSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if clearance_record_section_ok(&section) {
+        ClearanceRecord(port, holding_slug, id)
+    } else {
+        clearance_record_denied(&holding_slug)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ClearanceRecordPane(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    ClearanceRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn ClearanceRecordPaneSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if clearance_record_section_ok(&section) {
+        ClearanceRecordPane(port, holding_slug, id)
+    } else {
+        clearance_record_denied(&holding_slug)
+    }
+}
+
 pub const GRAPH_KINDS: [&str; 3] = ["pay", "skill", "work"];
 
 pub fn graph_kinds(can_compensation: bool) -> Vec<&'static str> {
@@ -33150,10 +35695,49 @@ pub fn PayrollMonthRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: S
     }
 }
 
+pub fn payroll_month_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn payroll_month_record_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/payroll")
+}
+
+fn payroll_month_record_denied(holding_slug: &str) -> Element {
+    let back = payroll_month_record_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Posted payroll", holding_slug)}
+            section { class: "ppl-card", aria_label: "Posted payroll month record",
+                {not_found("Posted payroll")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to payroll" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PayrollMonthRecordSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if payroll_month_record_section_ok(&section) {
+        PayrollMonthRecord(port, holding_slug, id)
+    } else {
+        payroll_month_record_denied(&holding_slug)
+    }
+}
+
 pub fn move_review_pair_ok(kind: &str, target_kind: &str) -> bool {
     matches!(
         (kind.trim(), target_kind.trim()),
-        ("person", "position") | ("position", "department" | "level") | ("department", "branch")
+        ("person", "position")
+            | ("position", "department")
+            | ("position", "level")
+            | ("department", "branch")
     )
 }
 
@@ -33181,6 +35765,16 @@ pub fn move_review_form(
         timezone: "Asia/Bangkok".to_owned(),
         ..OrgMoveForm::default()
     })
+}
+
+pub fn move_review_source_error(
+    result: &Option<Result<ExplorerDetail, PeopleError>>,
+    pair_ok: bool,
+) -> Option<PeopleError> {
+    match (result, pair_ok) {
+        (Some(Err(error)), true) if *error != PeopleError::NotFound => Some(error.clone()),
+        _ => None,
+    }
 }
 
 #[allow(non_snake_case)]
@@ -33281,10 +35875,7 @@ pub fn MoveReview(
         (Some(Ok(found)), true) => !move_review_source_ok(found, &kind, &id),
         _ => false,
     };
-    let source_error = match (&source_result, pair_ok) {
-        (Some(Err(error)), true) if *error != PeopleError::NotFound => Some(error.clone()),
-        _ => None,
-    };
+    let source_error = move_review_source_error(&source_result, pair_ok);
     let source_pending = pair_ok && source_result.is_none();
     let form_now = OrgMoveForm {
         position_id: seed.position_id.clone(),
@@ -33528,6 +36119,185 @@ pub fn MoveReview(
     }
 }
 
+pub fn people_move_kind_ok(kind: &str) -> bool {
+    matches!(kind.trim(), "person" | "position" | "department")
+}
+
+fn people_move_id_ok(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value.len() <= 180
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+pub fn people_move_pair_ok(kind: &str, id: &str) -> bool {
+    people_move_kind_ok(kind) && people_move_id_ok(id)
+}
+
+pub fn people_move_target_kinds(kind: &str) -> &'static [&'static str] {
+    match kind.trim() {
+        "person" => &["position"],
+        "position" => &["level", "department"],
+        "department" => &["branch"],
+        _ => &[],
+    }
+}
+
+pub fn people_move_target_label(target_kind: &str) -> &'static str {
+    match target_kind.trim() {
+        "position" => "Position",
+        "department" => "Department",
+        "level" => "Level",
+        "branch" => "Branch",
+        _ => "",
+    }
+}
+
+pub fn people_move_review_path(
+    holding_slug: &str,
+    kind: &str,
+    id: &str,
+    target_kind: &str,
+    target_id: &str,
+) -> Option<String> {
+    if !people_move_pair_ok(kind, id)
+        || !move_review_pair_ok(kind, target_kind)
+        || !people_move_id_ok(target_id)
+    {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{holding_slug}/people-organization/people/move/review?kind={}&id={}&targetKind={}&targetId={}",
+        kind.trim(),
+        id.trim(),
+        target_kind.trim(),
+        target_id.trim()
+    ))
+}
+
+#[allow(non_snake_case)]
+pub fn PeopleMove(port: Arc<dyn PeoplePort>, holding_slug: String, kind: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let pair_ok = people_move_pair_ok(&kind, &id);
+    let mut target_kind_pick = use_signal(|| {
+        people_move_target_kinds(&kind)
+            .first()
+            .copied()
+            .unwrap_or("level")
+            .to_owned()
+    });
+    let mut target_text = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        target_text.set(String::new());
+    }
+    let source_tab = explorer_default_tab(&kind).to_owned();
+    let first = port.clone();
+    let source_kind = kind.clone();
+    let source_id = id.clone();
+    let source_tab_held = source_tab.clone();
+    let source_active = pair_ok;
+    let source_res = use_resource(move || {
+        let p = first.clone();
+        let src_kind = source_kind.clone();
+        let src_id = source_id.clone();
+        let src_tab = source_tab_held.clone();
+        let active = source_active;
+        async move {
+            let fetched = *scope_sig.read();
+            if !active {
+                return None;
+            }
+            let item = src_id.trim().to_owned();
+            let typed_kind = src_kind.trim().to_owned();
+            let result = p.get_explorer_detail(&typed_kind, &item, &src_tab).await;
+            Some((fetched, typed_kind, item, src_tab, result))
+        }
+    });
+    let got_source = source_res.read();
+    let source_paired = (*got_source).clone().flatten();
+    let source_result = explorer_view(
+        &source_paired,
+        scope_now,
+        kind.trim(),
+        id.trim(),
+        &source_tab,
+    )
+    .cloned();
+    let source_missing = matches!(
+        (&source_result, pair_ok),
+        (Some(Err(PeopleError::NotFound)), true)
+    );
+    let source_mismatch = match (&source_result, pair_ok) {
+        (Some(Ok(found)), true) => !move_review_source_ok(found, &kind, &id),
+        _ => false,
+    };
+    let source_error = move_review_source_error(&source_result, pair_ok);
+    let source_pending = pair_ok && source_result.is_none();
+    let target_kind_text = target_kind_pick.read().clone();
+    let target_text_now = target_text.read().clone();
+    let review_path =
+        people_move_review_path(&holding_slug, &kind, &id, &target_kind_text, &target_text_now);
+    let retry_source = Callback::new(move |_: ()| {
+        let mut r = source_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Move item", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Move item",
+                if !pair_ok || source_missing || source_mismatch {
+                    {not_found("Move item")}
+                } else if source_pending {
+                    p { class: "ppl-muted", "Loading…" }
+                } else if let Some(error) = &source_error {
+                    {fail_block(error, retry_source)}
+                } else {
+                    h2 { class: "ppl-h2", "Choose a destination" }
+                    dl { class: "ppl-fields",
+                        div { class: "ppl-field", dt { "Source" } dd { "{kind.trim()} {id.trim()}" } }
+                    }
+                    div { class: "ppl-fields",
+                        div { class: "ppl-field",
+                            label { class: "ppl-label", r#for: "ppl-move-target-kind", "Target kind" }
+                            select {
+                                id: "ppl-move-target-kind",
+                                class: "ppl-input",
+                                value: "{target_kind_text}",
+                                onchange: move |event| target_kind_pick.set(event.value()),
+                                for target in people_move_target_kinds(&kind).iter().copied() {
+                                    option { key: "{target}", value: "{target}", "{people_move_target_label(target)}" }
+                                }
+                            }
+                        }
+                        div { class: "ppl-field",
+                            label { class: "ppl-label", r#for: "ppl-move-target-id", "Target" }
+                            input {
+                                id: "ppl-move-target-id",
+                                class: "ppl-input",
+                                value: "{target_text_now}",
+                                oninput: move |event| target_text.set(event.value()),
+                            }
+                        }
+                    }
+                    if let Some(path) = &review_path {
+                        p { class: "ppl-muted", role: "status", "The move review checks your authority and previews the impact before anything is submitted." }
+                        div { class: "ppl-form-actions",
+                            a { class: "ppl-btn", href: "{path}", "Review move" }
+                        }
+                    } else {
+                        p { class: "ppl-muted", role: "status", "Choose a destination to continue." }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub const ACCESS_VIEWS: [&str; 4] = ["users", "roles", "teams", "organizations"];
 
 pub fn access_view_ok(view: &str) -> bool {
@@ -33658,14 +36428,24 @@ pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: Stri
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now);
         node_pick.set(String::new());
+        query_text.set(String::new());
+        query_held.set(String::new());
+        cursor_held.set(String::new());
         detail_asked.set(None);
+        detail_note.set(String::new());
+        tray.set(Vec::new());
         compare_held.set(None);
+        compare_note.set(String::new());
     }
     let first = port.clone();
+    let view_gate = view_ok;
     let loaded = use_resource(move || {
         let p = first.clone();
         async move {
             let fetched = *scope_sig.read();
+            if !view_gate {
+                return (fetched, Err(PeopleError::NotFound));
+            }
             let meta = match p.get_access_metadata().await {
                 Ok(found) => found,
                 Err(error) => return (fetched, Err(error)),
@@ -34285,181 +37065,6 @@ pub fn BenefitsEnrollmentsList(port: Arc<dyn PeoplePort>, holding_slug: String) 
     }
 }
 
-pub const BENEFIT_VIEWS: [&str; 3] = ["plans", "enrollments", "mine"];
-
-pub fn benefit_view_ok(view: &str) -> bool {
-    view.is_empty() || BENEFIT_VIEWS.contains(&view)
-}
-
-pub fn benefit_landing_view() -> &'static str {
-    "plans"
-}
-
-pub fn benefit_resolved_view(view: &str) -> &str {
-    if view.is_empty() {
-        benefit_landing_view()
-    } else {
-        view
-    }
-}
-
-#[allow(non_snake_case)]
-pub fn BenefitsPlansList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
-    let mut scope_sig = use_signal(|| port_scope(&port));
-    let scope_now = port_scope(&port);
-    let first = port.clone();
-    let loaded = use_resource(move || {
-        let p = first.clone();
-        async move { let fetched = *scope_sig.read(); (fetched, p.get_benefits(false).await) }
-    });
-    let mut query = use_signal(String::new);
-    if *scope_sig.peek() != scope_now {
-        scope_sig.set(scope_now);
-        query.set(String::new());
-    }
-    let got = loaded.read();
-    let retry = Callback::new(move |_: ()| {
-        let mut r = loaded;
-        r.restart();
-    });
-    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
-        View::Ready(found) => Some(found.clone()),
-        _ => None,
-    };
-    let query_text = query.read().clone();
-    let needle = query_text.trim().to_lowercase();
-    let filtered = workspace_now
-        .as_ref()
-        .map(|found| {
-            found
-                .plans
-                .iter()
-                .filter(|plan| {
-                    needle.is_empty() || plan.name.to_lowercase().contains(&needle)
-                })
-                .cloned()
-                .collect::<Vec<BenefitPlan>>()
-        })
-        .unwrap_or_default();
-    let total = workspace_now.as_ref().map(|found| found.plans.len()).unwrap_or(0);
-    let clear_filters = Callback::new(move |_: ()| {
-        query.set(String::new());
-    });
-    let filtered_active = !query_text.trim().is_empty();
-    rsx! {
-        div { class: "ppl-root",
-            style { "{CSS}" }
-            {head("Benefits", &holding_slug)}
-            section { class: "ppl-card", aria_label: "Benefit plans",
-                match scoped_view((*got).as_ref(), scope_now) {
-                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(_) => rsx! {
-                        if let Some(found) = &workspace_now {
-                            if let Some(note) = benefit_purchase_note(found.purchase.as_ref()) {
-                                p { class: "ppl-muted", "{note}" }
-                            }
-                            h2 { class: "ppl-h2", "Benefit plans" }
-                            if total > 0 {
-                                div { class: "ppl-filters", role: "search",
-                                    div { class: "ppl-filter",
-                                        label { class: "ppl-label", r#for: "ppl-plans-search", "Search plans" }
-                                        input {
-                                            id: "ppl-plans-search",
-                                            class: "ppl-input",
-                                            r#type: "search",
-                                            placeholder: "Plan name",
-                                            value: "{query_text}",
-                                            oninput: move |event| query.set(event.value()),
-                                        }
-                                    }
-                                    if filtered_active {
-                                        button {
-                                            class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
-                                            onclick: move |_| clear_filters.call(()),
-                                            "Clear search"
-                                        }
-                                    }
-                                }
-                                p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered.len()} of {total} plans" }
-                            }
-                            if total == 0 {
-                                div { class: "ppl-empty",
-                                    p { class: "ppl-empty-title", "No benefit plans yet" }
-                                    p { class: "ppl-muted", "Benefit plans in your scope will appear here." }
-                                }
-                            }
-                            if total > 0 && filtered.is_empty() {
-                                div { class: "ppl-empty",
-                                    p { class: "ppl-empty-title", "No plans match" }
-                                    p { class: "ppl-muted", "Try a different search or clear the filters." }
-                                    button {
-                                        class: "ppl-btn ppl-btn-ghost",
-                                        onclick: move |_| clear_filters.call(()),
-                                        "Clear search"
-                                    }
-                                }
-                            }
-                            div { class: "ppl-rows",
-                                for plan in filtered.clone() {
-                                    {
-                                        let row = plan_row(&plan);
-                                        rsx! {
-                                            div { key: "{row.id}", class: "ppl-row ppl-row-static",
-                                                span {
-                                                    span { class: "ppl-row-title", "{row.title}" }
-                                                    span { class: "ppl-row-sub", "{row.sub}" }
-                                                }
-                                                span { class: "ppl-row-amount", "{row.amount}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                }
-            }
-        }
-    }
-}
-
-#[allow(non_snake_case)]
-pub fn BenefitsLanding(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
-    BenefitsPlansList(port, holding_slug)
-}
-
-fn benefits_landing_denied(holding_slug: &str) -> Element {
-    let back = benefit_plan_list_path(holding_slug);
-    rsx! {
-        div { class: "ppl-root",
-            style { "{CSS}" }
-            {head("Benefits", holding_slug)}
-            section { class: "ppl-card", aria_label: "Benefit plans",
-                {not_found("Benefits")}
-                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to benefit plans" }
-            }
-        }
-    }
-}
-
-#[allow(non_snake_case)]
-pub fn BenefitsLandingSection(
-    port: Arc<dyn PeoplePort>,
-    holding_slug: String,
-    section: String,
-) -> Element {
-    if !benefit_view_ok(&section) {
-        benefits_landing_denied(&holding_slug)
-    } else {
-        match benefit_resolved_view(&section) {
-            "enrollments" => BenefitsEnrollmentsList(port, holding_slug),
-            "mine" => MyBenefitsList(port, holding_slug),
-            _ => BenefitsLanding(port, holding_slug),
-        }
-    }
-}
-
 pub fn holding_template_row(template: &HoldingTemplate) -> Row {
     let adopted = match template.adopted_version {
         Some(version) => format!("Company uses v{version}"),
@@ -34955,6 +37560,8 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
         let sent_res = ad_sent;
         let draft_snap = pv_held_now.clone();
         let preview_snap = pv_preview_now.clone();
+        let data_snap = data_now.clone();
+        let template_snap = selected_template.clone();
         Callback::new(move |_: ()| {
             if ad_held.read().is_some() && (*sent_res.read()).is_none() {
                 return;
@@ -34965,15 +37572,37 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
                 ad_note.set("Preview this template again before adopting.".to_owned());
                 return;
             };
+            let (Some(found), Some(template)) = (data_snap.clone(), template_snap.clone())
+            else {
+                ad_note.set("Preview this template again before adopting.".to_owned());
+                return;
+            };
+            if template.id != draft.req.template_id || template.version != draft.req.revision {
+                ad_note.set("Preview this template again before adopting.".to_owned());
+                return;
+            }
+            if !can_adopt_holding_template(&found, &template, &preview) {
+                ad_note.set(
+                    "Your role cannot adopt Holding templates for this Company.".to_owned(),
+                );
+                return;
+            }
             let form = HoldingTemplateAdoptForm {
                 reason: ad_reason.read().clone(),
             };
             let held_now = ad_held.read().clone();
             match plan_holding_template_adopt(&held_now, &draft, &preview, &form) {
                 Some(adopt_draft) => {
-                    ad_held.set(Some(adopt_draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&adopt_draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        ad_held.set(Some(adopt_draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     ad_note.set(
@@ -36183,19 +38812,67 @@ mod exit_screen_tests {
     #[test]
     fn move_review_pairs_support_and_form() {
         assert!(move_review_pair_ok("person", "position"));
+        assert!(move_review_pair_ok(" person ", " position "));
         assert!(move_review_pair_ok("position", "department"));
         assert!(move_review_pair_ok("position", "level"));
         assert!(move_review_pair_ok("department", "branch"));
         assert!(!move_review_pair_ok("person", "department"));
+        assert!(!move_review_pair_ok("person", "level"));
+        assert!(!move_review_pair_ok("person", "branch"));
         assert!(!move_review_pair_ok("position", "branch"));
+        assert!(!move_review_pair_ok("position", "position"));
+        assert!(!move_review_pair_ok("department", "level"));
+        assert!(!move_review_pair_ok("department", "department"));
+        assert!(!move_review_pair_ok("company", "branch"));
+        assert!(!move_review_pair_ok("", "position"));
         assert!(move_review_supported("position", "level"));
         assert!(!move_review_supported("person", "position"));
+        assert!(!move_review_supported("department", "branch"));
         let form = move_review_form("position", "pos-1", "level", "lvl-1").expect("form");
         assert_eq!(form.position_id, "pos-1");
         assert_eq!(form.target_id, "lvl-1");
         assert_eq!(form.timezone, "Asia/Bangkok");
         assert!(move_review_form("person", "p1", "position", "pos-1").is_none());
+        assert!(move_review_form("department", "dept-1", "branch", "main-1").is_none());
         assert!(move_review_form("position", " ", "level", "lvl-1").is_none());
+        assert!(
+            plan_org_move_preview(&move_review_form("person", "p1", "position", "pos-1").unwrap_or_default())
+                .is_none()
+        );
+        let mut ready_form =
+            move_review_form("position", "pos-1", "level", "lvl-1").expect("form");
+        ready_form.expected_version = "2".to_owned();
+        ready_form.effective_at = "1767225600000".to_owned();
+        ready_form.reason = "Approved move".to_owned();
+        let input = plan_org_move_preview(&ready_form).expect("preview input");
+        let placement = crate::port::OrgMovePlacement {
+            branch_id: None,
+            department_id: None,
+            level_id: None,
+            manager_person_id: None,
+        };
+        let mut preview = OrgMovePreview {
+            preview_token: "tok-1".to_owned(),
+            expires_at: 1767229200000,
+            ready: false,
+            blockers: vec!["Blocked".to_owned()],
+            before: placement.clone(),
+            after: placement.clone(),
+            people: Vec::new(),
+            policy_changes: crate::port::OrgMovePolicyChanges {
+                added: Vec::new(),
+                removed: Vec::new(),
+                retained: Vec::new(),
+            },
+            affected_count: 0,
+            effective_at: input.effective_at,
+            timezone: input.timezone.clone(),
+        };
+        assert!(!can_submit_org_move(&input, &preview));
+        assert!(plan_org_move_submit(&None, &input, &preview).is_none());
+        preview.ready = true;
+        preview.blockers.clear();
+        assert!(can_submit_org_move(&input, &preview));
         let source = ExplorerDetail {
             kind: "position".to_owned(),
             id: "pos-1".to_owned(),
@@ -36205,6 +38882,170 @@ mod exit_screen_tests {
         assert!(move_review_source_ok(&source, "position", " pos-1 "));
         assert!(!move_review_source_ok(&source, "person", "pos-1"));
         assert!(!move_review_source_ok(&source, "position", "pos-2"));
+        let denied = Some(Err(PeopleError::Unauthorized));
+        assert_eq!(
+            move_review_source_error(&denied, true),
+            Some(PeopleError::Unauthorized)
+        );
+        assert!(retryable(&PeopleError::Unauthorized));
+        assert_eq!(
+            error_line(&PeopleError::Unauthorized),
+            SIGN_IN_TEXT.to_owned()
+        );
+        assert_eq!(
+            error_line(&PeopleError::Forbidden("denied".to_owned())),
+            "denied".to_owned()
+        );
+        assert!(!retryable(&PeopleError::Forbidden("denied".to_owned())));
+        assert_eq!(
+            move_review_source_error(&Some(Err(PeopleError::NotFound)), true),
+            None
+        );
+        assert_eq!(move_review_source_error(&denied, false), None);
+        assert_eq!(move_review_source_error(&None, true), None);
+    }
+
+    #[test]
+    fn people_move_kind_pair_source_and_recovery() {
+        assert!(people_move_kind_ok("person"));
+        assert!(people_move_kind_ok("position"));
+        assert!(people_move_kind_ok(" department "));
+        assert!(!people_move_kind_ok("company"));
+        assert!(!people_move_kind_ok("level"));
+        assert!(!people_move_kind_ok(""));
+        assert!(people_move_pair_ok("position", " pos-1 "));
+        assert!(people_move_pair_ok("position", "pos_1.x:y-2"));
+        assert!(people_move_pair_ok("person", "p1"));
+        assert!(people_move_pair_ok(" person ", " p1 "));
+        assert!(people_move_pair_ok("department", "dept-1"));
+        assert!(people_move_pair_ok("department", "dept_1.x:y-2"));
+        assert!(!people_move_pair_ok("company", "co-1"));
+        assert!(!people_move_pair_ok("", "pos-1"));
+        assert!(!people_move_pair_ok("person", " "));
+        assert!(!people_move_pair_ok("person", "p 1"));
+        assert!(!people_move_pair_ok("person", &"p".repeat(181)));
+        assert!(!people_move_pair_ok("department", "dept/1"));
+        assert!(!people_move_pair_ok("department", "dept%1"));
+        assert!(!people_move_pair_ok("position", " "));
+        assert!(!people_move_pair_ok("position", "pos 1"));
+        assert!(!people_move_pair_ok("position", "pos/1"));
+        assert!(!people_move_pair_ok("position", "pos%1"));
+        assert!(!people_move_pair_ok("position", &"p".repeat(181)));
+        assert_eq!(people_move_target_kinds("person"), ["position"]);
+        assert_eq!(
+            people_move_target_kinds(" position "),
+            ["level", "department"]
+        );
+        assert_eq!(people_move_target_kinds("department"), ["branch"]);
+        assert!(people_move_target_kinds("company").is_empty());
+        assert!(people_move_target_kinds("").is_empty());
+        assert_eq!(people_move_target_label("position"), "Position");
+        assert_eq!(people_move_target_label("branch"), "Branch");
+        assert_eq!(people_move_target_label("bogus"), "");
+        assert_eq!(
+            people_move_review_path("acme", "position", " pos-1 ", "level", " lvl-1 "),
+            Some(
+                "/holdings/acme/people-organization/people/move/review?kind=position&id=pos-1&targetKind=level&targetId=lvl-1"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            people_move_review_path("acme", "position", "pos-1", "department", "dept-1"),
+            Some(
+                "/holdings/acme/people-organization/people/move/review?kind=position&id=pos-1&targetKind=department&targetId=dept-1"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            people_move_review_path("acme", "person", " p1 ", "position", " pos-1 "),
+            Some(
+                "/holdings/acme/people-organization/people/move/review?kind=person&id=p1&targetKind=position&targetId=pos-1"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            people_move_review_path("acme", "department", "dept-1", "branch", "main-1"),
+            Some(
+                "/holdings/acme/people-organization/people/move/review?kind=department&id=dept-1&targetKind=branch&targetId=main-1"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            people_move_review_path("acme", "person", "p1", "department", "dept-1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "person", "p1", "level", "lvl-1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "person", "p1", "branch", "main-1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "department", "dept-1", "level", "lvl-1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "department", "dept-1", "department", "dept-2"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "person", "p 1", "position", "pos-1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "department", "dept-1", "branch", "main 1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "position", "pos-1", "branch", "main-1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "position", "pos-1", "level", "lvl 1"),
+            None
+        );
+        assert_eq!(
+            people_move_review_path("acme", "position", "pos/1", "level", "lvl-1"),
+            None
+        );
+        let source = ExplorerDetail {
+            kind: "person".to_owned(),
+            id: "p1".to_owned(),
+            tab: "Profile".to_owned(),
+            tabs: vec!["Profile".to_owned()],
+        };
+        assert!(move_review_source_ok(&source, "person", " p1 "));
+        assert!(!move_review_source_ok(&source, "position", "p1"));
+        assert!(!move_review_source_ok(&source, "person", "p2"));
+        assert!(move_review_supported("position", "level"));
+        assert!(move_review_supported("position", "department"));
+        assert!(!move_review_supported("person", "level"));
+        assert!(!move_review_supported("department", "level"));
+        let denied = Some(Err(PeopleError::Unauthorized));
+        assert_eq!(
+            move_review_source_error(&denied, true),
+            Some(PeopleError::Unauthorized)
+        );
+        assert!(retryable(&PeopleError::Unauthorized));
+        assert_eq!(
+            error_line(&PeopleError::Unauthorized),
+            SIGN_IN_TEXT.to_owned()
+        );
+        assert_eq!(
+            move_review_source_error(
+                &Some(Err(PeopleError::Unavailable("down".to_owned()))),
+                true
+            ),
+            Some(PeopleError::Unavailable("down".to_owned()))
+        );
+        assert_eq!(
+            move_review_source_error(&Some(Err(PeopleError::NotFound)), true),
+            None
+        );
+        assert_eq!(move_review_source_error(&denied, false), None);
+        assert_eq!(move_review_source_error(&None, true), None);
     }
 
     fn access_entry(id: &str, kind: &str) -> AccessEntry {
@@ -36302,6 +39143,184 @@ mod exit_screen_tests {
         );
     }
 
+    struct AccessLandingPort {
+        meta_reads: Arc<AtomicUsize>,
+        list_reads: Arc<AtomicUsize>,
+        meta: Result<AccessMetadata, PeopleError>,
+        page: Result<crate::port::AccessEntriesPage, PeopleError>,
+    }
+
+    impl PeoplePort for AccessLandingPort {
+        fn get_access_metadata<'a>(&'a self) -> Fut<'a, AccessMetadata> {
+            self.meta_reads.fetch_add(1, Ordering::SeqCst);
+            let meta = self.meta.clone();
+            Box::pin(async move { meta })
+        }
+
+        fn list_access_entries<'a>(
+            &'a self,
+            _node: &'a str,
+            _query: &'a str,
+            _cursor: &'a str,
+        ) -> Fut<'a, crate::port::AccessEntriesPage> {
+            self.list_reads.fetch_add(1, Ordering::SeqCst);
+            let page = self.page.clone();
+            Box::pin(async move { page })
+        }
+    }
+
+    #[derive(Clone)]
+    struct AccessLandingProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        preset: String,
+    }
+
+    impl PartialEq for AccessLandingProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.preset == other.preset
+        }
+    }
+
+    fn access_landing_root(props: AccessLandingProps) -> Element {
+        UsersAccess(props.port, props.slug, props.preset)
+    }
+
+    #[test]
+    fn access_landing_section_gate_and_recovery() {
+        let meta = AccessMetadata {
+            tree: vec![AccessNode {
+                id: "company-1".to_owned(),
+                parent_id: None,
+                kind: "company".to_owned(),
+                label: "Acme".to_owned(),
+                source: "ERPX".to_owned(),
+                status: "active".to_owned(),
+                child_count: 0,
+            }],
+            root: "company-1".to_owned(),
+            full_directory: false,
+            can_manage: false,
+            current_user_id: "user-1".to_owned(),
+            roles: Vec::new(),
+            scope_kind: "holding".to_owned(),
+            scope_node_id: None,
+        };
+        let page = crate::port::AccessEntriesPage {
+            items: vec![access_entry("person:1", "person")],
+            total: 1,
+            next_cursor: None,
+        };
+        let make_port = |meta: Result<AccessMetadata, PeopleError>| {
+            let meta_reads = Arc::new(AtomicUsize::new(0));
+            let list_reads = Arc::new(AtomicUsize::new(0));
+            let port: Arc<dyn PeoplePort> = Arc::new(AccessLandingPort {
+                meta_reads: Arc::clone(&meta_reads),
+                list_reads: Arc::clone(&list_reads),
+                meta,
+                page: Ok(page.clone()),
+            });
+            (port, meta_reads, list_reads)
+        };
+        let props = |port: Arc<dyn PeoplePort>, preset: &str| AccessLandingProps {
+            port,
+            slug: "acme".to_owned(),
+            preset: preset.to_owned(),
+        };
+        let (denied_port, denied_meta, denied_list) = make_port(Ok(meta.clone()));
+        let denied = benefit_section_texts(access_landing_root, props(denied_port, "devices"));
+        assert_eq!(denied_meta.load(Ordering::SeqCst), 0);
+        assert_eq!(denied_list.load(Ordering::SeqCst), 0);
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        let (landing_port, landing_meta, landing_list) = make_port(Ok(meta.clone()));
+        let landing = benefit_section_texts(access_landing_root, props(landing_port, ""));
+        assert!(landing_meta.load(Ordering::SeqCst) > 0);
+        assert!(landing_list.load(Ordering::SeqCst) > 0);
+        assert!(landing.iter().any(|text| text.contains("person:1")));
+        let (failed_port, _, _) = make_port(Err(PeopleError::Unavailable(
+            "access metadata unavailable".to_owned(),
+        )));
+        let failed = benefit_section_texts(access_landing_root, props(failed_port, ""));
+        assert!(
+            failed
+                .iter()
+                .any(|text| text.contains("access metadata unavailable"))
+        );
+        assert!(failed.iter().any(|text| text.contains("Try again")));
+    }
+
+    #[test]
+    fn access_users_section_gate_and_recovery() {
+        let meta = AccessMetadata {
+            tree: vec![AccessNode {
+                id: "company-1".to_owned(),
+                parent_id: None,
+                kind: "company".to_owned(),
+                label: "Acme".to_owned(),
+                source: "ERPX".to_owned(),
+                status: "active".to_owned(),
+                child_count: 0,
+            }],
+            root: "company-1".to_owned(),
+            full_directory: false,
+            can_manage: false,
+            current_user_id: "user-1".to_owned(),
+            roles: Vec::new(),
+            scope_kind: "holding".to_owned(),
+            scope_node_id: None,
+        };
+        let page = crate::port::AccessEntriesPage {
+            items: vec![
+                access_entry("person:1", "person"),
+                access_entry("group:1", "group"),
+                access_entry("identity:1", "identity"),
+            ],
+            total: 3,
+            next_cursor: None,
+        };
+        let make_port = |meta: Result<AccessMetadata, PeopleError>| {
+            let meta_reads = Arc::new(AtomicUsize::new(0));
+            let list_reads = Arc::new(AtomicUsize::new(0));
+            let port: Arc<dyn PeoplePort> = Arc::new(AccessLandingPort {
+                meta_reads: Arc::clone(&meta_reads),
+                list_reads: Arc::clone(&list_reads),
+                meta,
+                page: Ok(page.clone()),
+            });
+            (port, meta_reads, list_reads)
+        };
+        let props = |port: Arc<dyn PeoplePort>, preset: &str| AccessLandingProps {
+            port,
+            slug: "acme".to_owned(),
+            preset: preset.to_owned(),
+        };
+        let (users_port, users_meta, users_list) = make_port(Ok(meta.clone()));
+        let users = benefit_section_texts(access_landing_root, props(users_port, "users"));
+        assert!(users_meta.load(Ordering::SeqCst) > 0);
+        assert!(users_list.load(Ordering::SeqCst) > 0);
+        assert!(users.iter().any(|text| text.contains("person:1")));
+        assert!(!users.iter().any(|text| text.contains("group:1")));
+        assert!(!users.iter().any(|text| text.contains("identity:1")));
+        let (failed_port, _, failed_list) = make_port(Err(PeopleError::Unavailable(
+            "access metadata unavailable".to_owned(),
+        )));
+        let failed = benefit_section_texts(access_landing_root, props(failed_port, "users"));
+        assert_eq!(failed_list.load(Ordering::SeqCst), 0);
+        assert!(
+            failed
+                .iter()
+                .any(|text| text.contains("access metadata unavailable"))
+        );
+        assert!(failed.iter().any(|text| text.contains("Try again")));
+        assert!(!failed.iter().any(|text| text.contains("person:1")));
+    }
+
     #[test]
     fn payroll_month_helpers_pick_currency() {
         let rows = vec![
@@ -36330,6 +39349,293 @@ mod exit_screen_tests {
         assert_eq!(payroll_month_row(&rows, "USD").expect("usd").net_minor, 50);
         assert!(payroll_month_row(&rows, "EUR").is_none());
         assert_eq!(payroll_month_rows(&rows).len(), 2);
+    }
+
+    #[test]
+    fn posted_payroll_months_come_from_posted_runs_only() {
+        let run = |pay_date: &str, state: &str| Run {
+            id: format!("run-{pay_date}-{state}"),
+            pay_group_id: "pay-group-1".to_owned(),
+            period_start: "2026-01-01".to_owned(),
+            period_end: "2026-01-31".to_owned(),
+            pay_date: pay_date.to_owned(),
+            currency: "THB".to_owned(),
+            state: state.to_owned(),
+            net_minor: Some(0),
+            version: 1,
+        };
+        let runs = vec![
+            run("2026-02-10", "posted"),
+            run("2026-01-05", "posted"),
+            run("2026-01-20", "posted"),
+            run("2026-03-01", "draft"),
+            run("not-a-date", "posted"),
+            run("2026-13-01", "posted"),
+        ];
+        assert_eq!(posted_payroll_months(&runs), vec!["2026-02", "2026-01"]);
+        assert_eq!(
+            payroll_month_record_path("acme", "2026-01"),
+            "/holdings/acme/people-organization/people/payroll/records/payroll_month/2026-01"
+        );
+        let sorted = sort_posted_payroll_rows(vec![
+            PayrollMonthRow {
+                pay_month: "2026-01".to_owned(),
+                currency: "USD".to_owned(),
+                run_count: 1,
+                headcount: 1,
+                gross_minor: 50,
+                deductions_minor: 0,
+                employer_cost_minor: 0,
+                net_minor: 50,
+            },
+            PayrollMonthRow {
+                pay_month: "2026-02".to_owned(),
+                currency: "THB".to_owned(),
+                run_count: 1,
+                headcount: 2,
+                gross_minor: 100,
+                deductions_minor: 10,
+                employer_cost_minor: 5,
+                net_minor: 90,
+            },
+            PayrollMonthRow {
+                pay_month: "2026-01".to_owned(),
+                currency: "THB".to_owned(),
+                run_count: 1,
+                headcount: 2,
+                gross_minor: 100,
+                deductions_minor: 10,
+                employer_cost_minor: 5,
+                net_minor: 90,
+            },
+        ]);
+        let keys: Vec<String> = sorted
+            .iter()
+            .map(|row| format!("{}-{}", row.pay_month, row.currency))
+            .collect();
+        assert_eq!(keys, vec!["2026-02-THB", "2026-01-THB", "2026-01-USD"]);
+        assert!(!posted_payroll_cap_reached(POSTED_PAYROLL_ROW_CAP - 1));
+        assert!(posted_payroll_cap_reached(POSTED_PAYROLL_ROW_CAP));
+        assert!(posted_payroll_cap_reached(POSTED_PAYROLL_ROW_CAP + 1));
+        let summary = PayrollSummary {
+            people: 0,
+            active: 0,
+            contractors: 0,
+            payroll_runs: 0,
+            pending_leave: 0,
+        };
+        let months_ok: Option<&(usize, Result<Vec<PayrollMonthRow>, PeopleError>)> =
+            Some(&(7, Ok(Vec::new())));
+        assert!(posted_payroll_visible(
+            Some(&(7, Ok(summary.clone()))),
+            months_ok,
+            7
+        ));
+        assert!(!posted_payroll_visible(
+            Some(&(7, Ok(summary.clone()))),
+            Some(&(
+                7,
+                Err(PeopleError::Forbidden("denied".to_owned()))
+            )),
+            7
+        ));
+        assert!(posted_payroll_visible(
+            Some(&(7, Ok(summary.clone()))),
+            Some(&(
+                7,
+                Err(PeopleError::Unavailable("down".to_owned()))
+            )),
+            7
+        ));
+        assert!(posted_payroll_visible(
+            Some(&(7, Ok(summary.clone()))),
+            None::<&(usize, Result<Vec<PayrollMonthRow>, PeopleError>)>,
+            7
+        ));
+        assert!(!posted_payroll_visible(
+            Some(&(
+                7,
+                Err(PeopleError::Forbidden("denied".to_owned()))
+            )),
+            months_ok,
+            7
+        ));
+        assert!(!posted_payroll_visible(
+            None::<&(usize, Result<PayrollSummary, PeopleError>)>,
+            months_ok,
+            7
+        ));
+        assert!(!posted_payroll_visible(
+            Some(&(8, Ok(summary))),
+            months_ok,
+            7
+        ));
+    }
+
+    struct PayrollMonthSectionPort {
+        month_reads: Arc<AtomicUsize>,
+        rows: Vec<PayrollMonthRow>,
+    }
+
+    impl PeoplePort for PayrollMonthSectionPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_payroll_month<'a>(&'a self, _month: &'a str) -> Fut<'a, Vec<PayrollMonthRow>> {
+            let reads = Arc::clone(&self.month_reads);
+            let rows = self.rows.clone();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(rows)
+            })
+        }
+    }
+
+    struct PayrollMonthFailingPort {
+        error: PeopleError,
+    }
+
+    impl PeoplePort for PayrollMonthFailingPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_payroll_month<'a>(&'a self, _month: &'a str) -> Fut<'a, Vec<PayrollMonthRow>> {
+            let error = self.error.clone();
+            Box::pin(async move { Err(error) })
+        }
+    }
+
+    fn payroll_month_record_section_root(props: BenefitSectionProps) -> Element {
+        PayrollMonthRecordSection(props.port, props.slug, props.id, props.section)
+    }
+
+    #[test]
+    fn payroll_month_record_section_denies_unknown_and_returns_to_list() {
+        assert!(payroll_month_record_section_ok(""));
+        assert!(payroll_month_record_section_ok("overview"));
+        assert!(!payroll_month_record_section_ok("history"));
+        assert!(!payroll_month_record_section_ok("runs"));
+        assert!(!payroll_month_record_section_ok("Overview"));
+        assert!(!payroll_month_record_section_ok(" overview"));
+        assert_eq!(
+            payroll_month_record_list_path("acme"),
+            "/holdings/acme/people-organization/people/payroll"
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(PayrollMonthSectionPort {
+            month_reads: Arc::clone(&reads),
+            rows: vec![PayrollMonthRow {
+                pay_month: "2026-10".to_owned(),
+                currency: "THB".to_owned(),
+                run_count: 1,
+                headcount: 2,
+                gross_minor: 100,
+                deductions_minor: 10,
+                employer_cost_minor: 5,
+                net_minor: 90,
+            }],
+        });
+        let props = |section: &str| BenefitSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: "2026-10".to_owned(),
+            section: section.to_owned(),
+        };
+        let denied = benefit_section_texts(payroll_month_record_section_root, props("history"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/people/payroll"))
+        );
+        assert!(denied.iter().any(|text| text.contains("Back to payroll")));
+        assert!(!denied.iter().any(|text| text.contains("Gross")));
+        let overview =
+            benefit_section_texts(payroll_month_record_section_root, props("overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(overview.iter().any(|text| text.contains("Gross")));
+        assert!(overview.iter().any(|text| text.contains("2026-10")));
+        let blank = benefit_section_texts(payroll_month_record_section_root, props(""));
+        assert!(blank.iter().any(|text| text.contains("Gross")));
+    }
+
+    #[test]
+    fn payroll_month_record_section_fails_closed_with_recovery() {
+        let props = |error: PeopleError| BenefitSectionProps {
+            port: Arc::new(PayrollMonthFailingPort { error }) as Arc<dyn PeoplePort>,
+            slug: "acme".to_owned(),
+            id: "2026-10".to_owned(),
+            section: "overview".to_owned(),
+        };
+        let denied = benefit_section_texts(
+            payroll_month_record_section_root,
+            props(PeopleError::Unauthorized),
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        assert!(denied.iter().any(|text| text.contains("Try again")));
+        assert!(!denied.iter().any(|text| text.contains("Gross")));
+        let missing = benefit_section_texts(
+            payroll_month_record_section_root,
+            props(PeopleError::NotFound),
+        );
+        assert!(
+            missing
+                .iter()
+                .any(|text| text.contains("That record was not found."))
+        );
+        assert!(!missing.iter().any(|text| text.contains("Gross")));
+        assert!(!missing.iter().any(|text| text.contains("Try again")));
     }
 
     fn plan() -> BenefitPlan {
@@ -36368,9 +39674,26 @@ mod exit_screen_tests {
         }
     }
 
+    fn benefit_window() -> BenefitWindow {
+        BenefitWindow {
+            id: "window-1".to_owned(),
+            name: "Open enrollment".to_owned(),
+            opens_on: "2026-01-01".to_owned(),
+            closes_on: "2026-01-31".to_owned(),
+            effective_on: "2026-02-01".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            created_by: "creator-1".to_owned(),
+            reviewed_by: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
     struct BenefitSectionPort {
         detail_reads: Arc<AtomicUsize>,
         workspace_reads: Arc<AtomicUsize>,
+        workspace: BenefitWorkspace,
     }
 
     impl PeoplePort for BenefitSectionPort {
@@ -36392,9 +39715,10 @@ mod exit_screen_tests {
 
         fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
             let reads = Arc::clone(&self.workspace_reads);
+            let workspace = self.workspace.clone();
             Box::pin(async move {
                 reads.fetch_add(1, Ordering::SeqCst);
-                Ok(benefit_workspace())
+                Ok(workspace)
             })
         }
 
@@ -36403,6 +39727,141 @@ mod exit_screen_tests {
             Box::pin(async move {
                 reads.fetch_add(1, Ordering::SeqCst);
                 Ok(benefit_detail(true, true))
+            })
+        }
+    }
+
+    struct ClearanceSectionPort {
+        lifecycle_reads: Arc<AtomicUsize>,
+        data: LifecycleData,
+    }
+
+    impl PeoplePort for ClearanceSectionPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_lifecycle<'a>(&'a self) -> Fut<'a, LifecycleData> {
+            let reads = Arc::clone(&self.lifecycle_reads);
+            let data = self.data.clone();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(data)
+            })
+        }
+    }
+
+    struct BenefitFailingPort {
+        error: PeopleError,
+    }
+
+    impl PeoplePort for BenefitFailingPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+            let error = self.error.clone();
+            Box::pin(async move { Err(error) })
+        }
+
+        fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+            let error = self.error.clone();
+            Box::pin(async move { Err(error) })
+        }
+    }
+
+    struct HrSettingsSectionPort {
+        topics: Vec<String>,
+        topic_reads: Arc<AtomicUsize>,
+        leave_admin_reads: Arc<AtomicUsize>,
+    }
+
+    impl PeoplePort for HrSettingsSectionPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_hr_topics<'a>(&'a self) -> Fut<'a, Vec<String>> {
+            let topics = self.topics.clone();
+            Box::pin(async move { Ok(topics) })
+        }
+
+        fn get_hr_topic<'a>(&'a self, topic: &'a str) -> Fut<'a, HrTopicData> {
+            let reads = Arc::clone(&self.topic_reads);
+            let topic = topic.to_owned();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(HrTopicData {
+                    topic: topic.clone(),
+                    rows: vec![HrTopicRow {
+                        id: "row-1".to_owned(),
+                        label: format!("{topic} row"),
+                        sub: "current".to_owned(),
+                    }],
+                })
+            })
+        }
+
+        fn get_leave_admin<'a>(&'a self) -> Fut<'a, LeaveAdminData> {
+            let reads = Arc::clone(&self.leave_admin_reads);
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(LeaveAdminData {
+                    calendars: Vec::new(),
+                })
             })
         }
     }
@@ -36438,6 +39897,33 @@ mod exit_screen_tests {
 
     fn benefit_plan_record_pane_section_root(props: BenefitSectionProps) -> Element {
         BenefitPlanRecordPaneSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn clearance_record_section_root(props: BenefitSectionProps) -> Element {
+        ClearanceRecordSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn clearance_record_pane_section_root(props: BenefitSectionProps) -> Element {
+        ClearanceRecordPaneSection(props.port, props.slug, props.id, props.section)
+    }
+
+    #[derive(Clone)]
+    struct HrSettingsSectionProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        section: String,
+    }
+
+    impl PartialEq for HrSettingsSectionProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.section == other.section
+        }
+    }
+
+    fn hr_settings_section_root(props: HrSettingsSectionProps) -> Element {
+        HrSettingsSection(props.port, props.slug, props.section)
     }
 
     fn benefit_section_texts<P: Clone + PartialEq + 'static>(
@@ -36541,6 +40027,7 @@ mod exit_screen_tests {
         let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
             detail_reads: Arc::new(AtomicUsize::new(0)),
             workspace_reads: Arc::clone(&reads),
+            workspace: benefit_workspace(),
         });
         let props = |section: &str| BenefitSectionProps {
             port: Arc::clone(&port),
@@ -36594,6 +40081,7 @@ mod exit_screen_tests {
         let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
             detail_reads: Arc::clone(&reads),
             workspace_reads: Arc::new(AtomicUsize::new(0)),
+            workspace: benefit_workspace(),
         });
         let props = |section: &str| BenefitSectionProps {
             port: Arc::clone(&port),
@@ -36629,51 +40117,743 @@ mod exit_screen_tests {
         assert!(blank.iter().any(|text| text.contains("Health")));
     }
 
-    fn benefit_landing_section_root(props: BenefitSectionProps) -> Element {
-        BenefitsLandingSection(props.port, props.slug, props.section)
+    #[test]
+    fn benefit_record_section_fails_closed_with_recovery() {
+        let props = |error: PeopleError| BenefitSectionProps {
+            port: Arc::new(BenefitFailingPort { error }) as Arc<dyn PeoplePort>,
+            slug: "acme".to_owned(),
+            id: "election-1".to_owned(),
+            section: "overview".to_owned(),
+        };
+        let denied =
+            benefit_section_texts(benefit_record_section_root, props(PeopleError::Unauthorized));
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        assert!(denied.iter().any(|text| text.contains("Try again")));
+        assert!(!denied.iter().any(|text| text.contains("Health")));
+        assert!(!denied.iter().any(|text| text.contains("Submit election")));
+        let missing =
+            benefit_section_texts(benefit_record_section_root, props(PeopleError::NotFound));
+        assert!(
+            missing
+                .iter()
+                .any(|text| text.contains("That record was not found."))
+        );
+        assert!(!missing.iter().any(|text| text.contains("Health")));
+        assert!(!missing.iter().any(|text| text.contains("Submit election")));
+        assert!(!missing.iter().any(|text| text.contains("Try again")));
     }
 
     #[test]
-    fn benefit_landing_views_resolve_and_deny_unknown() {
-        assert!(benefit_view_ok(""));
-        assert!(benefit_view_ok("plans"));
-        assert!(benefit_view_ok("enrollments"));
-        assert!(benefit_view_ok("mine"));
-        assert!(!benefit_view_ok("history"));
-        assert!(!benefit_view_ok("Plans"));
-        assert!(!benefit_view_ok(" plans"));
-        assert_eq!(benefit_landing_view(), "plans");
-        assert_eq!(benefit_resolved_view(""), "plans");
-        assert_eq!(benefit_resolved_view("mine"), "mine");
-        let reads = Arc::new(AtomicUsize::new(0));
-        let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
-            detail_reads: Arc::new(AtomicUsize::new(0)),
-            workspace_reads: Arc::clone(&reads),
-        });
-        let props = |section: &str| BenefitSectionProps {
-            port: Arc::clone(&port),
+    fn benefit_plan_record_section_fails_closed_with_recovery() {
+        let props = |error: PeopleError| BenefitSectionProps {
+            port: Arc::new(BenefitFailingPort { error }) as Arc<dyn PeoplePort>,
             slug: "acme".to_owned(),
-            id: String::new(),
-            section: section.to_owned(),
+            id: "plan-1".to_owned(),
+            section: "overview".to_owned(),
         };
-        let denied = benefit_section_texts(benefit_landing_section_root, props("history"));
-        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        let denied = benefit_section_texts(
+            benefit_plan_record_section_root,
+            props(PeopleError::Unauthorized),
+        );
         assert!(
             denied
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        assert!(denied.iter().any(|text| text.contains("Try again")));
+        assert!(!denied.iter().any(|text| text.contains("Health")));
+        assert!(!denied.iter().any(|text| text.contains("Publish plan")));
+        let missing = benefit_section_texts(
+            benefit_plan_record_section_root,
+            props(PeopleError::NotFound),
+        );
+        assert!(
+            missing
+                .iter()
+                .any(|text| text.contains("That record was not found."))
+        );
+        assert!(!missing.iter().any(|text| text.contains("Health")));
+        assert!(!missing.iter().any(|text| text.contains("Publish plan")));
+        assert!(!missing.iter().any(|text| text.contains("Try again")));
+    }
+
+    #[test]
+    fn hr_settings_section_preselects_topic_and_gates_calendars() {
+        let topic_reads = Arc::new(AtomicUsize::new(0));
+        let leave_admin_reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(HrSettingsSectionPort {
+            topics: vec!["leave".to_owned(), "calendars".to_owned()],
+            topic_reads: Arc::clone(&topic_reads),
+            leave_admin_reads: Arc::clone(&leave_admin_reads),
+        });
+        let props = |section: &str| HrSettingsSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            section: section.to_owned(),
+        };
+        let leave_view = benefit_section_texts(hr_settings_section_root, props("leave"));
+        assert!(topic_reads.load(Ordering::SeqCst) >= 1);
+        assert!(leave_view.iter().any(|text| text.contains("leave row")));
+        let calendars_view =
+            benefit_section_texts(hr_settings_section_root, props("calendars"));
+        assert!(leave_admin_reads.load(Ordering::SeqCst) >= 1);
+        assert!(
+            !calendars_view
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        let denied_port: Arc<dyn PeoplePort> = Arc::new(HrSettingsSectionPort {
+            topics: vec!["leave".to_owned()],
+            topic_reads: Arc::new(AtomicUsize::new(0)),
+            leave_admin_reads: Arc::clone(&leave_admin_reads),
+        });
+        let before = leave_admin_reads.load(Ordering::SeqCst);
+        let denied_view = benefit_section_texts(
+            hr_settings_section_root,
+            HrSettingsSectionProps {
+                port: denied_port,
+                slug: "acme".to_owned(),
+                section: "calendars".to_owned(),
+            },
+        );
+        assert_eq!(leave_admin_reads.load(Ordering::SeqCst), before);
+        assert!(
+            denied_view
                 .iter()
                 .any(|text| text.contains("It may belong to another workspace"))
         );
         assert!(
+            denied_view
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/people/hr-settings"))
+        );
+        assert!(
+            !denied_view
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+    }
+
+    struct PayrollSectionPort {
+        reads: Arc<AtomicUsize>,
+        other_payslip: bool,
+    }
+
+    impl PeoplePort for PayrollSectionPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Run>> {
+            let reads = Arc::clone(&self.reads);
+            let id = id.to_owned();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(Run {
+                    id,
+                    pay_group_id: "group-1".to_owned(),
+                    period_start: "2026-01-01".to_owned(),
+                    period_end: "2026-01-31".to_owned(),
+                    pay_date: "2026-01-31".to_owned(),
+                    currency: "THB".to_owned(),
+                    state: "draft".to_owned(),
+                    net_minor: Some(100_000),
+                    version: 1,
+                }))
+            })
+        }
+
+        fn get_run_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<RunDetail>> {
+            let reads = Arc::clone(&self.reads);
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(RunDetail {
+                    id: "run-1".to_owned(),
+                    state: "draft".to_owned(),
+                    mode: "preview".to_owned(),
+                    version: 1,
+                    input_digest: Some("a".repeat(64)),
+                    submitted_by: None,
+                    approved_by: None,
+                    posted_by: None,
+                    adjustment_of_run_id: None,
+                    net_minor: None,
+                }))
+            })
+        }
+
+        fn get_payslip<'a>(&'a self, id: &'a str) -> Fut<'a, PayslipDetail> {
+            let reads = Arc::clone(&self.reads);
+            let id = if self.other_payslip {
+                "other-payslip".to_owned()
+            } else {
+                id.to_owned()
+            };
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(PayslipDetail {
+                    id,
+                    checksum: "cafe1234".to_owned(),
+                    company_name: "Acme Co".to_owned(),
+                    employee_name: "Ada Lovelace".to_owned(),
+                    job_title: "Engineer".to_owned(),
+                    run_id: "run-1".to_owned(),
+                    run_revision: 2,
+                    run_version: 3,
+                    run_mode: "standard".to_owned(),
+                    period_start: "2026-01-01".to_owned(),
+                    period_end: "2026-01-31".to_owned(),
+                    pay_date: "2026-01-31".to_owned(),
+                    currency: "THB".to_owned(),
+                    journal_id: "journal-1".to_owned(),
+                    gross_minor: 110_000,
+                    deductions_minor: 10_000,
+                    net_minor: 100_000,
+                    statutory: true,
+                    statutory_adapter_id: Some("thai-payroll-v1".to_owned()),
+                    statutory_source_digest: Some("rule-digest-1".to_owned()),
+                    source_digest: "digest-1".to_owned(),
+                    components: Vec::new(),
+                    payment_status: None,
+                    payment_settled_at: None,
+                    payment_batch_status: None,
+                })
+            })
+        }
+    }
+
+    fn run_record_section_root(props: BenefitSectionProps) -> Element {
+        RunRecordSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn payslip_record_section_root(props: BenefitSectionProps) -> Element {
+        PayslipRecordSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn payslip_record_pane_root(props: BenefitSectionProps) -> Element {
+        PayslipRecordPane(props.port, props.slug, props.id)
+    }
+
+    #[test]
+    fn run_and_payslip_record_sections_deny_unknown_without_reading() {
+        assert!(run_record_section_ok(""));
+        assert!(run_record_section_ok("overview"));
+        assert!(!run_record_section_ok("history"));
+        assert!(!run_record_section_ok("payslips"));
+        assert!(!run_record_section_ok("Overview"));
+        assert!(!run_record_section_ok(" overview"));
+        assert_eq!(
+            run_record_list_path("acme"),
+            "/holdings/acme/people-organization/people/payroll/runs"
+        );
+        assert!(payslip_record_section_ok(""));
+        assert!(payslip_record_section_ok("overview"));
+        assert!(!payslip_record_section_ok("history"));
+        assert!(!payslip_record_section_ok("export"));
+        assert!(!payslip_record_section_ok("Overview"));
+        assert!(!payslip_record_section_ok(" overview"));
+        assert_eq!(
+            payslip_record_list_path("acme"),
+            "/holdings/acme/people-organization/people/payslips"
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(PayrollSectionPort {
+            reads: Arc::clone(&reads),
+            other_payslip: false,
+        });
+        let props = |id: &str, section: &str| BenefitSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        };
+        let run_denied = benefit_section_texts(run_record_section_root, props("run-1", "history"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            run_denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            run_denied
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/people/payroll/runs"))
+        );
+        assert!(run_denied.iter().any(|text| text.contains("Back to payroll runs")));
+        assert!(!run_denied.iter().any(|text| text.contains("Pay date")));
+        let slip_denied =
+            benefit_section_texts(payslip_record_section_root, props("payslip-1", "export"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            slip_denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            slip_denied
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/people/payslips"))
+        );
+        assert!(slip_denied.iter().any(|text| text.contains("Back to payslips")));
+        assert!(!slip_denied.iter().any(|text| text.contains("Ada Lovelace")));
+        let run_overview =
+            benefit_section_texts(run_record_section_root, props("run-1", "overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(run_overview.iter().any(|text| text.contains("Pay date")));
+        let slip_blank = benefit_section_texts(payslip_record_section_root, props("payslip-1", ""));
+        assert!(slip_blank.iter().any(|text| text.contains("Ada Lovelace")));
+    }
+
+    #[test]
+    fn payslip_record_pane_renders_detail_and_denies_mismatched_record() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(PayrollSectionPort {
+            reads: Arc::clone(&reads),
+            other_payslip: false,
+        });
+        let props = |id: &str| BenefitSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: id.to_owned(),
+            section: String::new(),
+        };
+        let rendered = benefit_section_texts(payslip_record_pane_root, props("payslip-1"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(rendered.iter().any(|text| text.contains("Ada Lovelace")));
+        assert!(
+            rendered
+                .iter()
+                .any(|text| text.contains("Download issued payslip"))
+        );
+        let other_reads = Arc::new(AtomicUsize::new(0));
+        let other_port: Arc<dyn PeoplePort> = Arc::new(PayrollSectionPort {
+            reads: Arc::clone(&other_reads),
+            other_payslip: true,
+        });
+        let other_props = BenefitSectionProps {
+            port: other_port,
+            slug: "acme".to_owned(),
+            id: "payslip-1".to_owned(),
+            section: String::new(),
+        };
+        let mismatched = benefit_section_texts(payslip_record_pane_root, other_props);
+        assert!(
+            mismatched
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            mismatched
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/people/payslips"))
+        );
+        assert!(mismatched.iter().any(|text| text.contains("Back to payslips")));
+        assert!(!mismatched.iter().any(|text| text.contains("Ada Lovelace")));
+        assert!(
+            !mismatched
+                .iter()
+                .any(|text| text.contains("Download issued payslip"))
+        );
+        assert!(!mismatched.iter().any(|text| text.contains("cafe1234")));
+    }
+
+    fn benefits_enrollments_list_root(props: BenefitSectionProps) -> Element {
+        BenefitsEnrollmentsList(props.port, props.slug)
+    }
+
+    #[test]
+    fn benefits_list_denies_actions_without_review_role() {
+        let with_window = |workspace: BenefitWorkspace| BenefitWorkspace {
+            windows: vec![benefit_window()],
+            ..workspace
+        };
+        let reviewer: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::new(AtomicUsize::new(0)),
+            workspace_reads: Arc::new(AtomicUsize::new(0)),
+            workspace: with_window(benefit_workspace()),
+        });
+        let allowed = benefit_section_texts(
+            benefits_list_root,
+            BenefitSectionProps {
+                port: Arc::clone(&reviewer),
+                slug: "acme".to_owned(),
+                id: String::new(),
+                section: String::new(),
+            },
+        );
+        assert!(allowed.iter().any(|text| text.contains("Health")));
+        assert!(allowed.iter().any(|text| text.contains("Open enrollment")));
+        assert!(allowed.iter().any(|text| text.contains("Publish plan")));
+        assert!(allowed.iter().any(|text| text.contains("Open window")));
+        assert!(allowed.iter().any(|text| text.contains("Reason")));
+        let viewer: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::new(AtomicUsize::new(0)),
+            workspace_reads: Arc::new(AtomicUsize::new(0)),
+            workspace: with_window(BenefitWorkspace {
+                can_review: false,
+                ..benefit_workspace()
+            }),
+        });
+        let denied = benefit_section_texts(
+            benefits_list_root,
+            BenefitSectionProps {
+                port: viewer,
+                slug: "acme".to_owned(),
+                id: String::new(),
+                section: String::new(),
+            },
+        );
+        assert!(denied.iter().any(|text| text.contains("Health")));
+        assert!(denied.iter().any(|text| text.contains("Open enrollment")));
+        assert!(!denied.iter().any(|text| text.contains("Publish plan")));
+        assert!(!denied.iter().any(|text| text.contains("Open window")));
+        assert!(!denied.iter().any(|text| text.contains("Reason")));
+        assert!(
+            plan_benefit_record_action(
+                &None,
+                &BenefitWorkspace {
+                    can_review: false,
+                    ..benefit_workspace()
+                },
+                "plan",
+                "plan-1",
+                "publish",
+                "Confirmed by HR",
+                "",
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn benefits_lists_fail_closed_without_leaking_records() {
+        let props = |port: Arc<dyn PeoplePort>| BenefitSectionProps {
+            port,
+            slug: "acme".to_owned(),
+            id: String::new(),
+            section: String::new(),
+        };
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::new(AtomicUsize::new(0)),
+            workspace_reads: Arc::clone(&reads),
+            workspace: benefit_workspace(),
+        });
+        let enrollments = benefit_section_texts(benefits_enrollments_list_root, props(port));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(
+            enrollments
+                .iter()
+                .any(|text| text.contains("Benefit enrollments"))
+        );
+        assert!(
+            enrollments
+                .iter()
+                .any(|text| text.contains("No enrollments yet"))
+        );
+        let failing = |error: PeopleError| {
+            props(Arc::new(BenefitFailingPort { error }) as Arc<dyn PeoplePort>)
+        };
+        let denied = benefit_section_texts(
+            benefits_list_root,
+            failing(PeopleError::Unauthorized),
+        );
+        assert!(
             denied
                 .iter()
-                .any(|text| text.contains("/holdings/acme/people-organization/benefits/plans"))
+                .any(|text| text.contains("your session has expired"))
         );
+        assert!(denied.iter().any(|text| text.contains("Try again")));
         assert!(!denied.iter().any(|text| text.contains("Health")));
-        let plans = benefit_section_texts(benefit_landing_section_root, props("plans"));
-        assert!(reads.load(Ordering::SeqCst) >= 1);
-        assert!(plans.iter().any(|text| text.contains("Health")));
-        let landing = benefit_section_texts(benefit_landing_section_root, props(""));
-        assert!(landing.iter().any(|text| text.contains("Health")));
+        assert!(!denied.iter().any(|text| text.contains("Publish plan")));
+        let missing = benefit_section_texts(
+            benefits_enrollments_list_root,
+            failing(PeopleError::NotFound),
+        );
+        assert!(
+            missing
+                .iter()
+                .any(|text| text.contains("That record was not found."))
+        );
+        assert!(!missing.iter().any(|text| text.contains("Try again")));
+        assert!(!missing.iter().any(|text| text.contains("Health")));
+        assert!(!missing.iter().any(|text| text.contains("No enrollments yet")));
+        let unavailable = benefit_section_texts(
+            benefits_enrollments_list_root,
+            failing(PeopleError::Unavailable("Benefits unavailable".to_owned())),
+        );
+        assert!(
+            unavailable
+                .iter()
+                .any(|text| text.contains("Benefits unavailable"))
+        );
+        assert!(unavailable.iter().any(|text| text.contains("Try again")));
+        assert!(!unavailable.iter().any(|text| text.contains("Health")));
+    }
+
+    fn my_benefits_list_root(props: BenefitSectionProps) -> Element {
+        MyBenefitsList(props.port, props.slug)
+    }
+
+    fn benefits_list_root(props: BenefitSectionProps) -> Element {
+        BenefitsList(props.port, props.slug)
+    }
+
+    #[test]
+    fn my_benefits_list_hides_admin_sections_and_recovers_safely() {
+        assert!(!benefit_admin_visible(true));
+        assert!(benefit_admin_visible(false));
+        let workspace = BenefitWorkspace {
+            windows: vec![benefit_window()],
+            dependents: vec![BenefitDependent {
+                id: "dependent-1".to_owned(),
+                person_id: "person-1".to_owned(),
+                name: "Bea".to_owned(),
+                relationship: "spouse".to_owned(),
+                birth_date: "1990-01-01".to_owned(),
+                status: "pending".to_owned(),
+                version: 1,
+                created_by: "creator-1".to_owned(),
+                reviewed_by: None,
+                created_at: 1,
+                updated_at: 1,
+            }],
+            elections: vec![BenefitElection {
+                id: "election-1".to_owned(),
+                person_id: "person-1".to_owned(),
+                engagement_id: "engagement-1".to_owned(),
+                plan_id: "plan-1".to_owned(),
+                plan_name: "Dental".to_owned(),
+                employee_name: "Ada".to_owned(),
+                plan_version: 2,
+                window_id: "window-1".to_owned(),
+                window_version: 1,
+                coverage_type: "family".to_owned(),
+                currency: "THB".to_owned(),
+                employee_deduction_minor: 100,
+                employer_cost_minor: 200,
+                effective_from: "2026-01-01".to_owned(),
+                effective_to: None,
+                status: "elected".to_owned(),
+                version: 1,
+                created_at: 1,
+                updated_at: 1,
+            }],
+            ..benefit_workspace()
+        };
+        let reviewer: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::new(AtomicUsize::new(0)),
+            workspace_reads: Arc::new(AtomicUsize::new(0)),
+            workspace: workspace.clone(),
+        });
+        let props = |port: Arc<dyn PeoplePort>| BenefitSectionProps {
+            port,
+            slug: "acme".to_owned(),
+            id: String::new(),
+            section: String::new(),
+        };
+        let mine = benefit_section_texts(my_benefits_list_root, props(Arc::clone(&reviewer)));
+        assert!(mine.iter().any(|text| text.contains("Dental")));
+        assert!(mine.iter().any(|text| text.contains("Ada")));
+        assert!(!mine.iter().any(|text| text.contains("Health")));
+        assert!(!mine.iter().any(|text| text.contains("Bea")));
+        assert!(!mine.iter().any(|text| text.contains("Open enrollment")));
+        assert!(!mine.iter().any(|text| text.contains("Publish plan")));
+        assert!(!mine.iter().any(|text| text.contains("Open window")));
+        assert!(!mine.iter().any(|text| text.contains("Verify dependent")));
+        assert!(!mine.iter().any(|text| text.contains("Record actions")));
+        assert!(!mine.iter().any(|text| text.contains("Add dependent")));
+        let company = benefit_section_texts(benefits_list_root, props(reviewer));
+        assert!(company.iter().any(|text| text.contains("Health")));
+        assert!(company.iter().any(|text| text.contains("Publish plan")));
+        assert!(company.iter().any(|text| text.contains("Open window")));
+        assert!(company.iter().any(|text| text.contains("Verify dependent")));
+        let denied = benefit_section_texts(
+            my_benefits_list_root,
+            props(Arc::new(BenefitFailingPort {
+                error: PeopleError::Unauthorized,
+            }) as Arc<dyn PeoplePort>),
+        );
+        assert!(denied.iter().any(|text| text.contains("Sign-in required")));
+        assert!(denied.iter().any(|text| text.contains("Try again")));
+        assert!(!denied.iter().any(|text| text.contains("Dental")));
+        let missing = benefit_section_texts(
+            my_benefits_list_root,
+            props(Arc::new(BenefitFailingPort {
+                error: PeopleError::NotFound,
+            }) as Arc<dyn PeoplePort>),
+        );
+        assert!(
+            missing
+                .iter()
+                .any(|text| text.contains("That record was not found."))
+        );
+        assert!(!missing.iter().any(|text| text.contains("Try again")));
+    }
+
+    struct BenefitMismatchPort {
+        detail_reads: Arc<AtomicUsize>,
+        workspace: BenefitWorkspace,
+    }
+
+    impl PeoplePort for BenefitMismatchPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+            let workspace = self.workspace.clone();
+            Box::pin(async move { Ok(workspace) })
+        }
+
+        fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+            let reads = Arc::clone(&self.detail_reads);
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                let mut detail = benefit_detail(true, true);
+                detail.election.id = "election-other".to_owned();
+                detail.election.plan_name = "Overflow".to_owned();
+                detail.election.employee_name = "Mallory".to_owned();
+                detail.election.provider_reference = Some("ref-other".to_owned());
+                Ok(detail)
+            })
+        }
+    }
+
+    fn my_benefits_mismatch_texts(
+        port: Arc<dyn PeoplePort>,
+        detail_reads: &Arc<AtomicUsize>,
+    ) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+        use std::rc::Rc;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        dioxus::html::set_event_converter(Box::new(
+            dioxus::html::SerializedHtmlEventConverter,
+        ));
+        let props = BenefitSectionProps {
+            port,
+            slug: "acme".to_owned(),
+            id: String::new(),
+            section: String::new(),
+        };
+        let mut dom = VirtualDom::new_with_props(my_benefits_list_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out.clear();
+        for raw in 0..512 {
+            let event = Event::new(
+                Rc::new(dioxus::html::PlatformEventData::new(Box::<
+                    dioxus::html::SerializedMouseData,
+                >::default())) as Rc<dyn std::any::Any>,
+                true,
+            );
+            dom.runtime()
+                .handle_event("click", event, ElementId::from_raw(raw));
+            for _ in 0..48 {
+                dom.process_events();
+                let mutations = dom.render_immediate_to_vec();
+                let done = mutations.edits.is_empty();
+                collect(&mut out, &mutations);
+                if done {
+                    break;
+                }
+            }
+            if detail_reads.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn my_benefits_mismatched_detail_pick_shows_not_found_without_leak_or_retry() {
+        let mut workspace = benefit_workspace();
+        workspace.elections = vec![BenefitElection {
+            id: "election-1".to_owned(),
+            person_id: "person-1".to_owned(),
+            engagement_id: "engagement-1".to_owned(),
+            plan_id: "plan-1".to_owned(),
+            plan_name: "Dental".to_owned(),
+            employee_name: "Ada".to_owned(),
+            plan_version: 2,
+            window_id: "window-1".to_owned(),
+            window_version: 1,
+            coverage_type: "family".to_owned(),
+            currency: "THB".to_owned(),
+            employee_deduction_minor: 100,
+            employer_cost_minor: 200,
+            effective_from: "2026-01-01".to_owned(),
+            effective_to: None,
+            status: "elected".to_owned(),
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+        }];
+        let detail_reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(BenefitMismatchPort {
+            detail_reads: Arc::clone(&detail_reads),
+            workspace,
+        });
+        let texts = my_benefits_mismatch_texts(port, &detail_reads);
+        assert!(detail_reads.load(Ordering::SeqCst) > 0);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(!texts.iter().any(|text| text.contains("Mallory")));
+        assert!(!texts.iter().any(|text| text.contains("Overflow")));
+        assert!(!texts.iter().any(|text| text.contains("ref-other")));
+        assert!(!texts.iter().any(|text| text.contains("Try again")));
     }
 
     fn benefit_detail(can_write: bool, is_owner: bool) -> BenefitDetail {
@@ -36777,6 +40957,58 @@ mod exit_screen_tests {
     }
 
     #[test]
+    fn benefit_record_document_sections_follow_presenter_permissions() {
+        let mut detail = benefit_detail(true, true);
+        assert!(benefit_self_edit(&detail));
+        assert!(!benefit_provider_docs_visible(&detail));
+        assert!(!benefit_booklet_editable(&detail));
+        assert!(benefit_election_docs_editable(&detail));
+        assert!(!benefit_provider_docs_editable(&detail));
+        detail.election.status = "acknowledged".to_owned();
+        assert!(!benefit_self_edit(&detail));
+        assert!(benefit_provider_docs_visible(&detail));
+        detail.is_owner = false;
+        assert!(!benefit_provider_docs_visible(&detail));
+        detail.can_manage_documents = true;
+        assert!(benefit_provider_docs_visible(&detail));
+        assert!(benefit_booklet_editable(&detail));
+        assert!(benefit_election_docs_editable(&detail));
+        assert!(benefit_provider_docs_editable(&detail));
+        detail.purchase = Some(BenefitPurchase {
+            new_work: false,
+            settle_existing: false,
+            history: true,
+            revision: "rev-1".to_owned(),
+        });
+        assert!(!benefit_booklet_editable(&detail));
+        assert!(!benefit_election_docs_editable(&detail));
+        assert!(!benefit_provider_docs_editable(&detail));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::clone(&reads),
+            workspace_reads: Arc::new(AtomicUsize::new(0)),
+            workspace: benefit_workspace(),
+        });
+        let props = BenefitSectionProps {
+            port,
+            slug: "acme".to_owned(),
+            id: "election-1".to_owned(),
+            section: "overview".to_owned(),
+        };
+        let texts = benefit_section_texts(benefit_record_section_root, props);
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(texts.iter().any(|text| text.contains("Plan booklet")));
+        assert!(texts.iter().any(|text| text.contains("Plan documents are read-only.")));
+        assert!(texts.iter().any(|text| text.contains("Election documents")));
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("Election documents are editable."))
+        );
+        assert!(!texts.iter().any(|text| text.contains("Provider documents")));
+    }
+
+    #[test]
     fn benefit_retry_requires_purchase_history() {
         assert!(benefit_retry_allowed(None));
         let history_open = BenefitPurchase {
@@ -36861,6 +41093,103 @@ mod exit_screen_tests {
         let draft = plan_clearance_complete(&None, &data, tasks[0]).expect("draft");
         assert_eq!(draft.req.expected_version, 1);
         assert!(key_ok(&draft.key));
+        let denied_data = LifecycleData {
+            can_manage: false,
+            ..data.clone()
+        };
+        assert!(!can_complete_clearance_task(&denied_data, tasks[0]));
+        assert!(plan_clearance_complete(&None, &denied_data, tasks[0]).is_none());
+        let mut done_data = data.clone();
+        done_data.tasks[0].status = "completed".to_owned();
+        assert!(!can_complete_clearance_task(&done_data, &done_data.tasks[0]));
+    }
+
+    #[test]
+    fn clearance_record_section_denies_unknown_and_returns_to_list() {
+        assert!(clearance_record_section_ok(""));
+        assert!(clearance_record_section_ok("overview"));
+        assert!(!clearance_record_section_ok("history"));
+        assert!(!clearance_record_section_ok("tasks"));
+        assert!(!clearance_record_section_ok("Overview"));
+        assert!(!clearance_record_section_ok(" overview"));
+        assert_eq!(
+            clearance_record_list_path("acme"),
+            "/holdings/acme/people-organization/people/clearance"
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(ClearanceSectionPort {
+            lifecycle_reads: Arc::clone(&reads),
+            data: LifecycleData {
+                cases: vec![crate::port::LifecycleCase {
+                    id: "case-1".to_owned(),
+                    kind: "offboarding".to_owned(),
+                    status: "scheduled".to_owned(),
+                    version: 3,
+                    person_id: "person-1".to_owned(),
+                    engagement_id: "eng-1".to_owned(),
+                    effective_at: 1000,
+                    departure_reason: Some("retirement".to_owned()),
+                    cutoff_effective: false,
+                }],
+                tasks: vec![LifecycleTask {
+                    id: "task-1".to_owned(),
+                    position_id: None,
+                    case_id: Some("case-1".to_owned()),
+                    clearance_type: Some("payroll".to_owned()),
+                    title: "Payroll check".to_owned(),
+                    status: "pending".to_owned(),
+                    version: 1,
+                }],
+                positions: Vec::new(),
+                nodes: Vec::new(),
+                roster: Vec::new(),
+                clearance_owners: vec![crate::port::LifecycleOwner {
+                    id: "owner-1".to_owned(),
+                    name: "Pat".to_owned(),
+                    payroll: true,
+                    finance: false,
+                    equipment: true,
+                }],
+                can_prepare: false,
+                can_manage: true,
+                can_review: false,
+                settings: crate::port::LifecycleSettings::default(),
+                purchase: None,
+            },
+        });
+        let props = |section: &str| BenefitSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: "case-1".to_owned(),
+            section: section.to_owned(),
+        };
+        let denied = benefit_section_texts(clearance_record_section_root, props("history"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|text| text
+                    .contains("/holdings/acme/people-organization/people/clearance"))
+        );
+        let pane_denied =
+            benefit_section_texts(clearance_record_pane_section_root, props("tasks"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            pane_denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        let overview = benefit_section_texts(clearance_record_section_root, props("overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(overview.iter().any(|text| text.contains("case-1")));
+        assert!(overview.iter().any(|text| text.contains("Payroll check")));
+        let blank = benefit_section_texts(clearance_record_section_root, props(""));
+        assert!(blank.iter().any(|text| text.contains("Payroll check")));
     }
 }
 
@@ -37164,6 +41493,86 @@ mod lifecycle_open_tests {
     }
 
     #[test]
+    fn lifecycle_submit_after_unknown_outcome_blocks_edited_resubmit() {
+        let found = data(true);
+        let form = valid_form();
+        let preview_draft =
+            plan_lifecycle_preview(&None, &found, &form, false).expect("preview plan");
+        let ready = preview(true, None);
+        let submit = plan_lifecycle_submit(&None, &preview_draft, &ready).expect("submit");
+        let held = Some(submit.clone());
+        let mut changed = form.clone();
+        changed.reason = "Edited after the ambiguous acknowledgement".to_owned();
+        let changed_draft =
+            plan_lifecycle_preview(&Some(preview_draft.clone()), &found, &changed, false)
+                .expect("changed preview plan");
+        let edited =
+            plan_lifecycle_submit(&held, &changed_draft, &ready).expect("edited submit");
+        assert_ne!(edited.key, submit.key);
+        let replacing = held.as_ref() != Some(&edited);
+        let unknown: Option<(LifecycleSubmitDraft, Result<String, PeopleError>)> =
+            Some((submit.clone(), Err(PeopleError::Unavailable("x".to_owned()))));
+        assert!(submit_blocked(&unknown, &held, replacing));
+        let invalid: Option<(LifecycleSubmitDraft, Result<String, PeopleError>)> =
+            Some((submit.clone(), Err(PeopleError::Invalid("x".to_owned()))));
+        assert!(!submit_blocked(&invalid, &held, replacing));
+        let replay = plan_lifecycle_submit(&held, &preview_draft, &ready).expect("replay submit");
+        assert_eq!(replay.key, submit.key);
+        assert!(!submit_blocked(&unknown, &held, held.as_ref() != Some(&replay)));
+    }
+
+    #[test]
+    fn move_batch_submit_after_unknown_outcome_blocks_edited_resubmit() {
+        let found = data(true);
+        let form = MoveBatchForm {
+            engagement_id: "eng-1".to_owned(),
+            position_id: "pos-1".to_owned(),
+            manager_person_id: String::new(),
+            accept_recommended_leave: false,
+            effective_at: "1893456000000".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            reason: "Move for the project".to_owned(),
+        };
+        let preview_draft =
+            plan_move_batch_preview(&None, &found, &form).expect("preview plan");
+        let ready = BatchMovePreview {
+            ready: true,
+            token: Some("a".repeat(64)),
+            items: vec![crate::port::BatchItemPreview {
+                engagement_id: "eng-1".to_owned(),
+                ready: true,
+                blockers: Vec::new(),
+                affected_people: Some(1),
+            }],
+        };
+        let submit = plan_move_batch_submit(&None, &preview_draft, &ready).expect("submit");
+        let held = Some(submit.clone());
+        let mut changed = form.clone();
+        changed.reason = "Edited after the ambiguous acknowledgement".to_owned();
+        let changed_draft =
+            plan_move_batch_preview(&Some(preview_draft.clone()), &found, &changed)
+                .expect("changed preview plan");
+        let edited =
+            plan_move_batch_submit(&held, &changed_draft, &ready).expect("edited submit");
+        assert_ne!(edited.key, submit.key);
+        let replacing = held.as_ref() != Some(&edited);
+        let unknown: Option<(MoveBatchSubmitDraft, Result<String, PeopleError>)> = Some((
+            submit.clone(),
+            Err(PeopleError::Unavailable("x".to_owned())),
+        ));
+        assert!(submit_blocked(&unknown, &held, replacing));
+        assert!(submit_unsettled(&unknown, &held));
+        let invalid: Option<(MoveBatchSubmitDraft, Result<String, PeopleError>)> =
+            Some((submit.clone(), Err(PeopleError::Invalid("x".to_owned()))));
+        assert!(!submit_blocked(&invalid, &held, replacing));
+        assert!(!submit_unsettled(&invalid, &held));
+        let replay =
+            plan_move_batch_submit(&held, &preview_draft, &ready).expect("replay submit");
+        assert_eq!(replay.key, submit.key);
+        assert!(!submit_blocked(&unknown, &held, held.as_ref() != Some(&replay)));
+    }
+
+    #[test]
     fn lifecycle_edit_form_uses_case_version_and_editable_gate() {
         let found = data(true);
         let mut form = valid_form();
@@ -37388,7 +41797,41 @@ mod lifecycle_writes_tests {
         let mut no_new = write_data(true);
         no_new.purchase = Some(purchase(false, true));
         assert!(!can_save_lifecycle_settings(&no_new, &topics));
+        assert!(can_read_lifecycle_settings(&topics));
+        assert!(can_read_lifecycle_settings(&["lifecycle".to_owned()]));
+        assert!(!can_read_lifecycle_settings(&[]));
+        assert!(!can_read_lifecycle_settings(&["leave".to_owned()]));
         assert_eq!(lifecycle_settings_owner_label(&found), "Pat");
+        let mut absent = write_data(true);
+        absent.settings.it_assignee_id = Some("owner-absent".to_owned());
+        assert_eq!(lifecycle_settings_owner_label(&absent), "Assigned");
+        let mut unassigned = write_data(true);
+        unassigned.settings.it_assignee_id = None;
+        assert_eq!(
+            lifecycle_settings_owner_label(&unassigned),
+            "Unassigned IT queue"
+        );
+    }
+
+    #[test]
+    fn scoped_view_error_and_waiting_follow_scope() {
+        let failed = Some((
+            3usize,
+            Err(PeopleError::Unavailable("topics down".to_owned())),
+        ));
+        assert_eq!(
+            view_error(failed.as_ref(), 3),
+            Some(&PeopleError::Unavailable("topics down".to_owned()))
+        );
+        assert!(!view_waiting(failed.as_ref(), 3));
+        assert_eq!(view_error(failed.as_ref(), 9), None);
+        assert!(view_waiting(failed.as_ref(), 9));
+        let ready = Some((3usize, Ok(vec!["lifecycle".to_owned()])));
+        assert_eq!(view_error(ready.as_ref(), 3), None);
+        assert!(!view_waiting(ready.as_ref(), 3));
+        let pending: Option<(usize, Result<Vec<String>, PeopleError>)> = None;
+        assert!(view_waiting(pending.as_ref(), 3));
+        assert_eq!(view_error(pending.as_ref(), 3), None);
     }
 
     #[test]
@@ -37503,6 +41946,11 @@ mod holding_template_tests {
         let token = "a".repeat(64);
         assert!(can_adopt_holding_template(
             &data(false, true, false),
+            &plain,
+            &previewed(&token)
+        ));
+        assert!(!can_adopt_holding_template(
+            &data(false, false, false),
             &plain,
             &previewed(&token)
         ));
@@ -37922,6 +42370,521 @@ mod roster_exit_tests {
 }
 
 #[cfg(test)]
+mod unassigned_exit_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    struct UnassignedPort {
+        reads: Arc<AtomicUsize>,
+        denied: bool,
+        missing: bool,
+    }
+
+    impl PeoplePort for UnassignedPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_explorer_detail<'a>(
+            &'a self,
+            kind: &'a str,
+            id: &'a str,
+            tab: &'a str,
+        ) -> Fut<'a, ExplorerDetail> {
+            let reads = Arc::clone(&self.reads);
+            let denied = self.denied;
+            let missing = self.missing;
+            let kind = kind.to_owned();
+            let id = id.to_owned();
+            let tab = tab.to_owned();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if denied {
+                    return Err(PeopleError::Unauthorized);
+                }
+                if missing {
+                    return Err(PeopleError::NotFound);
+                }
+                Ok(ExplorerDetail {
+                    kind,
+                    id,
+                    tab,
+                    tabs: vec!["Overview".to_owned(), "Positions".to_owned()],
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct UnassignedProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+        section: String,
+    }
+
+    impl PartialEq for UnassignedProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.id == other.id
+                && self.section == other.section
+        }
+    }
+
+    fn unassigned_root(props: UnassignedProps) -> Element {
+        UnassignedRecord(props.port, props.slug, props.id, props.section)
+    }
+
+    fn unassigned_texts(props: UnassignedProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(unassigned_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn unassigned_section_denies_unknown_without_reading() {
+        assert!(unassigned_record_section_ok("overview"));
+        assert!(unassigned_record_section_ok("positions"));
+        assert!(unassigned_record_section_ok(""));
+        assert!(!unassigned_record_section_ok("Overview"));
+        assert!(!unassigned_record_section_ok("people"));
+        assert!(!unassigned_record_section_ok(" profile"));
+        assert_eq!(unassigned_record_tab(""), Some("Overview"));
+        assert_eq!(unassigned_record_tab("overview"), Some("Overview"));
+        assert_eq!(unassigned_record_tab("positions"), Some("Positions"));
+        assert_eq!(unassigned_record_tab("history"), None);
+        assert_eq!(
+            unassigned_list_path("acme"),
+            "/holdings/acme/people-organization/people/directory/unassigned"
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(UnassignedPort {
+            reads: Arc::clone(&reads),
+            denied: false,
+            missing: false,
+        });
+        let props = |section: &str| UnassignedProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: "person-1".to_owned(),
+            section: section.to_owned(),
+        };
+        let denied_texts = unassigned_texts(props("profile"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied_texts.iter().any(|text| {
+                text.contains("/holdings/acme/people-organization/people/directory/unassigned")
+            })
+        );
+        assert!(!denied_texts.iter().any(|text| text.contains("Opened unassigned")));
+        let overview = unassigned_texts(props("overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(
+            overview
+                .iter()
+                .any(|text| text.contains("Opened unassigned person-1 · Overview"))
+        );
+        assert!(overview.iter().any(|text| text.contains("Positions")));
+        let bare = unassigned_texts(props(""));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(
+            bare.iter()
+                .any(|text| text.contains("Opened unassigned person-1 · Overview"))
+        );
+        let positions = unassigned_texts(props("positions"));
+        assert!(
+            positions
+                .iter()
+                .any(|text| text.contains("Opened unassigned person-1 · Positions"))
+        );
+    }
+
+    #[test]
+    fn unassigned_record_denied_and_missing_states() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let denied_port: Arc<dyn PeoplePort> = Arc::new(UnassignedPort {
+            reads: Arc::clone(&reads),
+            denied: true,
+            missing: false,
+        });
+        let denied_texts = unassigned_texts(UnassignedProps {
+            port: denied_port,
+            slug: "acme".to_owned(),
+            id: "person-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(denied_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        let missing_port: Arc<dyn PeoplePort> = Arc::new(UnassignedPort {
+            reads: Arc::new(AtomicUsize::new(0)),
+            denied: false,
+            missing: true,
+        });
+        let missing_texts = unassigned_texts(UnassignedProps {
+            port: missing_port,
+            slug: "acme".to_owned(),
+            id: "person-9".to_owned(),
+            section: "positions".to_owned(),
+        });
+        assert!(
+            missing_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(!missing_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(missing_texts.iter().any(|text| {
+            text.contains("/holdings/acme/people-organization/people/directory/unassigned")
+        }));
+        assert!(!missing_texts.iter().any(|text| text.contains("Opened unassigned")));
+    }
+
+    #[test]
+    fn explorer_rows_unassigned_uses_company_id() {
+        fn data(
+            roster: Vec<crate::port::LifecycleRoster>,
+            nodes: Vec<crate::port::LifecycleNode>,
+        ) -> LifecycleData {
+            LifecycleData {
+                cases: Vec::new(),
+                tasks: Vec::new(),
+                positions: Vec::new(),
+                nodes,
+                roster,
+                clearance_owners: Vec::new(),
+                can_prepare: false,
+                can_manage: true,
+                can_review: false,
+                settings: crate::port::LifecycleSettings::default(),
+                purchase: None,
+            }
+        }
+        fn person(id: &str, position_id: Option<&str>) -> crate::port::LifecycleRoster {
+            crate::port::LifecycleRoster {
+                person_id: id.to_owned(),
+                name: id.to_owned(),
+                engagement_id: Some("eng-1".to_owned()),
+                position_id: position_id.map(str::to_owned),
+                manager_person_id: None,
+                status: "active".to_owned(),
+            }
+        }
+        let company = crate::port::LifecycleNode {
+            id: "co-1".to_owned(),
+            name: "Acme".to_owned(),
+            kind: "company".to_owned(),
+        };
+        let branch = crate::port::LifecycleNode {
+            id: "br-1".to_owned(),
+            name: "Bangkok".to_owned(),
+            kind: "branch".to_owned(),
+        };
+        let rows = explorer_rows(
+            &data(
+                vec![
+                    person("person-1", Some("pos-1")),
+                    person("person-2", None),
+                    person("person-3", None),
+                ],
+                vec![company.clone(), branch],
+            ),
+            "unassigned",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "co-1");
+        assert_eq!(rows[0].title, "Acme");
+        assert!(
+            explorer_rows(
+                &data(vec![person("person-1", Some("pos-1"))], vec![company.clone()]),
+                "unassigned"
+            )
+            .is_empty()
+        );
+        assert!(
+            explorer_rows(&data(vec![person("person-2", None)], Vec::new()), "unassigned")
+                .is_empty()
+        );
+    }
+}
+
+#[cfg(test)]
+mod branch_exit_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    struct BranchPort {
+        reads: Arc<AtomicUsize>,
+        denied: bool,
+        missing: bool,
+    }
+
+    impl PeoplePort for BranchPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_explorer_detail<'a>(
+            &'a self,
+            kind: &'a str,
+            id: &'a str,
+            tab: &'a str,
+        ) -> Fut<'a, ExplorerDetail> {
+            let reads = Arc::clone(&self.reads);
+            let denied = self.denied;
+            let missing = self.missing;
+            let kind = kind.to_owned();
+            let id = id.to_owned();
+            let tab = tab.to_owned();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if denied {
+                    return Err(PeopleError::Unauthorized);
+                }
+                if missing {
+                    return Err(PeopleError::NotFound);
+                }
+                Ok(ExplorerDetail {
+                    kind,
+                    id,
+                    tab,
+                    tabs: vec![
+                        "Overview".to_owned(),
+                        "People".to_owned(),
+                        "Positions".to_owned(),
+                        "Changes".to_owned(),
+                        "Settings".to_owned(),
+                    ],
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct BranchProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+        section: String,
+    }
+
+    impl PartialEq for BranchProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.id == other.id
+                && self.section == other.section
+        }
+    }
+
+    fn branch_root(props: BranchProps) -> Element {
+        BranchRecord(props.port, props.slug, props.id, props.section)
+    }
+
+    fn branch_texts(props: BranchProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(branch_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn branch_port(denied: bool, missing: bool) -> (Arc<dyn PeoplePort>, Arc<AtomicUsize>) {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(BranchPort {
+            reads: Arc::clone(&reads),
+            denied,
+            missing,
+        });
+        (port, reads)
+    }
+
+    fn branch_props(port: Arc<dyn PeoplePort>, section: &str) -> BranchProps {
+        BranchProps {
+            port,
+            slug: "acme".to_owned(),
+            id: "branch-1".to_owned(),
+            section: section.to_owned(),
+        }
+    }
+
+    #[test]
+    fn branch_section_denies_unknown_without_reading() {
+        assert!(branch_record_section_ok("overview"));
+        assert!(branch_record_section_ok("people"));
+        assert!(branch_record_section_ok("positions"));
+        assert!(branch_record_section_ok("changes"));
+        assert!(branch_record_section_ok("settings"));
+        assert!(branch_record_section_ok(""));
+        assert!(!branch_record_section_ok("Overview"));
+        assert!(!branch_record_section_ok("profile"));
+        assert!(!branch_record_section_ok(" overview"));
+        assert_eq!(branch_record_tab(""), Some("Overview"));
+        assert_eq!(branch_record_tab("overview"), Some("Overview"));
+        assert_eq!(branch_record_tab("people"), Some("People"));
+        assert_eq!(branch_record_tab("positions"), Some("Positions"));
+        assert_eq!(branch_record_tab("changes"), Some("Changes"));
+        assert_eq!(branch_record_tab("settings"), Some("Settings"));
+        assert_eq!(branch_record_tab("history"), None);
+        assert_eq!(
+            branch_list_path("acme"),
+            "/holdings/acme/people-organization/people/directory/branch"
+        );
+        let (port, reads) = branch_port(false, false);
+        let denied_texts = branch_texts(branch_props(port.clone(), "profile"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied_texts.iter().any(|text| {
+                text.contains("/holdings/acme/people-organization/people/directory/branch")
+            })
+        );
+        assert!(!denied_texts.iter().any(|text| text.contains("Opened branch")));
+        let overview = branch_texts(branch_props(port.clone(), "overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(
+            overview
+                .iter()
+                .any(|text| text.contains("Opened branch branch-1 · Overview"))
+        );
+        for tab in ["People", "Positions", "Changes", "Settings"] {
+            assert!(overview.iter().any(|text| text.contains(tab)));
+        }
+        let bare = branch_texts(branch_props(port.clone(), ""));
+        assert!(
+            bare.iter()
+                .any(|text| text.contains("Opened branch branch-1 · Overview"))
+        );
+        for (section, tab) in [
+            ("people", "People"),
+            ("positions", "Positions"),
+            ("changes", "Changes"),
+            ("settings", "Settings"),
+        ] {
+            let texts = branch_texts(branch_props(port.clone(), section));
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.contains(&format!("Opened branch branch-1 · {tab}")))
+            );
+        }
+    }
+
+    #[test]
+    fn branch_record_denied_and_missing_states() {
+        let (denied_port, reads) = branch_port(true, false);
+        let denied_texts = branch_texts(branch_props(denied_port, "overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(denied_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        let (missing_port, _) = branch_port(false, true);
+        let missing_texts = branch_texts(branch_props(missing_port, "people"));
+        assert!(
+            missing_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(!missing_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(!missing_texts.iter().any(|text| text.contains("Opened branch")));
+    }
+}
+
+#[cfg(test)]
 mod company_exit_tests {
     use super::*;
     use crate::port::Fut;
@@ -38060,6 +43023,30 @@ mod company_exit_tests {
     }
 
     #[test]
+    fn team_record_section_tabs_and_list_path() {
+        assert!(team_record_section_ok(""));
+        assert!(team_record_section_ok("overview"));
+        assert!(team_record_section_ok("people"));
+        assert!(team_record_section_ok("positions"));
+        assert!(team_record_section_ok("approvals"));
+        assert!(!team_record_section_ok("changes"));
+        assert!(!team_record_section_ok("settings"));
+        assert!(!team_record_section_ok("history"));
+        assert!(!team_record_section_ok("Overview"));
+        assert!(!team_record_section_ok(" overview"));
+        assert_eq!(team_record_tab(""), Some("Overview"));
+        assert_eq!(team_record_tab("overview"), Some("Overview"));
+        assert_eq!(team_record_tab("people"), Some("People"));
+        assert_eq!(team_record_tab("positions"), Some("Positions"));
+        assert_eq!(team_record_tab("approvals"), Some("Approvals"));
+        assert_eq!(team_record_tab("history"), None);
+        assert_eq!(
+            team_list_path("acme"),
+            "/holdings/acme/people-organization/people/directory/team"
+        );
+    }
+
+    #[test]
     fn company_section_denies_unknown_without_reading() {
         assert!(company_record_section_ok("overview"));
         assert!(company_record_section_ok("people"));
@@ -38121,5 +43108,1582 @@ mod company_exit_tests {
                     .any(|text| text.contains(&format!("Opened company company-1 · {tab}")))
             );
         }
+    }
+
+    #[test]
+    fn company_record_denied_and_missing_states() {
+        let (denied_port, reads) = company_port(true, false);
+        let denied_texts = company_texts(company_props(denied_port, "overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(denied_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        assert!(!denied_texts.iter().any(|text| text.contains("Opened company")));
+        let (missing_port, _) = company_port(false, true);
+        let missing_texts = company_texts(company_props(missing_port, "people"));
+        assert!(
+            missing_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(!missing_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(!missing_texts.iter().any(|text| text.contains("Opened company")));
+        assert!(missing_texts.iter().any(|text| {
+            text.contains("/holdings/acme/people-organization/people/directory/company")
+        }));
+    }
+}
+
+#[cfg(test)]
+mod person_explorer_exit_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    struct PersonExplorerPort {
+        reads: Arc<AtomicUsize>,
+        denied: bool,
+        missing: bool,
+    }
+
+    impl PeoplePort for PersonExplorerPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_explorer_detail<'a>(
+            &'a self,
+            kind: &'a str,
+            id: &'a str,
+            tab: &'a str,
+        ) -> Fut<'a, ExplorerDetail> {
+            let reads = Arc::clone(&self.reads);
+            let denied = self.denied;
+            let missing = self.missing;
+            let kind = kind.to_owned();
+            let id = id.to_owned();
+            let tab = tab.to_owned();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if denied {
+                    return Err(PeopleError::Unauthorized);
+                }
+                if missing {
+                    return Err(PeopleError::NotFound);
+                }
+                Ok(ExplorerDetail {
+                    kind,
+                    id,
+                    tab,
+                    tabs: vec![
+                        "Profile".to_owned(),
+                        "Employment".to_owned(),
+                        "Compensation".to_owned(),
+                        "History".to_owned(),
+                    ],
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct PersonExplorerProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+        section: String,
+    }
+
+    impl PartialEq for PersonExplorerProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.id == other.id
+                && self.section == other.section
+        }
+    }
+
+    fn person_explorer_root(props: PersonExplorerProps) -> Element {
+        PersonExplorerRecord(props.port, props.slug, props.id, props.section)
+    }
+
+    fn person_explorer_texts(props: PersonExplorerProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(person_explorer_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn person_explorer_port(
+        denied: bool,
+        missing: bool,
+    ) -> (Arc<dyn PeoplePort>, Arc<AtomicUsize>) {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(PersonExplorerPort {
+            reads: Arc::clone(&reads),
+            denied,
+            missing,
+        });
+        (port, reads)
+    }
+
+    fn person_explorer_props(port: Arc<dyn PeoplePort>, section: &str) -> PersonExplorerProps {
+        PersonExplorerProps {
+            port,
+            slug: "acme".to_owned(),
+            id: "person-1".to_owned(),
+            section: section.to_owned(),
+        }
+    }
+
+    #[test]
+    fn person_explorer_section_denies_unknown_without_reading() {
+        assert!(person_explorer_record_section_ok("profile"));
+        assert!(person_explorer_record_section_ok("employment"));
+        assert!(person_explorer_record_section_ok("compensation"));
+        assert!(person_explorer_record_section_ok("history"));
+        assert!(person_explorer_record_section_ok("working-time"));
+        assert!(person_explorer_record_section_ok(""));
+        assert!(!person_explorer_record_section_ok("overview"));
+        assert!(!person_explorer_record_section_ok("Profile"));
+        assert!(!person_explorer_record_section_ok(" profile"));
+        assert_eq!(person_explorer_record_tab(""), Some("Profile"));
+        assert_eq!(person_explorer_record_tab("profile"), Some("Profile"));
+        assert_eq!(
+            person_explorer_record_tab("employment"),
+            Some("Employment")
+        );
+        assert_eq!(
+            person_explorer_record_tab("compensation"),
+            Some("Compensation")
+        );
+        assert_eq!(person_explorer_record_tab("history"), Some("History"));
+        assert_eq!(
+            person_explorer_record_tab("working-time"),
+            Some("Profile")
+        );
+        assert_eq!(person_explorer_record_tab("overview"), None);
+        assert_eq!(
+            person_explorer_list_path("acme"),
+            "/holdings/acme/people-organization/people/directory/person"
+        );
+        let (port, reads) = person_explorer_port(false, false);
+        let denied_texts = person_explorer_texts(person_explorer_props(port.clone(), "overview"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(denied_texts.iter().any(|text| {
+            text.contains("/holdings/acme/people-organization/people/directory/person")
+        }));
+        assert!(!denied_texts.iter().any(|text| text.contains("Opened person")));
+        for (section, tab) in [
+            ("", "Profile"),
+            ("profile", "Profile"),
+            ("working-time", "Profile"),
+            ("employment", "Employment"),
+            ("compensation", "Compensation"),
+            ("history", "History"),
+        ] {
+            let before = reads.load(Ordering::SeqCst);
+            let texts = person_explorer_texts(person_explorer_props(port.clone(), section));
+            assert!(reads.load(Ordering::SeqCst) > before);
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.contains(&format!("Opened person person-1 · {tab}")))
+            );
+        }
+    }
+
+    #[test]
+    fn person_explorer_record_denied_and_missing_states() {
+        let (denied_port, reads) = person_explorer_port(true, false);
+        let denied_texts = person_explorer_texts(person_explorer_props(denied_port, "profile"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(denied_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(
+            denied_texts
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        assert!(!denied_texts.iter().any(|text| text.contains("Opened person")));
+        let (missing_port, _) = person_explorer_port(false, true);
+        let missing_texts =
+            person_explorer_texts(person_explorer_props(missing_port, "employment"));
+        assert!(
+            missing_texts
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(!missing_texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(!missing_texts.iter().any(|text| text.contains("Opened person")));
+        assert!(missing_texts.iter().any(|text| {
+            text.contains("/holdings/acme/people-organization/people/directory/person")
+        }));
+    }
+}
+
+#[cfg(test)]
+mod payslip_recovery_link_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    struct PayslipLinkPort;
+
+    impl PeoplePort for PayslipLinkPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_payslips<'a>(&'a self) -> Fut<'a, PayslipPage> {
+            Box::pin(async {
+                Ok(PayslipPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn list_run_payslips<'a>(&'a self, _run_id: &'a str) -> Fut<'a, PayslipPage> {
+            Box::pin(async {
+                Ok(PayslipPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct PayslipLinkProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+    }
+
+    impl PartialEq for PayslipLinkProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.id == other.id
+        }
+    }
+
+    fn payslip_own_root(props: PayslipLinkProps) -> Element {
+        PayslipList(props.port, props.slug)
+    }
+
+    fn payslip_run_root(props: PayslipLinkProps) -> Element {
+        RunPayslipList(props.port, props.slug, props.id)
+    }
+
+    fn payslip_link_texts(
+        root: fn(PayslipLinkProps) -> Element,
+        props: PayslipLinkProps,
+    ) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn own_payslip_list_links_to_recoveries_only() {
+        assert_eq!(
+            payslip_recovery_list_path("acme"),
+            "/holdings/acme/people-organization/people/payroll/recoveries"
+        );
+        let port: Arc<dyn PeoplePort> = Arc::new(PayslipLinkPort);
+        let props = |port: Arc<dyn PeoplePort>| PayslipLinkProps {
+            port,
+            slug: "acme".to_owned(),
+            id: "run-1".to_owned(),
+        };
+        let own = payslip_link_texts(payslip_own_root, props(Arc::clone(&port)));
+        assert!(
+            own.iter()
+                .any(|text| text.contains("My specific payroll recovery agreements"))
+        );
+        assert!(own.iter().any(|text| {
+            text.contains("/holdings/acme/people-organization/people/payroll/recoveries")
+        }));
+        let run = payslip_link_texts(payslip_run_root, props(port));
+        assert!(
+            !run.iter()
+                .any(|text| text.contains("My specific payroll recovery agreements"))
+        );
+        assert!(
+            !run.iter()
+                .any(|text| text.contains("people/payroll/recoveries"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod person_exit_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    struct PersonSectionPort {
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl PeoplePort for PersonSectionPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Ok(PersonPage { items: Vec::new() }) })
+        }
+
+        fn get_person<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Person>> {
+            let reads = Arc::clone(&self.reads);
+            let id = id.to_owned();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok((id == "person-1").then(|| Person {
+                    id: "person-1".to_owned(),
+                    name: "Ada Lovelace".to_owned(),
+                    email: "ada@example.test".to_owned(),
+                    job_title: "Engineer".to_owned(),
+                    branch: "Bangkok".to_owned(),
+                    state: "active".to_owned(),
+                }))
+            })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Ok(RunPage { items: Vec::new() }) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct PersonSectionProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+        section: String,
+    }
+
+    impl PartialEq for PersonSectionProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.id == other.id
+                && self.section == other.section
+        }
+    }
+
+    fn person_section_root(props: PersonSectionProps) -> Element {
+        PersonRecordSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn person_section_texts(props: PersonSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(person_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn person_record_section_denies_unknown_without_reading() {
+        assert!(person_record_section_ok(""));
+        assert!(person_record_section_ok("profile"));
+        assert!(person_record_section_ok("work"));
+        assert!(person_record_section_ok("pay"));
+        assert!(person_record_section_ok("access"));
+        assert!(!person_record_section_ok("overview"));
+        assert!(!person_record_section_ok("employment"));
+        assert!(!person_record_section_ok("compensation"));
+        assert!(!person_record_section_ok("history"));
+        assert!(!person_record_section_ok("working-time"));
+        assert!(!person_record_section_ok("Profile"));
+        assert!(!person_record_section_ok(" profile"));
+        assert_eq!(
+            person_record_list_path("acme"),
+            "/holdings/acme/people-organization/people/directory"
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(PersonSectionPort {
+            reads: Arc::clone(&reads),
+        });
+        let props = |section: &str| PersonSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: "person-1".to_owned(),
+            section: section.to_owned(),
+        };
+        let denied = person_section_texts(props("overview"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/people/directory"))
+        );
+        assert!(!denied.iter().any(|text| text.contains("Ada Lovelace")));
+        let profile = person_section_texts(props("profile"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(profile.iter().any(|text| text.contains("Ada Lovelace")));
+        let blank = person_section_texts(props(""));
+        assert!(blank.iter().any(|text| text.contains("Ada Lovelace")));
+        for section in ["work", "pay", "access"] {
+            let before = reads.load(Ordering::SeqCst);
+            let rendered = person_section_texts(props(section));
+            assert!(reads.load(Ordering::SeqCst) > before);
+            assert!(rendered.iter().any(|text| text.contains("Ada Lovelace")));
+        }
+        for section in ["employment", "compensation", "history", "working-time", "overview"] {
+            let before = reads.load(Ordering::SeqCst);
+            let rendered = person_section_texts(props(section));
+            assert_eq!(reads.load(Ordering::SeqCst), before);
+            assert!(!rendered.iter().any(|text| text.contains("Ada Lovelace")));
+            assert!(
+                rendered
+                    .iter()
+                    .any(|text| text.contains("It may belong to another workspace"))
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod payroll_settings_exit_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    #[derive(Clone)]
+    struct SettingsProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+    }
+
+    impl PartialEq for SettingsProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+        }
+    }
+
+    struct SettingsPort {
+        options_reads: Arc<AtomicUsize>,
+        thai_reads: Arc<AtomicUsize>,
+        options: Result<crate::port::PostingOptions, PeopleError>,
+        thai: Result<crate::port::ThaiConfiguration, PeopleError>,
+    }
+
+    impl PeoplePort for SettingsPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_posting_options<'a>(&'a self) -> Fut<'a, crate::port::PostingOptions> {
+            let reads = Arc::clone(&self.options_reads);
+            let options = self.options.clone();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                options
+            })
+        }
+
+        fn get_thai_configuration<'a>(&'a self) -> Fut<'a, crate::port::ThaiConfiguration> {
+            let reads = Arc::clone(&self.thai_reads);
+            let thai = self.thai.clone();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                thai
+            })
+        }
+    }
+
+    fn settings_port(
+        options: Result<crate::port::PostingOptions, PeopleError>,
+        thai: Result<crate::port::ThaiConfiguration, PeopleError>,
+    ) -> (Arc<dyn PeoplePort>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let options_reads = Arc::new(AtomicUsize::new(0));
+        let thai_reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(SettingsPort {
+            options_reads: Arc::clone(&options_reads),
+            thai_reads: Arc::clone(&thai_reads),
+            options,
+            thai,
+        });
+        (port, options_reads, thai_reads)
+    }
+
+    fn settings_root(props: SettingsProps) -> Element {
+        PayrollSettings(props.port, props.slug)
+    }
+
+    fn settings_texts(props: SettingsProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(settings_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn posting_ready() -> Result<crate::port::PostingOptions, PeopleError> {
+        Ok(crate::port::PostingOptions {
+            charts: vec![NamedRow {
+                id: "chart-1".to_owned(),
+                label: "Main Chart".to_owned(),
+            }],
+            periods: Vec::new(),
+            accounts: Vec::new(),
+            mappings: Vec::new(),
+            groups: Vec::new(),
+        })
+    }
+
+    fn thai_ready() -> Result<crate::port::ThaiConfiguration, PeopleError> {
+        Ok(crate::port::ThaiConfiguration {
+            profiles: Vec::new(),
+            employees: Vec::new(),
+        })
+    }
+
+    fn settings_props(port: Arc<dyn PeoplePort>) -> SettingsProps {
+        SettingsProps {
+            port,
+            slug: "acme".to_owned(),
+        }
+    }
+
+    #[test]
+    fn payroll_settings_access_gates_denied_sections() {
+        let value = 1;
+        let ready: View<i32> = View::Ready(&value);
+        let waiting: View<i32> = View::Wait;
+        let unauthorized = PeopleError::Unauthorized;
+        let denied: View<i32> = View::Fail(&unauthorized);
+        let unavailable = PeopleError::Unavailable("down".to_owned());
+        let failed: View<i32> = View::Fail(&unavailable);
+        assert_eq!(payroll_settings_access(&denied, &denied), (true, true, true));
+        assert_eq!(payroll_settings_access(&denied, &ready), (false, true, false));
+        assert_eq!(payroll_settings_access(&ready, &denied), (false, false, true));
+        assert_eq!(payroll_settings_access(&ready, &ready), (false, false, false));
+        assert_eq!(payroll_settings_access(&failed, &ready), (false, false, false));
+        assert_eq!(payroll_settings_access(&denied, &waiting), (false, false, false));
+        assert_eq!(payroll_settings_access(&waiting, &denied), (false, false, false));
+    }
+
+    #[test]
+    fn payroll_settings_denies_without_values_when_both_loads_are_unauthorized() {
+        let (port, options_reads, thai_reads) = settings_port(
+            Err(PeopleError::Unauthorized),
+            Err(PeopleError::Unauthorized),
+        );
+        let texts = settings_texts(settings_props(port));
+        assert!(options_reads.load(Ordering::SeqCst) >= 1);
+        assert!(thai_reads.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Sign-in required")
+                .count(),
+            1
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Try again")
+                .count(),
+            1
+        );
+        assert!(texts.iter().any(|text| text.contains("your session has expired")));
+        assert!(!texts.iter().any(|text| text.contains("Main Chart")));
+        assert!(!texts.iter().any(|text| text.contains("No Thai profiles yet")));
+    }
+
+    #[test]
+    fn payroll_settings_hides_only_the_denied_section() {
+        let (port, _, _) = settings_port(posting_ready(), Err(PeopleError::Unauthorized));
+        let texts = settings_texts(settings_props(port));
+        assert!(texts.iter().any(|text| text.contains("Main Chart")));
+        assert!(!texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(!texts.iter().any(|text| text.contains("No Thai profiles yet")));
+
+        let (port, _, _) = settings_port(Err(PeopleError::Unauthorized), thai_ready());
+        let texts = settings_texts(settings_props(port));
+        assert!(texts.iter().any(|text| text.contains("Thai payroll configuration")));
+        assert!(texts.iter().any(|text| text.contains("No Thai profiles yet")));
+        assert!(!texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(!texts.iter().any(|text| text.contains("Main Chart")));
+
+        let (port, _, _) = settings_port(
+            Err(PeopleError::Unavailable("posting down".to_owned())),
+            thai_ready(),
+        );
+        let texts = settings_texts(settings_props(port));
+        assert!(texts.iter().any(|text| text.contains("posting down")));
+        assert!(texts.iter().any(|text| text.contains("No Thai profiles yet")));
+        assert!(!texts.iter().any(|text| text.contains("Sign-in required")));
+    }
+}
+
+#[cfg(test)]
+mod access_roles_exit_tests {
+    use super::*;
+    use crate::port::{AccessEntriesPage, Fut};
+
+    struct AccessRolesPort {
+        entry_reads: Arc<AtomicUsize>,
+        denied: bool,
+        entries_missing: bool,
+    }
+
+    impl PeoplePort for AccessRolesPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_access_metadata<'a>(&'a self) -> Fut<'a, AccessMetadata> {
+            let denied = self.denied;
+            Box::pin(async move {
+                if denied {
+                    return Err(PeopleError::Unauthorized);
+                }
+                Ok(AccessMetadata {
+                    tree: vec![AccessNode {
+                        id: "company-1".to_owned(),
+                        parent_id: None,
+                        kind: "company".to_owned(),
+                        label: "Acme".to_owned(),
+                        source: "ERPX".to_owned(),
+                        status: "active".to_owned(),
+                        child_count: 0,
+                    }],
+                    root: "company-1".to_owned(),
+                    full_directory: false,
+                    can_manage: false,
+                    current_user_id: "user-1".to_owned(),
+                    roles: vec![AccessRoleRow {
+                        id: "hr_admin".to_owned(),
+                        name: "HR Admin".to_owned(),
+                    }],
+                    scope_kind: "holding".to_owned(),
+                    scope_node_id: None,
+                })
+            })
+        }
+
+        fn list_access_entries<'a>(
+            &'a self,
+            _node: &'a str,
+            _query: &'a str,
+            _cursor: &'a str,
+        ) -> Fut<'a, AccessEntriesPage> {
+            let reads = Arc::clone(&self.entry_reads);
+            let missing = self.entries_missing;
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if missing {
+                    return Err(PeopleError::NotFound);
+                }
+                Ok(AccessEntriesPage {
+                    items: Vec::new(),
+                    total: 0,
+                    next_cursor: None,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct AccessRolesProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+    }
+
+    impl PartialEq for AccessRolesProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+        }
+    }
+
+    fn access_roles_root(props: AccessRolesProps) -> Element {
+        UsersAccessRoles(props.port, props.slug)
+    }
+
+    fn access_roles_texts(props: AccessRolesProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(access_roles_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn access_roles_views_roles_and_denies_without_partial_data() {
+        let allowed_reads = Arc::new(AtomicUsize::new(0));
+        let allowed_port: Arc<dyn PeoplePort> = Arc::new(AccessRolesPort {
+            entry_reads: Arc::clone(&allowed_reads),
+            denied: false,
+            entries_missing: false,
+        });
+        let allowed = access_roles_texts(AccessRolesProps {
+            port: allowed_port,
+            slug: "acme".to_owned(),
+        });
+        assert!(allowed_reads.load(Ordering::SeqCst) >= 1);
+        assert!(allowed.iter().any(|text| text.contains("Roles in this workspace")));
+        assert!(allowed.iter().any(|text| text.contains("HR Admin")));
+        assert!(allowed.iter().any(|text| text.contains("hr_admin")));
+
+        let denied_reads = Arc::new(AtomicUsize::new(0));
+        let denied_port: Arc<dyn PeoplePort> = Arc::new(AccessRolesPort {
+            entry_reads: Arc::clone(&denied_reads),
+            denied: true,
+            entries_missing: false,
+        });
+        let denied = access_roles_texts(AccessRolesProps {
+            port: denied_port,
+            slug: "acme".to_owned(),
+        });
+        assert_eq!(denied_reads.load(Ordering::SeqCst), 0);
+        assert!(denied.iter().any(|text| text.contains("Sign-in required")));
+        assert!(denied.iter().any(|text| text.contains("your session has expired")));
+        assert!(!denied.iter().any(|text| text.contains("Roles in this workspace")));
+        assert!(!denied.iter().any(|text| text.contains("HR Admin")));
+        assert!(!denied.iter().any(|text| text.contains("hr_admin")));
+
+        let missing_port: Arc<dyn PeoplePort> = Arc::new(AccessRolesPort {
+            entry_reads: Arc::new(AtomicUsize::new(0)),
+            denied: false,
+            entries_missing: true,
+        });
+        let missing = access_roles_texts(AccessRolesProps {
+            port: missing_port,
+            slug: "acme".to_owned(),
+        });
+        assert!(missing.iter().any(|text| text.contains("That record was not found.")));
+        assert!(!missing.iter().any(|text| text.contains("Roles in this workspace")));
+        assert!(!missing.iter().any(|text| text.contains("HR Admin")));
+        assert!(!missing.iter().any(|text| text.contains("Sign-in required")));
+    }
+}
+
+#[cfg(test)]
+mod access_teams_exit_tests {
+    use super::*;
+    use crate::port::{AccessEntriesPage, Fut};
+
+    struct AccessTeamsPort {
+        entry_reads: Arc<AtomicUsize>,
+        denied: bool,
+        entries_missing: bool,
+    }
+
+    fn team_entry(id: &str, kind: &str, label: &str) -> AccessEntry {
+        AccessEntry {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            label: label.to_owned(),
+            email: None,
+            user_id: None,
+            person_id: None,
+            connection_id: None,
+            external_id: None,
+            source: "ERPX".to_owned(),
+            status: "active".to_owned(),
+            account: "ERPX account".to_owned(),
+            sync: "Local record".to_owned(),
+            access_status: None,
+            nodes: vec!["company-1".to_owned()],
+        }
+    }
+
+    impl PeoplePort for AccessTeamsPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_access_metadata<'a>(&'a self) -> Fut<'a, AccessMetadata> {
+            let denied = self.denied;
+            Box::pin(async move {
+                if denied {
+                    return Err(PeopleError::Unauthorized);
+                }
+                Ok(AccessMetadata {
+                    tree: vec![AccessNode {
+                        id: "company-1".to_owned(),
+                        parent_id: None,
+                        kind: "company".to_owned(),
+                        label: "Acme".to_owned(),
+                        source: "ERPX".to_owned(),
+                        status: "active".to_owned(),
+                        child_count: 0,
+                    }],
+                    root: "company-1".to_owned(),
+                    full_directory: false,
+                    can_manage: false,
+                    current_user_id: "user-1".to_owned(),
+                    roles: Vec::new(),
+                    scope_kind: "holding".to_owned(),
+                    scope_node_id: None,
+                })
+            })
+        }
+
+        fn list_access_entries<'a>(
+            &'a self,
+            _node: &'a str,
+            _query: &'a str,
+            _cursor: &'a str,
+        ) -> Fut<'a, AccessEntriesPage> {
+            let reads = Arc::clone(&self.entry_reads);
+            let missing = self.entries_missing;
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if missing {
+                    return Err(PeopleError::NotFound);
+                }
+                Ok(AccessEntriesPage {
+                    items: vec![
+                        team_entry("person:1", "person", "Pat Person"),
+                        team_entry("group:1", "group", "Field Crew"),
+                        team_entry("identity:1", "identity", "Partner Org"),
+                    ],
+                    total: 3,
+                    next_cursor: None,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct AccessTeamsProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+    }
+
+    impl PartialEq for AccessTeamsProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+        }
+    }
+
+    fn access_teams_root(props: AccessTeamsProps) -> Element {
+        UsersAccessTeams(props.port, props.slug)
+    }
+
+    fn access_teams_texts(props: AccessTeamsProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(access_teams_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn access_teams_views_groups_and_denies_without_partial_data() {
+        let allowed_reads = Arc::new(AtomicUsize::new(0));
+        let allowed_port: Arc<dyn PeoplePort> = Arc::new(AccessTeamsPort {
+            entry_reads: Arc::clone(&allowed_reads),
+            denied: false,
+            entries_missing: false,
+        });
+        let allowed = access_teams_texts(AccessTeamsProps {
+            port: allowed_port,
+            slug: "acme".to_owned(),
+        });
+        assert!(allowed_reads.load(Ordering::SeqCst) >= 1);
+        assert!(allowed.iter().any(|text| text.contains("Field Crew")));
+        assert!(allowed.iter().any(|text| text.contains("1 shown")));
+        assert!(!allowed.iter().any(|text| text.contains("Pat Person")));
+        assert!(!allowed.iter().any(|text| text.contains("Partner Org")));
+
+        let denied_reads = Arc::new(AtomicUsize::new(0));
+        let denied_port: Arc<dyn PeoplePort> = Arc::new(AccessTeamsPort {
+            entry_reads: Arc::clone(&denied_reads),
+            denied: true,
+            entries_missing: false,
+        });
+        let denied = access_teams_texts(AccessTeamsProps {
+            port: denied_port,
+            slug: "acme".to_owned(),
+        });
+        assert_eq!(denied_reads.load(Ordering::SeqCst), 0);
+        assert!(denied.iter().any(|text| text.contains("Sign-in required")));
+        assert!(denied.iter().any(|text| text.contains("your session has expired")));
+        assert!(!denied.iter().any(|text| text.contains("Field Crew")));
+
+        let missing_port: Arc<dyn PeoplePort> = Arc::new(AccessTeamsPort {
+            entry_reads: Arc::new(AtomicUsize::new(0)),
+            denied: false,
+            entries_missing: true,
+        });
+        let missing = access_teams_texts(AccessTeamsProps {
+            port: missing_port,
+            slug: "acme".to_owned(),
+        });
+        assert!(missing.iter().any(|text| text.contains("That record was not found.")));
+        assert!(!missing.iter().any(|text| text.contains("Field Crew")));
+        assert!(!missing.iter().any(|text| text.contains("Sign-in required")));
+    }
+}
+
+#[cfg(test)]
+mod people_home_exit_tests {
+    use super::*;
+    use crate::port::Fut;
+
+    struct HomePort {
+        people_reads: Arc<AtomicUsize>,
+        runs_reads: Arc<AtomicUsize>,
+        people: Result<PersonPage, PeopleError>,
+        runs: Result<RunPage, PeopleError>,
+    }
+
+    impl PeoplePort for HomePort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            let reads = Arc::clone(&self.people_reads);
+            let result = self.people.clone();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                result
+            })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            let reads = Arc::clone(&self.runs_reads);
+            let result = self.runs.clone();
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                result
+            })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct HomeProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+    }
+
+    impl PartialEq for HomeProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+        }
+    }
+
+    fn people_home_root(props: HomeProps) -> Element {
+        PeopleHome(props.port, props.slug)
+    }
+
+    fn people_home_texts(props: HomeProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(people_home_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn person(id: &str) -> Person {
+        Person {
+            id: id.to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            job_title: "Engineer".to_owned(),
+            branch: "Bangkok".to_owned(),
+            state: "active".to_owned(),
+        }
+    }
+
+    fn run(id: &str) -> Run {
+        Run {
+            id: id.to_owned(),
+            pay_group_id: "pay-group-1".to_owned(),
+            period_start: "2026-09-01".to_owned(),
+            period_end: "2026-09-30".to_owned(),
+            pay_date: "2026-10-05".to_owned(),
+            currency: "THB".to_owned(),
+            state: "draft".to_owned(),
+            net_minor: Some(0),
+            version: 1,
+        }
+    }
+
+    fn home_port(
+        people: Result<PersonPage, PeopleError>,
+        runs: Result<RunPage, PeopleError>,
+    ) -> (Arc<dyn PeoplePort>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let people_reads = Arc::new(AtomicUsize::new(0));
+        let runs_reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(HomePort {
+            people_reads: Arc::clone(&people_reads),
+            runs_reads: Arc::clone(&runs_reads),
+            people,
+            runs,
+        });
+        (port, people_reads, runs_reads)
+    }
+
+    fn home_texts(port: Arc<dyn PeoplePort>) -> Vec<String> {
+        people_home_texts(HomeProps {
+            port,
+            slug: "acme".to_owned(),
+        })
+    }
+
+    #[test]
+    fn people_home_allows_tiles_after_both_loads() {
+        let (port, people_reads, runs_reads) = home_port(
+            Ok(PersonPage {
+                items: vec![person("person-1"), person("person-2")],
+            }),
+            Ok(RunPage {
+                items: vec![run("run-1")],
+            }),
+        );
+        let allowed = home_texts(port);
+        assert!(people_reads.load(Ordering::SeqCst) >= 1);
+        assert!(runs_reads.load(Ordering::SeqCst) >= 1);
+        assert!(allowed.iter().any(|text| text == "People home"));
+        assert!(allowed.iter().any(|text| text == "Payroll runs"));
+        assert!(allowed.iter().any(|text| text == "2"));
+        assert!(allowed.iter().any(|text| text == "1"));
+        assert!(allowed.iter().any(|text| text == "First page"));
+        assert!(!allowed.iter().any(|text| text == "Try again"));
+        assert!(!allowed.iter().any(|text| text.contains("Sign-in required")));
+    }
+
+    #[test]
+    fn people_home_denies_with_sign_in_and_retries() {
+        let (port, people_reads, runs_reads) = home_port(
+            Err(PeopleError::Unauthorized),
+            Err(PeopleError::Unauthorized),
+        );
+        let denied = home_texts(port);
+        assert!(people_reads.load(Ordering::SeqCst) >= 1);
+        assert!(runs_reads.load(Ordering::SeqCst) >= 1);
+        assert!(denied.iter().any(|text| text == "Sign-in required"));
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        assert!(denied.iter().any(|text| text == "Try again"));
+        assert!(!denied.iter().any(|text| text == "First page"));
+    }
+
+    #[test]
+    fn people_home_mixed_failure_prefers_sign_in() {
+        let (port, people_reads, runs_reads) = home_port(
+            Err(PeopleError::Unavailable("people store is down".to_owned())),
+            Err(PeopleError::Unauthorized),
+        );
+        let mixed = home_texts(port);
+        assert!(people_reads.load(Ordering::SeqCst) >= 1);
+        assert!(runs_reads.load(Ordering::SeqCst) >= 1);
+        assert!(mixed.iter().any(|text| text == "Sign-in required"));
+        assert!(
+            mixed
+                .iter()
+                .any(|text| text.contains("your session has expired"))
+        );
+        assert!(mixed.iter().any(|text| text == "Try again"));
+        assert!(!mixed.iter().any(|text| text == "First page"));
+    }
+
+    #[test]
+    fn people_home_failure_retries_only_when_retryable() {
+        let (down_port, _, _) = home_port(
+            Err(PeopleError::Unavailable("people store is down".to_owned())),
+            Err(PeopleError::Unavailable("people store is down".to_owned())),
+        );
+        let down = home_texts(down_port);
+        assert!(down.iter().any(|text| text.contains("people store is down")));
+        assert!(down.iter().any(|text| text == "Try again"));
+        assert!(!down.iter().any(|text| text == "First page"));
+
+        let (gone_port, _, _) =
+            home_port(Err(PeopleError::NotFound), Err(PeopleError::NotFound));
+        let gone = home_texts(gone_port);
+        assert!(
+            gone.iter()
+                .any(|text| text.contains("That record was not found."))
+        );
+        assert!(!gone.iter().any(|text| text == "Try again"));
+        assert!(!gone.iter().any(|text| text == "First page"));
+        assert!(!gone.iter().any(|text| text.contains("Sign-in required")));
+    }
+
+    #[test]
+    fn relationships_default_pick_scopes_subjects_to_external() {
+        fn subject(id: &str, classification: &str) -> RelationshipSubject {
+            RelationshipSubject {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                email: String::new(),
+                kind: classification.to_owned(),
+                classification: classification.to_owned(),
+                user_id: None,
+                person_id: None,
+                organization_id: None,
+                team_id: None,
+                sponsor_person_id: None,
+                expires_at: None,
+                status: "active".to_owned(),
+                version: 0,
+            }
+        }
+        let subjects = vec![
+            subject("ext-1", "external"),
+            subject("emp-1", "employee"),
+            subject("unclass-1", "unclassified"),
+        ];
+        let options = classifications_of(&RelationshipsSnapshot {
+            can_manage: false,
+            subjects: subjects.clone(),
+            organizations: Vec::new(),
+            teams: Vec::new(),
+            units: Vec::new(),
+        });
+        let default_pick = relationship_classification_pick(None, &options);
+        assert_eq!(default_pick, "external");
+        let defaulted = filter_relationships(&subjects, "", &default_pick);
+        assert_eq!(
+            defaulted.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["ext-1"]
+        );
+        assert_eq!(
+            relationship_classification_pick(Some("unclassified"), &options),
+            "unclassified"
+        );
+        assert_eq!(relationship_classification_pick(Some(""), &options), "");
+        assert_eq!(
+            relationship_classification_pick(None, &["unclassified".to_owned()]),
+            ""
+        );
+        assert_eq!(
+            relationship_classification_initial("unclassified"),
+            Some("unclassified".to_owned())
+        );
+        assert_eq!(relationship_classification_initial(""), None);
+        assert_eq!(relationship_classification_initial("  "), None);
+        let unclassified_pick =
+            relationship_classification_pick(
+                relationship_classification_initial("unclassified").as_deref(),
+                &options,
+            );
+        assert_eq!(unclassified_pick, "unclassified");
+        let unclassified = filter_relationships(&subjects, "", &unclassified_pick);
+        assert_eq!(
+            unclassified.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["unclass-1"]
+        );
+    }
+
+    #[test]
+    fn relationships_external_sections_scope_parts_and_operation() {
+        assert!(relationship_section_ok("organizations"));
+        assert!(relationship_section_ok("teams"));
+        assert!(relationship_section_ok("users"));
+        assert!(relationship_section_ok(""));
+        assert!(!relationship_section_ok("roles"));
+        assert!(!relationship_section_ok("Organizations"));
+        assert!(!relationship_section_ok("bogus"));
+
+        assert!(relationship_section_shows("organizations", "organizations"));
+        assert!(!relationship_section_shows("organizations", "subjects"));
+        assert!(!relationship_section_shows("organizations", "teams"));
+        assert!(!relationship_section_shows("organizations", "units"));
+        assert!(relationship_section_shows("teams", "teams"));
+        assert!(!relationship_section_shows("teams", "subjects"));
+        assert!(!relationship_section_shows("teams", "organizations"));
+        assert!(!relationship_section_shows("teams", "units"));
+        assert!(relationship_section_shows("users", "subjects"));
+        assert!(!relationship_section_shows("users", "organizations"));
+        assert!(relationship_section_shows("", "subjects"));
+        assert!(relationship_section_shows("", "organizations"));
+        assert!(relationship_section_shows("", "teams"));
+        assert!(relationship_section_shows("", "units"));
+        assert!(!relationship_section_shows("bogus", "organizations"));
+
+        assert_eq!(relationship_section_operation("organizations"), "organization");
+        assert_eq!(relationship_section_operation("teams"), "team");
+        assert_eq!(relationship_section_operation("users"), "subject");
+        assert_eq!(relationship_section_operation(""), "organization");
+        assert_eq!(
+            relationship_external_path("acme"),
+            "/holdings/acme/people-organization/people/external"
+        );
+    }
+
+    #[test]
+    fn relationships_external_section_filters_and_rows() {
+        fn subject(id: &str, org: Option<&str>, team: Option<&str>) -> RelationshipSubject {
+            RelationshipSubject {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                email: String::new(),
+                kind: "external".to_owned(),
+                classification: "external".to_owned(),
+                user_id: None,
+                person_id: None,
+                organization_id: org.map(str::to_owned),
+                team_id: team.map(str::to_owned),
+                sponsor_person_id: None,
+                expires_at: None,
+                status: "active".to_owned(),
+                version: 0,
+            }
+        }
+        let orgs = vec![
+            RelationshipOrganization {
+                id: "org-1".to_owned(),
+                name: "Acme Vendor".to_owned(),
+                kind: "organization".to_owned(),
+                version: 2,
+            },
+            RelationshipOrganization {
+                id: "org-2".to_owned(),
+                name: "Solo Contractor".to_owned(),
+                kind: "independent".to_owned(),
+                version: 0,
+            },
+        ];
+        let units = vec![crate::port::RelationshipUnit {
+            id: "dept-1".to_owned(),
+            name: "Engineering".to_owned(),
+            kind: "department".to_owned(),
+            branch_id: None,
+        }];
+        let teams = vec![
+            RelationshipTeam {
+                id: "team-1".to_owned(),
+                name: "Vendor Crew".to_owned(),
+                organization_id: "org-1".to_owned(),
+                department_id: Some("dept-1".to_owned()),
+                version: 3,
+            },
+            RelationshipTeam {
+                id: "team-2".to_owned(),
+                name: "Empty Crew".to_owned(),
+                organization_id: "org-2".to_owned(),
+                department_id: None,
+                version: 1,
+            },
+        ];
+        let subjects = vec![
+            subject("ann", Some("org-1"), Some("team-1")),
+            subject("bob", Some("org-1"), Some("team-1")),
+            subject("cid", Some("org-2"), None),
+        ];
+
+        assert_eq!(
+            filter_relationship_organizations(&orgs, "acme")
+                .iter()
+                .map(|org| org.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["org-1"]
+        );
+        assert_eq!(
+            filter_relationship_organizations(&orgs, "contractor")
+                .iter()
+                .map(|org| org.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["org-2"]
+        );
+        assert!(filter_relationship_organizations(&orgs, "team-1").is_empty());
+        assert_eq!(filter_relationship_organizations(&orgs, "").len(), 2);
+
+        let org_row = relationship_organization_section_row(&orgs[0], &subjects);
+        assert_eq!(org_row.title, "Acme Vendor");
+        assert_eq!(org_row.sub, "External organization · 2 users");
+        assert_eq!(org_row.amount, "v2");
+        let solo_row = relationship_organization_section_row(&orgs[1], &subjects);
+        assert_eq!(solo_row.sub, "Independent contractor · 1 users");
+
+        assert_eq!(
+            filter_relationship_teams(&teams, "vendor")
+                .iter()
+                .map(|team| team.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["team-1"]
+        );
+        assert!(filter_relationship_teams(&teams, "acme").is_empty());
+        assert!(filter_relationship_teams(&teams, "engineering").is_empty());
+
+        let team_row = relationship_team_section_row(&teams[0], &orgs, &units, &subjects);
+        assert_eq!(team_row.title, "Vendor Crew");
+        assert_eq!(
+            team_row.sub,
+            "Acme Vendor · Works with: Engineering · ann, bob"
+        );
+        assert_eq!(team_row.amount, "v3");
+        let empty_row = relationship_team_section_row(&teams[1], &orgs, &units, &subjects);
+        assert_eq!(
+            empty_row.sub,
+            "Solo Contractor · Works with: No department · No members"
+        );
+        assert_eq!(
+            relationship_team_member_names("team-1", &subjects),
+            vec!["ann".to_owned(), "bob".to_owned()]
+        );
+        assert_eq!(relationship_organization_user_count("org-1", &subjects), 2);
+        assert_eq!(relationship_organization_user_count("org-9", &subjects), 0);
     }
 }
