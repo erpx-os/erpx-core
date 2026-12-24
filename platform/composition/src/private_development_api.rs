@@ -39804,8 +39804,8 @@ mod development_binding_tests {
         assert!(!same_pool(&holding, &other));
     }
 
-    #[test]
-    fn document_derivative_route_allowed_only_for_shared_or_unscoped_finance() {
+    #[tokio::test]
+    async fn document_derivative_route_allowed_only_for_shared_or_unscoped_finance() {
         use erpx_platform_runtime_server::public::postgres::connect_pool_lazy;
 
         let config =
