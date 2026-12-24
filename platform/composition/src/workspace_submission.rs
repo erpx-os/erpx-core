@@ -191,8 +191,6 @@ pub(crate) async fn gated_submit<P: FormPort>(
     response_admits(&permitted, &submitted)?;
     Ok(submitted)
 }
-) -> Result<ValidatedMenuSubmission, WorkspaceFormError> {
-}
 
 fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
