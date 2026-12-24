@@ -431,7 +431,12 @@ impl LifecyclePurchasePort<LifecycleError> for PurchasePort {
             boundary.begin(connection, &self.holding, &catalogue).await?;
             self.live
                 .lock()
-                .unwrap()
+                .map_err(|_| {
+                    biz(unavailable(
+                        "LIFECYCLE_RETRY_REQUIRED",
+                        "The purchase boundary store is unavailable.",
+                    ))
+                })?
                 .insert(key.clone(), boundary);
             Ok(PurchaseStarted {
                 boundary_key: key,
@@ -456,10 +461,18 @@ impl LifecyclePurchasePort<LifecycleError> for PurchasePort {
             let Some(mut boundary) = self
                 .live
                 .lock()
-                .unwrap()
+                .map_err(|_| {
+                    biz(unavailable(
+                        "LIFECYCLE_RETRY_REQUIRED",
+                        "The purchase boundary store is unavailable.",
+                    ))
+                })?
                 .remove(&started.boundary_key)
             else {
-                return Ok(());
+                return Err(biz(unavailable(
+                    "LIFECYCLE_RETRY_REQUIRED",
+                    "The purchase boundary is no longer available to complete.",
+                )));
             };
             boundary.complete(connection, &self.holding, &catalogue).await?;
             Ok(())
