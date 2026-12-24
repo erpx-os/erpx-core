@@ -12,13 +12,15 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind}
 use erpx_workflow_server::public::graph::{EdgeKind, GraphDocument, NodeKind};
 use erpx_workflow_server::public::graph_approval::ApprovalState;
 use erpx_workflow_server::public::graph_join::{GraphJoin, GraphJoinScope, PgGraphJoinStore};
+use erpx_workflow_server::public::graph_migration::{GraphMigrationScope, PgGraphMigrationStore};
 use erpx_workflow_server::public::graph_revision::{GraphRevision, PgGraphRevisionStore};
 use erpx_workflow_server::public::default_workflow::{
     Catalogue, PgDefaultWorkflowSelectionStore, Plan as SelectionPlan, Selection,
     SelectionStore, plan as selection_plan,
 };
+use erpx_workflow_server::public::graph_run::RunCompleteStepArgs;
 use erpx_workflow_server::public::graph_run::{
-    CheckpointStatus, GraphRun, GraphRunScope, PgGraphRunStore, RunCompleteStepArgs,
+    CheckpointState, CheckpointStatus, GraphRun, GraphRunScope, PgGraphRunStore,
 };
 use erpx_workflow_server::public::graph_subflow::{
     GraphSubflowScope, InputBinding, OutputBinding, PgGraphSubflowStore, SubflowContract,
@@ -419,10 +421,6 @@ fn plan(run: &GraphRun, document: &GraphDocument) -> Result<Plan, BusinessError>
     checkpoint
         .verify_document(document)
         .map_err(|_| source_invalid())?;
-    let rehydrated = checkpoint;
-    if rehydrated.steps() != checkpoint.steps() {
-        return Err(source_invalid());
-    }
     let version = u64::try_from(run.version).map_err(|_| source_invalid())?;
     let revision = u64::try_from(run.cursor_seq).map_err(|_| source_invalid())?;
     let cursor_coherent = if checkpoint.revision() == 0 {
@@ -1731,6 +1729,80 @@ async fn db_now_conn(connection: &mut PgConnection) -> Result<i64, Error> {
     Ok(now)
 }
 
+async fn renew_owned_lease(
+    pool: &PgPool,
+    scope: &GraphRunScope,
+    loaded: &GraphRun,
+    config: &ResumeConfig,
+) -> Result<Option<GraphRun>, Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT lease_token,lease_until,lease_fence,cursor_seq,version,status,updated_at \
+         FROM workflow_graph_runs WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE",
+    )
+    .bind(scope.company.as_str())
+    .bind(&scope.product)
+    .bind(&scope.workflow)
+    .bind(&scope.run_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(Error::from)?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    let stored_token: Option<String> = row.try_get("lease_token").map_err(Error::from)?;
+    let stored_until: Option<i64> = row.try_get("lease_until").map_err(Error::from)?;
+    let fence: i64 = row.try_get("lease_fence").map_err(Error::from)?;
+    let seq: i64 = row.try_get("cursor_seq").map_err(Error::from)?;
+    let version: i64 = row.try_get("version").map_err(Error::from)?;
+    let status: String = row.try_get("status").map_err(Error::from)?;
+    let updated_at: i64 = row.try_get("updated_at").map_err(Error::from)?;
+    if stored_until != loaded.lease_until
+        || fence != loaded.lease_fence
+        || seq != loaded.cursor_seq
+        || version != loaded.version
+        || status != loaded.status
+        || updated_at != loaded.updated_at
+    {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let now = db_now_conn(&mut *tx).await?;
+    let lease_until = config.lease_until(now)?;
+    let Some(run) = renewed(loaded, stored_token.as_deref(), config, now, lease_until) else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    let hashed = token_digest(&config.owner_token);
+    let result = sqlx::query(
+        "UPDATE workflow_graph_runs SET lease_until=$5,updated_at=$6 \
+         WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 \
+         AND lease_token=$7 AND lease_until=$8 AND lease_fence=$9 AND cursor_seq=$10 AND version=$11 \
+         AND status='running' AND lease_until>$6",
+    )
+    .bind(scope.company.as_str())
+    .bind(&scope.product)
+    .bind(&scope.workflow)
+    .bind(&scope.run_key)
+    .bind(lease_until)
+    .bind(now)
+    .bind(&hashed)
+    .bind(stored_until)
+    .bind(fence)
+    .bind(seq)
+    .bind(version)
+    .execute(&mut *tx)
+    .await
+    .map_err(Error::from)?;
+    if result.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some(run))
+}
+
 async fn acquire(
     pool: &PgPool,
     runs: &PgGraphRunStore,
@@ -1779,6 +1851,10 @@ async fn acquire(
     if revision.validate().is_err() {
         return Ok(Acquired::Invalid);
     }
+    if !pinned(&loaded, &revision) {
+        tx.rollback().await?;
+        return Ok(Acquired::Invalid);
+    }
     if loaded
         .checkpoint
         .verify_document(&revision.document)
@@ -1795,6 +1871,13 @@ async fn acquire(
         Ok(run) => {
             tx.commit().await?;
             Ok(Acquired::Leased(run, revision.document))
+        }
+        Err(error) if persist_err(&error) == PersistErr::LeaseHeld => {
+            tx.rollback().await?;
+            match renew_owned_lease(pool, scope, &loaded, config).await? {
+                Some(run) => Ok(Acquired::Leased(run, revision.document)),
+                None => Ok(Acquired::LeaseHeld),
+            }
         }
         Err(error) => {
             let acquired = match persist_err(&error) {
@@ -2205,6 +2288,62 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         executed,
                     ));
                 };
+                let now_tx = db_now_conn(&mut *tx).await?;
+                if !execution_current(authority, scope, now_tx) {
+                    tx.rollback().await?;
+                    release(pool, runs, scope, config).await?;
+                    return Ok(report(
+                        scope,
+                        ResumeKind::Denied,
+                        Some(node_id),
+                        Some(&run),
+                        executed,
+                    ));
+                }
+                if !lease_fresh(&run, config, now_tx) {
+                    tx.rollback().await?;
+                    return Ok(report(
+                        scope,
+                        ResumeKind::Stale,
+                        Some(node_id),
+                        Some(&run),
+                        executed,
+                    ));
+                }
+                let migrations = PgGraphMigrationStore::new();
+                let migration_scope = GraphMigrationScope {
+                    company: scope.company.clone(),
+                    product: scope.product.clone(),
+                    workflow: scope.workflow.clone(),
+                    run_key: scope.run_key.clone(),
+                };
+                match migrations.effective_version(&mut *tx, &migration_scope).await {
+                    Ok(effective) if effective == run.version => {}
+                    Ok(_) => {
+                        tx.rollback().await?;
+                        return Ok(report(
+                            scope,
+                            ResumeKind::Stale,
+                            Some(node_id),
+                            Some(&run),
+                            executed,
+                        ));
+                    }
+                    Err(error) => {
+                        let _ = tx.rollback().await;
+                        return Ok(fail_join(
+                            pool,
+                            runs,
+                            scope,
+                            config,
+                            &run,
+                            Some(node_id.clone()),
+                            executed,
+                            error,
+                        )
+                        .await?);
+                    }
+                }
                 let refs: Vec<&str> = branches.iter().map(String::as_str).collect();
                 let mut forked = match joins
                     .fork(
@@ -2547,6 +2686,25 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                                 executed,
                             ));
                         }
+                        if !snapshot_unchanged(pool, runs, scope, &run).await? {
+                            return Ok(report(
+                                scope,
+                                ResumeKind::Stale,
+                                Some(current.clone()),
+                                Some(&run),
+                                executed,
+                            ));
+                        }
+                        if !installation_unchanged(pool, scope, &run, catalogue).await? {
+                            release(pool, runs, scope, config).await?;
+                            return Ok(report(
+                                scope,
+                                ResumeKind::Stale,
+                                Some(current.clone()),
+                                Some(&run),
+                                executed,
+                            ));
+                        }
                         let step = branch_resume_step(
                             &run,
                             scope,
@@ -2812,7 +2970,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                 {
                     Ok(next_run) => {
                         tx.commit().await?;
-                        run = next_run;
+                        run = leased(next_run, config);
                         executed += 1;
                     }
                     Err(error) => {
@@ -3053,7 +3211,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                 {
                     Ok(next_run) => {
                         tx.commit().await?;
-                        run = next_run;
+                        run = leased(next_run, config);
                         executed += 1;
                     }
                     Err(error) => {
@@ -3185,6 +3343,25 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         return Err(error);
                     }
                 }
+                if !snapshot_unchanged(pool, runs, scope, &run).await? {
+                    return Ok(report(
+                        scope,
+                        ResumeKind::Stale,
+                        Some(node_id),
+                        Some(&run),
+                        executed,
+                    ));
+                }
+                if !installation_unchanged(pool, scope, &run, catalogue).await? {
+                    release(pool, runs, scope, config).await?;
+                    return Ok(report(
+                        scope,
+                        ResumeKind::Stale,
+                        Some(node_id),
+                        Some(&run),
+                        executed,
+                    ));
+                }
                 let step = subflow_step(&run, scope, &node_id, &pin);
                 let effect = match subflow.invoke(&step).await {
                     Ok(effect) => effect,
@@ -3273,7 +3450,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         {
                             Ok(next_run) => {
                                 tx.commit().await?;
-                                run = next_run;
+                                run = leased(next_run, config);
                                 executed += 1;
                             }
                             Err(error) => {
@@ -3377,6 +3554,25 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         executed,
                     ));
                 }
+                if !snapshot_unchanged(pool, runs, scope, &run).await? {
+                    return Ok(report(
+                        scope,
+                        ResumeKind::Stale,
+                        Some(node_id.clone()),
+                        Some(&run),
+                        executed,
+                    ));
+                }
+                if !installation_unchanged(pool, scope, &run, catalogue).await? {
+                    release(pool, runs, scope, config).await?;
+                    return Ok(report(
+                        scope,
+                        ResumeKind::Stale,
+                        Some(node_id.clone()),
+                        Some(&run),
+                        executed,
+                    ));
+                }
                 let step = node_step(&run, scope, &node_id);
                 let effect = match executor.execute(&step).await {
                     Ok(effect) => effect,
@@ -3455,7 +3651,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         {
                             Ok(next_run) => {
                                 tx.commit().await?;
-                                run = next_run;
+                                run = leased(next_run, config);
                                 executed += 1;
                             }
                             Err(error) => {
