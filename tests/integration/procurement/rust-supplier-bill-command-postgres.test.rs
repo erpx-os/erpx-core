@@ -772,3 +772,33 @@ async fn serializable_guard_fails_closed() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn capture_without_finance_write_is_refused_and_persists_nothing() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let reader = actor("company", "reader", &["commerce.read"]);
+        let error = run_capture(
+            &pool,
+            reader,
+            capture_input("REF-DENIED", "fulfillment-1", 1),
+            "capture-denied-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM procurement_bill_matches WHERE id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_receipts WHERE match_id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_lines WHERE match_id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_events WHERE match_id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM command_receipts WHERE command_id='capture-denied-1' AND operation='procurement.bill.capture')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0, 0, 0));
+    })
+    .await;
+}
