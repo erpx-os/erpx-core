@@ -1389,18 +1389,77 @@ pub struct OrgDraftPreviewRequest {
     pub expected_version: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgDraftPlacement {
+    pub position_id: Option<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub level_id: Option<String>,
+    pub manager_person_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgDraftDiffRow {
+    pub key: String,
+    pub kind: String,
+    pub id: String,
+    pub label: String,
+    pub before: String,
+    pub after: String,
+    pub affected: Vec<String>,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgDraftPreviewLegacy {
+    pub engagement_id: String,
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgDraftAffectedPerson {
+    pub id: String,
+    pub name: String,
+    pub before: OrgDraftPlacement,
+    pub after: OrgDraftPlacement,
+    pub direct: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgDraftLeaveImpact {
+    pub engagement_id: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgDraftPolicyImpact {
+    pub added: i64,
+    pub removed: i64,
+    pub retained: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrgDraftPreview {
     pub stale_sources: Vec<String>,
     pub ready: bool,
     pub token: String,
     pub version: i64,
-    pub diff: Value,
+    pub diff: Vec<OrgDraftDiffRow>,
     pub blockers: Vec<String>,
-    pub legacy: Value,
-    pub affected_people: Value,
-    pub leave_impact: Value,
-    pub policy_impact: Value,
+    pub legacy: Vec<OrgDraftPreviewLegacy>,
+    pub affected_people: Vec<OrgDraftAffectedPerson>,
+    pub leave_impact: Vec<OrgDraftLeaveImpact>,
+    pub policy_impact: OrgDraftPolicyImpact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrgDraftReview {
+    pub draft: OrgDraft,
+    pub requests: Vec<OrgDraftRequest>,
+    pub recent: Vec<OrgRecentDraft>,
+    pub preview: OrgDraftPreview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4604,6 +4663,17 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn get_org_draft_review<'a>(
+        &'a self,
+        _id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, OrgDraftReview> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "organization draft review is unavailable".into(),
+            ))
+        })
+    }
     fn submit_org_draft<'a>(
         &'a self,
         _req: &'a OrgDraftSubmit,
@@ -6447,6 +6517,131 @@ fn org_saved_of(data: &Value) -> Option<OrgDraftSaved> {
         draft: org_draft_of(data.get("draft")?)?,
         requests: org_requests_of(data)?,
     })
+}
+
+fn org_texts_of(row: &Value, key: &str) -> Option<Vec<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned))
+            .collect(),
+        _ => None,
+    }
+}
+
+fn org_rows_of<T>(data: &Value, key: &str, parse: fn(&Value) -> Option<T>) -> Option<Vec<T>> {
+    match data.get(key) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(rows)) => rows.iter().map(|row| parse(row)).collect(),
+        _ => None,
+    }
+}
+
+fn org_placement_of(row: &Value) -> Option<OrgDraftPlacement> {
+    Some(OrgDraftPlacement {
+        position_id: opt_id_of(row, "positionId")?,
+        branch_id: opt_id_of(row, "branchId")?,
+        department_id: opt_id_of(row, "departmentId")?,
+        level_id: opt_id_of(row, "levelId")?,
+        manager_person_id: opt_id_of(row, "managerPersonId")?,
+    })
+}
+
+fn org_diff_row_of(row: &Value) -> Option<OrgDraftDiffRow> {
+    let diff = OrgDraftDiffRow {
+        key: req_str(row, "key")?,
+        kind: req_str(row, "kind")?,
+        id: req_str(row, "id")?,
+        label: req_str(row, "label")?,
+        before: req_str(row, "before")?,
+        after: req_str(row, "after")?,
+        affected: org_texts_of(row, "affected")?,
+        blockers: org_texts_of(row, "blockers")?,
+    };
+    if diff.key.trim().is_empty()
+        || !query_id_ok(&diff.id)
+        || !matches!(diff.kind.as_str(), "person" | "position" | "department")
+    {
+        return None;
+    }
+    Some(diff)
+}
+
+fn org_preview_legacy_of(row: &Value) -> Option<OrgDraftPreviewLegacy> {
+    let legacy = OrgDraftPreviewLegacy {
+        engagement_id: req_str(row, "engagementId")?,
+        id: req_str(row, "id")?,
+        version: row.get("version")?.as_i64()?,
+        status: req_str(row, "status")?,
+    };
+    if legacy.version < 1
+        || !query_id_ok(&legacy.engagement_id)
+        || !query_id_ok(&legacy.id)
+        || legacy.status.trim().is_empty()
+    {
+        return None;
+    }
+    Some(legacy)
+}
+
+fn org_affected_of(row: &Value) -> Option<OrgDraftAffectedPerson> {
+    let person = OrgDraftAffectedPerson {
+        id: req_str(row, "id")?,
+        name: req_str(row, "name")?,
+        before: org_placement_of(row.get("before")?)?,
+        after: org_placement_of(row.get("after")?)?,
+        direct: row.get("direct")?.as_bool()?,
+    };
+    if !query_id_ok(&person.id) {
+        return None;
+    }
+    Some(person)
+}
+
+fn org_leave_impact_of(row: &Value) -> Option<OrgDraftLeaveImpact> {
+    let impact = OrgDraftLeaveImpact {
+        engagement_id: req_str(row, "engagementId")?,
+        note: req_str(row, "note")?,
+    };
+    if !query_id_ok(&impact.engagement_id) {
+        return None;
+    }
+    Some(impact)
+}
+
+fn org_policy_impact_of(row: &Value) -> Option<OrgDraftPolicyImpact> {
+    let impact = OrgDraftPolicyImpact {
+        added: row.get("added")?.as_i64()?,
+        removed: row.get("removed")?.as_i64()?,
+        retained: row.get("retained")?.as_i64()?,
+    };
+    if impact.added < 0 || impact.removed < 0 || impact.retained < 0 {
+        return None;
+    }
+    Some(impact)
+}
+
+fn org_preview_of(data: &Value, expected_version: i64) -> Option<OrgDraftPreview> {
+    let preview = OrgDraftPreview {
+        stale_sources: org_texts_of(data, "staleSources")?,
+        ready: data.get("ready")?.as_bool()?,
+        token: req_str(data, "token")?,
+        version: data.get("version")?.as_i64()?,
+        diff: org_rows_of(data, "diff", org_diff_row_of)?,
+        blockers: org_texts_of(data, "blockers")?,
+        legacy: org_rows_of(data, "legacy", org_preview_legacy_of)?,
+        affected_people: org_rows_of(data, "affectedPeople", org_affected_of)?,
+        leave_impact: org_rows_of(data, "leaveImpact", org_leave_impact_of)?,
+        policy_impact: org_policy_impact_of(data.get("policyImpact")?)?,
+    };
+    if preview.version != expected_version
+        || preview.token.trim().is_empty()
+        || preview.ready != preview.blockers.is_empty()
+    {
+        return None;
+    }
+    Some(preview)
 }
 
 fn org_move_placement_of(row: &Value) -> Option<OrgMovePlacement> {
@@ -17050,44 +17245,62 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             let suffix = format!("/people/organization/drafts/{}/preview", escape(&req.id));
             let reply = self.post(&suffix, &body, Some(key))?;
             let data = data_of(&reply.body)?;
-            let texts = |field: &str| -> Option<Vec<String>> {
-                match data.get(field) {
-                    None | Some(Value::Null) => Some(Vec::new()),
-                    Some(Value::Array(items)) => items
-                        .iter()
-                        .map(|v| v.as_str().map(str::to_owned))
-                        .collect(),
-                    _ => None,
-                }
-            };
-            let preview = OrgDraftPreview {
-                stale_sources: texts("staleSources")
-                    .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))?,
-                ready: data
-                    .get("ready")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))?,
-                token: req_str(&data, "token")
-                    .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))?,
-                version: data
-                    .get("version")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))?,
-                diff: data.get("diff").cloned().unwrap_or(Value::Null),
-                blockers: texts("blockers")
-                    .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))?,
-                legacy: data.get("legacy").cloned().unwrap_or(Value::Null),
-                affected_people: data.get("affectedPeople").cloned().unwrap_or(Value::Null),
-                leave_impact: data.get("leaveImpact").cloned().unwrap_or(Value::Null),
-                policy_impact: data.get("policyImpact").cloned().unwrap_or(Value::Null),
-            };
-            if preview.version != req.expected_version
-                || preview.token.is_empty()
-                || preview.ready != preview.blockers.is_empty()
-            {
-                return Err(PeopleError::Unavailable("malformed draft preview".into()));
+            org_preview_of(&data, req.expected_version)
+                .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))
+        })
+    }
+
+    fn get_org_draft_review<'a>(&'a self, id: &'a str, key: &'a str) -> Fut<'a, OrgDraftReview> {
+        Box::pin(async move {
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid(
+                    "organization draft id is required".into(),
+                ));
             }
-            Ok(preview)
+            let suffix = format!("/people/organization/drafts/{}/continue", escape(id));
+            let reply = self.post(&suffix, "null", Some(key))?;
+            let data = data_of(&reply.body)?;
+            let view = org_view_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed organization draft".into()))?;
+            let OrgDraftView {
+                draft,
+                requests,
+                recent,
+            } = view;
+            let Some(draft) = draft else {
+                return Err(PeopleError::Unavailable(
+                    "malformed organization draft".into(),
+                ));
+            };
+            let company = self.context.as_ref().map(|context| context.company());
+            if draft.id != id
+                || company.is_some_and(|want| want != draft.company_id.as_str())
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed organization draft".into(),
+                ));
+            }
+            if draft.state != "draft" {
+                return Err(PeopleError::Invalid(
+                    "Review requires the current draft.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": draft.version,
+            })
+            .to_string();
+            let preview_suffix =
+                format!("/people/organization/drafts/{}/preview", escape(id));
+            let preview_reply = self.post(&preview_suffix, &body, Some(key))?;
+            let preview_data = data_of(&preview_reply.body)?;
+            let preview = org_preview_of(&preview_data, draft.version)
+                .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))?;
+            Ok(OrgDraftReview {
+                draft,
+                requests,
+                recent,
+                preview,
+            })
         })
     }
 
@@ -26279,5 +26492,629 @@ mod exit_tests {
         let mut wrong = serde_json::json!({"entry": access_entry_json(), "assignments": [], "memberships": [], "linked": [], "groups": [], "mappings": []});
         wrong["entry"]["id"] = serde_json::json!("person:other");
         wrong
+    }
+
+    fn rel_change(operation: &str) -> RelationshipChange {
+        RelationshipChange {
+            operation: operation.to_owned(),
+            id: None,
+            expected_version: 0,
+            name: "Partner".to_owned(),
+            kind: "independent".to_owned(),
+            organization_id: "org-1".to_owned(),
+            department_id: None,
+            email: "partner@example.test".to_owned(),
+            team_id: None,
+            sponsor_person_id: None,
+            expires_at: None,
+            status: "active".to_owned(),
+            reason: "Record the contractor relationship".to_owned(),
+        }
+    }
+
+    fn rel_snapshot_data() -> Value {
+        serde_json::json!({
+            "canManage": true,
+            "subjects": [
+                {"id": "iam-subject-1", "name": "Pat Partner", "email": "pat@example.test",
+                 "kind": "external", "classification": "external", "userId": null, "personId": null,
+                 "departmentId": null, "organizationId": "org-1", "teamId": "team-1",
+                 "sponsorPersonId": "person-9", "expiresAt": 9000000, "status": "active",
+                 "version": 2, "linkedUserIds": [], "accountSource": null},
+                {"id": "employee:person-9", "name": "Ada Lovelace", "email": "ada@example.test",
+                 "kind": "internal", "classification": "employee", "userId": "user-9",
+                 "personId": "person-9", "departmentId": "dept-1", "organizationId": null,
+                 "teamId": null, "sponsorPersonId": null, "expiresAt": null, "status": "active",
+                 "version": 0, "linkedUserIds": ["user-9"], "accountSource": "local"}
+            ],
+            "organizations": [{"id": "org-1", "name": "Partner", "kind": "independent", "version": 1}],
+            "teams": [{"id": "team-1", "name": "Crew", "organizationId": "org-1", "departmentId": null, "version": 3}],
+            "units": [
+                {"id": "dept-1", "name": "Ops", "kind": "department", "branchId": null},
+                {"id": "br-1", "name": "BKK", "kind": "branch", "branchId": null}
+            ]
+        })
+    }
+
+    #[test]
+    fn relationships_snapshot_matches_native_render() {
+        let snap = relationships_snapshot_of(&rel_snapshot_data()).expect("native render");
+        assert!(snap.can_manage);
+        assert_eq!(snap.subjects.len(), 2);
+        let ext = &snap.subjects[0];
+        assert_eq!(ext.classification, "external");
+        assert_eq!(ext.expires_at, Some(9000000));
+        assert_eq!(ext.sponsor_person_id.as_deref(), Some("person-9"));
+        assert_eq!(ext.version, 2);
+        let emp = &snap.subjects[1];
+        assert_eq!(emp.classification, "employee");
+        assert_eq!(emp.expires_at, None);
+        assert_eq!(snap.organizations[0].kind, "independent");
+        assert_eq!(snap.teams[0].department_id, None);
+        assert_eq!(snap.teams[0].version, 3);
+        assert_eq!(snap.units.len(), 2);
+        let mut bad = rel_snapshot_data();
+        bad["subjects"][0]["version"] = serde_json::json!(-1);
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut bad = rel_snapshot_data();
+        bad.as_object_mut().unwrap().remove("canManage");
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut bad = rel_snapshot_data();
+        bad["subjects"][0]["expiresAt"] = serde_json::json!("9000000");
+        assert!(relationships_snapshot_of(&bad).is_none());
+    }
+
+    #[test]
+    fn relationships_organization_identity_pinned() {
+        let mut data = rel_snapshot_data();
+        data["organizations"][0]["kind"] = serde_json::json!("organization");
+        let snap = relationships_snapshot_of(&data).expect("organization kind");
+        assert_eq!(snap.organizations[0].kind, "organization");
+        for kind in ["company", "", "INDEPENDENT"] {
+            let mut bad = rel_snapshot_data();
+            bad["organizations"][0]["kind"] = serde_json::json!(kind);
+            assert!(relationships_snapshot_of(&bad).is_none());
+        }
+        let mut bad = rel_snapshot_data();
+        bad["organizations"][0]["kind"] = serde_json::json!(null);
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut bad = rel_snapshot_data();
+        let dup = bad["organizations"][0].clone();
+        bad["organizations"]
+            .as_array_mut()
+            .unwrap()
+            .push(dup);
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut bad = rel_snapshot_data();
+        bad["organizations"][0]["version"] = serde_json::json!(-1);
+        assert!(relationships_snapshot_of(&bad).is_none());
+    }
+
+    #[test]
+    fn relationships_unclassified_identity_pinned() {
+        let mut data = rel_snapshot_data();
+        data["subjects"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "subject-7", "name": "New Account", "email": "new@example.test",
+                "kind": "unclassified", "classification": "unclassified", "userId": "user-7",
+                "personId": null, "organizationId": null, "teamId": null,
+                "sponsorPersonId": null, "expiresAt": null, "status": "active",
+                "version": 3, "linkedUserIds": ["user-7"], "accountSource": "local"
+            }));
+        data["subjects"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "account:0123456789abcdef0123456789abcdef01234567", "name": "Control Account",
+                "email": "control@example.test", "kind": "unclassified",
+                "classification": "unclassified", "userId": "user-8", "personId": null,
+                "organizationId": null, "teamId": null, "sponsorPersonId": null,
+                "expiresAt": null, "status": "active", "version": 0,
+                "linkedUserIds": ["user-8"], "accountSource": "directory"
+            }));
+        let snap = relationships_snapshot_of(&data).expect("unclassified render");
+        assert_eq!(snap.subjects.len(), 4);
+        let subject = &snap.subjects[2];
+        assert_eq!(subject.kind, "unclassified");
+        assert_eq!(subject.classification, "unclassified");
+        assert_eq!(subject.user_id.as_deref(), Some("user-7"));
+        assert_eq!(subject.person_id, None);
+        assert_eq!(subject.version, 3);
+        let account = &snap.subjects[3];
+        assert_eq!(account.classification, "unclassified");
+        assert_eq!(account.version, 0);
+        let mut bad = data.clone();
+        bad["subjects"][2]["classification"] = serde_json::json!("employee");
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut bad = data.clone();
+        bad["subjects"][2]["kind"] = serde_json::json!("internal");
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut bad = data.clone();
+        bad["subjects"][3]["kind"] = serde_json::json!("unknown");
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut bad = data.clone();
+        bad["subjects"][3]["classification"] = serde_json::json!("pending");
+        assert!(relationships_snapshot_of(&bad).is_none());
+        let mut legacy = data.clone();
+        legacy["subjects"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("classification");
+        let snap = relationships_snapshot_of(&legacy).expect("kind fallback");
+        assert_eq!(snap.subjects[2].classification, "unclassified");
+    }
+
+    #[test]
+    fn relationship_change_payload_and_guards_match_native() {
+        let org = rel_change("organization");
+        assert_eq!(
+            relationship_change_value(&org),
+            serde_json::json!({"operation": "organization", "id": null, "expectedVersion": 0,
+                "name": "Partner", "kind": "independent",
+                "reason": "Record the contractor relationship"})
+        );
+        let mut team = rel_change("team");
+        team.name = "Crew".to_owned();
+        assert_eq!(relationship_change_value(&team)["departmentId"], serde_json::json!(null));
+        let mut subject = rel_change("subject");
+        subject.team_id = Some(String::new());
+        subject.expires_at = Some(9000000);
+        let value = relationship_change_value(&subject);
+        assert_eq!(value["teamId"], serde_json::json!(null));
+        assert_eq!(value["sponsorPersonId"], serde_json::json!(null));
+        assert_eq!(value["expiresAt"], serde_json::json!(9000000));
+        assert!(check_relationship_change(&org).is_ok());
+        assert!(check_relationship_change(&subject).is_ok());
+        let mut bad = rel_change("organization");
+        bad.operation = "account".to_owned();
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("organization");
+        bad.expected_version = -1;
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("organization");
+        bad.name = "P".to_owned();
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("organization");
+        bad.kind = "internal".to_owned();
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("team");
+        bad.organization_id = String::new();
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("subject");
+        bad.email = "not-an-email".to_owned();
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("subject");
+        bad.status = "invited".to_owned();
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("subject");
+        bad.expires_at = Some(0);
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+        let mut bad = rel_change("subject");
+        bad.reason = "no".to_owned();
+        assert!(matches!(check_relationship_change(&bad), Err(PeopleError::Invalid(_))));
+    }
+
+    #[test]
+    fn relationship_preview_echo_is_pinned() {
+        let req = rel_change("organization");
+        let token = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
+        let data = |change: Value, token: &str, expires: i64| {
+            serde_json::json!({"token": token, "change": change,
+                "summary": "organization: Partner", "affected": [], "expiresAt": expires})
+        };
+        let echo = serde_json::json!({"operation": "organization", "id": null,
+            "expectedVersion": 0, "name": "Partner", "kind": "independent",
+            "reason": "Record the contractor relationship"});
+        let preview = relationship_preview_of(&data(echo.clone(), token, 9000), &req)
+            .expect("exact echo");
+        assert_eq!(preview.token, token);
+        assert_eq!(preview.expires_at, 9000);
+        let mut wrong = echo.clone();
+        wrong["name"] = serde_json::json!("Other");
+        assert!(relationship_preview_of(&data(wrong, token, 9000), &req).is_none());
+        let mut wrong = echo.clone();
+        wrong["expectedVersion"] = serde_json::json!(1);
+        assert!(relationship_preview_of(&data(wrong, token, 9000), &req).is_none());
+        let mut wrong = echo;
+        wrong["id"] = serde_json::json!("org-9");
+        assert!(relationship_preview_of(&data(wrong, token, 9000), &req).is_none());
+        let echo = serde_json::json!({"operation": "organization", "id": null,
+            "expectedVersion": 0, "name": "Partner", "kind": "independent",
+            "reason": "Record the contractor relationship"});
+        assert!(relationship_preview_of(&data(echo.clone(), "bad", 9000), &req).is_none());
+        assert!(relationship_preview_of(&data(echo.clone(), token, 0), &req).is_none());
+        for key in ["kind", "reason"] {
+            let mut wrong = echo.clone();
+            wrong[key] = serde_json::json!("Other");
+            assert!(relationship_preview_of(&data(wrong, token, 9000), &req).is_none());
+        }
+        let team = rel_change("team");
+        let team_echo = serde_json::json!({"operation": "team", "id": null,
+            "expectedVersion": 0, "name": "Partner", "organizationId": "org-1",
+            "departmentId": null, "reason": "Record the contractor relationship"});
+        assert!(relationship_preview_of(&data(team_echo.clone(), token, 9000), &team).is_some());
+        for key in ["organizationId", "departmentId"] {
+            let mut wrong = team_echo.clone();
+            wrong[key] = serde_json::json!("other-1");
+            assert!(relationship_preview_of(&data(wrong, token, 9000), &team).is_none());
+        }
+        let subject = rel_change("subject");
+        let subject_echo = serde_json::json!({"operation": "subject", "id": null,
+            "expectedVersion": 0, "name": "Partner", "email": "partner@example.test",
+            "organizationId": "org-1", "teamId": null, "sponsorPersonId": null,
+            "expiresAt": null, "status": "active",
+            "reason": "Record the contractor relationship"});
+        assert!(
+            relationship_preview_of(&data(subject_echo.clone(), token, 9000), &subject).is_some()
+        );
+        for key in [
+            "email",
+            "organizationId",
+            "teamId",
+            "sponsorPersonId",
+            "expiresAt",
+            "status",
+            "reason",
+        ] {
+            let mut wrong = subject_echo.clone();
+            wrong[key] = serde_json::json!("other");
+            assert!(relationship_preview_of(&data(wrong, token, 9000), &subject).is_none());
+        }
+    }
+
+    #[test]
+    fn http_relationships_uses_native_routes() {
+        let body = serde_json::json!({"data": rel_snapshot_data()}).to_string();
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let snap = run(port.get_relationships()).expect("snapshot");
+        assert_eq!(snap.subjects.len(), 2);
+        let calls = rec.calls();
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/iam/people-relationships"));
+        let req = rel_change("organization");
+        let echo = serde_json::json!({"operation": "organization", "id": null,
+            "expectedVersion": 0, "name": "Partner", "kind": "independent",
+            "reason": "Record the contractor relationship"});
+        let body = serde_json::json!({"data": {"token": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+            "change": echo, "summary": "organization: Partner", "affected": [],
+            "expiresAt": 9000}}).to_string();
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let preview = run(port.preview_relationship(&req)).expect("preview");
+        assert_eq!(preview.token, "3f2504e0-4f89-11d3-9a0c-0305e82c3301");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/iam/people-relationships/preview"));
+        assert!(calls[0].0.contains("\"change\""));
+        let apply = RelationshipApply {
+            token: "3f2504e0-4f89-11d3-9a0c-0305e82c3301".to_owned(),
+            operation: "organization".to_owned(),
+            expected_version: 0,
+        };
+        let body = r#"{"data":{"id":"iam-organization-1","change":{"operation":"organization"},"version":1}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let applied = run(port.apply_relationship(&apply, "erpx-v1-abc123")).expect("apply");
+        assert_eq!(applied.id, "iam-organization-1");
+        assert_eq!(applied.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/iam/people-relationships/apply"));
+        assert!(calls[0].2.iter().any(|(name, _)| name.eq_ignore_ascii_case("idempotency-key")));
+        let body = r#"{"data":{"id":"iam-organization-1","change":{"operation":"organization"},"version":2}}"#;
+        let port = http(Rec::new(200, body));
+        let err = run(port.apply_relationship(&apply, "erpx-v1-abc123")).expect_err("version must pin");
+        assert_eq!(err, PeopleError::Unavailable("malformed relationship result".into()));
+        let bad_apply = RelationshipApply { token: "bad".to_owned(), ..apply.clone() };
+        let port = http(Rec::new(200, body));
+        let err = run(port.apply_relationship(&bad_apply, "erpx-v1-abc123")).expect_err("token must be UUID");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        let max_apply = RelationshipApply { expected_version: i64::MAX, ..apply.clone() };
+        let port = http(Rec::new(200, body));
+        let err = run(port.apply_relationship(&max_apply, "erpx-v1-abc123")).expect_err("version must not overflow");
+        assert_eq!(err, PeopleError::Unavailable("malformed relationship result".into()));
+    }
+
+    #[test]
+    fn http_benefits_bind_company_actor_and_plan_identity() {
+        let workspace = |mutate: &dyn Fn(&mut serde_json::Value)| {
+            let mut data = serde_json::json!({
+                "actorId": "user-1", "canWrite": true, "canReview": true,
+                "canManageDocuments": false, "workContext": "a".repeat(64),
+                "plans": [{
+                    "id": "plan-1", "company_id": "co1", "name": "Health Plus",
+                    "provider": "Acme Insurance", "coverage_type": "family", "currency": "THB",
+                    "employee_deduction_minor": 50000, "employer_cost_minor": 80000,
+                    "effective_from": "2026-01-01", "effective_to": null, "status": "published",
+                    "version": 2, "created_by": "user-2", "reviewed_by": null,
+                    "created_at": 1000, "updated_at": 2000, "required_eligibility_code": null
+                }],
+                "windows": [], "dependents": [], "elections": [], "purchase": null
+            });
+            mutate(&mut data);
+            serde_json::json!({"data": data}).to_string()
+        };
+        let malformed = PeopleError::Unavailable("malformed benefits workspace".into());
+        let port = http(Rec::new(200, &workspace(&|_| {})));
+        let found = run(port.get_benefits(false)).expect("stamped company workspace");
+        assert_eq!(found.plans[0].id, "plan-1");
+        let body = workspace(&|data| data["plans"][0]["company_id"] = serde_json::json!("co2"));
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_benefits(false)).expect_err("foreign company plan"),
+            malformed
+        );
+        let body = workspace(&|data| data["actorId"] = serde_json::json!("user-2"));
+        let port = http(Rec::new(200, &body)).with_context_user("user-1");
+        assert_eq!(
+            run(port.get_benefits(false)).expect_err("foreign actor workspace"),
+            malformed
+        );
+        let body = workspace(&|data| {
+            let mut second = data["plans"][0].clone();
+            second["updated_at"] = serde_json::json!(1);
+            data["plans"] = serde_json::json!([data["plans"][0].clone(), second]);
+        });
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_benefits(false)).expect_err("duplicate plan id"),
+            malformed
+        );
+        let election = |mutate: &dyn Fn(&mut serde_json::Value)| {
+            let mut row = serde_json::json!({
+                "id": "election-1", "company_id": "co1", "person_id": "person-1",
+                "engagement_id": "engagement-1", "plan_id": "plan-1",
+                "plan_name": "Health Plus", "employee_name": "Ada Lovelace",
+                "plan_version": 2, "window_id": "window-1", "window_version": 1,
+                "coverage_type": "family", "currency": "THB",
+                "employee_deduction_minor": 50000, "employer_cost_minor": 80000,
+                "effective_from": "2026-02-01", "effective_to": null, "status": "elected",
+                "version": 3, "created_at": 1000, "updated_at": 2000
+            });
+            mutate(&mut row);
+            workspace(&|data| data["elections"] = serde_json::json!([row.clone()]))
+        };
+        let port = http(Rec::new(200, &election(&|_| {})));
+        let found = run(port.get_benefits(false)).expect("stamped company election");
+        assert_eq!(found.elections[0].id, "election-1");
+        assert_eq!(found.elections[0].employee_name, "Ada Lovelace");
+        let body = election(&|row| row["company_id"] = serde_json::json!("co2"));
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_benefits(false)).expect_err("foreign company election"),
+            malformed
+        );
+        let body = election(&|row| row["employee_name"] = serde_json::json!("A"));
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_benefits(false)).expect_err("short employee name"),
+            malformed
+        );
+        let body = election(&|row| row["plan_name"] = serde_json::json!(" Health Plus"));
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_benefits(false)).expect_err("padded plan name"),
+            malformed
+        );
+        let detail = |company: &str| {
+            serde_json::json!({"data": {
+                "election": {
+                    "id": "election-1", "company_id": company, "person_id": "person-1",
+                    "engagement_id": "engagement-1", "plan_id": "plan-1", "plan_name": "Health Plus",
+                    "employee_name": "Ada Lovelace", "plan_version": 2, "plan_current_version": 2,
+                    "plan_status": "published", "window_id": "window-1", "window_version": 1,
+                    "coverage_type": "family", "dependent_ids": ["dependent-1"], "currency": "THB",
+                    "employee_deduction_minor": 50000, "employer_cost_minor": 80000,
+                    "effective_from": "2026-02-01", "effective_to": null, "status": "elected",
+                    "created_by": "user-1", "submitted_by": null, "provider_reference": null,
+                    "acknowledged_by": null, "released_by": null, "version": 3,
+                    "created_at": 1000, "updated_at": 2000
+                },
+                "history": [], "payroll": null,
+                "canReview": true, "canManageDocuments": false, "isOwner": true,
+                "actorId": "user-1", "canWrite": true, "workContext": "a".repeat(64),
+                "purchase": null
+            }}).to_string()
+        };
+        let port = http(Rec::new(200, &detail("co1")));
+        assert_eq!(
+            run(port.get_benefit_detail("election-1"))
+                .expect("stamped company detail")
+                .election
+                .id,
+            "election-1"
+        );
+        let port = http(Rec::new(200, &detail("co2")));
+        assert_eq!(
+            run(port.get_benefit_detail("election-1")).expect_err("foreign company detail"),
+            PeopleError::Unavailable("malformed benefit detail".into())
+        );
+    }
+
+    #[test]
+    fn http_get_payslip_pins_snapshot_company() {
+        let body = |company: serde_json::Value| {
+            serde_json::json!({"data": {
+                "id": "payslip-1", "checksum": "cafe1234",
+                "snapshot": {
+                    "schema": "payroll.payslip.v1", "company": company,
+                    "employee": {"name": "Ada Lovelace", "jobTitle": "Engineer"},
+                    "run": {
+                        "id": "run-1", "revision": 2, "version": 3, "mode": "standard",
+                        "periodStart": "2026-01-01", "periodEnd": "2026-01-31",
+                        "payDate": "2026-01-31", "currency": "THB", "journalId": "journal-1"
+                    },
+                    "grossMinor": 100000, "deductionsMinor": 10000, "netMinor": 90000,
+                    "result": {}, "statutory": false, "sourceDigest": "digest-1"
+                }
+            }}).to_string()
+        };
+        let malformed = PeopleError::Unavailable("malformed payslip detail".into());
+        let port = http(Rec::new(
+            200,
+            &body(serde_json::json!({"id": "co1", "name": "Acme Co"})),
+        ));
+        assert_eq!(run(port.get_payslip("payslip-1")).expect("stamped company").id, "payslip-1");
+        let port = http(Rec::new(
+            200,
+            &body(serde_json::json!({"id": "co2", "name": "Acme Co"})),
+        ));
+        assert_eq!(
+            run(port.get_payslip("payslip-1")).expect_err("foreign company payslip"),
+            malformed
+        );
+        let port = http(Rec::new(200, &body(serde_json::json!({"name": "Acme Co"}))));
+        assert_eq!(
+            run(port.get_payslip("payslip-1")).expect_err("unstamped company payslip"),
+            malformed
+        );
+    }
+
+    fn org_review_draft_body(company: &str, state: &str) -> String {
+        format!(
+            r#"{{"data":{{"draft":{{"id":"draft-1","company_id":"{company}","owner_id":"user-1","state":"{state}","version":2,"definition":{{"items":[],"reason":"Move team","effectiveAt":1,"timezone":"UTC","managers":{{}},"leave":{{}}}},"base_snapshot":{{}},"created_at":1,"updated_at":2}},"requests":[],"recent":[]}}}}"#
+        )
+    }
+
+    fn org_review_preview_body() -> String {
+        r#"{"data":{"staleSources":[],"ready":true,"token":"tok-1","version":2,"diff":[{"key":"person:eng-1","kind":"person","id":"eng-1","label":"Ada","before":"Old","after":"New","affected":["eng-1"],"blockers":[]}],"blockers":[],"legacy":[{"engagementId":"eng-1","id":"case-1","version":3,"status":"draft"}],"affectedPeople":[{"id":"eng-1","name":"Ada","before":{"positionId":"pos-1","branchId":null,"departmentId":"dept-1","levelId":null,"managerPersonId":null},"after":{"positionId":"pos-2","branchId":null,"departmentId":"dept-2","levelId":null,"managerPersonId":null},"direct":true}],"leaveImpact":[{"engagementId":"eng-1","note":"Existing leave remains."}],"policyImpact":{"added":1,"removed":0,"retained":2}}}"#.to_owned()
+    }
+
+    fn org_review_rec(replies: Vec<Result<(u16, String), String>>) -> Rec {
+        Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+        }
+    }
+
+    #[test]
+    fn org_draft_review_loads_typed_preview_for_stamped_company() {
+        let rec = org_review_rec(vec![
+            Ok((200, org_review_draft_body("co1", "draft"))),
+            Ok((200, org_review_preview_body())),
+        ]);
+        let port = http(rec.clone());
+        let review = run(port.get_org_draft_review("draft-1", "people-org-review:abc123"))
+            .expect("review");
+        assert_eq!(review.draft.company_id, "co1");
+        assert_eq!(review.preview.diff[0].label, "Ada");
+        assert_eq!(review.preview.diff[0].before, "Old");
+        assert_eq!(review.preview.legacy[0].id, "case-1");
+        assert_eq!(review.preview.affected_people[0].after.position_id.as_deref(), Some("pos-2"));
+        assert_eq!(review.preview.leave_impact[0].note, "Existing leave remains.");
+        assert_eq!(review.preview.policy_impact.added, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST null");
+        assert!(calls[0].1.ends_with("/people/organization/drafts/draft-1/continue"));
+        assert!(calls[1].1.ends_with("/people/organization/drafts/draft-1/preview"));
+    }
+
+    #[test]
+    fn org_draft_review_denies_foreign_submitted_and_malformed_preview() {
+        let foreign = http(Rec::new(200, &org_review_draft_body("co2", "draft")));
+        assert_eq!(
+            run(foreign.get_org_draft_review("draft-1", "people-org-review:abc123"))
+                .expect_err("foreign company draft"),
+            PeopleError::Unavailable("malformed organization draft".into())
+        );
+        let submitted_rec = org_review_rec(vec![Ok((200, org_review_draft_body("co1", "submitted")))]);
+        let submitted = http(submitted_rec.clone());
+        assert_eq!(
+            run(submitted.get_org_draft_review("draft-1", "people-org-review:abc123"))
+                .expect_err("submitted draft"),
+            PeopleError::Invalid("Review requires the current draft.".into())
+        );
+        assert_eq!(submitted_rec.calls().len(), 1);
+        let malformed_preview = org_review_preview_body().replace(r#""policyImpact":{"added":1,"removed":0,"retained":2}"#, r#""policyImpact":null"#);
+        let malformed = http(org_review_rec(vec![
+            Ok((200, org_review_draft_body("co1", "draft"))),
+            Ok((200, malformed_preview)),
+        ]));
+        assert_eq!(
+            run(malformed.get_org_draft_review("draft-1", "people-org-review:abc123"))
+                .expect_err("malformed preview"),
+            PeopleError::Unavailable("malformed draft preview".into())
+        );
+    }
+
+    fn org_submit() -> OrgDraftSubmit {
+        OrgDraftSubmit {
+            id: "draft-1".to_owned(),
+            expected_version: 2,
+            preview_token: "tok-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn org_draft_submit_transport_failure_is_unknown_outcome() {
+        for reply in [Err("connection dropped".to_owned()), Ok((503, "down".to_owned()))] {
+            let rec = org_review_rec(vec![reply]);
+            let port = http(rec.clone());
+            let err = run(port.submit_org_draft(&org_submit(), "people-org-submit:abc123"))
+                .expect_err("submit outcome");
+            assert!(
+                matches!(&err, PeopleError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
+                "{err}"
+            );
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].1.ends_with("/people/organization/drafts/draft-1/submit"), "{}", calls[0].1);
+            assert_eq!(header(&calls[0].2, "idempotency-key"), Some("people-org-submit:abc123"));
+        }
+        let port = http(Rec::new(
+            422,
+            r#"{"error":{"code":"VALIDATION_FAILED","message":"bad token"}}"#,
+        ));
+        let err = run(port.submit_org_draft(&org_submit(), "people-org-submit:abc123"))
+            .expect_err("definite rejection");
+        assert_eq!(err, PeopleError::Invalid("bad token".into()));
+        let rec = org_review_rec(vec![Ok((
+            409,
+            r#"{"error":{"code":"ORGANIZATION_DRAFT_CHANGED","message":"Reload the latest draft."}}"#,
+        ))]);
+        let port = http(rec.clone());
+        let err = run(port.submit_org_draft(&org_submit(), "people-org-submit:abc123"))
+            .expect_err("definite conflict");
+        assert_eq!(err, PeopleError::Invalid("Reload the latest draft.".into()));
+        assert_eq!(rec.calls().len(), 1);
+        let rec = org_review_rec(vec![Ok((
+            403,
+            r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This work requires its purchased capability."}}"#,
+        ))]);
+        let port = http(rec.clone());
+        let err = run(port.submit_org_draft(&org_submit(), "people-org-submit:abc123"))
+            .expect_err("definite package");
+        assert_eq!(
+            err,
+            PeopleError::Forbidden("This work requires its purchased capability.".into())
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn org_draft_submit_ack_readback_failure_is_unknown_outcome() {
+        for body in [
+            "not-an-envelope",
+            r#"{"data":{"id":"draft-2","state":"submitted","version":3}}"#,
+            r#"{"data":{"id":"draft-1","state":"draft","version":3}}"#,
+            r#"{"data":{"id":"draft-1","state":"submitted","version":2}}"#,
+        ] {
+            let rec = Rec::new(200, body);
+            let port = http(rec.clone());
+            let err = run(port.submit_org_draft(&org_submit(), "people-org-submit:abc123"))
+                .expect_err("ack readback failure");
+            assert!(
+                matches!(&err, PeopleError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
+                "{body}: {err}"
+            );
+            assert_eq!(rec.calls().len(), 1, "{body}");
+            assert_eq!(
+                header(&rec.calls()[0].2, "idempotency-key"),
+                Some("people-org-submit:abc123"),
+                "{body}"
+            );
+        }
     }
 }

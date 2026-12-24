@@ -1,11 +1,16 @@
 use std::collections::VecDeque;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::prelude::{Element, VirtualDom};
+
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
-    BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail, BenefitDetailElection,
+    AccessEntry, BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail,
+    BenefitDetailElection,
     BenefitElection, BenefitElectionCreate, BenefitEvent, BenefitPayrollInput, BenefitPlan,
     BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut, HttpPeoplePort, LeaveCancel,
     LeaveCommand, LeaveCreate, LeaveDay, LeaveDetail, LeavePreview, LeavePreviewRequest,
@@ -17,26 +22,36 @@ use erpx_people_product_ui::port::{
     OvertimePreviewRequest, PayslipComponent, PayslipDetail, PayslipItem, PayslipPage, PeopleError,
     PeoplePort, Person, PersonPage, RelationshipApplied, RelationshipApply, RelationshipChange,
     RelationshipOrganization, RelationshipPreview, RelationshipSubject, RelationshipTeam,
-    LifecycleCase, LifecycleData, LifecycleOwner, LifecycleSettings, LifecycleTask,
-    PayrollMonthRow, RelationshipUnit, RelationshipsSnapshot, RosterAssignment, RosterCommand,
+    LifecycleCase, LifecycleData, LifecycleNode, LifecycleOwner, LifecyclePosition, LifecycleRoster,
+    LifecycleSettings, LifecycleTask,
+    LevelLeaveSave,
+    EvaluationGraphRow, EvaluationGraphWorkspace, ExplorerDetail, HrTopicData, HrTopicRow,
+    PayrollMonthRow, RelationshipUnit,
+    RelationshipsSnapshot, RosterAssignment, RosterCommand,
     RosterData, RosterPurchase, RosterRequest, RosterShift, RosterWeek, Run, RunApprove,
-    RunCreate, RunPage, clock_ok, org_definition_ok, payroll_month_ok, valid_local_time,
+    RunCreate, RunDetail, RunPage, clock_ok, org_definition_ok, payroll_month_ok, valid_local_time,
     valid_monday,
 };
 use erpx_people_product_ui::screens::{
     BenefitDependentForm, BenefitElectionForm, LeaveForm, OrgDraftForm, OrgMoveForm, OvertimeForm,
-    RelationshipForm, RunForm, benefit_action_label, benefit_purchase_allows,
+    RelationshipForm, RunForm, View, benefit_action_label, benefit_purchase_allows,
     benefit_purchase_note, can_approve_run, can_benefit_dependent, can_benefit_election,
     can_benefit_plan, can_benefit_window, can_cancel_org_move, can_continue_org_draft,
     can_decide_overtime, can_edit_org_draft, can_edit_relationship_subject, can_export,
-    can_leave_decide, can_manage_relationships, can_overtime, can_submit_org_draft,
+    can_leave_decide, can_manage_relationships, can_open_explorer_tab, can_open_hr_topic,
+    can_overtime,
+    can_submit_org_draft,
     can_submit_org_move, can_submit_relationship, classifications_of, component_rows,
     dependent_actions, dependent_row, dependent_rows, election_actions, election_row,
-    election_rows, election_statuses_of, employees_of, error_line, filter_elections,
-    filter_org_moves, filter_overtime, filter_payslips, filter_relationships, leave_decide_actions,
+    election_rows, election_statuses_of, employees_of, error_line, explorer_available_kinds,
+    explorer_default_tab, explorer_rows, explorer_view,
+    filter_access_entries, filter_elections, filter_hr_rows, filter_org_moves, filter_overtime,
+    filter_payslips, filter_relationships,
+    leave_decide_actions,
     money, net_text, org_item_row, org_item_rows, org_move_preview_note, org_move_row,
     org_move_rows, org_move_statuses_of, org_preview_note, org_recent_row, org_request_row,
-    overtime_row, overtime_rows, pay_groups_of, payment_text, payslip_period, payslip_row,
+    overtime_row, overtime_rows, hr_topic_rows, pay_groups_of, payment_text, payslip_period,
+    payslip_row,
     payslip_rows, person_rows, plan_actions, plan_benefit_dependent, plan_benefit_election,
     plan_benefit_election_action, plan_benefit_record_action, plan_cancel, plan_leave,
     plan_leave_decide, plan_org_draft_continue, plan_org_draft_preview, plan_org_draft_save,
@@ -48,17 +63,37 @@ use erpx_people_product_ui::screens::{
     plan_run_create, relationship_organization_row, relationship_preview_note,
     relationship_subject_row, relationship_subject_rows, relationship_team_row, retryable,
     roster_decide_actions, roster_shift_rows, roster_template_rows, run_range, run_rows, run_title,
-    access_view_kind, access_view_ok, benefit_plan_elections, clearance_case_tasks,
-    clearance_owner_flags, graph_default_kind, graph_kind_ok, graph_kinds, move_review_form,
+    access_entry_row, access_view_kind, access_view_ok, benefit_plan_elections,
+    clearance_case_tasks, clearance_owner_flags, graph_conclusion_label,
+    graph_default_kind, graph_kind_label, graph_kind_ok, graph_kinds, graph_missing,
+    graph_points, move_review_form, payroll_settings_access, unassigned_list_path,
+    unassigned_record_section_ok, unassigned_record_tab,
     move_review_pair_ok, move_review_supported, payroll_month_currencies, payroll_month_row,
-    payroll_month_rows, selected_benefit, selected_benefit_plan, selected_clearance_case,
+    payroll_month_rows, port_scope, scoped_view, selected_benefit, selected_benefit_plan,
+    selected_clearance_case,
+    BenefitsEnrollmentsList, HrSettingsSection, MyBenefitsList, PeopleMove, RetirementList,
+    hr_settings_initial_topic, hr_settings_section_ok, people_move_kind_ok, people_move_pair_ok,
+    people_move_review_path,
+    retirement_cases,
     selected_org_draft, selected_org_move, selected_payslip, selected_relationship_subject,
+    selected_run,
     shifts_of_week, statutory_text, window_actions, window_row, window_rows,
 };
 use erpx_people_product_ui::screens::{
     RosterRequestForm, RosterShiftForm, RosterTemplateForm, RosterWeekForm,
     can_cancel_roster_shift, can_create_roster_request, can_decide_roster, can_manage_roster,
     can_publish_roster, filter_roster_shifts,
+};
+use erpx_people_product_ui::screens::{
+    BenefitPlanRecordPane, BenefitPlanRecordPaneSection, BenefitRecord, BenefitRecordPane,
+    BenefitRecordSection, ClearanceRecordPane, ClearanceRecordPaneSection, PayrollMonthRecord,
+    PayrollMonthRecordSection, PayslipRecord, PayslipRecordPane, PayslipRecordSection,
+    PersonRecordSection, RunRecord, RunRecordSection,
+    benefit_plan_list_path, benefit_plan_record_section_ok, benefit_record_list_path,
+    benefit_record_section_ok, clearance_record_list_path, clearance_record_section_ok,
+    payroll_month_record_list_path, payroll_month_record_section_ok, payslip_record_list_path,
+    payslip_record_section_ok, person_record_list_path, person_record_section_ok, run_record_list_path,
+    run_record_section_ok,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2025,11 +2060,11 @@ fn create_request(submit: bool) -> LeaveCreate {
 fn http_create_leave_request_shape_and_parse() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"leave-9","state":"pending_approval","version":1}}"#,
+        r#"{"data":{"id":"leave-cmd-key-1","state":"pending_approval","version":1}}"#,
     );
     let port = http(rec.clone());
     let created = run(port.create_leave(&create_request(true), "cmd-key-1")).expect("created");
-    assert_eq!(created.id, "leave-9");
+    assert_eq!(created.id, "leave-cmd-key-1");
     assert_eq!(created.state, "pending_approval");
     assert_eq!(created.version, 1);
     let calls = rec.calls();
@@ -2049,10 +2084,11 @@ fn http_create_leave_request_shape_and_parse() {
     assert_eq!(body["handoverNote"], "handoff done");
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"leave-10","state":"draft","version":1}}"#,
+        r#"{"data":{"id":"leave-cmd-key-2","state":"draft","version":1}}"#,
     );
     let port = http(rec.clone());
     let created = run(port.create_leave(&create_request(false), "cmd-key-2")).expect("draft");
+    assert_eq!(created.id, "leave-cmd-key-2");
     assert_eq!(created.state, "draft");
     let calls = rec.calls();
     let body = posted_body(&calls[0]);
@@ -2092,13 +2128,13 @@ fn http_cancel_leave_request_shape_and_parse() {
     };
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"leave-1","state":"cancelled","version":3,"cancellationState":"approved"}}"#,
+        r#"{"data":{"id":"leave-1","state":"approved","version":3,"cancellationState":"pending_review"}}"#,
     );
     let port = http(rec.clone());
     let cancelled = run(port.cancel_leave(&req, "cmd-key-9")).expect("cancelled");
     assert_eq!(cancelled.id, "leave-1");
-    assert_eq!(cancelled.state, "cancelled");
-    assert_eq!(cancelled.cancellation_state.as_deref(), Some("approved"));
+    assert_eq!(cancelled.state, "approved");
+    assert_eq!(cancelled.cancellation_state.as_deref(), Some("pending_review"));
     assert_eq!(cancelled.version, 3);
     let calls = rec.calls();
     assert_eq!(
@@ -3242,6 +3278,99 @@ fn http_employee_switch_stale_detail_and_denied_payslip() {
     );
 }
 
+#[test]
+fn http_payslip_record_restores_allowed_payslip_and_rejects_wrong_id_and_tenant() {
+    let rec = Rec::new(200, PAYSLIP_DETAIL);
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((scope, run(port.get_payslip("payslip-1"))));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/payslips/payslip-1"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    match scoped_view(paired.as_ref(), scope) {
+        View::Ready(found) => {
+            assert!(selected_payslip(found, "payslip-1"));
+            assert!(!selected_payslip(found, "payslip-9"));
+            assert!(can_export(found, "payslip-1"));
+            assert!(!can_export(found, "payslip-9"));
+            assert_eq!(found.employee_name, "Ada Lovelace");
+            assert_eq!(found.company_name, "Acme Co");
+            assert_eq!(found.net_minor, 90_000);
+            assert_eq!(payslip_period(found), "2026-01-01 – 2026-01-31");
+        }
+        _ => panic!("matching scope must restore the payslip"),
+    }
+    let wrong_id_body = PAYSLIP_DETAIL.replace(
+        r#""id":"payslip-1","checksum""#,
+        r#""id":"payslip-9","checksum""#,
+    );
+    let wrong_id_port = http(Rec::new(200, &wrong_id_body));
+    assert_eq!(
+        run(wrong_id_port.get_payslip("payslip-1"))
+            .expect_err("payslip id mismatch must fail closed"),
+        PeopleError::Unavailable("malformed payslip detail".to_owned())
+    );
+    let absent_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PAYSLIP_NOT_FOUND","message":"The retained employee payslip was not found."}}"#,
+    );
+    let absent_port = http(absent_rec.clone());
+    assert_eq!(
+        run(absent_port.get_payslip("payslip-9")).expect_err("absent payslip"),
+        PeopleError::NotFound
+    );
+    assert_eq!(
+        absent_rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/payslips/payslip-9"
+    );
+    let foreign: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            Rec::new(200, PAYSLIP_DETAIL),
+        )
+        .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context")),
+    );
+    let foreign_scope = port_scope(&foreign);
+    assert_ne!(foreign_scope, scope);
+    assert!(matches!(
+        scoped_view(paired.as_ref(), foreign_scope),
+        View::Wait
+    ));
+    let foreign_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PAYSLIP_NOT_FOUND","message":"The retained employee payslip was not found."}}"#,
+    );
+    let foreign_port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        foreign_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context"));
+    assert_eq!(
+        run(foreign_port.get_payslip("payslip-1"))
+            .expect_err("foreign tenant payslip must not open"),
+        PeopleError::NotFound
+    );
+    let foreign_calls = foreign_rec.calls();
+    assert_eq!(foreign_calls.len(), 1);
+    assert_eq!(
+        foreign_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/globex/people/payroll/payslips/payslip-1"
+    );
+    assert_eq!(
+        header_on(&foreign_calls[0], "x-erpx-context-company"),
+        Some("co2")
+    );
+}
+
 fn benefits_value() -> serde_json::Value {
     serde_json::json!({
         "actorId": "user-1",
@@ -3807,7 +3936,14 @@ fn http_create_leave_result_unknown_lock_reuses_key() {
     assert!(erpx_people_product_ui::port::key_ok(&draft.key));
     let rec = Rec::queued(vec![
         Err("connection refused".to_owned()),
-        ok(r#"{"data":{"id":"leave-9","state":"pending_approval","version":1}}"#.to_owned()),
+        ok(serde_json::json!({
+            "data": {
+                "id": format!("leave-{}", draft.key),
+                "state": "pending_approval",
+                "version": 1,
+            }
+        })
+        .to_string()),
     ]);
     let port = http(rec.clone());
     assert_eq!(
@@ -3817,7 +3953,7 @@ fn http_create_leave_result_unknown_lock_reuses_key() {
     let held = plan_leave(&Some(draft.clone()), &form, &preview, true).expect("held create");
     assert_eq!(held, draft);
     let created = run(port.create_leave(&held.create, &held.key)).expect("retried create");
-    assert_eq!(created.id, "leave-9");
+    assert_eq!(created.id, format!("leave-{}", held.key));
     assert_eq!(created.state, "pending_approval");
     assert_eq!(created.version, 1);
     let calls = rec.calls();
@@ -3958,7 +4094,7 @@ fn cancel_plan_gates_and_result_unknown_lock() {
     assert_eq!(plan_cancel(&None, &stale, "leave-1", "plans changed"), None);
     let rec = Rec::queued(vec![
         Err("connection refused".to_owned()),
-        ok(r#"{"data":{"id":"leave-1","state":"cancelled","version":3,"cancellationState":"approved"}}"#.to_owned()),
+        ok(r#"{"data":{"id":"leave-1","state":"approved","version":3,"cancellationState":"pending_review"}}"#.to_owned()),
     ]);
     let port = http(rec.clone());
     assert_eq!(
@@ -3969,7 +4105,8 @@ fn cancel_plan_gates_and_result_unknown_lock() {
         .expect("held cancel");
     assert_eq!(held, draft);
     let cancelled = run(port.cancel_leave(&held.req, &held.key)).expect("retried cancel");
-    assert_eq!(cancelled.state, "cancelled");
+    assert_eq!(cancelled.state, "approved");
+    assert_eq!(cancelled.cancellation_state.as_deref(), Some("pending_review"));
     assert_eq!(cancelled.version, 3);
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
@@ -4794,6 +4931,57 @@ fn run_approve_plan_gates_and_key_replay() {
 }
 
 #[test]
+fn http_approve_run_result_unknown_lock_reuses_key_and_keeps_selection() {
+    let mut run_entry = Mock::sample().runs[0].clone();
+    run_entry.state = "in_review".to_owned();
+    run_entry.version = 4;
+    assert!(selected_run(&run_entry, "run-1"));
+    let draft = plan_run_approve(&None, &run_entry, "run-1").expect("approve plan");
+    assert_eq!(draft.req.expected_version, 4);
+    let rec = Rec::queued(vec![
+        Err("connection refused".to_owned()),
+        ok(r#"{"data":{"id":"run-1","status":"approved","version":5},"context":{}}"#.to_owned()),
+    ]);
+    let port = http(rec.clone());
+    let err = run(port.approve_run(&draft.req, &draft.key)).expect_err("transport approve");
+    assert_eq!(err, PeopleError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let held = plan_run_approve(&Some(draft.clone()), &run_entry, "run-1").expect("held approve");
+    assert_eq!(held, draft);
+    assert!(selected_run(&run_entry, "run-1"));
+    let approved = run(port.approve_run(&held.req, &held.key)).expect("retried approve");
+    assert_eq!(approved.id, "run-1");
+    assert_eq!(approved.status, "approved");
+    assert_eq!(approved.version, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-1/approve"
+    );
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(
+        header_on(&calls[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    assert_eq!(
+        header_on(&calls[1], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["expectedVersion"], 4);
+    assert_eq!(body.as_object().expect("body object").len(), 1);
+    let mut posted = run_entry.clone();
+    posted.state = "posted".to_owned();
+    assert!(!can_approve_run(&posted));
+    assert_eq!(plan_run_approve(&Some(held), &posted, "run-1"), None);
+    assert!(selected_run(&posted, "run-1"));
+    assert!(!selected_run(&posted, "run-9"));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
 fn benefit_election_plan_gates_and_key_replay() {
     let mut workspace = sample_benefits();
     workspace.dependents[0].status = "verified".to_owned();
@@ -5118,16 +5306,20 @@ fn org_preview(token: &str, ready: bool, version: i64) -> OrgDraftPreview {
         ready,
         token: token.to_owned(),
         version,
-        diff: serde_json::Value::Array(Vec::new()),
+        diff: Vec::new(),
         blockers: if ready {
             Vec::new()
         } else {
             vec!["Nope".to_owned()]
         },
-        legacy: serde_json::Value::Array(Vec::new()),
-        affected_people: serde_json::Value::Array(Vec::new()),
-        leave_impact: serde_json::Value::Array(Vec::new()),
-        policy_impact: serde_json::Value::Null,
+        legacy: Vec::new(),
+        affected_people: Vec::new(),
+        leave_impact: Vec::new(),
+        policy_impact: erpx_people_product_ui::port::OrgDraftPolicyImpact {
+            added: 0,
+            removed: 0,
+            retained: 0,
+        },
     }
 }
 
@@ -7807,6 +7999,74 @@ fn stub_relationships_populated_preview_apply_and_forbidden() {
 }
 
 #[test]
+fn http_unclassified_relationship_isolation_wrong_id_and_tenant() {
+    let rec = Rec::new(200, &relationships_body());
+    let port = http(rec.clone());
+    let snapshot = run(port.get_relationships()).expect("relationships");
+    let unclassified = filter_relationships(&snapshot.subjects, "", "unclassified");
+    assert_eq!(unclassified.len(), 1);
+    assert_eq!(unclassified[0].id, "subject-9");
+    assert_eq!(unclassified[0].classification, "unclassified");
+    assert!(can_edit_relationship_subject(&unclassified[0]));
+    assert!(selected_relationship_subject(&unclassified[0], "subject-9"));
+    assert!(!selected_relationship_subject(&unclassified[0], "subject-1"));
+    assert!(!selected_relationship_subject(&unclassified[0], "subject-404"));
+    assert!(filter_relationships(&snapshot.subjects, "subject-404", "unclassified").is_empty());
+    assert_eq!(relationship_subject_row(&unclassified[0]).title, "New Account");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].1.contains("/holdings/acme/iam/people-relationships"),
+        "{}",
+        calls[0].1
+    );
+    let change = rel_subject_change();
+    let body = format!(
+        r#"{{"data":{{"token":"{tok}","summary":"subject: Contractor B","change":{{"operation":"subject","id":"subject-9","expectedVersion":1,"name":"Contractor B","email":"b@example.invalid","organizationId":"org-1","teamId":"team-1","sponsorPersonId":"person-1","expiresAt":1900000000000,"status":"active","reason":"Classify this account as external"}},"expiresAt":1800000000000}},"context":{{}}}}"#,
+        tok = rel_token(),
+    );
+    let rec_preview = Rec::new(200, &body);
+    let preview_port = http(rec_preview.clone());
+    let preview = run(preview_port.preview_relationship(&change)).expect("unclassified preview");
+    assert_eq!(preview.operation, "subject");
+    assert_eq!(preview.expected_version, 1);
+    assert!(can_submit_relationship(&change, &preview));
+    let draft = plan_relationship_apply(&None, &change, &preview).expect("apply draft");
+    assert_eq!(draft.req.operation, "subject");
+    assert_eq!(draft.req.expected_version, 1);
+    let preview_calls = rec_preview.calls();
+    assert_eq!(preview_calls.len(), 1);
+    assert!(
+        preview_calls[0]
+            .1
+            .ends_with("/iam/people-relationships/preview"),
+        "{}",
+        preview_calls[0].1
+    );
+    let sent = posted_body(&preview_calls[0]);
+    assert_eq!(sent["change"]["operation"], "subject");
+    assert_eq!(sent["change"]["id"], "subject-9");
+    assert_eq!(sent["change"]["expectedVersion"], 1);
+    let mut wrong_id = rel_subject_change();
+    wrong_id.id = Some("subject-404".to_owned());
+    let wrong_port = http(Rec::new(200, &body));
+    let error =
+        run(wrong_port.preview_relationship(&wrong_id)).expect_err("wrong id preview");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let tenant_rec = Rec::new(200, &relationships_body());
+    let tenantless = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        tenant_rec.clone(),
+    )
+    .with_context(ctx());
+    let error = run(tenantless.get_relationships()).expect_err("tenantless relationships");
+    assert!(matches!(error, PeopleError::Invalid(_)), "{error:?}");
+    assert!(tenant_rec.calls().is_empty());
+}
+
+#[test]
 fn http_benefit_window_open_authority_propagates_context_and_denied_sends_nothing() {
     let port_for = |transport: Rec| {
         HttpPeoplePort::new(
@@ -8064,6 +8324,213 @@ fn benefit_plan_and_clearance_deep_links_restore_only_matching_records() {
 }
 
 #[test]
+fn http_benefit_plan_record_restores_allowed_plan_and_rejects_wrong_id_and_tenant() {
+    let rec = Rec::new(200, &benefits_body());
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((scope, run(port.get_benefits(false))));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    match scoped_view(paired.as_ref(), scope) {
+        View::Ready(found) => {
+            let plan = selected_benefit_plan(found, "plan-1").expect("allowed plan");
+            assert_eq!(plan.name, "Health Plus");
+            assert_eq!(plan.provider, "Acme Insurance");
+            assert_eq!(plan.status, "published");
+            assert_eq!(plan.version, 2);
+            assert!(selected_benefit_plan(found, "plan-2").is_none());
+            let enrolled: Vec<&str> = benefit_plan_elections(found, "plan-1")
+                .iter()
+                .map(|election| election.id.as_str())
+                .collect();
+            assert_eq!(enrolled, vec!["election-1"]);
+        }
+        _ => panic!("matching scope must restore the workspace"),
+    }
+    let foreign_rec = Rec::new(200, &benefits_body());
+    let foreign: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            foreign_rec.clone(),
+        )
+        .with_context(
+            Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context"),
+        ),
+    );
+    let foreign_scope = port_scope(&foreign);
+    assert_ne!(foreign_scope, scope);
+    assert!(matches!(
+        scoped_view(paired.as_ref(), foreign_scope),
+        View::Wait
+    ));
+    assert_eq!(
+        run(foreign.get_benefits(false)).expect_err("co1 stamped workspace under co2 context"),
+        PeopleError::Unavailable("malformed benefits workspace".to_owned())
+    );
+    let foreign_calls = foreign_rec.calls();
+    assert_eq!(foreign_calls.len(), 1);
+    assert_eq!(
+        foreign_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/globex/benefits"
+    );
+    assert_eq!(
+        header_on(&foreign_calls[0], "x-erpx-context-company"),
+        Some("co2")
+    );
+    let mut own_data = benefits_value();
+    for key in ["plans", "windows", "dependents", "elections"] {
+        own_data[key][0]["company_id"] = serde_json::json!("co2");
+    }
+    let own_rec = Rec::new(
+        200,
+        &serde_json::json!({"data": own_data, "context": {}}).to_string(),
+    );
+    let own: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            own_rec.clone(),
+        )
+        .with_context(
+            Context::new("co2", "asg2", 1, 1, None, None).expect("own context"),
+        ),
+    );
+    let own_workspace = run(own.get_benefits(false)).expect("co2 stamped workspace");
+    assert_eq!(own_workspace.plans.len(), 1);
+    assert_eq!(own_workspace.plans[0].name, "Health Plus");
+    assert_eq!(own_rec.calls().len(), 1);
+}
+
+#[test]
+fn http_benefit_enrollment_record_restores_allowed_election_and_rejects_wrong_id_and_tenant() {
+    let rec = Rec::new(200, &benefits_body());
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((scope, run(port.get_benefits(false))));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-benefits-personal"), None);
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    match scoped_view(paired.as_ref(), scope) {
+        View::Ready(found) => {
+            let rows = election_rows(found);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "election-1");
+            assert_eq!(rows[0].title, "Health Plus");
+            assert_eq!(rows[0].sub, "Ada Lovelace · elected · 2026-02-01");
+            assert_eq!(rows[0].amount, "500.00 THB");
+            assert_eq!(election_row(&found.elections[0]), rows[0]);
+            assert_eq!(election_statuses_of(found), vec!["elected"]);
+            let matched = filter_elections(found, "health", "");
+            assert_eq!(matched.len(), 1);
+            assert_eq!(matched[0].id, "election-1");
+            assert_eq!(matched[0].employee_name, "Ada Lovelace");
+            assert!(filter_elections(found, "election-9", "").is_empty());
+            assert!(filter_elections(found, "", "submitted").is_empty());
+            assert_eq!(
+                found
+                    .elections
+                    .iter()
+                    .filter(|item| item.plan_id == "plan-1")
+                    .count(),
+                1
+            );
+            assert!(
+                found
+                    .elections
+                    .iter()
+                    .all(|item| item.plan_id != "plan-9")
+            );
+        }
+        _ => panic!("matching scope must restore the enrollments workspace"),
+    }
+    let detail_rec = Rec::new(200, &benefit_detail_body("election-1", "election-1"));
+    let detail_port = http(detail_rec.clone());
+    let detail = run(detail_port.get_benefit_detail("election-1")).expect("enrollment detail");
+    assert!(selected_benefit(&detail, "election-1"));
+    assert!(!selected_benefit(&detail, "election-9"));
+    assert_eq!(detail.election.employee_name, "Ada Lovelace");
+    assert_eq!(detail.election.status, "elected");
+    let detail_calls = detail_rec.calls();
+    assert_eq!(detail_calls.len(), 1);
+    assert_eq!(
+        detail_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits/election-1"
+    );
+    let mut foreign_data = benefits_value();
+    foreign_data["elections"][0]["company_id"] = serde_json::json!("co2");
+    let foreign_body = serde_json::json!({"data": foreign_data, "context": {}}).to_string();
+    let foreign_list = http(Rec::new(200, &foreign_body));
+    assert_eq!(
+        run(foreign_list.get_benefits(false))
+            .expect_err("co2 stamped enrollment under co1 context"),
+        PeopleError::Unavailable("malformed benefits workspace".to_owned())
+    );
+    let foreign_rec = Rec::new(200, &benefit_detail_body("election-1", "election-1"));
+    let foreign_detail = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        foreign_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context"));
+    assert_eq!(
+        run(foreign_detail.get_benefit_detail("election-1"))
+            .expect_err("co1 stamped enrollment under co2 context"),
+        PeopleError::Unavailable("malformed benefit detail".to_owned())
+    );
+    let foreign_port: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            Rec::new(200, &benefits_body()),
+        )
+        .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context")),
+    );
+    let foreign_scope = port_scope(&foreign_port);
+    assert_ne!(foreign_scope, scope);
+    assert!(matches!(
+        scoped_view(paired.as_ref(), foreign_scope),
+        View::Wait
+    ));
+    let mut own_data = benefits_value();
+    for key in ["plans", "windows", "dependents", "elections"] {
+        own_data[key][0]["company_id"] = serde_json::json!("co2");
+    }
+    let own_rec = Rec::new(
+        200,
+        &serde_json::json!({"data": own_data, "context": {}}).to_string(),
+    );
+    let own = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        own_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("own context"));
+    let own_workspace = run(own.get_benefits(false)).expect("co2 stamped enrollments");
+    assert_eq!(own_workspace.elections.len(), 1);
+    assert_eq!(own_workspace.elections[0].id, "election-1");
+    assert_eq!(own_workspace.elections[0].employee_name, "Ada Lovelace");
+    assert_eq!(own_rec.calls().len(), 1);
+}
+
+#[test]
 fn payroll_month_link_rejects_non_calendar_ids_and_restores_currency_row() {
     assert!(payroll_month_ok("2026-01"));
     assert!(payroll_month_ok("2026-12"));
@@ -8095,15 +8562,303 @@ fn payroll_month_link_rejects_non_calendar_ids_and_restores_currency_row() {
 }
 
 #[test]
+fn http_payroll_month_record_pins_month_and_tenant() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"pay_month":"2026-01","currency":"THB","run_count":2,"headcount":3,"gross_minor":100000,"deductions_minor":10000,"employer_cost_minor":5000,"net_minor":90000},{"pay_month":"2026-01","currency":"USD","run_count":1,"headcount":1,"gross_minor":2500,"deductions_minor":0,"employer_cost_minor":0,"net_minor":2500}]}"#,
+    );
+    let port = http(rec.clone());
+    let rows = run(port.get_payroll_month("2026-01")).expect("payroll month");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].pay_month, "2026-01");
+    assert_eq!(rows[0].currency, "THB");
+    assert_eq!(rows[0].run_count, 2);
+    assert_eq!(rows[0].headcount, 3);
+    assert_eq!(rows[0].gross_minor, 100_000);
+    assert_eq!(rows[0].deductions_minor, 10_000);
+    assert_eq!(rows[0].employer_cost_minor, 5_000);
+    assert_eq!(rows[0].net_minor, 90_000);
+    assert_eq!(payroll_month_currencies(&rows), vec!["THB", "USD"]);
+    assert_eq!(
+        payroll_month_row(&rows, "USD").expect("usd row").net_minor,
+        2_500
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/summary?payMonth=2026-01"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    let wrong_month = r#"{"data":[{"pay_month":"2026-02","currency":"THB","run_count":1,"headcount":1,"gross_minor":1,"deductions_minor":0,"employer_cost_minor":0,"net_minor":1}]}"#;
+    let port = http(Rec::new(200, wrong_month));
+    let err = run(port.get_payroll_month("2026-01")).expect_err("foreign month must not open");
+    assert!(
+        matches!(err, PeopleError::Unavailable(_)),
+        "wrong month gave {err:?}"
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_payroll_month("2026-01")).expect_err("foreign tenant must not open"),
+        PeopleError::Unauthorized
+    );
+}
+
+#[test]
+fn http_payroll_run_record_restores_allowed_run_and_rejects_wrong_id_and_tenant() {
+    let body = r#"{"data":{"run":{"id":"run-1","pay_group_id":"group-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","mode":"production","version":3,"totals_json":"{\"net\":5000}"},"items":[]},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((scope, run(port.get_run("run-1"))));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-1"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    match scoped_view(paired.as_ref(), scope) {
+        View::Ready(Some(found)) => {
+            assert!(selected_run(found, "run-1"));
+            assert!(!selected_run(found, "run-9"));
+            assert_eq!(found.id, "run-1");
+            assert_eq!(found.state, "posted");
+            assert_eq!(found.version, 3);
+            assert_eq!(found.net_minor, Some(5_000));
+            assert_eq!(run_title(found), "2026-02-10");
+        }
+        _ => panic!("matching scope must restore the payroll run"),
+    }
+    let detail_rec = Rec::new(200, body);
+    let detail_port = http(detail_rec.clone());
+    let detail = run(detail_port.get_run_detail("run-1"))
+        .expect("run detail")
+        .expect("some detail");
+    assert_eq!(detail.id, "run-1");
+    assert_eq!(detail.state, "posted");
+    assert_eq!(detail.mode, "production");
+    assert_eq!(detail.version, 3);
+    assert_eq!(detail.net_minor, Some(5_000));
+    let detail_calls = detail_rec.calls();
+    assert_eq!(detail_calls.len(), 1);
+    assert_eq!(
+        detail_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-1"
+    );
+    assert_eq!(
+        header_on(&detail_calls[0], "x-erpx-context-company"),
+        Some("co1")
+    );
+    let wrong_id_body = body.replace(r#""id":"run-1""#, r#""id":"run-2""#);
+    let wrong_id_port = http(Rec::new(200, &wrong_id_body));
+    assert_eq!(
+        run(wrong_id_port.get_run("run-1")).expect_err("run id mismatch must fail closed"),
+        PeopleError::Unavailable("run id mismatch".to_owned())
+    );
+    let wrong_id_detail_port = http(Rec::new(200, &wrong_id_body));
+    assert_eq!(
+        run(wrong_id_detail_port.get_run_detail("run-1"))
+            .expect_err("detail id mismatch must fail closed"),
+        PeopleError::Unavailable("run id mismatch".to_owned())
+    );
+    let absent_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PAYROLL_RUN_NOT_FOUND","message":"Payroll run not found."}}"#,
+    );
+    let absent_port = http(absent_rec.clone());
+    assert_eq!(
+        run(absent_port.get_run_detail("run-9")).expect("scoped read"),
+        None
+    );
+    assert_eq!(
+        absent_rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-9"
+    );
+    let foreign: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            Rec::new(200, body),
+        )
+        .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context")),
+    );
+    let foreign_scope = port_scope(&foreign);
+    assert_ne!(foreign_scope, scope);
+    assert!(matches!(
+        scoped_view(paired.as_ref(), foreign_scope),
+        View::Wait
+    ));
+    let foreign_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PAYROLL_RUN_NOT_FOUND","message":"Payroll run not found."}}"#,
+    );
+    let foreign_port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        foreign_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context"));
+    assert_eq!(
+        run(foreign_port.get_run_detail("run-1")).expect("scoped read"),
+        None
+    );
+    let foreign_calls = foreign_rec.calls();
+    assert_eq!(foreign_calls.len(), 1);
+    assert_eq!(
+        foreign_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/globex/people/payroll/runs/run-1"
+    );
+    assert_eq!(
+        header_on(&foreign_calls[0], "x-erpx-context-company"),
+        Some("co2")
+    );
+    let own_rec = Rec::new(200, body);
+    let own_port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        own_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("own context"));
+    let own_detail = run(own_port.get_run_detail("run-1"))
+        .expect("own run detail")
+        .expect("some detail");
+    assert_eq!(own_detail.id, "run-1");
+    assert_eq!(own_detail.mode, "production");
+    assert_eq!(own_rec.calls().len(), 1);
+}
+
+#[test]
+fn http_run_readiness_restores_selected_run_and_denies_missing_grant() {
+    let digest = "b".repeat(64);
+    let body = r#"{"data":{"runId":"run-1","status":"preview","version":3,"inputDigest":"DIGEST","readyToCalculate":false,"readyToSubmit":false,"readyToApprove":false,"sourceFresh":true,"blockers":[{"code":"PERIOD_OPEN","message":"Payroll preview is available after the work period closes."},{"code":"COMPENSATION_MISSING","message":"Approved compensation is missing for Bea.","href":"/people/person-9"}]}}"#
+        .replace("DIGEST", &digest);
+    let rec = Rec::new(200, &body);
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((scope, run(port.get_run_readiness("run-1"))));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-1/readiness"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    match scoped_view(paired.as_ref(), scope) {
+        View::Ready(Some(found)) => {
+            assert_eq!(found.run_id, "run-1");
+            assert_ne!(found.run_id, "run-9");
+            assert_eq!(found.status, "preview");
+            assert_eq!(found.version, 3);
+            assert_eq!(found.input_digest.as_deref(), Some(digest.as_str()));
+            assert!(!found.ready_to_calculate);
+            assert!(!found.ready_to_submit);
+            assert!(!found.ready_to_approve);
+            assert!(found.source_fresh);
+            assert_eq!(found.blockers.len(), 2);
+            assert_eq!(found.blockers[0].code, "PERIOD_OPEN");
+            assert!(found.blockers[0].href.is_none());
+            assert_eq!(found.blockers[1].code, "COMPENSATION_MISSING");
+            assert_eq!(
+                found.blockers[1].href.as_deref(),
+                Some("/people/person-9")
+            );
+        }
+        _ => panic!("matching scope must restore the selected run readiness"),
+    }
+    let foreign: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            Rec::new(200, &body),
+        )
+        .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context")),
+    );
+    let foreign_scope = port_scope(&foreign);
+    assert_ne!(foreign_scope, scope);
+    assert!(matches!(
+        scoped_view(paired.as_ref(), foreign_scope),
+        View::Wait
+    ));
+    let wrong_id_body = body.replace(r#""runId":"run-1""#, r#""runId":"run-2""#);
+    let wrong_id_port = http(Rec::new(200, &wrong_id_body));
+    assert_eq!(
+        run(wrong_id_port.get_run_readiness("run-1"))
+            .expect_err("readiness run id mismatch must fail closed"),
+        PeopleError::Unavailable("readiness run id mismatch".to_owned())
+    );
+    let absent_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PAYROLL_RUN_NOT_FOUND","message":"Payroll run not found."}}"#,
+    );
+    let absent_port = http(absent_rec.clone());
+    assert_eq!(
+        run(absent_port.get_run_readiness("run-9")).expect("scoped read"),
+        None
+    );
+    assert_eq!(
+        absent_rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-9/readiness"
+    );
+    let denied_port: Arc<dyn PeoplePort> = Arc::new(http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant payroll read access."}}"#,
+    )));
+    let denied_scope = port_scope(&denied_port);
+    let denied_paired = Some((denied_scope, run(denied_port.get_run_readiness("run-1"))));
+    match scoped_view(denied_paired.as_ref(), denied_scope) {
+        View::Fail(error) => {
+            assert_eq!(
+                error,
+                &PeopleError::Forbidden(
+                    "Your selected role does not grant payroll read access.".to_owned()
+                )
+            );
+            assert_eq!(
+                error_line(error),
+                "Your selected role does not grant payroll read access."
+            );
+            assert!(!retryable(error));
+        }
+        _ => panic!("missing payroll grant must fail closed, not select readiness"),
+    }
+}
+
+#[test]
 fn move_review_access_and_graph_navigation_validate_foreign_targets() {
     assert!(move_review_pair_ok("person", "position"));
     assert!(move_review_pair_ok("position", "department"));
+    assert!(move_review_pair_ok("position", "level"));
     assert!(move_review_pair_ok("department", "branch"));
+    assert!(move_review_pair_ok(" position ", " level "));
     assert!(!move_review_pair_ok("person", "department"));
+    assert!(!move_review_pair_ok("person", "level"));
+    assert!(!move_review_pair_ok("person", "branch"));
     assert!(!move_review_pair_ok("position", "branch"));
+    assert!(!move_review_pair_ok("position", "position"));
+    assert!(!move_review_pair_ok("department", "department"));
+    assert!(!move_review_pair_ok("department", "level"));
+    assert!(!move_review_pair_ok("department", "position"));
+    assert!(!move_review_pair_ok("company", "branch"));
+    assert!(!move_review_pair_ok("", "position"));
+    assert!(!move_review_pair_ok("position", ""));
     assert!(move_review_supported("position", "level"));
+    assert!(move_review_supported("position", "department"));
     assert!(!move_review_supported("person", "position"));
+    assert!(!move_review_supported("person", "level"));
     assert!(!move_review_supported("department", "branch"));
+    assert!(!move_review_supported("department", "level"));
+    assert!(!move_review_supported("position", "branch"));
     let form = move_review_form("position", " pos-1 ", "department", " dept-1")
         .expect("supported move review");
     assert_eq!(form.position_id, "pos-1");
@@ -8111,6 +8866,8 @@ fn move_review_access_and_graph_navigation_validate_foreign_targets() {
     assert_eq!(form.target_id, "dept-1");
     assert_eq!(form.timezone, "Asia/Bangkok");
     assert!(move_review_form("person", "pos-1", "position", "dept-1").is_none());
+    assert!(move_review_form("person", "person-1", "position", "pos-1").is_none());
+    assert!(move_review_form("department", "dept-1", "branch", "main-1").is_none());
     assert!(move_review_form("position", "", "department", "dept-1").is_none());
     assert!(move_review_form("position", "pos-1", "branch", "dept-1").is_none());
     assert!(access_view_ok(""));
@@ -8130,4 +8887,2476 @@ fn move_review_access_and_graph_navigation_validate_foreign_targets() {
     assert!(graph_kind_ok("skill", false));
     assert!(graph_kind_ok(" pay ", true));
     assert!(!graph_kind_ok("foreign", true));
+}
+
+#[test]
+fn http_users_access_organizations_shows_only_identity_and_rejects_foreign_detail() {
+    fn entry(id: &str, kind: &str, label: &str, node: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "kind": kind, "label": label, "email": serde_json::Value::Null,
+            "userId": serde_json::Value::Null, "personId": serde_json::Value::Null,
+            "connectionId": "conn-1", "externalId": serde_json::Value::Null,
+            "source": "ERPX", "status": "active", "account": "Directory object",
+            "sync": "Local record", "accessStatus": serde_json::Value::Null,
+            "nodes": [node]
+        })
+    }
+    let identity = entry("identity:org-1", "identity", "Partner Org", "company-1");
+    let page_body = serde_json::json!({"data": {"items": [
+        entry("group:grp-1", "group", "Operators", "company-1"),
+        identity.clone(),
+        entry("person:person-1", "person", "Ada Lovelace", "company-1")
+    ], "total": 3, "nextCursor": serde_json::Value::Null}})
+    .to_string();
+    let rec = Rec::new(200, &page_body);
+    let port = http(rec.clone());
+    let page = run(port.list_access_entries("company-1", "", "")).expect("access page");
+    assert_eq!(page.items.len(), 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/access/entries?node=company-1&q="
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    let shown = filter_access_entries(&page.items, "organizations");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].id, "identity:org-1");
+    assert_eq!(shown[0].kind, "identity");
+    assert_eq!(shown[0].label, "Partner Org");
+    let detail_body = serde_json::json!({"data": {
+        "entry": identity, "assignments": [], "memberships": [], "linked": [],
+        "groups": [], "mappings": []
+    }})
+    .to_string();
+    let rec = Rec::new(200, &detail_body);
+    let port = http(rec.clone());
+    let detail = run(port.get_access_detail("identity:org-1")).expect("identity detail");
+    assert_eq!(detail.entry.id, "identity:org-1");
+    assert_eq!(detail.entry.kind, "identity");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/access/objects/identity%3Aorg-1"
+    );
+    let foreign_body = serde_json::json!({"data": {
+        "entry": entry("identity:foreign-1", "identity", "Foreign Org", "company-9"),
+        "assignments": [], "memberships": [], "linked": [], "groups": [], "mappings": []
+    }})
+    .to_string();
+    let port = http(Rec::new(200, &foreign_body));
+    assert_eq!(
+        run(port.get_access_detail("identity:org-1"))
+            .expect_err("foreign identity detail must fail closed"),
+        PeopleError::Unavailable("malformed access detail".into())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"ACCESS_OBJECT_NOT_FOUND","message":"This object is unavailable in your selected work context."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_access_detail("identity:foreign-1"))
+            .expect_err("foreign tenant object must not resolve"),
+        PeopleError::NotFound
+    );
+}
+
+#[test]
+fn http_save_level_leave_default_scoped_receipt_and_denials() {
+    fn req() -> LevelLeaveSave {
+        LevelLeaveSave {
+            level_id: "lvl-1".to_owned(),
+            annual_days: 12.5,
+            sick_days: 30.0,
+            expected_version: 2,
+        }
+    }
+    let rec = Rec::new(
+        201,
+        r#"{"data":{"id":"level-leave-wire-key-1","version":3,"policyVersionId":"pol-1"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.save_level_leave_default(&req(), "wire-key-1")).expect("saved");
+    assert_eq!(done.id, "level-leave-wire-key-1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.policy_version_id, "pol-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/levels/lvl-1/default-leave"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("wire-key-1"));
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["annualDays"], 12.5);
+    assert_eq!(body["sickDays"], 30.0);
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body.as_object().map(|value| value.len()), Some(3));
+    for body in [
+        r#"{"data":{"id":"level-leave-foreign-key","version":3,"policyVersionId":"pol-1"}}"#,
+        r#"{"data":{"id":"level-leave-wire-key-1","version":2,"policyVersionId":"pol-1"}}"#,
+        r#"{"data":{"id":"level-leave-wire-key-1","version":4,"policyVersionId":"pol-1"}}"#,
+    ] {
+        let port = http(Rec::new(201, body));
+        let err = run(port.save_level_leave_default(&req(), "wire-key-1"))
+            .expect_err("mismatched receipt must fail");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.save_level_leave_default(&req(), "wire-key-1")).expect_err("denied save"),
+        PeopleError::Unauthorized
+    );
+}
+
+#[test]
+fn http_department_explorer_detail_canonicalizes_route_sections() {
+    let sections = [
+        ("overview", "Overview"),
+        ("people", "People"),
+        ("positions", "Positions"),
+        ("approvals", "Approvals"),
+    ];
+    for (slug, canonical) in sections {
+        let body = format!(
+            r#"{{"data":{{"selection":{{"kind":"department","id":"dept-1"}},"tab":"{canonical}","tabs":["Overview","People","Positions","Approvals"]}}}}"#
+        );
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let detail = run(port.get_explorer_detail("department", "dept-1", slug))
+            .expect("department section");
+        assert_eq!(detail.kind, "department");
+        assert_eq!(detail.id, "dept-1");
+        assert_eq!(detail.tab, canonical);
+        assert_eq!(
+            detail.tabs,
+            ["Overview", "People", "Positions", "Approvals"]
+                .iter()
+                .map(|tab| tab.to_string())
+                .collect::<Vec<String>>()
+        );
+        assert!(can_open_explorer_tab(&detail, canonical));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with(&format!(
+            "/api/v1/holdings/acme/people/explorer-detail?kind=department&id=dept-1&tab={slug}"
+        )));
+        assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    }
+    let body = r#"{"data":{"selection":{"kind":"department","id":"dept-1"},"tab":"Overview","tabs":["Overview","People","Positions","Approvals"]}}"#;
+    let port = http(Rec::new(200, body));
+    let detail = run(port.get_explorer_detail("department", "dept-1", "Overview"))
+        .expect("department canonical");
+    assert_eq!(detail.tab, "Overview");
+    let wrong_id = r#"{"data":{"selection":{"kind":"department","id":"dept-9"},"tab":"Overview","tabs":["Overview","People","Positions","Approvals"]}}"#;
+    let port = http(Rec::new(200, wrong_id));
+    let err = run(port.get_explorer_detail("department", "dept-1", "overview"))
+        .expect_err("id echo must pin");
+    assert!(matches!(err, PeopleError::Unavailable(_)));
+    let unlisted = r#"{"data":{"selection":{"kind":"department","id":"dept-1"},"tab":"Approvals","tabs":["Overview","People","Positions"]}}"#;
+    let port = http(Rec::new(200, unlisted));
+    let err = run(port.get_explorer_detail("department", "dept-1", "approvals"))
+        .expect_err("approvals must be listed");
+    assert!(matches!(err, PeopleError::Unavailable(_)));
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"EXPLORER_ITEM_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_explorer_detail("department", "dept-9", "overview"))
+            .expect_err("foreign department must not open"),
+        PeopleError::NotFound
+    );
+}
+
+#[test]
+fn http_team_explorer_detail_restores_allowed_record_and_rejects_wrong_tenant_and_id() {
+    let data = LifecycleData {
+        cases: Vec::new(),
+        tasks: Vec::new(),
+        positions: Vec::new(),
+        nodes: vec![
+            LifecycleNode {
+                id: "team-1".to_owned(),
+                name: "Delivery Crew".to_owned(),
+                kind: "team".to_owned(),
+            },
+            LifecycleNode {
+                id: "dept-1".to_owned(),
+                name: "Operations".to_owned(),
+                kind: "department".to_owned(),
+            },
+        ],
+        roster: Vec::new(),
+        clearance_owners: Vec::new(),
+        can_prepare: false,
+        can_manage: true,
+        can_review: false,
+        settings: LifecycleSettings::default(),
+        purchase: None,
+    };
+    let teams = explorer_rows(&data, "team");
+    assert_eq!(teams.len(), 1);
+    assert_eq!(teams[0].id, "team-1");
+    assert_eq!(teams[0].title, "Delivery Crew");
+    assert_eq!(teams[0].sub, "team");
+    let departments: Vec<String> = explorer_rows(&data, "department")
+        .iter()
+        .map(|row| row.id.clone())
+        .collect();
+    assert_eq!(departments, vec!["dept-1".to_owned()]);
+    let body = r#"{"data":{"selection":{"kind":"team","id":"team-1"},"tab":"Overview","tabs":["Overview","People","Positions","Approvals"]}}"#;
+    let rec = Rec::new(200, body);
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((
+        scope,
+        "team".to_owned(),
+        "team-1".to_owned(),
+        "overview".to_owned(),
+        run(port.get_explorer_detail("team", "team-1", "overview")),
+    ));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/explorer-detail?kind=team&id=team-1&tab=overview"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    let detail = match explorer_view(&paired, scope, "team", "team-1", "overview") {
+        Some(Ok(found)) => found,
+        _ => panic!("matching scope must restore the team detail"),
+    };
+    assert_eq!(detail.kind, "team");
+    assert_eq!(detail.id, "team-1");
+    assert_eq!(detail.tab, "Overview");
+    assert_eq!(
+        detail
+            .tabs
+            .iter()
+            .map(|tab| tab.as_str())
+            .collect::<Vec<&str>>(),
+        vec!["Overview", "People", "Positions", "Approvals"]
+    );
+    assert!(can_open_explorer_tab(detail, "Overview"));
+    assert!(!can_open_explorer_tab(detail, "Settings"));
+    let foreign: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            Rec::new(200, body),
+        )
+        .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context")),
+    );
+    let foreign_scope = port_scope(&foreign);
+    assert_ne!(foreign_scope, scope);
+    assert!(explorer_view(&paired, foreign_scope, "team", "team-1", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "team", "team-9", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "department", "team-1", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "team", "team-1", "people").is_none());
+    let foreign_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"EXPLORER_ITEM_NOT_FOUND","message":"gone"}}"#,
+    );
+    let foreign_http = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        foreign_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context"));
+    assert_eq!(
+        run(foreign_http.get_explorer_detail("team", "team-1", "overview"))
+            .expect_err("team from another holding must not open"),
+        PeopleError::NotFound
+    );
+    let foreign_calls = foreign_rec.calls();
+    assert_eq!(foreign_calls.len(), 1);
+    assert_eq!(
+        foreign_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/globex/people/explorer-detail?kind=team&id=team-1&tab=overview"
+    );
+    assert_eq!(
+        header_on(&foreign_calls[0], "x-erpx-context-company"),
+        Some("co2")
+    );
+    let wrong_id = r#"{"data":{"selection":{"kind":"team","id":"team-9"},"tab":"Overview","tabs":["Overview","People","Positions","Approvals"]}}"#;
+    let port = http(Rec::new(200, wrong_id));
+    let err = run(port.get_explorer_detail("team", "team-1", "overview"))
+        .expect_err("id echo must pin");
+    assert!(matches!(err, PeopleError::Unavailable(_)));
+}
+
+#[test]
+fn http_position_explorer_detail_restores_allowed_record_and_rejects_wrong_tenant_and_id() {
+    let data = LifecycleData {
+        cases: Vec::new(),
+        tasks: Vec::new(),
+        positions: vec![LifecyclePosition {
+            id: "pos-1".to_owned(),
+            title: "Engineer".to_owned(),
+            version: 2,
+            package_id: None,
+            branch_id: Some("branch-1".to_owned()),
+            department_id: Some("dept-1".to_owned()),
+            level_id: Some("level-1".to_owned()),
+            active: true,
+        }],
+        nodes: Vec::new(),
+        roster: Vec::new(),
+        clearance_owners: Vec::new(),
+        can_prepare: false,
+        can_manage: true,
+        can_review: false,
+        settings: LifecycleSettings::default(),
+        purchase: None,
+    };
+    let positions = explorer_rows(&data, "position");
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0].id, "pos-1");
+    assert_eq!(positions[0].title, "Engineer");
+    assert_eq!(positions[0].sub, "level-1");
+    let body = r#"{"data":{"selection":{"kind":"position","id":"pos-1"},"tab":"Overview","tabs":["Overview","People","Compensation","History"]}}"#;
+    let rec = Rec::new(200, body);
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((
+        scope,
+        "position".to_owned(),
+        "pos-1".to_owned(),
+        "overview".to_owned(),
+        run(port.get_explorer_detail("position", "pos-1", "overview")),
+    ));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/explorer-detail?kind=position&id=pos-1&tab=overview"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    let detail = match explorer_view(&paired, scope, "position", "pos-1", "overview") {
+        Some(Ok(found)) => found,
+        _ => panic!("matching scope must restore the position detail"),
+    };
+    assert_eq!(detail.kind, "position");
+    assert_eq!(detail.id, "pos-1");
+    assert_eq!(detail.tab, "Overview");
+    assert_eq!(
+        detail
+            .tabs
+            .iter()
+            .map(|tab| tab.as_str())
+            .collect::<Vec<&str>>(),
+        vec!["Overview", "People", "Compensation", "History"]
+    );
+    assert!(can_open_explorer_tab(detail, "Compensation"));
+    assert!(!can_open_explorer_tab(detail, "Settings"));
+    let foreign: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            Rec::new(200, body),
+        )
+        .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context")),
+    );
+    let foreign_scope = port_scope(&foreign);
+    assert_ne!(foreign_scope, scope);
+    assert!(explorer_view(&paired, foreign_scope, "position", "pos-1", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "position", "pos-9", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "department", "pos-1", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "position", "pos-1", "people").is_none());
+    let foreign_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"EXPLORER_ITEM_NOT_FOUND","message":"gone"}}"#,
+    );
+    let foreign_http = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        foreign_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context"));
+    assert_eq!(
+        run(foreign_http.get_explorer_detail("position", "pos-1", "overview"))
+            .expect_err("position from another holding must not open"),
+        PeopleError::NotFound
+    );
+    let foreign_calls = foreign_rec.calls();
+    assert_eq!(foreign_calls.len(), 1);
+    assert_eq!(
+        foreign_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/globex/people/explorer-detail?kind=position&id=pos-1&tab=overview"
+    );
+    assert_eq!(
+        header_on(&foreign_calls[0], "x-erpx-context-company"),
+        Some("co2")
+    );
+    let wrong_id = r#"{"data":{"selection":{"kind":"position","id":"pos-9"},"tab":"Overview","tabs":["Overview","People","Compensation","History"]}}"#;
+    let port = http(Rec::new(200, wrong_id));
+    let err = run(port.get_explorer_detail("position", "pos-1", "overview"))
+        .expect_err("id echo must pin");
+    assert!(matches!(err, PeopleError::Unavailable(_)));
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"EXPLORER_ITEM_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_explorer_detail("position", "pos-9", "overview"))
+            .expect_err("foreign position must not open"),
+        PeopleError::NotFound
+    );
+}
+
+#[test]
+fn http_company_explorer_detail_restores_allowed_record_and_rejects_wrong_tenant_and_id() {
+    let data = LifecycleData {
+        cases: Vec::new(),
+        tasks: Vec::new(),
+        positions: Vec::new(),
+        nodes: vec![
+            LifecycleNode {
+                id: "co-1".to_owned(),
+                name: "Acme".to_owned(),
+                kind: "company".to_owned(),
+            },
+            LifecycleNode {
+                id: "dept-1".to_owned(),
+                name: "Operations".to_owned(),
+                kind: "department".to_owned(),
+            },
+        ],
+        roster: Vec::new(),
+        clearance_owners: Vec::new(),
+        can_prepare: false,
+        can_manage: true,
+        can_review: false,
+        settings: LifecycleSettings::default(),
+        purchase: None,
+    };
+    let companies = explorer_rows(&data, "company");
+    assert_eq!(companies.len(), 1);
+    assert_eq!(companies[0].id, "co-1");
+    assert_eq!(companies[0].title, "Acme");
+    assert_eq!(companies[0].sub, "company");
+    let departments: Vec<String> = explorer_rows(&data, "department")
+        .iter()
+        .map(|row| row.id.clone())
+        .collect();
+    assert_eq!(departments, vec!["dept-1".to_owned()]);
+    let body = r#"{"data":{"selection":{"kind":"company","id":"co-1"},"tab":"Overview","tabs":["Overview","People","Positions","Changes","Settings"]}}"#;
+    let rec = Rec::new(200, body);
+    let port: Arc<dyn PeoplePort> = Arc::new(http(rec.clone()));
+    let scope = port_scope(&port);
+    let paired = Some((
+        scope,
+        "company".to_owned(),
+        "co-1".to_owned(),
+        "overview".to_owned(),
+        run(port.get_explorer_detail("company", "co-1", "overview")),
+    ));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/explorer-detail?kind=company&id=co-1&tab=overview"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    let detail = match explorer_view(&paired, scope, "company", "co-1", "overview") {
+        Some(Ok(found)) => found,
+        _ => panic!("matching scope must restore the company detail"),
+    };
+    assert_eq!(detail.kind, "company");
+    assert_eq!(detail.id, "co-1");
+    assert_eq!(detail.tab, "Overview");
+    assert_eq!(
+        detail
+            .tabs
+            .iter()
+            .map(|tab| tab.as_str())
+            .collect::<Vec<&str>>(),
+        vec!["Overview", "People", "Positions", "Changes", "Settings"]
+    );
+    assert!(can_open_explorer_tab(detail, "Changes"));
+    assert!(!can_open_explorer_tab(detail, "Approvals"));
+    let foreign: Arc<dyn PeoplePort> = Arc::new(
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "globex",
+            Vec::new(),
+            Rec::new(200, body),
+        )
+        .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context")),
+    );
+    let foreign_scope = port_scope(&foreign);
+    assert_ne!(foreign_scope, scope);
+    assert!(explorer_view(&paired, foreign_scope, "company", "co-1", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "company", "co-9", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "department", "co-1", "overview").is_none());
+    assert!(explorer_view(&paired, scope, "company", "co-1", "people").is_none());
+    let foreign_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"EXPLORER_ITEM_NOT_FOUND","message":"gone"}}"#,
+    );
+    let foreign_http = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "globex",
+        Vec::new(),
+        foreign_rec.clone(),
+    )
+    .with_context(Context::new("co2", "asg2", 1, 1, None, None).expect("foreign context"));
+    assert_eq!(
+        run(foreign_http.get_explorer_detail("company", "co-1", "overview"))
+            .expect_err("company from another holding must not open"),
+        PeopleError::NotFound
+    );
+    let foreign_calls = foreign_rec.calls();
+    assert_eq!(foreign_calls.len(), 1);
+    assert_eq!(
+        foreign_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/globex/people/explorer-detail?kind=company&id=co-1&tab=overview"
+    );
+    assert_eq!(
+        header_on(&foreign_calls[0], "x-erpx-context-company"),
+        Some("co2")
+    );
+    let wrong_id = r#"{"data":{"selection":{"kind":"company","id":"co-9"},"tab":"Overview","tabs":["Overview","People","Positions","Changes","Settings"]}}"#;
+    let port = http(Rec::new(200, wrong_id));
+    let err = run(port.get_explorer_detail("company", "co-1", "overview"))
+        .expect_err("id echo must pin");
+    assert!(matches!(err, PeopleError::Unavailable(_)));
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"EXPLORER_ITEM_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_explorer_detail("company", "co-9", "overview"))
+            .expect_err("foreign company must not open"),
+        PeopleError::NotFound
+    );
+}
+
+#[test]
+fn http_hr_settings_pay_groups_allowed_record_and_denials() {
+    let rec = Rec::queued(vec![
+        ok(r#"{"data":{"topics":["levels","pay-groups"]}}"#.to_owned()),
+        ok(
+            r#"{"data":{"topic":"pay-groups","groups":[{"id":"group-1","name":"Monthly salaries","currency":"THB"},{"id":"group-2","name":"Weekly wages","currency":"THB"}]}}"#
+                .to_owned(),
+        ),
+    ]);
+    let port = http(rec.clone());
+    let topics = run(port.list_hr_topics()).expect("hr topics");
+    assert_eq!(topics, vec!["levels".to_owned(), "pay-groups".to_owned()]);
+    assert!(can_open_hr_topic(&topics, "pay-groups"));
+    assert!(can_open_hr_topic(&topics, " pay-groups "));
+    assert!(!can_open_hr_topic(&topics, "leave"));
+    let data = run(port.get_hr_topic("pay-groups")).expect("pay groups");
+    assert_eq!(data.topic, "pay-groups");
+    assert_eq!(data.rows.len(), 2);
+    assert_eq!(data.rows[0].id, "group-1");
+    assert_eq!(data.rows[0].label, "Monthly salaries");
+    assert_eq!(data.rows[0].sub, "THB");
+    assert_eq!(data.rows[1].id, "group-2");
+    assert_eq!(data.rows[1].label, "Weekly wages");
+    let display = hr_topic_rows(&data);
+    let titles: Vec<String> = display.iter().map(|row| row.title.clone()).collect();
+    assert_eq!(
+        titles,
+        vec!["Monthly salaries".to_owned(), "Weekly wages".to_owned()]
+    );
+    let filtered = filter_hr_rows(&data.rows, "weekly");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, "group-2");
+    assert_eq!(filter_hr_rows(&data.rows, "group-1").len(), 1);
+    assert!(filter_hr_rows(&data.rows, "missing").is_empty());
+    assert_eq!(filter_hr_rows(&data.rows, "").len(), 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/hr-settings"
+    );
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/hr-settings?topic=pay-groups"
+    );
+    assert_eq!(header_on(&calls[1], "x-erpx-context-company"), Some("co1"));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"topic":"levels","groups":[{"id":"group-1","name":"Monthly salaries","currency":"THB"}]}}"#,
+    ));
+    let err = run(port.get_hr_topic("pay-groups")).expect_err("foreign topic must not open");
+    assert!(
+        matches!(err, PeopleError::Unavailable(_)),
+        "wrong topic gave {err:?}"
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"topic":"pay-groups","groups":[{"name":"Monthly salaries","currency":"THB"}]}}"#,
+    ));
+    let err = run(port.get_hr_topic("pay-groups")).expect_err("id-less record must not open");
+    assert!(
+        matches!(err, PeopleError::Unavailable(_)),
+        "missing id gave {err:?}"
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_hr_topic("pay-groups")).expect_err("foreign tenant must not open"),
+        PeopleError::Unauthorized
+    );
+}
+
+#[derive(Clone)]
+struct RecordPaneProps {
+    port: Arc<dyn PeoplePort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+impl PartialEq for RecordPaneProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.port, &other.port)
+            && self.slug == other.slug
+            && self.id == other.id
+            && self.section == other.section
+    }
+}
+
+fn record_pane_props(port: Arc<dyn PeoplePort>, id: &str, section: &str) -> RecordPaneProps {
+    RecordPaneProps {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    }
+}
+
+fn record_pane_plan_section(props: RecordPaneProps) -> Element {
+    BenefitPlanRecordPaneSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_plan(props: RecordPaneProps) -> Element {
+    BenefitPlanRecordPane(props.port, props.slug, props.id)
+}
+
+fn record_pane_clearance_section(props: RecordPaneProps) -> Element {
+    ClearanceRecordPaneSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_clearance(props: RecordPaneProps) -> Element {
+    ClearanceRecordPane(props.port, props.slug, props.id)
+}
+
+fn record_pane_payroll_month_section(props: RecordPaneProps) -> Element {
+    PayrollMonthRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_payroll_month(props: RecordPaneProps) -> Element {
+    PayrollMonthRecord(props.port, props.slug, props.id)
+}
+
+fn record_pane_run_section(props: RecordPaneProps) -> Element {
+    RunRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_run(props: RecordPaneProps) -> Element {
+    RunRecord(props.port, props.slug, props.id)
+}
+
+fn record_pane_person_section(props: RecordPaneProps) -> Element {
+    PersonRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_payslip_section(props: RecordPaneProps) -> Element {
+    PayslipRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_payslip(props: RecordPaneProps) -> Element {
+    PayslipRecordPane(props.port, props.slug, props.id)
+}
+
+fn record_pane_payslip_record(props: RecordPaneProps) -> Element {
+    PayslipRecord(props.port, props.slug, props.id)
+}
+
+fn record_pane_benefit_section(props: RecordPaneProps) -> Element {
+    BenefitRecordSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_benefit(props: RecordPaneProps) -> Element {
+    BenefitRecordPane(props.port, props.slug, props.id)
+}
+
+fn record_pane_benefit_record(props: RecordPaneProps) -> Element {
+    BenefitRecord(props.port, props.slug, props.id)
+}
+
+fn record_pane_texts<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+) -> Vec<String> {
+    fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    out.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => out.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut out = Vec::new();
+    collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+fn pane_has(texts: &[String], needle: &str) {
+    assert!(
+        texts.iter().any(|text| text.contains(needle)),
+        "missing {needle:?} in {:?}",
+        texts
+            .iter()
+            .filter(|text| text.len() <= 160)
+            .collect::<Vec<_>>()
+    );
+}
+
+fn pane_lacks(texts: &[String], needle: &str) {
+    assert!(
+        !texts.iter().any(|text| text.contains(needle)),
+        "unexpected {needle:?} in {:?}",
+        texts
+            .iter()
+            .filter(|text| text.len() <= 160)
+            .collect::<Vec<_>>()
+    );
+}
+
+fn record_pane_lifecycle() -> LifecycleData {
+    LifecycleData {
+        cases: vec![LifecycleCase {
+            id: "case-1".to_owned(),
+            kind: "offboarding".to_owned(),
+            status: "scheduled".to_owned(),
+            version: 3,
+            person_id: "person-1".to_owned(),
+            engagement_id: "eng-1".to_owned(),
+            effective_at: 1000,
+            departure_reason: Some("retirement".to_owned()),
+            cutoff_effective: false,
+        }],
+        tasks: vec![LifecycleTask {
+            id: "task-1".to_owned(),
+            position_id: None,
+            case_id: Some("case-1".to_owned()),
+            clearance_type: Some("payroll".to_owned()),
+            title: "Payroll check".to_owned(),
+            status: "pending".to_owned(),
+            version: 1,
+        }],
+        positions: Vec::new(),
+        nodes: Vec::new(),
+        roster: Vec::new(),
+        clearance_owners: vec![LifecycleOwner {
+            id: "owner-1".to_owned(),
+            name: "Pat".to_owned(),
+            payroll: true,
+            finance: false,
+            equipment: true,
+        }],
+        can_prepare: false,
+        can_manage: true,
+        can_review: false,
+        settings: LifecycleSettings::default(),
+        purchase: None,
+    }
+}
+
+fn record_pane_months() -> Vec<PayrollMonthRow> {
+    vec![
+        PayrollMonthRow {
+            pay_month: "2026-01".to_owned(),
+            currency: "THB".to_owned(),
+            run_count: 2,
+            headcount: 3,
+            gross_minor: 100_000,
+            deductions_minor: 10_000,
+            employer_cost_minor: 5_000,
+            net_minor: 90_000,
+        },
+        PayrollMonthRow {
+            pay_month: "2026-01".to_owned(),
+            currency: "USD".to_owned(),
+            run_count: 1,
+            headcount: 1,
+            gross_minor: 2_500,
+            deductions_minor: 0,
+            employer_cost_minor: 0,
+            net_minor: 2_500,
+        },
+    ]
+}
+
+struct RecordPanePort {
+    reads: Arc<AtomicUsize>,
+    error: Option<PeopleError>,
+    benefits: BenefitWorkspace,
+    lifecycle: LifecycleData,
+    months: Vec<PayrollMonthRow>,
+    other_payslip: bool,
+    other_run: bool,
+}
+
+impl RecordPanePort {
+    fn sample(reads: Arc<AtomicUsize>) -> Self {
+        Self {
+            reads,
+            error: None,
+            benefits: sample_benefits(),
+            lifecycle: record_pane_lifecycle(),
+            months: record_pane_months(),
+            other_payslip: false,
+            other_run: false,
+        }
+    }
+
+    fn failing(reads: Arc<AtomicUsize>, error: PeopleError) -> Self {
+        Self {
+            error: Some(error),
+            ..Self::sample(reads)
+        }
+    }
+}
+
+impl PeoplePort for RecordPanePort {
+    fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+        Box::pin(async { Ok(PersonPage { items: Vec::new() }) })
+    }
+
+    fn get_person<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Person>> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = error {
+                return Err(error);
+            }
+            Ok((id == "person-1").then(|| Person {
+                id: "person-1".to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.test".to_owned(),
+                job_title: "Engineer".to_owned(),
+                branch: "Bangkok".to_owned(),
+                state: "active".to_owned(),
+            }))
+        })
+    }
+
+    fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+        Box::pin(async { Ok(RunPage { items: Vec::new() }) })
+    }
+
+    fn get_run<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Run>> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let other_run = self.other_run;
+        let id = id.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = error {
+                return Err(error);
+            }
+            if other_run && id == "run-1" {
+                return Ok(Some(Run {
+                    id: "run-other".to_owned(),
+                    pay_group_id: "group-1".to_owned(),
+                    period_start: "2026-01-01".to_owned(),
+                    period_end: "2026-01-31".to_owned(),
+                    pay_date: "2026-02-10".to_owned(),
+                    currency: "THB".to_owned(),
+                    state: "draft".to_owned(),
+                    net_minor: Some(100_000),
+                    version: 1,
+                }));
+            }
+            Ok((id == "run-1").then(|| Run {
+                id: "run-1".to_owned(),
+                pay_group_id: "group-1".to_owned(),
+                period_start: "2026-01-01".to_owned(),
+                period_end: "2026-01-31".to_owned(),
+                pay_date: "2026-02-10".to_owned(),
+                currency: "THB".to_owned(),
+                state: "draft".to_owned(),
+                net_minor: Some(100_000),
+                version: 1,
+            }))
+        })
+    }
+
+    fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let benefits = self.benefits.clone();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            match error {
+                Some(error) => Err(error),
+                None => Ok(benefits),
+            }
+        })
+    }
+
+    fn get_lifecycle<'a>(&'a self) -> Fut<'a, LifecycleData> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let lifecycle = self.lifecycle.clone();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            match error {
+                Some(error) => Err(error),
+                None => Ok(lifecycle),
+            }
+        })
+    }
+
+    fn get_payroll_month<'a>(&'a self, month: &'a str) -> Fut<'a, Vec<PayrollMonthRow>> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let months = self.months.clone();
+        let month = month.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            match error {
+                Some(error) => Err(error),
+                None => Ok(if month == "2026-01" { months } else { Vec::new() }),
+            }
+        })
+    }
+
+    fn get_run_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RunDetail>> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = error {
+                return Err(error);
+            }
+            Ok((id == "run-1").then(|| RunDetail {
+                id: "run-1".to_owned(),
+                state: "draft".to_owned(),
+                mode: "preview".to_owned(),
+                version: 1,
+                input_digest: Some("a".repeat(64)),
+                submitted_by: None,
+                approved_by: None,
+                posted_by: None,
+                adjustment_of_run_id: None,
+                net_minor: None,
+            }))
+        })
+    }
+
+    fn get_payslip<'a>(&'a self, id: &'a str) -> Fut<'a, PayslipDetail> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let other_payslip = self.other_payslip;
+        let id = id.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = error {
+                return Err(error);
+            }
+            if other_payslip {
+                return Ok(sample_payslip_detail(&sample_payslip(
+                    "payslip-other",
+                    "run-1",
+                    "Other Person",
+                    120_000,
+                )));
+            }
+            if id == "payslip-1" {
+                Ok(sample_payslip_detail(&sample_payslip(
+                    "payslip-1",
+                    "run-1",
+                    "Ada Lovelace",
+                    90_000,
+                )))
+            } else {
+                Err(PeopleError::NotFound)
+            }
+        })
+    }
+
+    fn get_benefit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, BenefitDetail> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = error {
+                return Err(error);
+            }
+            if id == "election-1" {
+                Ok(sample_benefit_detail("elected"))
+            } else {
+                Err(PeopleError::NotFound)
+            }
+        })
+    }
+
+    fn list_hr_topics<'a>(&'a self) -> Fut<'a, Vec<String>> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            match error {
+                Some(error) => Err(error),
+                None => Ok(vec!["levels".to_owned(), "leave".to_owned()]),
+            }
+        })
+    }
+
+    fn get_hr_topic<'a>(&'a self, topic: &'a str) -> Fut<'a, HrTopicData> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let topic = topic.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            match error {
+                Some(error) => Err(error),
+                None => Ok(HrTopicData {
+                    topic: topic.clone(),
+                    rows: vec![HrTopicRow {
+                        id: "lvl-1".to_owned(),
+                        label: "Level 1".to_owned(),
+                        sub: "rank 10".to_owned(),
+                    }],
+                }),
+            }
+        })
+    }
+
+    fn get_explorer_detail<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        tab: &'a str,
+    ) -> Fut<'a, ExplorerDetail> {
+        let reads = Arc::clone(&self.reads);
+        let error = self.error.clone();
+        let kind = kind.to_owned();
+        let id = id.to_owned();
+        let tab = tab.to_owned();
+        Box::pin(async move {
+            reads.fetch_add(1, Ordering::SeqCst);
+            match error {
+                Some(error) => Err(error),
+                None => {
+                    if matches!(
+                        (kind.as_str(), id.as_str()),
+                        ("position", "pos-1") | ("person", "person-1") | ("department", "dept-1")
+                    ) {
+                        Ok(ExplorerDetail {
+                            kind: kind.clone(),
+                            id: id.clone(),
+                            tab: tab.clone(),
+                            tabs: vec![tab],
+                        })
+                    } else {
+                        Err(PeopleError::NotFound)
+                    }
+                }
+            }
+        })
+    }
+}
+
+fn record_pane_port(port: &RecordPanePort) -> Arc<dyn PeoplePort> {
+    Arc::new(RecordPanePort {
+        reads: Arc::clone(&port.reads),
+        error: port.error.clone(),
+        benefits: port.benefits.clone(),
+        lifecycle: port.lifecycle.clone(),
+        months: port.months.clone(),
+        other_payslip: port.other_payslip,
+        other_run: port.other_run,
+    })
+}
+
+#[test]
+fn benefit_plan_record_pane_restores_identity_section_and_fails_closed() {
+    assert!(benefit_plan_record_section_ok(""));
+    assert!(benefit_plan_record_section_ok("overview"));
+    for rejected in ["history", "enrollments", "Overview", " overview"] {
+        assert!(!benefit_plan_record_section_ok(rejected), "{rejected} denied");
+    }
+    assert_eq!(
+        benefit_plan_list_path("acme"),
+        "/holdings/acme/people-organization/benefits/plans"
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_plan_section,
+        record_pane_props(port.clone(), "plan-1", "enrollments"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Benefit plan");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to benefit plans");
+    pane_has(
+        &denied,
+        "/holdings/acme/people-organization/benefits/plans",
+    );
+    pane_lacks(&denied, "Health Plus");
+    pane_lacks(&denied, "Acme Insurance");
+    pane_lacks(&denied, "Enrollments in this plan");
+    let overview = record_pane_texts(
+        record_pane_plan_section,
+        record_pane_props(port.clone(), "plan-1", "overview"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&overview, "Benefit plan");
+    pane_has(&overview, "Health Plus");
+    pane_has(&overview, "Acme Insurance");
+    pane_has(&overview, "Enrollments in this plan");
+    pane_lacks(
+        &overview,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    let blank = record_pane_texts(
+        record_pane_plan_section,
+        record_pane_props(port.clone(), "plan-1", ""),
+    );
+    pane_has(&blank, "Health Plus");
+    let plain = record_pane_texts(
+        record_pane_plan,
+        record_pane_props(port.clone(), "plan-1", ""),
+    );
+    pane_has(&plain, "Health Plus");
+    pane_has(&plain, "Enrollments in this plan");
+    let navigated = record_pane_texts(
+        record_pane_plan_section,
+        record_pane_props(port.clone(), "plan-missing", "overview"),
+    );
+    pane_has(
+        &navigated,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&navigated, "Health Plus");
+    pane_lacks(&navigated, "Acme Insurance");
+    pane_lacks(&navigated, "Enrollments in this plan");
+    let foreign_reads = Arc::new(AtomicUsize::new(0));
+    let foreign = record_pane_port(&RecordPanePort {
+        benefits: BenefitWorkspace {
+            plans: Vec::new(),
+            ..sample_benefits()
+        },
+        ..RecordPanePort::sample(foreign_reads)
+    });
+    let foreign_seen = record_pane_texts(
+        record_pane_plan_section,
+        record_pane_props(foreign, "plan-1", "overview"),
+    );
+    pane_has(
+        &foreign_seen,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&foreign_seen, "Health Plus");
+    pane_lacks(&foreign_seen, "Acme Insurance");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_plan_section,
+        record_pane_props(denied_port, "plan-1", "overview"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Health Plus");
+    pane_lacks(&forbidden, "Acme Insurance");
+    pane_lacks(&forbidden, "Enrollments in this plan");
+}
+
+#[test]
+fn clearance_record_pane_restores_identity_section_and_fails_closed() {
+    assert!(clearance_record_section_ok(""));
+    assert!(clearance_record_section_ok("overview"));
+    for rejected in ["history", "tasks", "Overview", " overview"] {
+        assert!(!clearance_record_section_ok(rejected), "{rejected} denied");
+    }
+    assert_eq!(
+        clearance_record_list_path("acme"),
+        "/holdings/acme/people-organization/people/clearance"
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_clearance_section,
+        record_pane_props(port.clone(), "case-1", "tasks"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Retirement clearance");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to retirement clearance");
+    pane_has(
+        &denied,
+        "/holdings/acme/people-organization/people/clearance",
+    );
+    pane_lacks(&denied, "case-1");
+    pane_lacks(&denied, "Payroll check");
+    pane_lacks(&denied, "Pat");
+    let overview = record_pane_texts(
+        record_pane_clearance_section,
+        record_pane_props(port.clone(), "case-1", "overview"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&overview, "Retirement clearance");
+    pane_has(&overview, "case-1");
+    pane_has(&overview, "offboarding · scheduled · version 3");
+    pane_has(&overview, "person-1");
+    pane_has(&overview, "Payroll check");
+    pane_has(&overview, "Pat");
+    pane_has(&overview, "Clearance owners");
+    pane_lacks(
+        &overview,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    let blank = record_pane_texts(
+        record_pane_clearance_section,
+        record_pane_props(port.clone(), "case-1", ""),
+    );
+    pane_has(&blank, "Payroll check");
+    let plain = record_pane_texts(
+        record_pane_clearance,
+        record_pane_props(port.clone(), "case-1", ""),
+    );
+    pane_has(&plain, "case-1");
+    pane_has(&plain, "Payroll check");
+    let navigated = record_pane_texts(
+        record_pane_clearance_section,
+        record_pane_props(port.clone(), "case-missing", "overview"),
+    );
+    pane_has(&navigated, "Clearance case");
+    pane_has(
+        &navigated,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&navigated, "Payroll check");
+    pane_lacks(&navigated, "person-1");
+    pane_lacks(&navigated, "Pat");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_clearance_section,
+        record_pane_props(denied_port, "case-1", "overview"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "case-1");
+    pane_lacks(&forbidden, "Payroll check");
+    pane_lacks(&forbidden, "Pat");
+}
+
+#[test]
+fn payroll_month_record_section_restores_identity_and_fails_closed() {
+    assert!(payroll_month_record_section_ok(""));
+    assert!(payroll_month_record_section_ok("overview"));
+    for rejected in ["history", "runs", "Overview", " overview"] {
+        assert!(
+            !payroll_month_record_section_ok(rejected),
+            "{rejected} denied"
+        );
+    }
+    assert_eq!(
+        payroll_month_record_list_path("acme"),
+        "/holdings/acme/people-organization/people/payroll"
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_payroll_month_section,
+        record_pane_props(port.clone(), "2026-01", "runs"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Posted payroll");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to payroll");
+    pane_has(
+        &denied,
+        "/holdings/acme/people-organization/people/payroll",
+    );
+    pane_lacks(&denied, "Gross");
+    pane_lacks(&denied, "900.00 THB");
+    let overview = record_pane_texts(
+        record_pane_payroll_month_section,
+        record_pane_props(port.clone(), "2026-01", "overview"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&overview, "Posted payroll");
+    pane_has(&overview, "2026-01");
+    pane_has(&overview, "THB");
+    pane_has(&overview, "1,000.00 THB");
+    pane_has(&overview, "900.00 THB");
+    pane_has(&overview, "Posted payroll · 2026-01");
+    pane_lacks(
+        &overview,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&overview, "Sign-in required");
+    let blank = record_pane_texts(
+        record_pane_payroll_month_section,
+        record_pane_props(port.clone(), "2026-01", ""),
+    );
+    pane_has(&blank, "Gross");
+    let regular = record_pane_texts(
+        record_pane_payroll_month,
+        record_pane_props(port.clone(), "2026-01", ""),
+    );
+    pane_has(&regular, "Posted payroll");
+    pane_has(&regular, "2026-01");
+    pane_has(&regular, "1,000.00 THB");
+    pane_has(&regular, "900.00 THB");
+    pane_lacks(
+        &regular,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&regular, "Sign-in required");
+    let navigated = record_pane_texts(
+        record_pane_payroll_month_section,
+        record_pane_props(port.clone(), "2026-02", "overview"),
+    );
+    pane_has(
+        &navigated,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&navigated, "Gross");
+    pane_lacks(&navigated, "900.00 THB");
+    pane_lacks(&navigated, "Posted payroll · 2026-01");
+    let malformed = record_pane_texts(
+        record_pane_payroll_month_section,
+        record_pane_props(port.clone(), "2026-13", "overview"),
+    );
+    pane_has(
+        &malformed,
+        "Use a calendar payroll month in YYYY-MM form.",
+    );
+    pane_lacks(&malformed, "Gross");
+    pane_lacks(&malformed, "900.00 THB");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_payroll_month_section,
+        record_pane_props(denied_port, "2026-01", "overview"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Gross");
+    pane_lacks(&forbidden, "900.00 THB");
+    pane_lacks(&forbidden, "Posted payroll · 2026-01");
+}
+
+#[test]
+fn payroll_run_record_section_restores_identity_and_fails_closed() {
+    assert!(run_record_section_ok(""));
+    assert!(run_record_section_ok("overview"));
+    for rejected in ["history", "payslips", "Overview", " overview"] {
+        assert!(!run_record_section_ok(rejected), "{rejected} denied");
+    }
+    assert_eq!(
+        run_record_list_path("acme"),
+        "/holdings/acme/people-organization/people/payroll/runs"
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_run_section,
+        record_pane_props(port.clone(), "run-1", "payslips"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Payroll run");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to payroll runs");
+    pane_has(
+        &denied,
+        "/holdings/acme/people-organization/people/payroll/runs",
+    );
+    pane_lacks(&denied, "2026-02-10");
+    pane_lacks(&denied, "2026-01-01");
+    let overview = record_pane_texts(
+        record_pane_run_section,
+        record_pane_props(port.clone(), "run-1", "overview"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&overview, "Payroll run");
+    pane_has(&overview, "2026-01-01");
+    pane_has(&overview, "2026-02-10");
+    pane_has(&overview, "draft");
+    pane_lacks(
+        &overview,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    let blank = record_pane_texts(
+        record_pane_run_section,
+        record_pane_props(port.clone(), "run-1", ""),
+    );
+    pane_has(&blank, "2026-02-10");
+    let regular = record_pane_texts(
+        record_pane_run,
+        record_pane_props(port.clone(), "run-1", ""),
+    );
+    pane_has(&regular, "Payroll run");
+    pane_has(&regular, "2026-01-01");
+    pane_has(&regular, "2026-02-10");
+    pane_has(&regular, "draft");
+    pane_lacks(
+        &regular,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&regular, "Sign-in required");
+    let other_reads = Arc::new(AtomicUsize::new(0));
+    let other_port = record_pane_port(&RecordPanePort {
+        other_run: true,
+        ..RecordPanePort::sample(other_reads)
+    });
+    let mismatched = record_pane_texts(
+        record_pane_run_section,
+        record_pane_props(other_port, "run-1", "overview"),
+    );
+    pane_has(&mismatched, "Payroll run");
+    pane_lacks(&mismatched, "2026-02-10");
+    pane_lacks(&mismatched, "2026-01-01");
+    let navigated = record_pane_texts(
+        record_pane_run_section,
+        record_pane_props(port.clone(), "run-missing", "overview"),
+    );
+    pane_has(&navigated, "Payroll run not found");
+    pane_has(
+        &navigated,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&navigated, "2026-02-10");
+    pane_lacks(&navigated, "2026-01-01");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_run_section,
+        record_pane_props(denied_port, "run-1", "overview"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "2026-02-10");
+    pane_lacks(&forbidden, "2026-01-01");
+}
+
+#[test]
+fn person_directory_record_section_restores_identity_and_fails_closed() {
+    assert!(person_record_section_ok(""));
+    for section in ["profile", "work", "pay", "access"] {
+        assert!(person_record_section_ok(section), "{section} visible");
+    }
+    for rejected in [
+        "overview",
+        "employment",
+        "compensation",
+        "history",
+        "working-time",
+        "Profile",
+        " profile",
+    ] {
+        assert!(!person_record_section_ok(rejected), "{rejected} denied");
+    }
+    assert_eq!(
+        person_record_list_path("acme"),
+        "/holdings/acme/people-organization/people/directory"
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_person_section,
+        record_pane_props(port.clone(), "person-1", "overview"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Person");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to people");
+    pane_has(
+        &denied,
+        "/holdings/acme/people-organization/people/directory",
+    );
+    pane_lacks(&denied, "Ada Lovelace");
+    pane_lacks(&denied, "ada@example.test");
+    let profile = record_pane_texts(
+        record_pane_person_section,
+        record_pane_props(port.clone(), "person-1", "profile"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&profile, "Person");
+    pane_has(&profile, "Ada Lovelace");
+    pane_has(&profile, "ada@example.test");
+    pane_has(&profile, "Engineer");
+    pane_has(&profile, "Bangkok");
+    pane_has(&profile, "active");
+    pane_lacks(
+        &profile,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    for section in ["", "work", "pay", "access"] {
+        let before = reads.load(Ordering::SeqCst);
+        let visible = record_pane_texts(
+            record_pane_person_section,
+            record_pane_props(port.clone(), "person-1", section),
+        );
+        assert!(
+            reads.load(Ordering::SeqCst) > before,
+            "{section} must read the person"
+        );
+        pane_has(&visible, "Ada Lovelace");
+    }
+    let navigated = record_pane_texts(
+        record_pane_person_section,
+        record_pane_props(port.clone(), "person-missing", "profile"),
+    );
+    pane_has(&navigated, "Person not found");
+    pane_has(
+        &navigated,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&navigated, "Ada Lovelace");
+    pane_lacks(&navigated, "ada@example.test");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_person_section,
+        record_pane_props(denied_port, "person-1", "profile"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Ada Lovelace");
+    pane_lacks(&forbidden, "ada@example.test");
+}
+
+#[test]
+fn payslip_record_section_restores_identity_and_fails_closed() {
+    assert!(payslip_record_section_ok(""));
+    assert!(payslip_record_section_ok("overview"));
+    for rejected in ["history", "export", "Overview", " overview"] {
+        assert!(!payslip_record_section_ok(rejected), "{rejected} denied");
+    }
+    assert_eq!(
+        payslip_record_list_path("acme"),
+        "/holdings/acme/people-organization/people/payslips"
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_payslip_section,
+        record_pane_props(port.clone(), "payslip-1", "export"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Issued payslip");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to payslips");
+    pane_has(
+        &denied,
+        "/holdings/acme/people-organization/people/payslips",
+    );
+    pane_lacks(&denied, "Ada Lovelace");
+    pane_lacks(&denied, "900.00 THB");
+    pane_lacks(&denied, "cafe1234");
+    let overview = record_pane_texts(
+        record_pane_payslip_section,
+        record_pane_props(port.clone(), "payslip-1", "overview"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&overview, "Issued payslip");
+    pane_has(&overview, "Ada Lovelace");
+    pane_has(&overview, "Acme Co");
+    pane_has(&overview, "2026-01-31");
+    pane_has(&overview, "1,000.00 THB");
+    pane_has(&overview, "100.00 THB");
+    pane_has(&overview, "900.00 THB");
+    pane_has(&overview, "cafe1234");
+    pane_has(&overview, "journal-1");
+    pane_lacks(
+        &overview,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&overview, "Sign-in required");
+    let blank = record_pane_texts(
+        record_pane_payslip_section,
+        record_pane_props(port.clone(), "payslip-1", ""),
+    );
+    pane_has(&blank, "Ada Lovelace");
+    let plain = record_pane_texts(
+        record_pane_payslip,
+        record_pane_props(port.clone(), "payslip-1", ""),
+    );
+    pane_has(&plain, "Ada Lovelace");
+    pane_has(&plain, "900.00 THB");
+    let regular = record_pane_texts(
+        record_pane_payslip_record,
+        record_pane_props(port.clone(), "payslip-1", ""),
+    );
+    pane_has(&regular, "Ada Lovelace");
+    pane_has(&regular, "cafe1234");
+    let navigated = record_pane_texts(
+        record_pane_payslip_section,
+        record_pane_props(port.clone(), "payslip-missing", "overview"),
+    );
+    pane_has(&navigated, "That record was not found.");
+    pane_lacks(&navigated, "Ada Lovelace");
+    pane_lacks(&navigated, "900.00 THB");
+    pane_lacks(&navigated, "cafe1234");
+    let other_reads = Arc::new(AtomicUsize::new(0));
+    let other_port = record_pane_port(&RecordPanePort {
+        other_payslip: true,
+        ..RecordPanePort::sample(other_reads)
+    });
+    let mismatched = record_pane_texts(
+        record_pane_payslip,
+        record_pane_props(other_port, "payslip-1", ""),
+    );
+    pane_has(&mismatched, "Issued payslip");
+    pane_has(
+        &mismatched,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&mismatched, "Back to payslips");
+    pane_has(
+        &mismatched,
+        "/holdings/acme/people-organization/people/payslips",
+    );
+    pane_lacks(&mismatched, "Other Person");
+    pane_lacks(&mismatched, "Ada Lovelace");
+    pane_lacks(&mismatched, "900.00 THB");
+    pane_lacks(&mismatched, "cafe1234");
+    pane_lacks(&mismatched, "Download issued payslip");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_payslip_section,
+        record_pane_props(denied_port, "payslip-1", "overview"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Ada Lovelace");
+    pane_lacks(&forbidden, "900.00 THB");
+    pane_lacks(&forbidden, "cafe1234");
+}
+
+#[test]
+fn benefit_record_section_and_pane_restore_identity_and_fail_closed() {
+    assert!(benefit_record_section_ok(""));
+    assert!(benefit_record_section_ok("overview"));
+    for rejected in ["history", "plans", "Overview", " overview"] {
+        assert!(!benefit_record_section_ok(rejected), "{rejected} denied");
+    }
+    assert_eq!(
+        benefit_record_list_path("acme"),
+        "/holdings/acme/people-organization/benefits"
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_benefit_section,
+        record_pane_props(port.clone(), "election-1", "history"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Benefit election");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to benefits");
+    pane_has(&denied, "/holdings/acme/people-organization/benefits");
+    pane_lacks(&denied, "Health Plus");
+    pane_lacks(&denied, "Ada Lovelace");
+    pane_lacks(&denied, "Plan booklet");
+    let overview = record_pane_texts(
+        record_pane_benefit_section,
+        record_pane_props(port.clone(), "election-1", "overview"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&overview, "Benefit election");
+    pane_has(&overview, "Health Plus");
+    pane_has(&overview, "Ada Lovelace");
+    pane_has(&overview, "elected");
+    pane_has(&overview, "Plan booklet");
+    pane_has(&overview, "History");
+    pane_lacks(
+        &overview,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&overview, "Sign-in required");
+    let blank = record_pane_texts(
+        record_pane_benefit_section,
+        record_pane_props(port.clone(), "election-1", ""),
+    );
+    pane_has(&blank, "Health Plus");
+    let plain = record_pane_texts(
+        record_pane_benefit,
+        record_pane_props(port.clone(), "election-1", ""),
+    );
+    pane_has(&plain, "Health Plus");
+    pane_has(&plain, "Plan booklet");
+    let regular = record_pane_texts(
+        record_pane_benefit_record,
+        record_pane_props(port.clone(), "election-1", ""),
+    );
+    pane_has(&regular, "Health Plus");
+    pane_has(&regular, "Ada Lovelace");
+    let navigated = record_pane_texts(
+        record_pane_benefit_section,
+        record_pane_props(port.clone(), "election-missing", "overview"),
+    );
+    pane_has(&navigated, "That record was not found.");
+    pane_lacks(&navigated, "Health Plus");
+    pane_lacks(&navigated, "Ada Lovelace");
+    pane_lacks(&navigated, "Plan booklet");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_benefit_section,
+        record_pane_props(denied_port, "election-1", "overview"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Health Plus");
+    pane_lacks(&forbidden, "Ada Lovelace");
+    pane_lacks(&forbidden, "Plan booklet");
+}
+
+fn record_pane_benefit_pane_section(props: RecordPaneProps) -> Element {
+    BenefitRecordPaneSection(props.port, props.slug, props.id, props.section)
+}
+
+fn record_pane_retirement_list(props: RecordPaneProps) -> Element {
+    RetirementList(props.port, props.slug)
+}
+
+fn record_pane_enrollments_list(props: RecordPaneProps) -> Element {
+    BenefitsEnrollmentsList(props.port, props.slug)
+}
+
+fn record_pane_my_benefits_list(props: RecordPaneProps) -> Element {
+    MyBenefitsList(props.port, props.slug)
+}
+
+fn record_pane_hr_section(props: RecordPaneProps) -> Element {
+    HrSettingsSection(props.port, props.slug, props.section)
+}
+
+fn record_pane_people_move(props: RecordPaneProps) -> Element {
+    PeopleMove(props.port, props.slug, props.section, props.id)
+}
+
+#[test]
+fn retirement_clearance_list_shows_only_retirement_cases_and_fails_closed() {
+    let mut data = record_pane_lifecycle();
+    data.cases.push(LifecycleCase {
+        id: "case-2".to_owned(),
+        kind: "offboarding".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 1,
+        person_id: "person-2".to_owned(),
+        engagement_id: "eng-2".to_owned(),
+        effective_at: 1000,
+        departure_reason: Some("resignation".to_owned()),
+        cutoff_effective: false,
+    });
+    data.cases.push(LifecycleCase {
+        id: "case-3".to_owned(),
+        kind: "onboarding".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 1,
+        person_id: "person-3".to_owned(),
+        engagement_id: "eng-3".to_owned(),
+        effective_at: 1000,
+        departure_reason: Some("retirement".to_owned()),
+        cutoff_effective: false,
+    });
+    let cases: Vec<&str> = retirement_cases(&data)
+        .iter()
+        .map(|case| case.id.as_str())
+        .collect();
+    assert_eq!(cases, vec!["case-1"]);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut sample = RecordPanePort::sample(Arc::clone(&reads));
+    sample.lifecycle = data;
+    let port = record_pane_port(&sample);
+    let shown = record_pane_texts(
+        record_pane_retirement_list,
+        record_pane_props(port.clone(), "", ""),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&shown, "Retirement clearance");
+    pane_has(&shown, "offboarding · scheduled");
+    pane_has(&shown, "Person person-1 · version 3");
+    pane_has(&shown, "case-1");
+    pane_has(&shown, "Payroll check");
+    pane_has(&shown, "pending · payroll");
+    pane_lacks(&shown, "case-2");
+    pane_lacks(&shown, "case-3");
+    pane_lacks(&shown, "person-2");
+    pane_lacks(&shown, "Sign-in required");
+    let mut empty = RecordPanePort::sample(Arc::clone(&reads));
+    empty.lifecycle.cases.clear();
+    empty.lifecycle.tasks.clear();
+    let empty_shown = record_pane_texts(
+        record_pane_retirement_list,
+        record_pane_props(record_pane_port(&empty), "", ""),
+    );
+    pane_has(&empty_shown, "No retirement cases");
+    pane_lacks(&empty_shown, "case-1");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_retirement_list,
+        record_pane_props(denied_port, "", ""),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "case-1");
+    pane_lacks(&forbidden, "Payroll check");
+    pane_lacks(&forbidden, "person-1");
+}
+
+#[test]
+fn benefit_enrollments_list_restores_elections_and_fails_closed() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let shown = record_pane_texts(
+        record_pane_enrollments_list,
+        record_pane_props(port, "", ""),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&shown, "Benefit enrollments");
+    pane_has(&shown, "2 of 2 enrollments");
+    pane_has(&shown, "Health Plus");
+    pane_has(&shown, "Ada Lovelace · elected · 2026-02-01");
+    pane_has(&shown, "500.00 THB");
+    pane_lacks(&shown, "Sign-in required");
+    pane_lacks(&shown, "No enrollments yet");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_enrollments_list,
+        record_pane_props(denied_port, "", ""),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Health Plus");
+    pane_lacks(&forbidden, "2 of 2 enrollments");
+}
+
+#[test]
+fn my_benefits_list_uses_personal_scope_and_fails_closed() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let shown = record_pane_texts(
+        record_pane_my_benefits_list,
+        record_pane_props(port, "", ""),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&shown, "My benefits");
+    pane_has(&shown, "Health Plus");
+    pane_has(&shown, "Ada Lovelace");
+    pane_lacks(&shown, "Sign-in required");
+    let rec = Rec::new(200, &benefits_body());
+    let http_port = http(rec.clone());
+    let workspace = run(http_port.get_benefits(true)).expect("personal benefits");
+    assert_eq!(workspace.elections.len(), 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-benefits-personal"), Some("1"));
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_my_benefits_list,
+        record_pane_props(denied_port, "", ""),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Health Plus");
+    pane_lacks(&forbidden, "Ada Lovelace");
+}
+
+#[test]
+fn hr_settings_levels_section_preselects_levels_and_fails_closed() {
+    assert!(hr_settings_section_ok("levels"));
+    assert!(!hr_settings_section_ok("bogus"));
+    assert_eq!(hr_settings_initial_topic("levels"), "levels");
+    assert_eq!(hr_settings_initial_topic("bogus"), "");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let shown = record_pane_texts(
+        record_pane_hr_section,
+        record_pane_props(port, "", "levels"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 2);
+    pane_has(&shown, "HR settings");
+    pane_has(&shown, "Level 1");
+    pane_has(&shown, "rank 10");
+    pane_has(&shown, "1 of 1 records");
+    pane_lacks(&shown, "Sign-in required");
+    pane_lacks(&shown, "Back to HR settings");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::sample(Arc::clone(
+        &denied_reads,
+    )));
+    let denied = record_pane_texts(
+        record_pane_hr_section,
+        record_pane_props(denied_port, "", "bogus"),
+    );
+    assert_eq!(denied_reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Back to HR settings");
+    pane_has(
+        &denied,
+        "/holdings/acme/people-organization/people/hr-settings",
+    );
+    pane_lacks(&denied, "Level 1");
+    let failing_reads = Arc::new(AtomicUsize::new(0));
+    let failing_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&failing_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_hr_section,
+        record_pane_props(failing_port, "", "levels"),
+    );
+    assert!(failing_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Level 1");
+}
+
+#[test]
+fn people_move_accepts_valid_sources_and_fails_closed() {
+    for kind in ["person", "position", "department"] {
+        assert!(people_move_kind_ok(kind), "{kind} is a legacy move kind");
+    }
+    assert!(people_move_kind_ok(" position "));
+    assert!(!people_move_kind_ok("bogus"));
+    assert!(!people_move_kind_ok("company"));
+    assert!(!people_move_kind_ok("level"));
+    assert!(!people_move_kind_ok(""));
+    assert!(people_move_pair_ok("position", "pos-1"));
+    assert!(people_move_pair_ok(" position ", " pos-1 "));
+    assert!(people_move_pair_ok("position", "pos_1.x:y-2"));
+    assert!(people_move_pair_ok("person", "person-1"));
+    assert!(people_move_pair_ok("person", "p1"));
+    assert!(people_move_pair_ok("department", "dept-1"));
+    assert!(people_move_pair_ok(" department ", " dept-1 "));
+    assert!(!people_move_pair_ok("company", "co-1"));
+    assert!(!people_move_pair_ok("level", "lvl-1"));
+    assert!(!people_move_pair_ok("", "pos-1"));
+    assert!(!people_move_pair_ok("position", ""));
+    assert!(!people_move_pair_ok("person", " "));
+    assert!(!people_move_pair_ok("department", "dept 1"));
+    assert!(!people_move_pair_ok("position", "bad id!"));
+    assert!(!people_move_pair_ok("position", "pos/1"));
+    assert!(!people_move_pair_ok("position", "pos%1"));
+    assert!(!people_move_pair_ok("person", &"p".repeat(181)));
+    assert_eq!(
+        people_move_review_path("acme", "position", " pos-1 ", "level", " lvl-1 "),
+        Some(
+            "/holdings/acme/people-organization/people/move/review?kind=position&id=pos-1&targetKind=level&targetId=lvl-1"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        people_move_review_path("acme", "position", "pos-1", "department", "dept-1"),
+        Some(
+            "/holdings/acme/people-organization/people/move/review?kind=position&id=pos-1&targetKind=department&targetId=dept-1"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        people_move_review_path("acme", "person", "person-1", "position", "pos-1"),
+        Some(
+            "/holdings/acme/people-organization/people/move/review?kind=person&id=person-1&targetKind=position&targetId=pos-1"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        people_move_review_path("acme", "department", "dept-1", "branch", "main-1"),
+        Some(
+            "/holdings/acme/people-organization/people/move/review?kind=department&id=dept-1&targetKind=branch&targetId=main-1"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        people_move_review_path("acme", "person", "person-1", "department", "dept-1"),
+        None
+    );
+    assert_eq!(
+        people_move_review_path("acme", "position", "pos-1", "branch", "main-1"),
+        None
+    );
+    assert_eq!(
+        people_move_review_path("acme", "position", "pos-1", "level", "lvl 1"),
+        None
+    );
+    assert_eq!(
+        people_move_review_path("acme", "person", "bad id!", "position", "pos-1"),
+        None
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let person_allowed = record_pane_texts(
+        record_pane_people_move,
+        record_pane_props(port.clone(), "person-1", "person"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&person_allowed, "Move item");
+    pane_has(&person_allowed, "Choose a destination");
+    pane_has(&person_allowed, "person person-1");
+    pane_lacks(&person_allowed, "Sign-in required");
+    pane_lacks(
+        &person_allowed,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    let department_allowed = record_pane_texts(
+        record_pane_people_move,
+        record_pane_props(port.clone(), "dept-1", "department"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 2);
+    pane_has(&department_allowed, "Choose a destination");
+    pane_has(&department_allowed, "department dept-1");
+    pane_lacks(&department_allowed, "Sign-in required");
+    pane_lacks(
+        &department_allowed,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    let allowed = record_pane_texts(
+        record_pane_people_move,
+        record_pane_props(port.clone(), "pos-1", "position"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 3);
+    pane_has(&allowed, "Choose a destination");
+    pane_has(&allowed, "position pos-1");
+    pane_has(&allowed, "Choose a destination to continue.");
+    pane_lacks(&allowed, "Sign-in required");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::sample(Arc::clone(&denied_reads)));
+    let denied = record_pane_texts(
+        record_pane_people_move,
+        record_pane_props(denied_port, "pos-1", "company"),
+    );
+    assert_eq!(denied_reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Move item");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&denied, "Choose a destination");
+    let missing = record_pane_texts(
+        record_pane_people_move,
+        record_pane_props(port, "pos-9", "position"),
+    );
+    pane_has(&missing, "Move item");
+    pane_has(
+        &missing,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_lacks(&missing, "Choose a destination");
+    let failing_reads = Arc::new(AtomicUsize::new(0));
+    let failing_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&failing_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_people_move,
+        record_pane_props(failing_port, "pos-1", "position"),
+    );
+    assert!(failing_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Choose a destination");
+    pane_lacks(&forbidden, "position pos-1");
+}
+
+#[test]
+fn benefit_record_pane_section_restores_identity_and_fails_closed() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = record_pane_port(&RecordPanePort::sample(Arc::clone(&reads)));
+    let denied = record_pane_texts(
+        record_pane_benefit_pane_section,
+        record_pane_props(port.clone(), "election-1", "history"),
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    pane_has(&denied, "Benefit election");
+    pane_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    pane_has(&denied, "Back to benefits");
+    pane_has(&denied, "/holdings/acme/people-organization/benefits");
+    pane_lacks(&denied, "Health Plus");
+    pane_lacks(&denied, "Ada Lovelace");
+    let overview = record_pane_texts(
+        record_pane_benefit_pane_section,
+        record_pane_props(port.clone(), "election-1", "overview"),
+    );
+    assert!(reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&overview, "Benefit election");
+    pane_has(&overview, "Health Plus");
+    pane_has(&overview, "Ada Lovelace");
+    pane_has(&overview, "elected");
+    pane_has(&overview, "Plan booklet");
+    pane_lacks(&overview, "Sign-in required");
+    let navigated = record_pane_texts(
+        record_pane_benefit_pane_section,
+        record_pane_props(port, "election-missing", "overview"),
+    );
+    pane_has(&navigated, "That record was not found.");
+    pane_lacks(&navigated, "Health Plus");
+    pane_lacks(&navigated, "Plan booklet");
+    let denied_reads = Arc::new(AtomicUsize::new(0));
+    let denied_port = record_pane_port(&RecordPanePort::failing(
+        Arc::clone(&denied_reads),
+        PeopleError::Unauthorized,
+    ));
+    let forbidden = record_pane_texts(
+        record_pane_benefit_pane_section,
+        record_pane_props(denied_port, "election-1", "overview"),
+    );
+    assert!(denied_reads.load(Ordering::SeqCst) >= 1);
+    pane_has(&forbidden, "Sign-in required");
+    pane_lacks(&forbidden, "Health Plus");
+    pane_lacks(&forbidden, "Plan booklet");
+}
+
+#[test]
+fn unassigned_directory_rows_and_record_sections_fail_closed() {
+    fn roster(person_id: &str, position_id: Option<&str>) -> LifecycleRoster {
+        LifecycleRoster {
+            person_id: person_id.to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            engagement_id: Some("eng-1".to_owned()),
+            position_id: position_id.map(str::to_owned),
+            manager_person_id: None,
+            status: "active".to_owned(),
+        }
+    }
+    fn data(roster: Vec<LifecycleRoster>) -> LifecycleData {
+        LifecycleData {
+            cases: Vec::new(),
+            tasks: Vec::new(),
+            positions: Vec::new(),
+            nodes: vec![
+                LifecycleNode {
+                    id: "co-1".to_owned(),
+                    name: "Acme".to_owned(),
+                    kind: "company".to_owned(),
+                },
+                LifecycleNode {
+                    id: "dept-1".to_owned(),
+                    name: "Operations".to_owned(),
+                    kind: "department".to_owned(),
+                },
+            ],
+            roster,
+            clearance_owners: Vec::new(),
+            can_prepare: false,
+            can_manage: true,
+            can_review: false,
+            settings: LifecycleSettings::default(),
+            purchase: None,
+        }
+    }
+    let open = data(vec![roster("person-1", None), roster("person-2", Some("pos-1"))]);
+    let rows = explorer_rows(&open, "unassigned");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "co-1");
+    assert_eq!(rows[0].title, "Acme");
+    assert_eq!(rows[0].sub, "Without position");
+    assert!(explorer_available_kinds(&open).contains(&"unassigned"));
+    let assigned = data(vec![roster("person-1", Some("pos-1"))]);
+    assert!(explorer_rows(&assigned, "unassigned").is_empty());
+    assert!(!explorer_available_kinds(&assigned).contains(&"unassigned"));
+    assert!(unassigned_record_section_ok(""));
+    assert!(unassigned_record_section_ok("overview"));
+    assert!(unassigned_record_section_ok("positions"));
+    assert!(!unassigned_record_section_ok("people"));
+    assert!(!unassigned_record_section_ok("settings"));
+    assert!(!unassigned_record_section_ok(" overview"));
+    assert_eq!(unassigned_record_tab(""), Some("Overview"));
+    assert_eq!(unassigned_record_tab("overview"), Some("Overview"));
+    assert_eq!(unassigned_record_tab("positions"), Some("Positions"));
+    assert_eq!(unassigned_record_tab("people"), None);
+    assert_eq!(
+        unassigned_list_path("acme"),
+        "/holdings/acme/people-organization/people/directory/unassigned"
+    );
+}
+
+#[test]
+fn level_directory_rows_dedup_first_position_and_default_tab() {
+    fn position(id: &str, title: &str, level_id: Option<&str>) -> LifecyclePosition {
+        LifecyclePosition {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            version: 1,
+            package_id: None,
+            branch_id: None,
+            department_id: None,
+            level_id: level_id.map(str::to_owned),
+            active: true,
+        }
+    }
+    let data = LifecycleData {
+        cases: Vec::new(),
+        tasks: Vec::new(),
+        positions: vec![
+            position("pos-1", "Engineer", Some("lvl-1")),
+            position("pos-2", "Senior Engineer", Some("lvl-1")),
+            position("pos-3", "Floater", None),
+            position("pos-4", "Manager", Some("lvl-2")),
+        ],
+        nodes: Vec::new(),
+        roster: Vec::new(),
+        clearance_owners: Vec::new(),
+        can_prepare: false,
+        can_manage: true,
+        can_review: false,
+        settings: LifecycleSettings::default(),
+        purchase: None,
+    };
+    let rows = explorer_rows(&data, "level");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "lvl-1");
+    assert_eq!(rows[0].title, "lvl-1");
+    assert_eq!(rows[0].sub, "Engineer");
+    assert_eq!(rows[1].id, "lvl-2");
+    assert_eq!(rows[1].sub, "Manager");
+    assert!(explorer_available_kinds(&data).contains(&"level"));
+    assert_eq!(explorer_default_tab("level"), "Overview");
+    assert_eq!(explorer_default_tab("person"), "Profile");
+}
+
+#[test]
+fn payroll_settings_access_denies_only_when_both_sources_unauthorized() {
+    let denied = PeopleError::Unauthorized;
+    let down = PeopleError::Unavailable("down".to_owned());
+    let ready_a = 1;
+    let ready_b = 2;
+    assert_eq!(
+        payroll_settings_access(&View::Ready(&ready_a), &View::Ready(&ready_b)),
+        (false, false, false)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Fail(&denied), &View::Fail(&denied)),
+        (true, true, true)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Fail(&denied), &View::Ready(&ready_b)),
+        (false, true, false)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Ready(&ready_a), &View::Fail(&denied)),
+        (false, false, true)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Fail(&down), &View::Fail(&down)),
+        (false, false, false)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Fail(&PeopleError::NotFound), &View::Ready(&ready_b)),
+        (false, false, false)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Wait, &View::Ready(&ready_b)),
+        (false, false, false)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Ready(&ready_a), &View::Wait),
+        (false, false, false)
+    );
+    assert_eq!(
+        payroll_settings_access(&View::Wait, &View::Fail(&denied)),
+        (false, false, false)
+    );
+}
+
+#[test]
+fn evaluation_graph_labels_missing_reasons_and_nonfinite_rows() {
+    assert_eq!(graph_kind_label("pay"), "Performance & compensation");
+    assert_eq!(graph_kind_label("work"), "Work difficulty & compensation");
+    assert_eq!(graph_kind_label("skill"), "Skills & performance");
+    assert_eq!(graph_kind_label("foreign"), "Skills & performance");
+    assert_eq!(graph_kind_label(" pay "), "Performance & compensation");
+    assert_eq!(graph_conclusion_label("unassessed"), "Not assessed");
+    assert_eq!(
+        graph_conclusion_label("insufficient_evidence"),
+        "Insufficient evidence"
+    );
+    assert_eq!(graph_conclusion_label("meets_role"), "Meets role requirements");
+    assert_eq!(graph_conclusion_label("confirmed_gap"), "Confirmed skill gap");
+    assert_eq!(graph_conclusion_label("foreign"), "Not assessed");
+    fn row(
+        key: &str,
+        fit: Option<f64>,
+        performance: Option<f64>,
+        comp_missing: Option<&str>,
+    ) -> EvaluationGraphRow {
+        EvaluationGraphRow {
+            key: key.to_owned(),
+            name: format!("Person {key}"),
+            job_title: "Engineer".to_owned(),
+            department: None,
+            status: None,
+            fit,
+            performance,
+            difficulty: Some(2.0),
+            responsibility: Some(4.0),
+            coverage: 80.0,
+            conclusion: "unassessed".to_owned(),
+            compa_ratio: Some(110.0),
+            comp_missing: comp_missing.map(str::to_owned),
+        }
+    }
+    let workspace = EvaluationGraphWorkspace {
+        rows: vec![
+            row("eng-1", Some(f64::NAN), Some(4.0), None),
+            row("eng-2", Some(90.0), Some(f64::INFINITY), Some("No approved band")),
+            row("eng-3", Some(90.0), Some(4.0), Some("No approved band")),
+        ],
+        can_compensation: true,
+    };
+    let points = graph_points(&workspace, "skill", false);
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].key, "eng-3");
+    assert_eq!(points[0].status, "Not assessed");
+    let missing = graph_missing(&workspace, "skill", false);
+    assert_eq!(missing.len(), 2);
+    assert_eq!(missing[0].0, "Person eng-1");
+    assert_eq!(missing[0].1, "Unassessed skill fit, performance or actual work");
+    assert_eq!(missing[1].0, "Person eng-2");
+    let pay_missing = graph_missing(&workspace, "pay", false);
+    assert_eq!(pay_missing.len(), 1);
+    assert_eq!(pay_missing[0].0, "Person eng-2");
+    assert_eq!(pay_missing[0].1, "No approved band");
+}
+
+#[test]
+fn users_access_entry_row_and_roles_filter_contract() {
+    fn entry(id: &str, kind: &str, access_status: Option<&str>) -> AccessEntry {
+        AccessEntry {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            label: "Ada Lovelace".to_owned(),
+            email: Some("ada@example.test".to_owned()),
+            user_id: None,
+            person_id: Some("person-1".to_owned()),
+            connection_id: Some("conn-1".to_owned()),
+            external_id: None,
+            source: "ERPX".to_owned(),
+            status: "active".to_owned(),
+            account: "Directory object".to_owned(),
+            sync: "Local record".to_owned(),
+            access_status: access_status.map(str::to_owned),
+            nodes: vec!["company-1".to_owned()],
+        }
+    }
+    let granted = access_entry_row(&entry("person:1", "person", Some("Granted")));
+    assert_eq!(granted.id, "person:1");
+    assert_eq!(granted.title, "Ada Lovelace");
+    assert_eq!(granted.sub, "person · active · ada@example.test");
+    assert_eq!(granted.amount, "Granted");
+    let plain = access_entry_row(&entry("group:1", "group", None));
+    assert_eq!(plain.amount, "Directory object");
+    let items = vec![
+        entry("person:1", "person", None),
+        entry("group:1", "group", None),
+        entry("identity:1", "identity", None),
+    ];
+    assert_eq!(filter_access_entries(&items, "roles").len(), 3);
+    assert_eq!(filter_access_entries(&items, "users").len(), 1);
 }
