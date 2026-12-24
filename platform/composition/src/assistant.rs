@@ -122,6 +122,12 @@ fn access() -> WorkAuthorizationRequest {
     }
 }
 
+fn provider_env(simulation_enabled: bool) -> AiProviderEnv {
+    let mut env = crate::agent_ai_providers::ai_provider_env_from_environment();
+    env.simulation_enabled = simulation_enabled;
+    env
+}
+
 /// Force the authorizer's higher-ranked closure signature so the lent unit
 /// and the sealed context share one lifetime inside the returned future.
 fn hrtb_action<T, F>(action: F) -> F
@@ -146,7 +152,6 @@ struct Target {
     company: CompanyId,
     origin: String,
     pool: DatabasePool,
-    production: bool,
     simulation: bool,
 }
 
@@ -167,7 +172,6 @@ impl AssistantAuthority {
                 String,
                 DatabasePool,
                 bool,
-                bool,
             ),
         >,
     ) -> Self {
@@ -184,7 +188,6 @@ impl AssistantAuthority {
                             company,
                             origin,
                             pool,
-                            production,
                             simulation,
                         )| {
                             (
@@ -196,7 +199,6 @@ impl AssistantAuthority {
                                     company,
                                     origin,
                                     pool,
-                                    production,
                                     simulation,
                                 },
                             )
@@ -519,7 +521,6 @@ impl AssistantAskHttpBackend for AssistantAuthority {
                 let facts = context_facts(current, &target);
                 let company_id = target.company.as_str().to_owned();
                 let pool = target.pool.clone();
-                let production = target.production;
                 let simulation = target.simulation;
                 let ask = ask.clone();
                 let key = key.clone();
@@ -538,13 +539,7 @@ impl AssistantAskHttpBackend for AssistantAuthority {
                             transport: crate::guided_intake::transport(),
                             simulation,
                         });
-                    let env = AiProviderEnv {
-                        production,
-                        deployment_base_url: std::env::var("AI_BASE_URL").ok(),
-                        deployment_model: std::env::var("AI_MODEL").ok(),
-                        deployment_api_key: std::env::var("AI_API_KEY").ok(),
-                        simulation_enabled: simulation,
-                    };
+                    let env = provider_env(simulation);
                     let context = PgAssistantAskContext {
                         ask: AssistantAskContext {
                             company_id,
@@ -595,7 +590,6 @@ pub fn mount(
         && std::env::var("ERPX_ENVIRONMENT").as_deref() == Ok("local")
         && std::env::var("ERPX_AI_ADAPTER").as_deref() == Ok("deterministic-v1")
         && std::env::var("ERPX_BROWSER_SIMULATION").is_ok();
-    let production = std::env::var("NODE_ENV").as_deref() == Ok("production");
     let policy = config.account_policy();
     let mut targets = Vec::new();
     for (index, holding) in config.holdings.iter().enumerate() {
@@ -621,7 +615,6 @@ pub fn mount(
             CompanyId::new(company).map_err(|_| ERROR)?,
             format!("https://{}", holding.host),
             pools[index + 1].clone(),
-            production,
             simulation && holding.registration.slug == THAI_HOTEL_SIMULATION_SLUG,
         ));
     }
@@ -686,6 +679,12 @@ mod tests {
         }])
         .unwrap();
         let _merged = view.merge(ask);
+    }
+
+    #[test]
+    fn provider_env_keeps_slug_simulation_gate() {
+        assert!(provider_env(true).simulation_enabled);
+        assert!(!provider_env(false).simulation_enabled);
     }
 
     #[test]

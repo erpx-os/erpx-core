@@ -14133,16 +14133,7 @@ async fn assemble_checked(
         let mut executive_events_targets = Vec::new();
         let mut executive_ezze_targets = Vec::new();
         let executive_generation_provider = Arc::new(
-            erpx_agent_server::public::guided_intake_ports::AiProviderEnv {
-                production: std::env::var("NODE_ENV").as_deref() == Ok("production"),
-                deployment_base_url: std::env::var("AI_BASE_URL").ok(),
-                deployment_model: std::env::var("AI_MODEL").ok(),
-                deployment_api_key: std::env::var("AI_API_KEY").ok(),
-                simulation_enabled: std::env::var("NODE_ENV").as_deref() == Ok("development")
-                    && std::env::var("ERPX_ENVIRONMENT").as_deref() == Ok("local")
-                    && std::env::var("ERPX_AI_ADAPTER").as_deref() == Ok("deterministic-v1")
-                    && std::env::var("ERPX_BROWSER_SIMULATION").is_ok(),
-            },
+            crate::agent_ai_providers::ai_provider_env_from_environment(),
         );
         let mut quality_targets = Vec::new();
         let mut quality_work_context_targets = Vec::new();
@@ -25001,18 +24992,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             let generation_backend = Arc::new(
                 crate::agent_menu_generation::MenuGenerationHttpBackendImpl::new(
                     agent_pools.clone(),
-                    erpx_agent_server::public::guided_intake_ports::AiProviderEnv {
-                        production: std::env::var("NODE_ENV").as_deref() == Ok("production"),
-                        deployment_base_url: std::env::var("AI_BASE_URL").ok(),
-                        deployment_model: std::env::var("AI_MODEL").ok(),
-                        deployment_api_key: std::env::var("AI_API_KEY").ok(),
-                        simulation_enabled: std::env::var("NODE_ENV").as_deref()
-                            == Ok("development")
-                            && std::env::var("ERPX_ENVIRONMENT").as_deref() == Ok("local")
-                            && std::env::var("ERPX_AI_ADAPTER").as_deref()
-                                == Ok("deterministic-v1")
-                            && std::env::var("ERPX_BROWSER_SIMULATION").is_ok(),
-                    },
+                    crate::agent_ai_providers::ai_provider_env_from_environment(),
                     crate::agent_ai_providers::credential_keys_from_environment(),
                     config.supplementary_menu_approved(),
                 ),

@@ -8,6 +8,7 @@
 //! The authority effect stages work-context and IAM fences, then clears the
 //! bootstrap assertions on that same unit.
 
+use crate::agent_ai_providers::ai_provider_env_from_environment;
 #[cfg(feature = "private-field-api")]
 use crate::private_development_api::DevelopmentApiConfiguration;
 use erpx_agent_server::public::governance::{AssistantGovernance, AssistantPolicy};
@@ -602,7 +603,6 @@ struct Target {
     company: CompanyId,
     origin: String,
     ai: Arc<dyn GuidedIntakeAi>,
-    production: bool,
     simulation: bool,
 }
 
@@ -623,7 +623,6 @@ impl GuidedIntakeAuthority {
                 String,
                 Arc<dyn GuidedIntakeAi>,
                 bool,
-                bool,
             ),
         >,
     ) -> Self {
@@ -631,8 +630,8 @@ impl GuidedIntakeAuthority {
             targets: Arc::new(
                 targets
                     .into_iter()
-                    .map(|(key, authorizer, policy, holding, company, origin, ai, production, simulation)| {
-                        (key, Target { authorizer, policy, holding, company, origin, ai, production, simulation })
+                    .map(|(key, authorizer, policy, holding, company, origin, ai, simulation)| {
+                        (key, Target { authorizer, policy, holding, company, origin, ai, simulation })
                     })
                     .collect(),
             ),
@@ -686,7 +685,6 @@ impl GuidedIntakeAuthority {
             let company = target.company.clone();
             let holding = target.holding.clone();
             let origin = target.origin.clone();
-            let production = target.production;
             let simulation = target.simulation;
             let authorizer = target.authorizer.clone();
             let action = hrtb_action::<GuidedIntakeResultOrOptions, _>(
@@ -699,7 +697,6 @@ impl GuidedIntakeAuthority {
                             key: key.clone().unwrap_or_else(|| format!("intake:{now}")),
                             input: input.clone(),
                             ai: ai.clone(),
-                            production,
                             simulation,
                             now,
                         },
@@ -842,7 +839,6 @@ struct IntakeFacts {
     key: String,
     input: Option<PrepareInput>,
     ai: Arc<dyn GuidedIntakeAi>,
-    production: bool,
     simulation: bool,
 }
 
@@ -852,7 +848,6 @@ struct IntakeContext<'a> {
     key: String,
     input: Option<PrepareInput>,
     ai: Arc<dyn GuidedIntakeAi>,
-    production: bool,
     simulation: bool,
     now: i64,
 }
@@ -865,7 +860,6 @@ impl IntakeFacts {
             key,
             input,
             ai,
-            production,
             simulation,
             now,
         } = ctx;
@@ -904,10 +898,15 @@ impl IntakeFacts {
             key,
             input,
             ai,
-            production,
             simulation,
         }
     }
+}
+
+fn provider_env(simulation: bool) -> AiProviderEnv {
+    let mut env = ai_provider_env_from_environment();
+    env.simulation_enabled = simulation;
+    env
 }
 
 async fn build_and_run(
@@ -939,7 +938,6 @@ async fn build_and_run(
         key,
         input,
         ai,
-        production,
         simulation,
     } = facts;
     let actor = GuidedIntakeActor {
@@ -1015,13 +1013,7 @@ async fn build_and_run(
     .await
     .map_err(|_| unavailable())?;
 
-    let env = AiProviderEnv {
-        production,
-        deployment_base_url: std::env::var("AI_BASE_URL").ok(),
-        deployment_model: std::env::var("AI_MODEL").ok(),
-        deployment_api_key: std::env::var("AI_API_KEY").ok(),
-        simulation_enabled: simulation,
-    };
+    let env = provider_env(simulation);
     let provider = match resolve_ai_provider(
         connection,
         company.as_str(),
@@ -1157,7 +1149,6 @@ pub fn authority(
         && std::env::var("ERPX_ENVIRONMENT").as_deref() == Ok("local")
         && std::env::var("ERPX_AI_ADAPTER").as_deref() == Ok("deterministic-v1")
         && std::env::var("ERPX_BROWSER_SIMULATION").is_ok();
-    let production = std::env::var("NODE_ENV").as_deref() == Ok("production");
     let ai = transport();
     let mut targets = Vec::new();
     for (index, holding) in config.holdings.iter().enumerate() {
@@ -1184,7 +1175,6 @@ pub fn authority(
             CompanyId::new(company).map_err(|_| ERROR)?,
             format!("https://{}", holding.host),
             ai.clone(),
-            production,
             simulation
                 && holding.registration.slug
                     == erpx_agent_server::public::guided_intake_ports::THAI_HOTEL_SIMULATION_SLUG,
