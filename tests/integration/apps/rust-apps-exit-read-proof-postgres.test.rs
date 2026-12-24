@@ -516,6 +516,26 @@ fn post_detail_read_allowed_denied_missing_and_reread() {
             .unwrap();
             assert_eq!(foreign["id"], "post-f");
             assert_eq!(foreign["body"], "Foreign hello");
+            denied(
+                detail(
+                    &pool,
+                    social_scope("other", "foreign", "grant-foreign", now),
+                    "post-a",
+                    true,
+                )
+                .await,
+                "POST_NOT_FOUND",
+                FailureKind::NotFound,
+            );
+            let foreign_again = detail(
+                &pool,
+                social_scope("other", "foreign", "grant-foreign", now),
+                "post-f",
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(foreign_again, foreign);
             let again = detail(&pool, reader(), "post-a", true).await.unwrap();
             assert_eq!(again, card);
             sqlx::query("UPDATE social_posts SET body='Holding hello renamed',updated_at=$1 WHERE id='post-a'")
