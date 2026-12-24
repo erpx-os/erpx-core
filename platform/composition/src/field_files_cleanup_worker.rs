@@ -2,21 +2,28 @@ use crate::field_files_runtime_configuration::FieldFilesProviderTarget;
 use erpx_files_server::public::{
     attachment_scan::AttachmentScanScope,
     field_visit_upload::{
-        LocalFieldQuarantineWriter, expire_field_drafts, next_field_cleanup_candidate,
-        reconcile_field_upload_object,
+        FieldCleanupTransactions, LocalFieldQuarantineWriter, expire_field_drafts,
+        next_field_cleanup_candidate, reconcile_field_upload_object,
     },
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
-use std::path::PathBuf;
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind};
+use sqlx::PgConnection;
+use std::path::{Path, PathBuf};
 
 pub struct FieldFilesCleanupWorker<C> {
-    pub transactions: crate::files_system_scan::DevelopmentFilesScanTransactions<C>,
-    pub writer: LocalFieldQuarantineWriter,
-    pub clock: std::sync::Arc<C>,
+    transactions: crate::files_system_scan::DevelopmentFilesScanTransactions<C>,
+    writer: LocalFieldQuarantineWriter,
+    clock: std::sync::Arc<C>,
     files_binding: String,
     scope: AttachmentScanScope,
+    root: PathBuf,
     cursor: Option<String>,
+}
+struct BoundCleanupTransactions<C> {
+    inner: crate::files_system_scan::DevelopmentFilesScanTransactions<C>,
+    files_binding: String,
+    scope: AttachmentScanScope,
 }
 fn invalid() -> BusinessError {
     BusinessError::new(
@@ -24,6 +31,106 @@ fn invalid() -> BusinessError {
         "FIELD_FILES_CONFIGURATION_INVALID",
         "The configured Field file providers are unavailable.",
     )
+}
+fn require_scope(
+    files_binding: &str,
+    scope: &AttachmentScanScope,
+    bound_binding: &str,
+    bound_scope: &AttachmentScanScope,
+) -> Result<(), BusinessError> {
+    if files_binding != bound_binding || scope != bound_scope {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn require_company(bound: &CompanyId, company: &CompanyId) -> Result<(), BusinessError> {
+    if bound != company {
+        return Err(invalid());
+    }
+    Ok(())
+}
+impl<C: Clock + Send + Sync + 'static> FieldCleanupTransactions
+    for BoundCleanupTransactions<C>
+{
+    async fn metadata<T, F>(&self, work: F) -> Result<T, PgTransactionError<BusinessError>>
+    where
+        T: Send + 'static,
+        F: for<'a> Fn(
+                &'a mut PgConnection,
+                &'a CompanyId,
+            ) -> PgWorkFuture<'a, T, BusinessError>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        require_scope(
+            self.inner.files_binding(),
+            self.inner.scope(),
+            &self.files_binding,
+            &self.scope,
+        )
+        .map_err(PgTransactionError::Business)?;
+        let inner = self.inner.clone();
+        let files_binding = self.files_binding.clone();
+        let scope = self.scope.clone();
+        self.inner
+            .metadata(move |c, company| {
+                let work = work.clone();
+                let inner = inner.clone();
+                let files_binding = files_binding.clone();
+                let scope = scope.clone();
+                Box::pin(async move {
+                    require_scope(
+                        inner.files_binding(),
+                        inner.scope(),
+                        &files_binding,
+                        &scope,
+                    )?;
+                    require_company(&scope.company_id, company)?;
+                    work(c, company).await
+                })
+            })
+            .await
+    }
+    async fn physical<T, F>(&self, work: F) -> Result<T, PgTransactionError<BusinessError>>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a mut PgConnection,
+                &'a CompanyId,
+            ) -> PgWorkFuture<'a, T, BusinessError>
+            + Send
+            + 'static,
+    {
+        require_scope(
+            self.inner.files_binding(),
+            self.inner.scope(),
+            &self.files_binding,
+            &self.scope,
+        )
+        .map_err(PgTransactionError::Business)?;
+        let inner = self.inner.clone();
+        let files_binding = self.files_binding.clone();
+        let scope = self.scope.clone();
+        self.inner
+            .physical(move |c, company| {
+                let inner = inner;
+                let files_binding = files_binding;
+                let scope = scope;
+                Box::pin(async move {
+                    require_scope(
+                        inner.files_binding(),
+                        inner.scope(),
+                        &files_binding,
+                        &scope,
+                    )?;
+                    require_company(&scope.company_id, company)?;
+                    work(c, company).await
+                })
+            })
+            .await
+    }
 }
 fn bound_root(
     files_binding: &str,
@@ -54,6 +161,7 @@ impl<C: Clock + Send + Sync + 'static> FieldFilesCleanupWorker<C> {
             clock,
             files_binding: binding,
             scope,
+            root,
             cursor: None,
         })
     }
@@ -63,13 +171,24 @@ impl<C: Clock + Send + Sync + 'static> FieldFilesCleanupWorker<C> {
     pub fn scope(&self) -> &AttachmentScanScope {
         &self.scope
     }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn writer(&self) -> &LocalFieldQuarantineWriter {
+        &self.writer
+    }
+    pub fn transactions(
+        &self,
+    ) -> &crate::files_system_scan::DevelopmentFilesScanTransactions<C> {
+        &self.transactions
+    }
     fn require_current(&self) -> Result<(), BusinessError> {
-        if self.transactions.files_binding() != self.files_binding
-            || self.transactions.scope() != &self.scope
-        {
-            return Err(invalid());
-        }
-        Ok(())
+        require_scope(
+            self.transactions.files_binding(),
+            self.transactions.scope(),
+            &self.files_binding,
+            &self.scope,
+        )
     }
     pub async fn run_once(&mut self) -> Result<(), PgTransactionError<BusinessError>> {
         self.require_current()
@@ -98,13 +217,12 @@ impl<C: Clock + Send + Sync + 'static> FieldFilesCleanupWorker<C> {
             self.require_current()
                 .map_err(PgTransactionError::Business)?;
             self.cursor = Some(id.clone());
-            reconcile_field_upload_object(
-                &self.writer,
-                &self.transactions,
-                &id,
-                self.clock.clone(),
-            )
-            .await?;
+            let scoped = BoundCleanupTransactions {
+                inner: self.transactions.clone(),
+                files_binding: self.files_binding.clone(),
+                scope: self.scope.clone(),
+            };
+            reconcile_field_upload_object(&self.writer, &scoped, &id, self.clock.clone()).await?;
         } else {
             self.cursor = None;
         }
@@ -184,5 +302,21 @@ mod tests {
         assert!(bound_root("H001_FILES", &scope("h001", "c001"), &parsed).is_err());
         parsed.providers.files_roots.remove("H001_FILES");
         assert!(bound_root("H001_FILES", &scope("h001", "c001"), &parsed).is_err());
+    }
+    #[test]
+    fn bound_scope_rejects_other_tenant_sharing_the_root() {
+        let bound = scope("h001", "c001");
+        assert!(require_scope("H001_FILES", &bound, "H001_FILES", &bound).is_ok());
+        assert!(
+            require_scope("H001_FILES", &scope("h001", "c002"), "H001_FILES", &bound).is_err()
+        );
+        assert!(
+            require_scope("H001_FILES", &scope("h002", "c001"), "H001_FILES", &bound).is_err()
+        );
+        assert!(require_scope("OTHER", &bound, "H001_FILES", &bound).is_err());
+        assert!(require_company(&bound.company_id, &bound.company_id.clone()).is_ok());
+        assert!(
+            require_company(&bound.company_id, &scope("h001", "c002").company_id).is_err()
+        );
     }
 }

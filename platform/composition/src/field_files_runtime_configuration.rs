@@ -73,12 +73,34 @@ fn explicit_path(path: &Path) -> bool {
             .components()
             .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
 }
+const ISOLATED_FILES_URL_ENV: &str = "ERPX_FILES_DATABASE_URL";
+fn isolated_files() -> bool {
+    !matches!(
+        std::env::var(ISOLATED_FILES_URL_ENV),
+        Err(std::env::VarError::NotPresent)
+    )
+}
+fn require_files_route(isolated: bool) -> Result<(), BusinessError> {
+    if isolated {
+        Err(invalid())
+    } else {
+        Ok(())
+    }
+}
 /// Parse bounded operator-owned bytes against the already verified registry.
 /// Provider readiness and leased database authority are checked by assembly.
 pub fn parse_field_files_runtime_configuration(
     raw: &[u8],
     registry: &ConfiguredHoldingRegistry,
 ) -> Result<Vec<FieldFilesProviderTarget>, BusinessError> {
+    parse_inner(raw, registry, isolated_files())
+}
+fn parse_inner(
+    raw: &[u8],
+    registry: &ConfiguredHoldingRegistry,
+    isolated: bool,
+) -> Result<Vec<FieldFilesProviderTarget>, BusinessError> {
+    require_files_route(isolated)?;
     if raw.is_empty() || raw.len() > 256 * 1024 {
         return Err(invalid());
     }
@@ -129,6 +151,12 @@ pub fn parse_field_files_runtime_configuration(
             .get(&t.files_binding)
             .is_some_and(|root| root != &t.files_root)
         {
+            return Err(invalid());
+        }
+        if bindings.iter().any(|(b, root)| {
+            b != &t.files_binding
+                && (root.starts_with(&t.files_root) || t.files_root.starts_with(root))
+        }) {
             return Err(invalid());
         }
         bindings.insert(t.files_binding.clone(), t.files_root.clone());
@@ -208,6 +236,47 @@ mod tests {
         )
         .unwrap()
     }
+    fn registry_two() -> ConfiguredHoldingRegistry {
+        let policy = AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: true,
+            holdings: vec![
+                HoldingOrigin {
+                    origin: "https://acme.example.test".into(),
+                    host: "acme.example.test".into(),
+                    audience: "holding:development:h001:acme.example.test".into(),
+                },
+                HoldingOrigin {
+                    origin: "https://northstar.example.test".into(),
+                    host: "northstar.example.test".into(),
+                    audience: "holding:development:h002:northstar.example.test".into(),
+                },
+            ],
+            products: vec![],
+        };
+        ConfiguredHoldingRegistry::new(
+            &policy,
+            vec![
+                ConfiguredAccountHolding {
+                    holding_id: HoldingId::new("h001").unwrap(),
+                    slug: "acme".into(),
+                    write_binding: "H001_DB".into(),
+                    read_binding: "H001_READ".into(),
+                    files_binding: "H001_FILES".into(),
+                },
+                ConfiguredAccountHolding {
+                    holding_id: HoldingId::new("h002").unwrap(),
+                    slug: "northstar".into(),
+                    write_binding: "H002_DB".into(),
+                    read_binding: "H002_READ".into(),
+                    files_binding: "H002_FILES".into(),
+                },
+            ],
+        )
+        .unwrap()
+    }
     fn target(root: &Path) -> serde_json::Value {
         for path in ["files", "temp", "temp2", "other", "files/nested"] {
             std::fs::create_dir_all(root.join(path)).unwrap();
@@ -216,6 +285,12 @@ mod tests {
     }
     fn parse(value: serde_json::Value) -> Result<Vec<FieldFilesProviderTarget>, BusinessError> {
         parse_field_files_runtime_configuration(&serde_json::to_vec(&value).unwrap(), &registry())
+    }
+    fn parse_two(value: serde_json::Value) -> Result<Vec<FieldFilesProviderTarget>, BusinessError> {
+        parse_field_files_runtime_configuration(
+            &serde_json::to_vec(&value).unwrap(),
+            &registry_two(),
+        )
     }
     #[test]
     fn accepts_exact_registered_scope_and_shared_root_for_distinct_companies() {
@@ -228,6 +303,37 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].holding_id.as_str(), "h001");
         assert_eq!(result[1].company_id.as_str(), "c002");
+    }
+    #[test]
+    fn rejects_files_root_shared_or_nested_across_bindings() {
+        let fixture = tempfile::tempdir().unwrap();
+        let first = target(fixture.path());
+        let mut second = target(fixture.path());
+        second["holdingId"] = "h002".into();
+        second["companyId"] = "c002".into();
+        second["filesBinding"] = "H002_FILES".into();
+        second["filesRoot"] = fixture.path().join("other").to_str().unwrap().into();
+        second["temporaryRoot"] = fixture.path().join("temp2").to_str().unwrap().into();
+        assert_eq!(
+            parse_two(serde_json::json!({"targets":[first.clone(),second.clone()]}))
+                .unwrap()
+                .len(),
+            2
+        );
+        let mut bad = second.clone();
+        bad["filesRoot"] = fixture.path().join("files").to_str().unwrap().into();
+        assert!(parse_two(serde_json::json!({"targets":[first.clone(),bad]})).is_err());
+        let mut bad = second.clone();
+        bad["filesRoot"] = fixture.path().join("files/nested").to_str().unwrap().into();
+        assert!(parse_two(serde_json::json!({"targets":[first.clone(),bad]})).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(fixture.path().join("files"), fixture.path().join("alias"))
+                .unwrap();
+            let mut bad = second;
+            bad["filesRoot"] = fixture.path().join("alias").to_str().unwrap().into();
+            assert!(parse_two(serde_json::json!({"targets":[first,bad]})).is_err());
+        }
     }
     #[test]
     fn rejects_unknown_fields_duplicates_and_unregistered_or_conflicting_bindings() {
@@ -305,5 +411,18 @@ mod tests {
             .files_roots
             .insert("OTHER".into(), parsed.files_root.clone());
         assert!(parsed.files_root_for(&parsed.files_binding).is_err());
+    }
+    #[test]
+    fn isolated_files_configuration_fails_closed_without_owner_route() {
+        let fixture = tempfile::tempdir().unwrap();
+        let raw =
+            serde_json::to_vec(&serde_json::json!({"targets":[target(fixture.path())]}))
+                .unwrap();
+        assert!(matches!(
+            parse_inner(&raw, &registry(), true),
+            Err(e) if e.code == "FIELD_FILES_CONFIGURATION_INVALID"
+                && e.kind == FailureKind::Unavailable
+        ));
+        assert_eq!(parse_inner(&raw, &registry(), false).unwrap().len(), 1);
     }
 }

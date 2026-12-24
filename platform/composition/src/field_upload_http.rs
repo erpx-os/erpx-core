@@ -204,10 +204,11 @@ fn upload_router<C: Clock + Send + Sync + 'static>(
         target.writer.require_available()?;
         target.store.require_available()?;
         let key = (t.host.clone(), t.holding_slug.clone());
-        intake.insert(key.clone(), t.clone());
-        if map.insert(key, Arc::new(target)).is_some() {
+        let target = Arc::new(target);
+        if map.insert(key.clone(), Arc::clone(&target)).is_some() {
             return Err(unavailable());
         }
+        intake.insert(key, target.intake.clone());
     }
     let base = format!("/api/v1/holdings/{{holding_slug}}/{}", profile.prefix());
     let router = Router::new();
@@ -570,18 +571,14 @@ pub(crate) async fn read_owner_file_status_in_unit<A: FieldIntakeAuthority>(
 fn completion(value: FieldUploadCompletion) -> serde_json::Value {
     serde_json::json!({"uploadIntentId":value.upload_intent_id,"attachmentLinkId":value.attachment_link_id,"sourceId":value.source_id,"state":value.source_state,"status":"scan_pending"})
 }
-fn target<C>(
-    s: &UploadState<C>,
-    headers: &HeaderMap,
-    slug: &str,
-) -> Result<Arc<FieldUploadTarget<C>>, BusinessError> {
-    let host = erpx_identity_access_server::public::account_inbound_http::unique_request_header(
-        headers, "host",
-    )?
-    .ok_or_else(unavailable)?;
+fn binding<'a, C>(
+    s: &'a UploadState<C>,
+    intake: &Arc<FieldIntakeTarget<C>>,
+) -> Result<&'a FieldUploadTarget<C>, BusinessError> {
     s.targets
-        .get(&(host.into(), slug.into()))
-        .cloned()
+        .values()
+        .find(|t| Arc::ptr_eq(&t.intake, intake))
+        .map(|t| &**t)
         .ok_or_else(unavailable)
 }
 async fn execute<C: Clock + Send + Sync + 'static>(
@@ -589,7 +586,7 @@ async fn execute<C: Clock + Send + Sync + 'static>(
     headers: &HeaderMap,
     slug: &str,
     action: Action,
-) -> Result<Output, Error> {
+) -> Result<(Arc<FieldIntakeTarget<C>>, Output), Error> {
     let write = action.write();
     let (intake, host, proof, selection) = ingress(&s.ingress, headers, slug.into(), write)?;
     let ingress_target = intake.clone();
@@ -976,7 +973,8 @@ async fn execute<C: Clock + Send + Sync + 'static>(
         .into(),
         api: true,
     };
-    if matches!(s.profile, UploadProfile::Visit) {
+    let validated = intake.clone();
+    let value = if matches!(s.profile, UploadProfile::Visit) {
         let SelectedTransportCallbacks {
             ingress,
             read_denied,
@@ -997,7 +995,7 @@ async fn execute<C: Clock + Send + Sync + 'static>(
                 move |c, actor, input, _fence| action(c, actor, input),
             )
             .await?
-            .map_err(Into::into)
+            .map_err(PgTransactionError::Business)?
     } else {
         intake
             .authorizer
@@ -1009,8 +1007,9 @@ async fn execute<C: Clock + Send + Sync + 'static>(
                 callbacks,
             )
             .await?
-            .map_err(Into::into)
-    }
+            .map_err(PgTransactionError::Business)?
+    };
+    Ok((validated, value))
 }
 fn json_output(value: Result<Output, Error>, created: bool) -> Response {
     response(
@@ -1050,7 +1049,8 @@ async fn create_set<C: Clock + Send + Sync + 'static>(
                 key,
             },
         )
-        .await,
+        .await
+        .map(|(_, o)| o),
         true,
     )
 }
@@ -1085,7 +1085,7 @@ async fn bind_journal<C: Clock + Send + Sync + 'static>(
     )
     .await
     {
-        Ok(Output::JournalBound(value)) => {
+        Ok((_, Output::JournalBound(value))) => {
             let mut response = axum::Json(value).into_response();
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
@@ -1128,11 +1128,13 @@ async fn withdraw<C: Clock + Send + Sync + 'static>(
     )
     .await;
     match result {
-        Ok(Output::Json(_)) => json_output(
-            execute(&s, &parts.headers, &slug, Action::Status { id }).await,
+        Ok((_, Output::Json(_))) => json_output(
+            execute(&s, &parts.headers, &slug, Action::Status { id })
+                .await
+                .map(|(_, o)| o),
             false,
         ),
-        error => json_output(error, false),
+        error => json_output(error.map(|(_, o)| o), false),
     }
 }
 #[cfg(feature = "finance-field-write")]
@@ -1143,7 +1145,9 @@ async fn sets<C: Clock + Send + Sync + 'static>(
     headers: HeaderMap,
 ) -> Response {
     json_output(
-        execute(&s, &headers, &slug, Action::SetQuery { raw }).await,
+        execute(&s, &headers, &slug, Action::SetQuery { raw })
+            .await
+            .map(|(_, o)| o),
         false,
     )
 }
@@ -1177,6 +1181,7 @@ async fn reserve<C: Clock + Send + Sync + 'static>(
             },
         )
         .await
+        .map(|(_, o)| o)
     }
     .await;
     json_output(result, true)
@@ -1187,7 +1192,9 @@ async fn status<C: Clock + Send + Sync + 'static>(
     headers: HeaderMap,
 ) -> Response {
     json_output(
-        execute(&s, &headers, &slug, Action::Status { id }).await,
+        execute(&s, &headers, &slug, Action::Status { id })
+            .await
+            .map(|(_, o)| o),
         false,
     )
 }
@@ -1198,7 +1205,6 @@ async fn upload<C: Clock + Send + Sync + 'static>(
 ) -> Response {
     let (parts, body) = request.into_parts();
     let result = async {
-        let target = target(&s, &parts.headers, &slug)?;
         let media =
             erpx_identity_access_server::public::account_inbound_http::unique_request_header(
                 &parts.headers,
@@ -1206,7 +1212,7 @@ async fn upload<C: Clock + Send + Sync + 'static>(
             )?
             .map(str::to_owned)
             .ok_or_else(invalid);
-        match execute(
+        let (validated, prepared) = execute(
             &s,
             &parts.headers,
             &slug,
@@ -1216,19 +1222,20 @@ async fn upload<C: Clock + Send + Sync + 'static>(
                 media,
             },
         )
-        .await?
-        {
+        .await?;
+        match prepared {
             Output::Prepared(FieldUploadPreparation::Replay(value)) => Ok(Output::Json(checked(
                 completion(value),
                 crate::field_attachment_intake_contracts::checked_field_file_upload,
             )?)),
             Output::Prepared(FieldUploadPreparation::Pending { publication, pin }) => {
+                let binding = binding(&s, &validated)?;
                 let receipt = publish_pinned_field_upload(
-                    &target.writer,
-                    &target.pool,
+                    &binding.writer,
+                    &binding.pool,
                     &pin,
                     publication,
-                    target.intake.clock.as_ref(),
+                    binding.intake.clock.as_ref(),
                 )
                 .await?;
                 execute(
@@ -1242,6 +1249,7 @@ async fn upload<C: Clock + Send + Sync + 'static>(
                     },
                 )
                 .await
+                .map(|(_, o)| o)
             }
             _ => Err(unavailable().into()),
         }
@@ -1260,8 +1268,7 @@ async fn content<C: Clock + Send + Sync + 'static>(
     headers: HeaderMap,
 ) -> Response {
     let result = async {
-        let target = target(&s, &headers, &slug)?;
-        let witness = match execute(
+        let (validated, prepared) = execute(
             &s,
             &headers,
             &slug,
@@ -1270,12 +1277,13 @@ async fn content<C: Clock + Send + Sync + 'static>(
                 query: query.clone(),
             },
         )
-        .await?
-        {
-            Output::Witness(v) => v,
-            _ => return Err(unavailable().into()),
-        };
-        let bytes = read_field_content_bytes(&target.store, witness).await?;
+        .await?;
+        let witness = match prepared {
+            Output::Witness(v) => Ok::<FieldContentWitness, Error>(v),
+            _ => Err(unavailable().into()),
+        }?;
+        let binding = binding(&s, &validated)?;
+        let bytes = read_field_content_bytes(&binding.store, witness).await?;
         execute(
             &s,
             &headers,
@@ -1285,6 +1293,7 @@ async fn content<C: Clock + Send + Sync + 'static>(
             },
         )
         .await
+        .map(|(_, o)| o)
     }
     .await;
     match result {

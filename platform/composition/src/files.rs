@@ -26,7 +26,7 @@ use erpx_files_server::public::attachment_content::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::{
-    attachment_http::{AttachmentContentHttpByAttachmentRequest, AttachmentContentHttpByLinkRequest, AttachmentContentHttpReply, PmsRecordBindHttpError, PmsRecordBindHttpRequest, content_http_reply},
+    attachment_http::{AttachmentContentHttpByAttachmentRequest, AttachmentContentHttpByLinkRequest, AttachmentContentHttpReply, AttachmentUploadHttpRequest, PmsRecordBindHttpError, PmsRecordBindHttpRequest, content_http_reply},
     canonical_original::LocalOriginalStore,
     project_attachment::{ProjectAttachmentContentVariant, project_attachment_link_target_id},
 };
@@ -89,14 +89,21 @@ use erpx_files_server::public::attachment_link::{
 use erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort;
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_features::{
-    attachment_uploads_frozen, attachments_v2_enabled,
+    attachment_uploads_frozen, attachments_v2_enabled, attachments_v2_read_only,
+};
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+use crate::field_attachment_intake_command::FieldIntakeProviderReadiness as _;
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+use erpx_files_server::public::attachment_upload::{
+    GenericUploadActor, GenericUploadEnvironment, GenericUploadFuture, GenericUploadHttpBackend,
+    GenericUploadHttpContext, GenericUploadHttpContextFacts, GenericUploadScanner,
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_http::AttachmentReserveFileHttpRequest;
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_reserve::{
     AttachmentReserveEnvironment, AttachmentReservePorts, PostgresAttachmentReserve,
-    ReserveFileInput, reserve_attachment_file,
+    ReserveFileInput, StoragePolicySnapshot, reserve_attachment_file,
 };
 use erpx_files_server::public::native_r3_link_set::{
     LinkRow, LinkSetExecutor, LinkSetFuture, LinkSetRequest, LinkSetWork,
@@ -143,6 +150,31 @@ impl HoldingWorkSourcePreparation for FilesSources {
     fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async { Ok(()) })
     }
+}
+
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
+struct ReserveFileSources;
+
+#[cfg(feature = "existing-business")]
+impl HoldingWorkSourcePreparation for ReserveFileSources {
+    fn prepare<'c>(
+        &'c self,
+        connection: &'c mut PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            erpx_manage_erpx_server::public::lock_beta_policy_sources(connection).await?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn reserve_snapshot(
+    company: &CompanyId,
+    limit: Option<i64>,
+) -> Result<StoragePolicySnapshot, BusinessError> {
+    StoragePolicySnapshot::new(vec![(company.as_str().to_owned(), limit)])
 }
 
 #[cfg(feature = "existing-business")]
@@ -953,6 +985,15 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
+    #[cfg(feature = "existing-business")]
+    pub(crate) fn with_reserve_intake(
+        mut self,
+        intake: Option<Arc<dyn AttachmentIntakeReadinessPort>>,
+    ) -> Self {
+        self.reserve_intake = intake;
+        self
+    }
+
     /// Attach the exact Control/Holding pools used by the external Customer
     /// portal. The portal session is verified here; no staff header or account
     /// cookie can reach this path.
@@ -1029,6 +1070,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         let company = self.configuration.company.clone();
         let action_company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let intake = self.reserve_intake.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -1051,6 +1093,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     let clock = clock.clone();
                     let set_input = set_input.clone();
                     let key = key.clone();
+                    let intake = intake.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != action_company
@@ -1058,6 +1101,9 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
+                        let intake = intake.ok_or_else(|| {
+                            PgTransactionError::Business(unavailable())
+                        })?;
                         let selected = current.selection();
                         let workspace = selected.workspace();
                         let reader = AttachmentReader::new(
@@ -1081,7 +1127,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             crate::generic_attachment_bind::dispatch_actor(current),
                             crate::media_publication_manage::permission_ids().clone(),
                             current.modules().to_vec(),
-                            Arc::new(UnavailableIntakeReadiness),
+                            intake,
                         )
                         .with_clock(Arc::new(move || authority_clock));
                         let ports = PostgresAttachmentCreateSet::new(authority);
@@ -1129,8 +1175,10 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let action_company = self.configuration.company.clone();
+        let slug = self.configuration.holding_slug.clone();
         let clock = self.clock.clone();
         let intake = self.reserve_intake.clone();
+        let want_slug = holding_slug.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -1140,13 +1188,16 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     if request.company_id != company {
                         return Err(scope());
                     }
+                    if want_slug != slug {
+                        return Err(scope());
+                    }
                     if !request.mutation {
                         return Err(scope());
                     }
                     Ok(request)
                 },
                 Self::write_access(),
-                FilesSources,
+                ReserveFileSources,
                 move |connection, current| {
                     let holding = holding.clone();
                     let action_company = action_company.clone();
@@ -1192,7 +1243,16 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             intake,
                         )
                         .with_clock(Arc::new(move || authority_clock));
-                        let ports = PostgresAttachmentReserve::new(authority);
+                        let limit = erpx_manage_erpx_server::public::company_storage_limit(
+                            connection,
+                            reader.company_id(),
+                        )
+                        .await?;
+                        let snapshot = reserve_snapshot(reader.company_id(), limit)?;
+                        let ports = PostgresAttachmentReserve::with_storage_policy_snapshot(
+                            authority,
+                            snapshot,
+                        );
                         if let Some(set) = ports
                             .read_set_by_id(
                                 connection,
@@ -4588,5 +4648,279 @@ impl<C: Clock + Send + Sync + 'static> FilesBackend<C> {
             self.scopes.clone(),
             self.service.clone(),
         )
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+static GENERIC_UPLOAD_CLOCK: std::sync::OnceLock<Arc<dyn Clock + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) fn install_generic_upload_clock(clock: Arc<dyn Clock + Send + Sync>) {
+    let _ = GENERIC_UPLOAD_CLOCK.set(clock);
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) fn generic_upload_now() -> i64 {
+    GENERIC_UPLOAD_CLOCK.get().map_or_else(
+        || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0)
+        },
+        |clock| clock.now().get(),
+    )
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) struct GenericUploadContext<C> {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding: HoldingId,
+    company: CompanyId,
+    slug: String,
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    worker: crate::files_scan_native::NativeFilesScanWorker<C>,
+    frozen: bool,
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl<C: Clock + Send + Sync + 'static> GenericUploadContext<C> {
+    pub(crate) fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        holding: HoldingId,
+        company: CompanyId,
+        slug: String,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        worker: crate::files_scan_native::NativeFilesScanWorker<C>,
+        frozen: bool,
+    ) -> Self {
+        Self {
+            authorizer,
+            holding,
+            company,
+            slug,
+            policy,
+            scopes,
+            worker,
+            frozen,
+        }
+    }
+
+    fn selection(&self, headers: &HeaderMap) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let company =
+            unique_request_header(headers, "x-erpx-context-company")?.ok_or_else(scope)?;
+        if company != self.company.as_str() {
+            return Err(scope());
+        }
+        let assignment =
+            unique_request_header(headers, "x-erpx-context-assignment")?.ok_or_else(scope)?;
+        let revision: i64 = unique_request_header(headers, "x-erpx-context-revision")?
+            .ok_or_else(scope)?
+            .parse()
+            .map_err(|_| scope())?;
+        let assignment_version: i64 =
+            unique_request_header(headers, "x-erpx-context-assignment-version")?
+                .ok_or_else(scope)?
+                .parse()
+                .map_err(|_| scope())?;
+        if !(1..=9_007_199_254_740_991).contains(&revision)
+            || !(1..=9_007_199_254_740_991).contains(&assignment_version)
+        {
+            return Err(scope());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.company.clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: Some(ExpectedWorkSelection {
+                    revision,
+                    assignment_id: AssignmentId::new(assignment)?,
+                    assignment_version,
+                }),
+                mutation: true,
+            },
+        ))
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl<C: Clock + Send + Sync + 'static> GenericUploadHttpContext for GenericUploadContext<C> {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> GenericUploadFuture<'a, GenericUploadHttpContextFacts> {
+        Box::pin(async move {
+            if holding_slug != self.slug {
+                return Err(not_found());
+            }
+            let (enabled, ready, preview) = match self.worker.probe().await {
+                Ok(status) => (status.scanner_enabled, status.scanner_ready, status.preview_ready),
+                Err(_) => (false, false, false),
+            };
+            let environment = GenericUploadEnvironment {
+                v2_enabled: attachments_v2_enabled(),
+                v2_read_only: attachments_v2_read_only(),
+                uploads_frozen: self.frozen || attachment_uploads_frozen(),
+                scanner_enabled: enabled,
+                scanner_ready: ready,
+                preview_ready: preview,
+            };
+            let (proof, selection) = self.selection(headers)?;
+            let holding = self.holding.clone();
+            let company = self.company.clone();
+            self.authorizer
+                .execute_with_sources(
+                    host,
+                    proof,
+                    selection,
+                    WorkAuthorizationRequest {
+                        permission: "records.write".into(),
+                        module: None,
+                        destination: "files".into(),
+                        api: true,
+                    },
+                    FilesSources,
+                    move |_connection, current| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding
+                                || current.selection().workspace().company_id != company
+                            {
+                                return Err(scope().into());
+                            }
+                            current.require_permission("records.write")?;
+                            let workspace = current.selection().workspace();
+                            Ok(GenericUploadHttpContextFacts {
+                                actor: GenericUploadActor {
+                                    user_id: current.user_id().as_str().to_owned(),
+                                    company_id: workspace.company_id.as_str().to_owned(),
+                                    branch_id: workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    department_id: workspace
+                                        .department_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                },
+                                environment,
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) struct GenericUploadMountBackend {
+    inner: GenericUploadHttpBackend,
+    pool: DatabasePool,
+    scanner: Arc<dyn GenericUploadScanner>,
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl GenericUploadMountBackend {
+    pub(crate) fn new(
+        inner: GenericUploadHttpBackend,
+        pool: DatabasePool,
+        scanner: Arc<dyn GenericUploadScanner>,
+    ) -> Self {
+        Self {
+            inner,
+            pool,
+            scanner,
+        }
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl AttachmentReadHttpBackend for GenericUploadMountBackend {
+    fn list<'a>(
+        &'a self,
+        request: AttachmentReadHttpListRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        self.inner.list(request)
+    }
+
+    fn status<'a>(
+        &'a self,
+        request: AttachmentReadHttpStatusRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        self.inner.status(request)
+    }
+
+    fn withdraw<'a>(
+        &'a self,
+        request: AttachmentCommandHttpWithdrawRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        self.inner.withdraw(request)
+    }
+
+    fn complete_generic_upload<'a>(
+        &'a self,
+        request: AttachmentUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            let reply = <GenericUploadHttpBackend as AttachmentReadHttpBackend>::complete_generic_upload(&self.inner, request).await?;
+            if let Some(source) = reply
+                .data
+                .get("sourceId")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+            {
+                let scanner = self.scanner.clone();
+                let unit = PgUnitOfWork::new(self.pool.clone());
+                let _ = unit
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let scanner = scanner.clone();
+                        let source = source.clone();
+                        Box::pin(async move {
+                            scanner
+                                .scan_now(connection, &source)
+                                .await
+                                .map_err(PgTransactionError::from)
+                        })
+                    })
+                    .await;
+            }
+            Ok(reply)
+        })
+    }
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod tests {
+    use super::{CompanyId, reserve_snapshot};
+
+    #[test]
+    fn reserve_storage_policy_snapshot_keeps_explicit_limits() {
+        let company = CompanyId::new("co-1").unwrap();
+        let unlimited = reserve_snapshot(&company, None).unwrap();
+        assert_eq!(unlimited.len(), 1);
+        assert!(unlimited.contains_company("co-1"));
+        assert!(!unlimited.contains_company("co-2"));
+        assert_eq!(unlimited.limit("co-1"), None);
+        let zero = reserve_snapshot(&company, Some(0)).unwrap();
+        assert!(zero.contains_company("co-1"));
+        assert_eq!(zero.limit("co-1"), Some(0));
+        let capped = reserve_snapshot(&company, Some(42)).unwrap();
+        assert!(capped.contains_company("co-1"));
+        assert_eq!(capped.limit("co-1"), Some(42));
     }
 }

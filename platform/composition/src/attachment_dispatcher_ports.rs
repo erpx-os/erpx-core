@@ -779,6 +779,18 @@ fn enrichment_unavailable() -> BusinessError {
     )
 }
 
+#[cfg(feature = "existing-business")]
+fn require_bound_holding(
+    bound_holding_id: &HoldingId,
+    actor_holding_id: &HoldingId,
+) -> Result<(), BusinessError> {
+    if bound_holding_id == actor_holding_id {
+        Ok(())
+    } else {
+        Err(enrichment_unavailable())
+    }
+}
+
 /// Retained missing-assignment refusal (domain
 /// `effective_attachment_actor`): no current assignment row, or the
 /// assignment does not apply to the resolved workspace.
@@ -980,16 +992,27 @@ pub(crate) async fn hr_appointment(
 /// `person_user_ids` from the member/person aliases; `email` stays
 /// empty for staff actors.
 #[cfg(feature = "existing-business")]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PublicationActorEnrichment;
+#[derive(Clone, Debug)]
+pub struct PublicationActorEnrichment {
+    holding_id: HoldingId,
+}
+
+#[cfg(feature = "existing-business")]
+impl PublicationActorEnrichment {
+    pub fn new(holding_id: HoldingId) -> Self {
+        Self { holding_id }
+    }
+}
 
 #[cfg(feature = "existing-business")]
 async fn enrich(
     c: &mut PgConnection,
+    bound_holding_id: &HoldingId,
     actor: &PublicationActor,
     now: i64,
 ) -> Result<AttachmentDispatchActor, BusinessError> {
     let holding = HoldingId::new(actor.holding_id.clone()).map_err(|_| enrichment_unavailable())?;
+    require_bound_holding(bound_holding_id, &holding)?;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| enrichment_unavailable())?;
     let user = UserId::new(actor.user_id.clone()).map_err(|_| enrichment_unavailable())?;
     let assignment_id =
@@ -1103,7 +1126,11 @@ impl PublicationDispatchActorPort for PublicationActorEnrichment {
         actor: &'a PublicationActor,
         now: i64,
     ) -> PgWorkFuture<'a, AttachmentDispatchActor, BusinessError> {
-        Box::pin(async move { enrich(c, actor, now).await.map_err(PgTransactionError::from) })
+        Box::pin(async move {
+            enrich(c, &self.holding_id, actor, now)
+                .await
+                .map_err(PgTransactionError::from)
+        })
     }
 }
 
@@ -1199,7 +1226,19 @@ mod tests {
             error.message,
             "The publication dispatch actor source is not bound."
         );
-        let _enrichment = PublicationActorEnrichment;
+        let _enrichment =
+            PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+    }
+
+    #[test]
+    fn bound_holding_refuses_a_foreign_actor_holding() {
+        let bound = HoldingId::new("holding-1".to_owned()).unwrap();
+        let same = HoldingId::new("holding-1".to_owned()).unwrap();
+        let foreign = HoldingId::new("holding-2".to_owned()).unwrap();
+        assert!(require_bound_holding(&bound, &same).is_ok());
+        let error = require_bound_holding(&bound, &foreign).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "MEDIA_PUBLICATION_ACTOR_ENRICHMENT_UNAVAILABLE");
     }
 
     #[test]

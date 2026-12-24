@@ -212,6 +212,91 @@ struct ResultMetadata {
     expected_target_version: i64,
     policy_version: i64,
 }
+fn replay_matches(outcome: &ResultMetadata, data: &serde_json::Value) -> bool {
+    data["id"].as_str() == Some(outcome.set_id.as_str())
+        && data["expectedTargetVersion"].as_i64() == Some(outcome.expected_target_version)
+        && data["policyVersion"].as_i64() == Some(outcome.policy_version)
+}
+async fn replayed_response<C: Clock + Sync>(
+    c: &mut PgConnection,
+    actor: &AuthorizedWorkContext,
+    holding: &HoldingId,
+    company: &CompanyId,
+    catalogue: &CommercialCatalogue,
+    clock: &C,
+    request: &WorkflowRequest,
+    ordered: &SourceOrderedWorkflowRequest,
+    input: &FieldSetRequest,
+    key: &str,
+    availability: &FieldIntakeAvailability,
+    outcome: &CommandOutcome,
+) -> Result<FieldSetCommandResponse, Error> {
+    let metadata: ResultMetadata =
+        serde_json::from_str(outcome.result.as_str()).map_err(|_| changed())?;
+    let lookup = FieldAttachmentIntakeAuthority::new(actor, holding, company, catalogue, clock);
+    let read = prepare_field_intake(c, &lookup, actor, &input.target_id, false, clock.now().get())
+        .await?;
+    let recorded = recorded_field_set(c, &read, input, key, availability, clock.now().get())
+        .await?
+        .filter(|r| r.kind == RecordedFieldSetKind::Native)
+        .ok_or_else(changed)?;
+    if !replay_matches(&metadata, &recorded.data) {
+        return Err(changed().into());
+    }
+    let recorded_metadata = ResultMetadata {
+        set_id: recorded.data["id"].as_str().ok_or_else(changed)?.into(),
+        expected_target_version: recorded.data["expectedTargetVersion"]
+            .as_i64()
+            .ok_or_else(changed)?,
+        policy_version: recorded.data["policyVersion"]
+            .as_i64()
+            .ok_or_else(changed)?,
+    };
+    let historical_scope = CommandEventScope {
+        company_id: company.clone(),
+        branch_id: recorded
+            .branch_id
+            .clone()
+            .map(CommandField::Value)
+            .unwrap_or(CommandField::Null),
+        department_id: recorded
+            .department_id
+            .clone()
+            .map(CommandField::Value)
+            .unwrap_or(CommandField::Null),
+    };
+    let output = WorkflowOutput {
+        version: recorded_metadata.expected_target_version,
+        result: CommandJson::from_serializable(&recorded_metadata)?,
+        event_scope: Some(historical_scope),
+    };
+    let current_actor = command_actor(actor, clock.now().get())?;
+    verify_historical_field_intake_command(
+        c,
+        &current_actor,
+        request,
+        ordered,
+        &output,
+        recorded.anchor.as_ref().ok_or_else(changed)?,
+    )
+    .await?;
+    read.require_current(c, clock.now().get()).await?;
+    let current = recorded_field_set(c, &read, input, key, availability, clock.now().get())
+        .await?
+        .ok_or_else(changed)?;
+    if current.kind != RecordedFieldSetKind::Native
+        || current.data != recorded.data
+        || current.anchor != recorded.anchor
+        || current.branch_id != recorded.branch_id
+        || current.department_id != recorded.department_id
+    {
+        return Err(changed().into());
+    }
+    Ok(FieldSetCommandResponse {
+        data: current.data,
+        replayed: true,
+    })
+}
 struct Effects<'a, C> {
     ctx: &'a AttachmentContext<'a, C>,
     fence: &'a FieldIntakeFence,
@@ -655,8 +740,12 @@ async fn execute_inner<C: Clock + Sync>(
     let replay = PgCommandLedger::new(company.clone(), c, &mut authority, &fixed, &mut wrapped)
         .replay_source_ordered(&ordered, &mut effects)
         .await?;
-    if replay.is_some() {
-        return Err(changed().into());
+    if let Some(outcome) = &replay {
+        return replayed_response(
+            c, actor, holding, company, catalogue, clock, &request, &ordered, input, key,
+            availability, outcome,
+        )
+        .await;
     }
     if let Some(recorded) = recorded {
         if recorded.kind != RecordedFieldSetKind::Legacy {
@@ -672,7 +761,11 @@ async fn execute_inner<C: Clock + Sync>(
         .execute_source_ordered(&ordered, &mut effects)
         .await?;
     if outcome.replayed {
-        return Err(changed().into());
+        return replayed_response(
+            c, actor, holding, company, catalogue, clock, &request, &ordered, input, key,
+            availability, &outcome,
+        )
+        .await;
     }
     effects
         .proof
@@ -697,4 +790,37 @@ async fn execute_inner<C: Clock + Sync>(
         data: effects.written.as_ref().ok_or_else(changed)?.data().clone(),
         replayed: false,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn metadata() -> ResultMetadata {
+        ResultMetadata {
+            set_id: "set-1".into(),
+            expected_target_version: 3,
+            policy_version: 1,
+        }
+    }
+    #[test]
+    fn replay_matches_exact_receipt_and_set_data() {
+        let data = serde_json::json!({"id":"set-1","expectedTargetVersion":3,"policyVersion":1});
+        assert!(replay_matches(&metadata(), &data));
+    }
+    #[test]
+    fn replay_rejects_other_or_incomplete_set_data() {
+        let outcome = metadata();
+        assert!(!replay_matches(
+            &outcome,
+            &serde_json::json!({"id":"set-2","expectedTargetVersion":3,"policyVersion":1})
+        ));
+        assert!(!replay_matches(
+            &outcome,
+            &serde_json::json!({"id":"set-1","expectedTargetVersion":4,"policyVersion":1})
+        ));
+        assert!(!replay_matches(
+            &outcome,
+            &serde_json::json!({"id":"set-1","expectedTargetVersion":3})
+        ));
+        assert!(!replay_matches(&outcome, &serde_json::json!({})));
+    }
 }

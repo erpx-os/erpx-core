@@ -4,19 +4,23 @@
 use crate::runtime_database::RuntimeDatabase;
 use erpx_files_server::public::attachment_scan::{
     AttachmentScanEvidence, AttachmentScanFailure, AttachmentScanScope, AttachmentScanSettlement,
-    AttachmentScanTransactions, PreparedAttachmentScan, claim_attachment_scan,
-    claim_field_attachment_scan, fail_current_attachment_scan, prepare_current_attachment_scan,
-    retain_current_attachment_scan,
+    AttachmentScanTransactions, PreparedAttachmentScan, claim_field_attachment_scan,
+    claim_non_field_attachment_scan, fail_current_attachment_scan,
+    prepare_current_attachment_scan, retain_current_attachment_scan,
 };
 use erpx_identity_access_server::public::{
     RequestAudience,
-    account_holding_bindings::{ConfiguredHoldingRegistry, lock_holding_binding_sources},
+    account_holding_bindings::{
+        ConfiguredAccountHolding, ConfiguredHoldingRegistry, lock_holding_binding_sources,
+    },
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgRequestLease, PgTransactionError, PgUnitOfWork, PgWorkFuture,
     PoolLimits, TransactionOptions, load_migrations, verify_current_migration_inventory,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, IdentifierSource, RecordId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, FailureKind, HoldingId, IdentifierSource, RecordId,
+};
 use sqlx::{Connection, PgConnection};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -225,6 +229,9 @@ impl<C: Clock + Send + Sync + 'static> DevelopmentFilesScanTransactions<C> {
     /// Persist a bounded fairness cursor before attempting an untrusted source.
     /// This returns data only; the subsequent claim reacquires every witness.
     pub async fn next_field_candidate(&self) -> Result<Option<RecordId>, Error> {
+        if !self.field_only {
+            return Err(unavailable().into());
+        }
         let company = self.state.scope.company_id.as_str().to_owned();
         let now = self.state.clock.now().get();
         self.phase(move |c| {
@@ -253,19 +260,14 @@ impl<C: Clock + Send + Sync + 'static> DevelopmentFilesScanTransactions<C> {
         self.phase(move |c| {
             let company = company.clone();
             Box::pin(async move {
-                let row: Option<String> = sqlx::query_scalar(
-                    "SELECT j.attachment_id FROM attachment_scan_attempts j \
-                     JOIN attachments a ON a.id=j.attachment_id \
-                     WHERE a.company_id=$1 AND a.owner_type='project' \
-                     AND j.state IN ('pending','running') AND j.created_at<=$2 \
-                     AND (j.claim_until IS NULL OR j.claim_until<$2) \
-                     ORDER BY j.created_at,j.id LIMIT 1",
-                )
-                .bind(&company)
-                .bind(now)
-                .fetch_optional(&mut *c)
-                .await?;
-                Ok(row.and_then(|id| RecordId::new(id).ok()))
+                sqlx::query("INSERT INTO field_file_scan_cursor(company_id,after_created_at,after_job_id) VALUES($1,-9223372036854775808,'') ON CONFLICT(company_id) DO NOTHING").bind(&company).execute(&mut *c).await?;
+                let (at,id):(i64,String)=sqlx::query_as("SELECT after_created_at,after_job_id FROM field_file_scan_cursor WHERE company_id=$1 FOR UPDATE").bind(&company).fetch_one(&mut *c).await?;
+                let query="SELECT j.created_at,j.id,j.attachment_id FROM attachment_scan_attempts j JOIN attachments a ON a.id=j.attachment_id WHERE a.company_id=$1 AND NOT erpx_files_field_attachment_owned(j.attachment_id) AND j.state IN ('pending','running') AND j.created_at<=$2 AND (j.claim_until IS NULL OR j.claim_until<$2) AND (j.created_at,j.id)>($3,$4) ORDER BY j.created_at,j.id LIMIT 1";
+                let mut candidate:Option<(i64,String,String)>=sqlx::query_as(query).bind(&company).bind(now).bind(at).bind(&id).fetch_optional(&mut *c).await?;
+                if candidate.is_none() { candidate=sqlx::query_as(query).bind(&company).bind(now).bind(i64::MIN).bind("").fetch_optional(&mut *c).await?; }
+                let Some((created,job,source))=candidate else{return Ok(None)};
+                sqlx::query("UPDATE field_file_scan_cursor SET after_created_at=$2,after_job_id=$3 WHERE company_id=$1").bind(&company).bind(created).bind(&job).execute(&mut *c).await?;
+                Ok(RecordId::new(source).ok())
             })
         })
         .await
@@ -318,7 +320,14 @@ impl<C: Clock + Send + Sync + 'static> DevelopmentFilesScanTransactions<C> {
             lock_holding_binding_sources(control).await?;
             state.control_identity.require_current(control).await?;
             let binding = state.registry.read_current(control, &state.audience).await?;
-            if binding.holding_id() != &state.scope.holding_id || binding.write_binding() != state.write_binding {
+            let expected = state.registry.expected_for_audience(&state.audience)?;
+            if !current_files_binding_matches(
+                binding.holding_id(),
+                binding.write_binding(),
+                &state.scope.holding_id,
+                &expected,
+                &state.files_binding,
+            ) {
                 return Err(unavailable().into());
             }
             let mut connection = state.holding_pool.raw().acquire().await?;
@@ -370,9 +379,16 @@ impl<C: Clock + Send + Sync + 'static> DevelopmentFilesScanTransactions<C> {
                         .registry
                         .read_current(control, &state.audience)
                         .await?;
-                    if binding.holding_id() != &state.scope.holding_id
-                        || binding.write_binding() != state.write_binding
-                    {
+                    let expected = state
+                        .registry
+                        .expected_for_audience(&state.audience)?;
+                    if !current_files_binding_matches(
+                        binding.holding_id(),
+                        binding.write_binding(),
+                        &state.scope.holding_id,
+                        &expected,
+                        &state.files_binding,
+                    ) {
                         return Err(unavailable().into());
                     }
                     let identity = state.holding_identity.clone();
@@ -550,7 +566,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentScanTransactions
                     )
                     .await?
                 } else {
-                    claim_attachment_scan(
+                    claim_non_field_attachment_scan(
                         c,
                         &scope,
                         filter.as_ref(),
@@ -562,9 +578,18 @@ impl<C: Clock + Send + Sync + 'static> AttachmentScanTransactions
                 let Some(claim) = claim else {
                     return Ok(None);
                 };
-                prepare_current_attachment_scan(c, claim, clock.as_ref())
-                    .await
-                    .map(Some)
+                let prepared =
+                    prepare_current_attachment_scan(c, claim, clock.as_ref()).await?;
+                let owned: bool = sqlx::query_scalar(
+                    "SELECT erpx_files_field_attachment_owned($1)",
+                )
+                .bind(prepared.claim().source_id())
+                .fetch_one(&mut *c)
+                .await?;
+                if owned != field_only {
+                    return Err(unavailable().into());
+                }
+                Ok(Some(prepared))
             })
         })
         .await
@@ -574,7 +599,10 @@ impl<C: Clock + Send + Sync + 'static> AttachmentScanTransactions
         prepared: PreparedAttachmentScan,
         evidence: AttachmentScanEvidence,
     ) -> Result<AttachmentScanSettlement, Error> {
-        if prepared.claim().scope() != &self.state.scope {
+        if prepared.claim().scope() != &self.state.scope
+            || !valid_prepared(&prepared)
+            || !valid_evidence(&evidence)
+        {
             return Err(unavailable().into());
         }
         let prepared = Arc::new(prepared);
@@ -607,7 +635,10 @@ impl<C: Clock + Send + Sync + 'static> AttachmentScanTransactions
         prepared: PreparedAttachmentScan,
         failure: AttachmentScanFailure,
     ) -> Result<AttachmentScanSettlement, Error> {
-        if prepared.claim().scope() != &self.state.scope {
+        if prepared.claim().scope() != &self.state.scope
+            || !valid_prepared(&prepared)
+            || !valid_code(failure.code())
+        {
             return Err(unavailable().into());
         }
         let prepared = Arc::new(prepared);
@@ -654,6 +685,56 @@ async fn require_field_cleanup_company(
     Ok(())
 }
 
+fn valid_prepared(prepared: &PreparedAttachmentScan) -> bool {
+    let identity = prepared.identity();
+    let original = prepared.original();
+    !prepared.claim().source_id().is_empty()
+        && !original.key().is_empty()
+        && !original.checksum_sha256().is_empty()
+        && !identity.checksum_sha256.is_empty()
+        && !identity.source_sha256.is_empty()
+        && original.checksum_sha256() == identity.checksum_sha256
+        && original.bytes() == identity.bytes
+}
+fn valid_evidence(evidence: &AttachmentScanEvidence) -> bool {
+    match evidence {
+        AttachmentScanEvidence::Clean {
+            engine,
+            definition_updated_at,
+            ..
+        } => valid_engine(engine, *definition_updated_at),
+        AttachmentScanEvidence::Infected {
+            engine,
+            signature,
+            definition_updated_at,
+        } => valid_engine(engine, *definition_updated_at) && valid_text(signature),
+    }
+}
+fn valid_text(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 4096 && !v.contains(['\0', '\r', '\n'])
+}
+fn valid_engine(engine: &str, definition_updated_at: i64) -> bool {
+    valid_text(engine) && definition_updated_at > 0
+}
+fn valid_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 160
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+fn current_files_binding_matches(
+    binding_holding: &HoldingId,
+    binding_write: &str,
+    scope_holding: &HoldingId,
+    expected: &ConfiguredAccountHolding,
+    files_binding: &str,
+) -> bool {
+    binding_holding == scope_holding
+        && binding_holding == &expected.holding_id
+        && binding_write == expected.write_binding
+        && expected.files_binding == files_binding
+}
 fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -662,10 +743,59 @@ fn unavailable() -> BusinessError {
     )
 }
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../tests/support/files/scan-facts.rs"]
+mod facts;
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../tests/support/runtime/private-session-api.rs"]
+mod acct;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     const T: &str = "0123456789abcdef0123456789abcdef";
     const O: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    use super::{acct, facts};
+    use erpx_files_server::public::attachment_scan::AttachmentScanTransactions;
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    async fn lease_scoped(
+        pool: &DatabasePool,
+        slot: &str,
+    ) -> erpx_platform_runtime_server::public::postgres::LeasedDevelopmentDatabase {
+        let d = acct::scoped(pool, slot).await;
+        erpx_platform_runtime_server::public::postgres::LeasedDevelopmentDatabase::parse_scoped(
+            d["url"].as_str().unwrap(),
+            d["leaseToken"].as_str().unwrap(),
+            slot,
+        )
+        .unwrap()
+    }
+    async fn scan_config(
+        s: &acct::account::System,
+        company: &str,
+    ) -> DevelopmentFilesScanConfiguration {
+        DevelopmentFilesScanConfiguration::new(
+            lease_scoped(&s.control, "control_db").await,
+            BTreeMap::from([
+                ("HOLDING_H001_DB".into(), lease_scoped(&s.holdings[0], "h001_db").await),
+                ("HOLDING_H002_DB".into(), lease_scoped(&s.holdings[1], "h002_db").await),
+            ]),
+            acct::account::fixture::account::holding_registry(),
+            AttachmentScanScope {
+                holding_id: HoldingId::new("h001").unwrap(),
+                company_id: CompanyId::new(company).unwrap(),
+            },
+        )
+        .unwrap()
+    }
+    fn scan_clock() -> Arc<facts::TestClock> {
+        Arc::new(facts::TestClock::new(1000))
+    }
+    async fn scan_state(s: &acct::account::System, id: &str) -> (String, String, i64, i64) {
+        sqlx::query_as("SELECT a.source_state,j.state,(SELECT count(*)FROM attachment_scan_attempts WHERE attachment_id=a.id),(SELECT count(*)FROM attachment_events WHERE attachment_id=a.id AND action LIKE 'scan.%')FROM attachments a JOIN attachment_scan_attempts j ON j.attachment_id=a.id WHERE a.id=$1 ORDER BY j.attempt LIMIT 1").bind(id).fetch_one(s.holdings[0].raw()).await.unwrap()
+    }
     fn leased(token: &str, slot: Option<&str>) -> RuntimeDatabase {
         let url = format!("postgres://erpx_test_admin:pw@127.0.0.1:5432/erpx_dev_rust_{token}");
         let db = match slot {
@@ -735,5 +865,230 @@ mod tests {
         bad(&want, "erpx_dev_h001_write", "erpx_dev_control_app", "erpx_dev_control_app", "erpx_dev_control_app", None);
         bad(&want, "erpx_dev_control", "erpx_other", "erpx_other", "erpx_dev_control_app", None);
         bad(&want, "erpx_dev_control", "erpx_dev_control_app", "erpx_other", "erpx_dev_control_app", None);
+    }
+    #[test]
+    fn malformed_provider_evidence_fails_closed() {
+        assert!(valid_evidence(&AttachmentScanEvidence::Clean {
+            engine: "ClamAV 1.4.3".to_owned(),
+            definition_updated_at: 1,
+            preview: None,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Clean {
+            engine: String::new(),
+            definition_updated_at: 1,
+            preview: None,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Clean {
+            engine: "ClamAV 1.4.3".to_owned(),
+            definition_updated_at: 0,
+            preview: None,
+        }));
+        assert!(valid_evidence(&AttachmentScanEvidence::Clean {
+            engine: "x".repeat(161),
+            definition_updated_at: 1,
+            preview: None,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Clean {
+            engine: "x".repeat(4097),
+            definition_updated_at: 1,
+            preview: None,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Clean {
+            engine: "ClamAV\n1.4.3".to_owned(),
+            definition_updated_at: 1,
+            preview: None,
+        }));
+        assert!(valid_evidence(&AttachmentScanEvidence::Infected {
+            engine: "ClamAV 1.4.3".to_owned(),
+            signature: "Eicar-Test-Signature".to_owned(),
+            definition_updated_at: 1,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Infected {
+            engine: "ClamAV 1.4.3".to_owned(),
+            signature: String::new(),
+            definition_updated_at: 1,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Infected {
+            engine: "ClamAV 1.4.3".to_owned(),
+            signature: "Eicar-Test-Signature".to_owned(),
+            definition_updated_at: -1,
+        }));
+        assert!(valid_evidence(&AttachmentScanEvidence::Infected {
+            engine: "ClamAV 1.4.3".to_owned(),
+            signature: "x".repeat(513),
+            definition_updated_at: 1,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Infected {
+            engine: "ClamAV 1.4.3".to_owned(),
+            signature: "x".repeat(4097),
+            definition_updated_at: 1,
+        }));
+        assert!(!valid_evidence(&AttachmentScanEvidence::Infected {
+            engine: "ClamAV 1.4.3".to_owned(),
+            signature: "sig\r".to_owned(),
+            definition_updated_at: 1,
+        }));
+    }
+    #[test]
+    fn malformed_failure_code_fails_closed() {
+        assert!(valid_code("CLAMD_SCAN_RESPONSE"));
+        assert!(valid_code("ATTACHMENT_SCAN_DEADLINE"));
+        assert!(!valid_code(""));
+        assert!(!valid_code("clamd_scan_response"));
+        assert!(!valid_code("CLAMD SCAN"));
+        assert!(!valid_code("CLAMD-SCAN"));
+        assert!(!valid_code(&"A".repeat(161)));
+    }
+    #[test]
+    fn files_tenant_witness_rejects_any_mismatch() {
+        let expected = ConfiguredAccountHolding {
+            holding_id: HoldingId::new("h001").unwrap(),
+            slug: "acme".into(),
+            write_binding: "HOLDING_H001_DB".into(),
+            read_binding: "HOLDING_H001_READ_DB".into(),
+            files_binding: "HOLDING_H001_FILES".into(),
+        };
+        let scope = HoldingId::new("h001").unwrap();
+        let other_scope = HoldingId::new("h002").unwrap();
+        assert!(current_files_binding_matches(
+            &expected.holding_id,
+            &expected.write_binding,
+            &scope,
+            &expected,
+            &expected.files_binding,
+        ));
+        assert!(!current_files_binding_matches(
+            &expected.holding_id,
+            &expected.write_binding,
+            &scope,
+            &expected,
+            "HOLDING_H002_FILES",
+        ));
+        assert!(!current_files_binding_matches(
+            &expected.holding_id,
+            "HOLDING_H002_DB",
+            &scope,
+            &expected,
+            &expected.files_binding,
+        ));
+        assert!(!current_files_binding_matches(
+            &expected.holding_id,
+            &expected.write_binding,
+            &other_scope,
+            &expected,
+            &expected.files_binding,
+        ));
+        assert!(!current_files_binding_matches(
+            &other_scope,
+            &expected.write_binding,
+            &scope,
+            &expected,
+            &expected.files_binding,
+        ));
+    }
+    #[tokio::test]
+    async fn generic_candidate_cursor_survives_worker_restart_and_skips_bad_sources_without_verdicts() {
+        acct::account::with_system(|s| async move {
+            let first = facts::seed_source_with_receipt(
+                &s.holdings[0],
+                "gcursor-a",
+                facts::TestOrigin::Managed,
+                "text/csv",
+                facts::bytes(),
+                false,
+            )
+            .await;
+            let second = facts::seed_source_with_receipt(
+                &s.holdings[0],
+                "gcursor-b",
+                facts::TestOrigin::Managed,
+                "text/csv",
+                facts::bytes(),
+                false,
+            )
+            .await;
+            let valid = facts::seed_source_with_receipt(
+                &s.holdings[0],
+                "gcursor-c",
+                facts::TestOrigin::Managed,
+                "text/csv",
+                facts::bytes(),
+                true,
+            )
+            .await;
+            let field = facts::seed_source(
+                &s.holdings[0],
+                "gcursor-f",
+                facts::TestOrigin::ManagedField,
+                "text/csv",
+                facts::bytes(),
+            )
+            .await;
+            let worker =
+                assemble_development_files_scan(scan_config(&s, "company-owned").await, scan_clock())
+                    .await
+                    .unwrap();
+            assert!(worker.next_field_candidate().await.is_err());
+            assert_eq!(worker.next_project_candidate().await.unwrap().unwrap(), first);
+            assert!(
+                worker
+                    .claim_and_prepare(Some(first.as_str()))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(worker.next_project_candidate().await.unwrap().unwrap(), second);
+            assert!(
+                worker
+                    .claim_and_prepare(Some(second.as_str()))
+                    .await
+                    .is_err()
+            );
+            worker.close().await;
+            let worker =
+                assemble_development_files_scan(scan_config(&s, "company-owned").await, scan_clock())
+                    .await
+                    .unwrap();
+            assert_eq!(worker.next_project_candidate().await.unwrap().unwrap(), valid);
+            assert!(
+                worker
+                    .claim_and_prepare(Some(valid.as_str()))
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            let field_worker = assemble_development_files_scan(
+                scan_config(&s, "company-owned").await,
+                scan_clock(),
+            )
+            .await
+            .unwrap()
+            .field_only();
+            assert!(field_worker.next_project_candidate().await.is_err());
+            assert_eq!(field_worker.next_field_candidate().await.unwrap().unwrap(), field);
+            assert!(
+                field_worker
+                    .claim_and_prepare(Some(field.as_str()))
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            for bad in [&first, &second] {
+                assert_eq!(
+                    scan_state(&s, bad.as_str()).await,
+                    ("quarantined".into(), "pending".into(), 1, 0)
+                );
+            }
+            assert_eq!(
+                scan_state(&s, valid.as_str()).await,
+                ("scanning".into(), "running".into(), 1, 0)
+            );
+            assert_eq!(
+                scan_state(&s, field.as_str()).await,
+                ("scanning".into(), "running".into(), 1, 0)
+            );
+            worker.close().await;
+            field_worker.close().await;
+        })
+        .await;
     }
 }

@@ -13,12 +13,14 @@ use erpx_files_server::public::field_visit_upload::{
     publish_pinned_field_upload, verify_field_completion_pin,
 };
 #[cfg(feature = "private-field-api")]
+use erpx_files_server::public::attachment_read::AttachmentTargetScope;
+#[cfg(feature = "private-field-api")]
 use erpx_files_server::public::generic_attachment_bind::AuthorizeGenericBindVersions;
 #[cfg(feature = "private-field-api")]
 use erpx_files_server::public::native_r3_uploads::{
     CompatBindFactory, CompatReceiptScope, PeelLeg, PeelLegService, UnboundPeelDispatch,
     UploadsActorResolver, UploadsContext, UploadsDispatchActor, UploadsFuture, UploadsPeelDispatch,
-    UploadsSessionResolver,
+    UploadsSessionResolver, UploadsTaskAuthorization,
 };
 #[cfg(feature = "private-field-api")]
 use erpx_files_server::public::quality_hold_policy::QualityHoldOperation;
@@ -34,6 +36,10 @@ use erpx_identity_access_server::public::selected_command_authority::require_sel
 #[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::work_context::{
     HoldingWorkspaceRequest, WorkAssignmentFact, WorkspaceLineageFact, assignment_applies,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_operations_server::public::staff_tasks::{
+    StaffTaskActor as OpsStaffTaskActor, lock_staff_task_sources, read_staff_task, require_scope,
 };
 #[cfg(feature = "private-field-api")]
 use erpx_organization_server::public::lock_hierarchy_sources;
@@ -187,6 +193,49 @@ fn actor_unavailable() -> BusinessError {
 }
 
 #[cfg(feature = "private-field-api")]
+fn gated_assignment(permissions: &[Vec<String>]) -> Option<usize> {
+    let mut picked: Option<usize> = None;
+    for (index, granted) in permissions.iter().enumerate() {
+        if granted.iter().any(|permission| permission == "records.write") {
+            if picked.is_some() {
+                return None;
+            }
+            picked = Some(index);
+        }
+    }
+    picked
+}
+
+#[cfg(feature = "private-field-api")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssignmentGate {
+    Any,
+    Write,
+    TaskState,
+}
+
+#[cfg(feature = "private-field-api")]
+fn read_assignment(permissions: &[Vec<String>], modules: &[Vec<String>]) -> Option<usize> {
+    let mut picked: Option<usize> = None;
+    for (index, (granted, granted_modules)) in permissions.iter().zip(modules).enumerate() {
+        if granted.iter().any(|permission| permission == "records.read")
+            && granted_modules.iter().any(|module| module == "operations")
+        {
+            if picked.is_some() {
+                return None;
+            }
+            picked = Some(index);
+        }
+    }
+    picked
+}
+
+#[cfg(feature = "private-field-api")]
+fn task_assignment(permissions: &[Vec<String>], modules: &[Vec<String>]) -> Option<usize> {
+    read_assignment(permissions, modules).or_else(|| gated_assignment(permissions))
+}
+
+#[cfg(feature = "private-field-api")]
 fn actor_assignment_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -214,11 +263,13 @@ impl UploadsActorResolverImpl {
 
     async fn resolve_flat(
         &self,
+        c: &mut PgConnection,
         user_id: &str,
         company_id: &str,
         branch_id: Option<&str>,
         department_id: Option<&str>,
         now: i64,
+        gate: AssignmentGate,
     ) -> Result<UploadsDispatchActor, BusinessError> {
         let company = CompanyId::new(company_id.to_owned()).map_err(|_| actor_unavailable())?;
         let user = UserId::new(user_id.to_owned()).map_err(|_| actor_unavailable())?;
@@ -235,21 +286,20 @@ impl UploadsActorResolverImpl {
             branch_slug: None,
             department_slug: None,
         };
-        let mut tx = self.pool.begin().await.map_err(|_| actor_unavailable())?;
         sqlx::query(
             "LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members IN SHARE MODE",
         )
-        .execute(&mut *tx)
+        .execute(&mut *c)
         .await
         .map_err(|_| actor_unavailable())?;
-        lock_hierarchy_sources(&mut tx)
+        lock_hierarchy_sources(&mut *c)
             .await
             .map_err(|_| actor_unavailable())?;
         let rows = sqlx::query(SQL_UPLOAD_ACTOR_ASSIGNMENTS)
             .bind(user_id)
             .bind(company_id)
             .bind(now)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *c)
             .await
             .map_err(|_| actor_unavailable())?;
         let mut applicable: Vec<(WorkAssignmentFact, String, String)> = Vec::new();
@@ -294,20 +344,48 @@ impl UploadsActorResolverImpl {
                 applicable.push((fact, scope_kind_text, role_permissions));
             }
         }
-        let (fact, scope_kind, role_permissions) = match applicable.len() {
-            1 => applicable.pop().expect("len checked"),
-            0 => return Err(actor_assignment_not_found()),
-            _ => return Err(actor_unavailable()),
+        let (fact, scope_kind, role_permissions) = if applicable.len() == 1 {
+            applicable.pop().expect("len checked")
+        } else if applicable.is_empty() {
+            return Err(actor_assignment_not_found());
+        } else if gate != AssignmentGate::Any {
+            let appointment =
+                crate::attachment_dispatcher_ports::hr_appointment(c, company_id, user_id, now)
+                    .await?;
+            let mut permissions = Vec::with_capacity(applicable.len());
+            for (candidate, _, candidate_permissions) in &applicable {
+                permissions.push(effective_authority_permissions(
+                    &candidate.role,
+                    &crate::attachment_dispatcher_ports::string_list(candidate_permissions)?,
+                    appointment,
+                ));
+            }
+            let index = match gate {
+                AssignmentGate::Any => None,
+                AssignmentGate::Write => gated_assignment(&permissions),
+                AssignmentGate::TaskState => {
+                    let modules: Vec<Vec<String>> = applicable
+                        .iter()
+                        .map(|(candidate, _, _)| candidate.modules.clone())
+                        .collect();
+                    task_assignment(&permissions, &modules)
+                }
+            };
+            let Some(index) = index else {
+                return Err(actor_unavailable());
+            };
+            applicable.remove(index)
+        } else {
+            return Err(actor_unavailable());
         };
         let permissions = effective_authority_permissions(
             &fact.role,
             &crate::attachment_dispatcher_ports::string_list(&role_permissions)?,
-            crate::attachment_dispatcher_ports::hr_appointment(&mut tx, company_id, user_id, now)
+            crate::attachment_dispatcher_ports::hr_appointment(c, company_id, user_id, now)
                 .await?,
         );
         let person_user_ids =
-            crate::attachment_dispatcher_ports::person_user_ids(&mut tx, company_id, user_id)
-                .await?;
+            crate::attachment_dispatcher_ports::person_user_ids(c, company_id, user_id).await?;
         Ok(UploadsDispatchActor {
             actor: AttachmentDispatchActor {
                 user_id: user_id.to_owned(),
@@ -328,6 +406,20 @@ impl UploadsActorResolverImpl {
             role_modules: fact.modules.clone(),
         })
     }
+
+    async fn resolve_flat_owned(
+        &self,
+        user_id: &str,
+        company_id: &str,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
+        now: i64,
+        gate: AssignmentGate,
+    ) -> Result<UploadsDispatchActor, BusinessError> {
+        let mut tx = self.pool.begin().await.map_err(|_| actor_unavailable())?;
+        self.resolve_flat(&mut tx, user_id, company_id, branch_id, department_id, now, gate)
+            .await
+    }
 }
 
 #[cfg(feature = "private-field-api")]
@@ -342,12 +434,23 @@ impl UploadsActorResolver for UploadsActorResolverImpl {
         _target_type: &'a str,
         _purpose_key: &'a str,
         _target_id: &'a str,
-        _operation: QualityHoldOperation,
+        operation: QualityHoldOperation,
         now: i64,
     ) -> UploadsFuture<'a, UploadsDispatchActor> {
         Box::pin(async move {
-            self.resolve_flat(user_id, company_id, branch_id, department_id, now)
-                .await
+            self.resolve_flat_owned(
+                user_id,
+                company_id,
+                branch_id,
+                department_id,
+                now,
+                if operation.is_read() {
+                    AssignmentGate::Any
+                } else {
+                    AssignmentGate::Write
+                },
+            )
+            .await
         })
     }
 
@@ -370,14 +473,183 @@ impl UploadsActorResolver for UploadsActorResolverImpl {
                     actor,
                 });
             }
-            self.resolve_flat(
+            self.resolve_flat_owned(
                 &context.user_id,
                 &context.company_id,
                 context.branch_id.as_deref(),
                 context.department_id.as_deref(),
                 now,
+                AssignmentGate::Write,
             )
             .await
+        })
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+fn task_state_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ATTACHMENT_TASK_STATE_UNAVAILABLE",
+        "The staff task context is temporarily unavailable.",
+    )
+}
+
+#[cfg(feature = "private-field-api")]
+fn task_tenant_scope(
+    holding: &HoldingId,
+    context: &UploadsContext,
+    scope: &AttachmentTargetScope,
+) -> Result<(), BusinessError> {
+    if context.holding_id != holding.as_str() || context.company_id != scope.company_id.as_str() {
+        return Err(uploads_scope());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "private-field-api")]
+fn task_pin_matches(
+    scope: &AttachmentTargetScope,
+    company_id: &str,
+    branch_id: &Option<String>,
+    department_id: &Option<String>,
+    version: i64,
+) -> bool {
+    fn norm(value: &Option<String>) -> Option<&str> {
+        value.as_deref().filter(|value| !value.is_empty())
+    }
+    scope.company_id.as_str() == company_id
+        && scope.version == version
+        && norm(&scope.branch_id) == norm(branch_id)
+        && norm(&scope.department_id) == norm(department_id)
+}
+
+#[cfg(feature = "private-field-api")]
+fn ops_task_actor(
+    dispatched: AttachmentDispatchActor,
+    context: &UploadsContext,
+    now: i64,
+) -> Result<OpsStaffTaskActor, BusinessError> {
+    if dispatched.user_id != context.user_id
+        || dispatched.company_id != context.company_id
+        || dispatched.holding_id != context.holding_id
+        || dispatched.branch_id != context.branch_id
+        || dispatched.department_id != context.department_id
+    {
+        return Err(uploads_scope());
+    }
+    let actor = OpsStaffTaskActor {
+        user_id: dispatched.user_id,
+        assignment_id: dispatched.assignment_id,
+        company_id: dispatched.company_id,
+        branch_id: dispatched.branch_id,
+        department_id: dispatched.department_id,
+        permissions: dispatched.permissions,
+        modules: dispatched.modules,
+        expires_at: context.expires_at,
+    };
+    if now >= actor.expires_at {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your selected work context changed. Review the current workspace and role.",
+        ));
+    }
+    Ok(actor)
+}
+
+#[cfg(feature = "private-field-api")]
+pub struct UploadsTaskAuthorizationImpl {
+    holding: HoldingId,
+    actors: Arc<UploadsActorResolverImpl>,
+    clock: Arc<dyn Clock + Send + Sync>,
+}
+
+#[cfg(feature = "private-field-api")]
+impl UploadsTaskAuthorizationImpl {
+    pub fn new(
+        holding: HoldingId,
+        actors: Arc<UploadsActorResolverImpl>,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) -> Self {
+        Self {
+            holding,
+            actors,
+            clock,
+        }
+    }
+
+    async fn resolve_actor(
+        &self,
+        c: &mut PgConnection,
+        context: &UploadsContext,
+        now: i64,
+    ) -> Result<OpsStaffTaskActor, BusinessError> {
+        let dispatched = match context.sealed() {
+            Some(current) => crate::generic_attachment_bind::dispatch_actor(current),
+            None => {
+                self.actors
+                    .resolve_flat(
+                        c,
+                        &context.user_id,
+                        &context.company_id,
+                        context.branch_id.as_deref(),
+                        context.department_id.as_deref(),
+                        now,
+                        AssignmentGate::TaskState,
+                    )
+                    .await?
+                    .actor
+            }
+        };
+        ops_task_actor(dispatched, context, now)
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+impl UploadsTaskAuthorization for UploadsTaskAuthorizationImpl {
+    fn authorized_task_state<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a UploadsContext,
+        scope: &'a AttachmentTargetScope,
+        owner_id: &'a str,
+    ) -> UploadsFuture<'a, Option<String>> {
+        Box::pin(async move {
+            task_tenant_scope(&self.holding, context, scope)?;
+            let now = self.clock.now().get();
+            lock_staff_task_sources(connection)
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => task_state_unavailable(),
+                })?;
+            let read_actor = self.resolve_actor(connection, context, now).await?;
+            if read_actor.has("records.read")
+                && read_actor.modules.iter().any(|module| module == "operations")
+            {
+                read_actor.require_read(now)?;
+            }
+            let row = read_staff_task(connection, &read_actor, owner_id, now)
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => task_state_unavailable(),
+                })?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            if !task_pin_matches(
+                scope,
+                &row.company_id,
+                &row.branch_id,
+                &row.department_id,
+                row.version,
+            ) {
+                return Err(task_state_unavailable());
+            }
+            require_scope(&read_actor, &row)?;
+            Ok(Some(row.state))
         })
     }
 }
@@ -925,5 +1197,256 @@ impl erpx_platform_shared_server::public::IdentifierSource for UploadIdentifiers
     fn next(&mut self) -> erpx_platform_shared_server::public::RecordId {
         erpx_platform_shared_server::public::RecordId::new(uuid::Uuid::new_v4().to_string())
             .expect("UUID is a valid record identifier")
+    }
+}
+
+#[cfg(all(test, feature = "private-field-api"))]
+mod uploads_task_authorization_tests {
+    use super::*;
+    use erpx_operations_server::public::staff_tasks::TaskRow;
+
+    fn context() -> UploadsContext {
+        UploadsContext {
+            user_id: "user-1".into(),
+            company_id: "company-1".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: Some("dept-1".into()),
+            holding_id: "holding-1".into(),
+            expires_at: 2_000,
+            sealed: None,
+        }
+    }
+
+    fn scope() -> AttachmentTargetScope {
+        AttachmentTargetScope::new(
+            CompanyId::new("company-1".to_owned()).unwrap(),
+            Some("branch-1".into()),
+            Some("dept-1".into()),
+            3,
+        )
+        .unwrap()
+    }
+
+    fn dispatched() -> AttachmentDispatchActor {
+        AttachmentDispatchActor {
+            user_id: "user-1".into(),
+            company_id: "company-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "staff".into(),
+            email: String::new(),
+            branch_id: Some("branch-1".into()),
+            department_id: Some("dept-1".into()),
+            permissions: vec!["records.read".into()],
+            modules: vec!["operations".into()],
+            holding_id: "holding-1".into(),
+            assignment_scope: "branch".into(),
+            scope_kind: "branch".into(),
+            person_user_ids: vec!["user-1".into()],
+        }
+    }
+
+    #[test]
+    fn uploads_task_authorization_tenant_scope_accepts_matching_tenant() {
+        let holding = HoldingId::new("holding-1".to_owned()).unwrap();
+        assert!(task_tenant_scope(&holding, &context(), &scope()).is_ok());
+    }
+
+    #[test]
+    fn uploads_task_authorization_tenant_scope_refuses_drift() {
+        let holding = HoldingId::new("holding-1".to_owned()).unwrap();
+        let mut drifted = context();
+        drifted.holding_id = "holding-2".into();
+        let error = task_tenant_scope(&holding, &drifted, &scope()).unwrap_err();
+        assert_eq!(error.code, "FILES_SCOPE_REQUIRED");
+        let other_scope = AttachmentTargetScope::new(
+            CompanyId::new("company-2".to_owned()).unwrap(),
+            None,
+            None,
+            3,
+        )
+        .unwrap();
+        let error = task_tenant_scope(&holding, &context(), &other_scope).unwrap_err();
+        assert_eq!(error.code, "FILES_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn uploads_task_authorization_actor_copies_and_gates_currentness() {
+        let actor = ops_task_actor(dispatched(), &context(), 1_000).unwrap();
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.company_id, "company-1");
+        assert_eq!(actor.expires_at, 2_000);
+        let expired = ops_task_actor(dispatched(), &context(), 2_000).unwrap_err();
+        assert_eq!(expired.code, "WORK_CONTEXT_CHANGED");
+        let mut no_module = dispatched();
+        no_module.modules = vec!["finance".into()];
+        no_module.permissions = vec!["records.write".into()];
+        let actor = ops_task_actor(no_module, &context(), 1_000).unwrap();
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.modules, vec!["finance".to_owned()]);
+        let mut drifted = dispatched();
+        drifted.company_id = "company-2".into();
+        let error = ops_task_actor(drifted, &context(), 1_000).unwrap_err();
+        assert_eq!(error.code, "FILES_SCOPE_REQUIRED");
+    }
+
+    fn row(branch_id: Option<&str>, department_id: Option<&str>) -> TaskRow {
+        TaskRow {
+            id: "task-1".into(),
+            company_id: "company-1".into(),
+            branch_id: branch_id.map(ToOwned::to_owned),
+            department_id: department_id.map(ToOwned::to_owned),
+            title: "Task".into(),
+            description: String::new(),
+            creator_user_id: "user-1".into(),
+            assignee_user_id: "user-1".into(),
+            due_at: None,
+            project_id: None,
+            source_post_id: None,
+            start_approvers_json: "[]".into(),
+            completion_approvers_json: "[]".into(),
+            state: "open".into(),
+            blocked_reason: None,
+            revision: 1,
+            version: 3,
+            template_id: None,
+            template_version: None,
+            schedule_id: None,
+            occurrence_at: None,
+            completion_note: String::new(),
+            active_delegation_id: None,
+            active_delegate_user_id: None,
+            active_delegate_name: None,
+            active_delegate_expires_at: None,
+            active_delegate_reason: None,
+            active_delegate_version: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn uploads_task_read_gate_refuses_write_only_and_wrong_module() {
+        let mut write_only = dispatched();
+        write_only.permissions = vec!["records.write".into()];
+        let actor = ops_task_actor(write_only, &context(), 1_000).unwrap();
+        assert_eq!(
+            actor.require_read(1_000).unwrap_err().code,
+            "PERMISSION_REQUIRED"
+        );
+        let mut wrong_module = dispatched();
+        wrong_module.modules = vec!["finance".into()];
+        let actor = ops_task_actor(wrong_module, &context(), 1_000).unwrap();
+        assert_eq!(actor.require_read(1_000).unwrap_err().code, "MODULE_FORBIDDEN");
+        let actor = ops_task_actor(dispatched(), &context(), 1_000).unwrap();
+        assert!(actor.require_read(1_000).is_ok());
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(actor.department_id.as_deref(), Some("dept-1"));
+    }
+
+    #[test]
+    fn uploads_task_scope_refuses_cross_branch_and_department_rows() {
+        let actor = ops_task_actor(dispatched(), &context(), 1_000).unwrap();
+        assert!(require_scope(&actor, &row(Some("branch-1"), Some("dept-1"))).is_ok());
+        assert_eq!(
+            require_scope(&actor, &row(Some("branch-2"), Some("dept-1")))
+                .unwrap_err()
+                .code,
+            "TASK_SCOPE_REQUIRED"
+        );
+        assert_eq!(
+            require_scope(&actor, &row(Some("branch-1"), Some("dept-2")))
+                .unwrap_err()
+                .code,
+            "TASK_SCOPE_REQUIRED"
+        );
+        let mut wrong_assignment = dispatched();
+        wrong_assignment.assignment_id = "assignment-2".into();
+        wrong_assignment.permissions = vec!["records.write".into()];
+        let actor = ops_task_actor(wrong_assignment, &context(), 1_000).unwrap();
+        assert_eq!(
+            actor.require_read(1_000).unwrap_err().code,
+            "PERMISSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn uploads_task_pin_requires_exact_company_branch_department_version() {
+        let scope = scope();
+        let branch = Some("branch-1".to_owned());
+        let department = Some("dept-1".to_owned());
+        assert!(task_pin_matches(&scope, "company-1", &branch, &department, 3));
+        assert!(!task_pin_matches(
+            &scope,
+            "company-2",
+            &branch,
+            &department,
+            3
+        ));
+        assert!(!task_pin_matches(
+            &scope,
+            "company-1",
+            &Some("branch-2".to_owned()),
+            &department,
+            3
+        ));
+        assert!(!task_pin_matches(
+            &scope,
+            "company-1",
+            &branch,
+            &Some("dept-2".to_owned()),
+            3
+        ));
+        assert!(!task_pin_matches(&scope, "company-1", &branch, &department, 4));
+        assert!(!task_pin_matches(&scope, "company-1", &None, &department, 3));
+    }
+
+    #[test]
+    fn uploads_actor_gated_assignment_picks_unique_writer() {
+        let permissions = vec![
+            vec!["records.read".to_owned()],
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+        ];
+        assert_eq!(gated_assignment(&permissions), Some(1));
+        let both = vec![
+            vec!["records.write".to_owned()],
+            vec!["records.write".to_owned()],
+        ];
+        assert_eq!(gated_assignment(&both), None);
+        let neither = vec![vec!["records.read".to_owned()]];
+        assert_eq!(gated_assignment(&neither), None);
+        assert_eq!(gated_assignment(&[]), None);
+    }
+
+    #[test]
+    fn uploads_task_assignment_prefers_read_capable_then_unique_writer() {
+        let ops = vec!["operations".to_owned()];
+        let finance = vec!["finance".to_owned()];
+        let read_on_second = vec![
+            vec!["records.write".to_owned()],
+            vec!["records.read".to_owned()],
+        ];
+        let modules = vec![ops.clone(), ops.clone()];
+        assert_eq!(task_assignment(&read_on_second, &modules), Some(1));
+        assert_eq!(read_assignment(&read_on_second, &modules), Some(1));
+        let write_only = vec![
+            vec!["records.write".to_owned()],
+            vec!["records.read".to_owned()],
+        ];
+        let wrong_module = vec![ops.clone(), finance.clone()];
+        assert_eq!(task_assignment(&write_only, &wrong_module), Some(0));
+        assert_eq!(read_assignment(&write_only, &wrong_module), None);
+        let both_read = vec![
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            vec!["records.read".to_owned()],
+        ];
+        assert_eq!(task_assignment(&both_read, &modules), Some(0));
+        assert_eq!(read_assignment(&both_read, &modules), None);
+        let neither_unique = vec![
+            vec!["records.write".to_owned()],
+            vec!["records.write".to_owned()],
+        ];
+        assert_eq!(task_assignment(&neither_unique, &modules), None);
+        assert_eq!(task_assignment(&[], &[]), None);
     }
 }

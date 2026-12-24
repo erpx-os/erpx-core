@@ -7,9 +7,12 @@ use erpx_files_server::public::files_wave1b::{
     ActorContext, CommandEnvelope, CommandResult, ExecuteCall, FilesCommandInput,
     PostgresFilesCommandPort, envelope, plan, validate, validate_for_actor,
 };
+use erpx_files_server::public::files_plan_execute::{
+    FilesPlanExecuteFuture, FilesPlanExecutePort, FilesPlanExecuteRequest, PgFilesPlanExecutor,
+};
 use erpx_files_server::public::files_wave1b_http::{
     FilesCommandBackend, FilesCommandFuture, FilesCommandRequest, FilesCommandTarget,
-    files_command_router,
+    files_command_router_with_plan_executor,
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router, header};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -241,7 +244,14 @@ pub async fn execute_on_unit(
 
 /// Build the exact registered-Holding router (lead supplies targets).
 pub fn mounted_router(targets: Vec<FilesCommandTarget>) -> Result<Router, BusinessError> {
-    files_command_router(targets)
+    mounted_router_with_plan_executor(targets, None)
+}
+
+pub fn mounted_router_with_plan_executor(
+    targets: Vec<FilesCommandTarget>,
+    plan_executor: Option<Arc<dyn FilesPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
+    files_command_router_with_plan_executor(targets, plan_executor)
 }
 
 /// Pool-per-Company executor used by the private development assembly.
@@ -364,5 +374,85 @@ impl FilesCommandExecutor for FilesCommandPools {
                 }
             }
         })
+    }
+}
+
+impl FilesPlanExecutePort for FilesCommandPools {
+    fn execute_plan<'a>(
+        &'a self,
+        request: FilesPlanExecuteRequest<'a>,
+    ) -> FilesPlanExecuteFuture<'a> {
+        Box::pin(async move {
+            let company = browser_company(request.headers)?;
+            let pool = self
+                .pools
+                .get(&company)
+                .cloned()
+                .or_else(|| self.default.clone())
+                .ok_or_else(|| {
+                    BusinessError::new(
+                        FailureKind::Unavailable,
+                        "FILES_COMMAND_UNAVAILABLE",
+                        "The native Files command port is unavailable.",
+                    )
+                })?;
+            let executor = PgFilesPlanExecutor::new(pool);
+            executor.execute_plan(request).await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::HeaderValue;
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(company) = company {
+            headers.insert(
+                header::HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    async fn execute(pools: &FilesCommandPools, headers: &HeaderMap) -> BusinessError {
+        let values = vec![serde_json::json!("company-1")];
+        pools
+            .execute_plan(FilesPlanExecuteRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers,
+                kind: "RD_FILES_USED_STORAGE",
+                sql: "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE company_id=? AND state IN ('reserved','stored')",
+                values: &values,
+            })
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn plan_read_fails_closed_without_a_pool_for_the_company() {
+        let pools = FilesCommandPools::new(std::collections::BTreeMap::new());
+        let error = execute(&pools, &headers(Some("company-1"))).await;
+        assert_eq!(error.code, "FILES_COMMAND_UNAVAILABLE");
+        let error = execute(&pools, &headers(None)).await;
+        assert_eq!(error.code, "FILES_WAVE1B_REQUEST_INVALID");
+    }
+
+    #[test]
+    fn mounted_router_accepts_the_pool_plan_executor() {
+        let pools = Arc::new(FilesCommandPools::new(
+            std::collections::BTreeMap::new(),
+        ));
+        let targets = vec![FilesCommandTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(FilesCommandBackendImpl::new(pools.clone())),
+        }];
+        assert!(mounted_router_with_plan_executor(targets, Some(pools)).is_ok());
     }
 }
