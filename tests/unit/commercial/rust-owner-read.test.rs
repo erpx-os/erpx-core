@@ -150,7 +150,10 @@ fn capability_predicate_eval_plans_generic_fragments_without_binds() {
         let (sql, binds) = plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values)
             .unwrap_or_else(|| panic!("{purpose} plan"));
         assert!(binds.is_empty(), "{purpose}");
-        assert!(sql.starts_with('(') && sql.ends_with(')'), "{purpose}: {sql}");
+        assert!(
+            sql.starts_with('(') && sql.ends_with(')'),
+            "{purpose}: {sql}"
+        );
         assert!(sql.contains("scope.company_id"), "{purpose}: {sql}");
         assert!(sql.contains("scope.now"), "{purpose}: {sql}");
         assert!(!sql.contains('?') && !sql.contains(';'), "{purpose}: {sql}");
@@ -182,7 +185,10 @@ fn capability_predicate_eval_plans_generic_fragments_without_binds() {
         ],
         vec![serde_json::json!("scope.company_id")],
     ] {
-        assert_eq!(plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values), None);
+        assert_eq!(
+            plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values),
+            None
+        );
     }
     assert_eq!(plan_dynamic("purchase.capability-predicate", &[]), None);
 }
