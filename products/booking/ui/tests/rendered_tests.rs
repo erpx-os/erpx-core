@@ -276,6 +276,7 @@ struct Fake {
     probe: Arc<Mutex<Vec<&'static str>>>,
     recover_calls: Arc<AtomicUsize>,
     recover_gate: Option<Arc<Gate>>,
+    catalog_gate: Option<Arc<Gate>>,
     hotels: Vec<Hotel>,
     directory: Vec<DirectoryEntry>,
     record: HotelRecordData,
@@ -283,6 +284,9 @@ struct Fake {
     managed: ManagedBooking,
     document: GuestDocument,
     fail: Option<BookingError>,
+    catalog_fail: Option<BookingError>,
+    confirm_fail: Option<BookingError>,
+    cancel_fail: Option<BookingError>,
 }
 
 impl Fake {
@@ -292,6 +296,7 @@ impl Fake {
             probe: Arc::default(),
             recover_calls: Arc::default(),
             recover_gate: None,
+            catalog_gate: None,
             hotels: vec![sample_hotel("hotel-1"), sample_hotel("hotel-2")],
             directory: vec![
                 DirectoryEntry {
@@ -421,6 +426,9 @@ impl Fake {
                 }],
             },
             fail: None,
+            catalog_fail: None,
+            confirm_fail: None,
+            cancel_fail: None,
         }
     }
 
@@ -451,8 +459,12 @@ impl BookingPort for Fake {
     fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>> {
         self.hit("catalog");
         let hotels = self.hotels.clone();
-        let fail = self.fail.clone();
+        let fail = self.catalog_fail.clone().or_else(|| self.fail.clone());
+        let gate = self.catalog_gate.clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                GateWait { gate }.await;
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(hotels),
@@ -645,7 +657,7 @@ impl BookingPort for Fake {
                 kind,
                 reservation_id: "res-1".to_owned(),
                 version: 2,
-                expires_at: 1793500000,
+                expires_at: 9_999_999_999_999,
                 due_now,
                 refund: 0,
                 fee: 0,
@@ -680,7 +692,7 @@ impl BookingPort for Fake {
             attempt_token: None,
             expires_at: None,
         });
-        let fail = self.fail.clone();
+        let fail = self.confirm_fail.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -709,7 +721,7 @@ impl BookingPort for Fake {
                 attempt_token: None,
                 expires_at: None,
             });
-        let fail = self.fail.clone();
+        let fail = self.cancel_fail.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -1582,6 +1594,25 @@ impl Tree {
         let node = *found.first().expect("button element");
         self.id_of(node)
     }
+
+    fn check_id(&self, label: &str) -> ElementId {
+        fn walk(tree: &Tree, idx: usize, label: &str, out: &mut Vec<usize>) {
+            if tree.els[idx].tag == "input"
+                && tree.els[idx]
+                    .attrs
+                    .iter()
+                    .any(|(_, value)| value == label)
+            {
+                out.push(idx);
+            }
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, label, out);
+            }
+        }
+        let mut found = Vec::new();
+        walk(self, 0, label, &mut found);
+        self.id_of(*found.first().expect("checkbox element"))
+    }
 }
 
 #[derive(Clone)]
@@ -1628,6 +1659,76 @@ fn manage_switch_root(props: ManageSwitchProps) -> Element {
         "mgmt-1"
     };
     ManageRecord(port.0, "acme".to_owned(), token.to_owned())
+}
+
+fn manage_clear_root(props: ManageSwitchProps) -> Element {
+    let port = props.port.clone();
+    let token = if props.gate.load(Ordering::Relaxed) {
+        ""
+    } else {
+        "mgmt-1"
+    };
+    ManageRecord(port.0, "acme".to_owned(), token.to_owned())
+}
+
+fn document_switch_root(props: ManageSwitchProps) -> Element {
+    let port = props.port.clone();
+    let token = if props.gate.load(Ordering::Relaxed) {
+        "gone"
+    } else {
+        "mgmt-1"
+    };
+    DocumentRecord(port.0, "acme".to_owned(), token.to_owned(), "doc-1".to_owned())
+}
+
+#[derive(Clone)]
+struct RecordSwitchProps {
+    first: Port,
+    second: Port,
+    gate: Arc<AtomicBool>,
+}
+
+impl PartialEq for RecordSwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first
+            && self.second == other.second
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn record_switch_root(props: RecordSwitchProps) -> Element {
+    let port = if props.gate.load(Ordering::Relaxed) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    HotelRecord(port.0, "acme".to_owned(), "hotel-1".to_owned(), search())
+}
+
+#[derive(Clone)]
+struct HotelNavigationProps {
+    port: Port,
+    stage: Arc<AtomicUsize>,
+}
+
+impl PartialEq for HotelNavigationProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port && Arc::ptr_eq(&self.stage, &other.stage)
+    }
+}
+
+fn hotel_navigation_root(props: HotelNavigationProps) -> Element {
+    let (slug, property) = match props.stage.load(Ordering::Relaxed) {
+        1 => ("globex", "hotel-1"),
+        2 => ("globex", "hotel-9"),
+        _ => ("acme", "hotel-1"),
+    };
+    HotelRecord(
+        props.port.0.clone(),
+        slug.to_owned(),
+        property.to_owned(),
+        search(),
+    )
 }
 
 fn settle_tree(dom: &mut VirtualDom, tree: &mut Tree) {
@@ -1784,6 +1885,12 @@ fn gated(fake: Fake) -> Fake {
     fake
 }
 
+fn gated_catalog(fake: Fake) -> Fake {
+    let mut fake = fake;
+    fake.catalog_gate = Some(Arc::new(Gate::default()));
+    fake
+}
+
 fn filled(live: &mut Live) {
     live.fill("bk-rc-number", "BKG-1");
     live.fill("bk-rc-email", "ada@example.com");
@@ -1904,4 +2011,653 @@ fn recover_delayed_old_port_error_never_shows_after_switch() {
     assert_eq!(live.sent(), 1);
     assert!(live.showing(RECOVERY_MESSAGE));
     assert!(!live.showing(old_error));
+}
+
+#[test]
+fn hotel_list_catalog_not_found_is_denied_without_search_or_rows() {
+    let allowed = render(list_root, props(Fake::sample(), ""));
+    assert_has(&allowed, "Search availability");
+    assert_has(&allowed, "Hotel One");
+    let denied = render(
+        list_root,
+        props(Fake::failing(BookingError::NotFound), ""),
+    );
+    assert_has(&denied, "Hotel not found");
+    assert_has(&denied, "That booking record was not found.");
+    assert_lacks(&denied, "Search availability");
+    assert_lacks(&denied, "Check-in");
+    assert_lacks(&denied, "Hotel One");
+    assert_lacks(&denied, "1 Beach Road");
+    assert_lacks(&denied, "Try again");
+}
+
+#[test]
+fn hotel_record_catalog_not_found_is_denied_without_search_or_offers() {
+    let allowed = render(record_root, props(Fake::sample(), "hotel-1"));
+    assert_has(&allowed, "Deluxe Sea View");
+    let denied = render(
+        record_root,
+        props(Fake::failing(BookingError::NotFound), "hotel-1"),
+    );
+    assert_has(&denied, "Hotel not found");
+    assert_has(&denied, "That booking record was not found.");
+    assert_lacks(&denied, "Search availability");
+    assert_lacks(&denied, "Check-in");
+    assert_lacks(&denied, "Hotel One");
+    assert_lacks(&denied, "Deluxe Sea View");
+    assert_lacks(&denied, "Add room to selection");
+    assert_lacks(&denied, "Try again");
+}
+
+#[test]
+fn hotel_record_catalog_denied_hides_matching_record_and_actions() {
+    let allowed = render(record_root, props(Fake::sample(), "hotel-1"));
+    assert_has(&allowed, "Deluxe Sea View");
+    assert_has(&allowed, "Add room to selection");
+    let mut denied_fake = Fake::sample();
+    denied_fake.catalog_fail = Some(BookingError::NotFound);
+    let denied = render(record_root, props(denied_fake, "hotel-1"));
+    assert_has(&denied, "Hotel not found");
+    assert_has(&denied, "That booking record was not found.");
+    assert_lacks(&denied, "Hotel One");
+    assert_lacks(&denied, "Deluxe Sea View");
+    assert_lacks(&denied, "Add room to selection");
+    assert_lacks(&denied, "Review price and policy");
+    assert_lacks(&denied, "Search availability");
+    assert_lacks(&denied, "3,000.00 THB");
+    assert_lacks(&denied, "Try again");
+}
+
+#[test]
+fn hotel_list_catalog_pending_shows_loading_without_search_or_rows() {
+    let allowed = render(list_root, props(Fake::sample(), ""));
+    assert_has(&allowed, "Search availability");
+    assert_has(&allowed, "Hotel One");
+    let pending = render(list_root, props(gated_catalog(Fake::sample()), ""));
+    assert_has(&pending, "Loading");
+    assert_lacks(&pending, "Search availability");
+    assert_lacks(&pending, "Check-in");
+    assert_lacks(&pending, "Hotel One");
+    assert_lacks(&pending, "1 Beach Road");
+}
+
+#[test]
+fn hotel_record_catalog_pending_shows_loading_without_search_or_offers() {
+    let allowed = render(record_root, props(Fake::sample(), "hotel-1"));
+    assert_has(&allowed, "Deluxe Sea View");
+    let pending = render(
+        record_root,
+        props(gated_catalog(Fake::sample()), "hotel-1"),
+    );
+    assert_has(&pending, "Loading");
+    assert_lacks(&pending, "Search availability");
+    assert_lacks(&pending, "Check-in");
+    assert_lacks(&pending, "Hotel One");
+    assert_lacks(&pending, "Deluxe Sea View");
+    assert_lacks(&pending, "Add room to selection");
+    assert_lacks(&pending, "3,000.00 THB");
+}
+
+#[test]
+fn hotel_record_switch_to_catalog_denied_port_drops_stale_offers() {
+    install_converter();
+    let gate = Arc::new(AtomicBool::new(false));
+    let switch_props = RecordSwitchProps {
+        first: Port(Arc::new(Fake::sample())),
+        second: Port(Arc::new(Fake::failing(BookingError::NotFound))),
+        gate: gate.clone(),
+    };
+    let mut dom = VirtualDom::new_with_props(record_switch_root, switch_props);
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_tree(&mut dom, &mut tree);
+    let allowed = tree.text_of(0);
+    assert!(
+        allowed.contains("Deluxe Sea View"),
+        "allowed offer missing: {allowed:?}"
+    );
+    assert!(
+        allowed.contains("Add room to selection"),
+        "allowed selection missing: {allowed:?}"
+    );
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_tree(&mut dom, &mut tree);
+    let denied = tree.text_of(0);
+    assert!(
+        denied.contains("Hotel not found"),
+        "missing denied catalog response: {denied:?}"
+    );
+    for stale in [
+        "Deluxe Sea View",
+        "Add room to selection",
+        "Search availability",
+        "Check-in",
+        "3,000.00 THB",
+        "Try again",
+    ] {
+        assert!(
+            !denied.contains(stale),
+            "stale {stale:?} in rendered text: {denied:?}"
+        );
+    }
+}
+
+#[test]
+fn hotel_record_branch_and_record_navigation_drop_stale_offers() {
+    install_converter();
+    let catalog_gate = Arc::new(Gate::default());
+    catalog_gate.open();
+    let mut fake = Fake::sample();
+    fake.catalog_gate = Some(catalog_gate.clone());
+    let stage = Arc::new(AtomicUsize::new(0));
+    let navigation_props = HotelNavigationProps {
+        port: Port(Arc::new(fake)),
+        stage: stage.clone(),
+    };
+    let mut dom = VirtualDom::new_with_props(hotel_navigation_root, navigation_props);
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_tree(&mut dom, &mut tree);
+    let allowed = tree.text_of(0);
+    assert!(
+        allowed.contains("Deluxe Sea View"),
+        "allowed offer missing: {allowed:?}"
+    );
+    catalog_gate.shut();
+    stage.store(1, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_tree(&mut dom, &mut tree);
+    let pending = tree.text_of(0);
+    assert!(
+        pending.contains("Loading"),
+        "missing branch loading state: {pending:?}"
+    );
+    for stale in [
+        "Hotel One",
+        "Sea view stay",
+        "Deluxe Sea View",
+        "Add room to selection",
+        "Search availability",
+        "Check-in",
+        "3,000.00 THB",
+    ] {
+        assert!(
+            !pending.contains(stale),
+            "stale {stale:?} in rendered text: {pending:?}"
+        );
+    }
+    catalog_gate.open();
+    settle_tree(&mut dom, &mut tree);
+    let restored = tree.text_of(0);
+    assert!(
+        restored.contains("Deluxe Sea View"),
+        "new branch offer missing: {restored:?}"
+    );
+    assert!(
+        restored.contains("Add room to selection"),
+        "new branch selection missing: {restored:?}"
+    );
+    stage.store(2, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_tree(&mut dom, &mut tree);
+    let missing = tree.text_of(0);
+    assert!(
+        missing.contains("Hotel not found"),
+        "missing navigated record response: {missing:?}"
+    );
+    for stale in ["Hotel One", "Deluxe Sea View", "Add room to selection"] {
+        assert!(
+            !missing.contains(stale),
+            "stale {stale:?} in rendered text: {missing:?}"
+        );
+    }
+}
+
+fn tap(dom: &mut VirtualDom, tree: &mut Tree, label: &str) {
+    let id = tree.button_id(label);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+    settle_tree(dom, tree);
+}
+
+fn drive_confirm(fake: Fake) -> (VirtualDom, Tree) {
+    install_converter();
+    let mut dom = VirtualDom::new_with_props(manage_root, props(fake, "mgmt-1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_tree(&mut dom, &mut tree);
+    let id = tree.check_id("Select Deluxe Sea View");
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: "on".to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "change", event, id);
+    settle_tree(&mut dom, &mut tree);
+    tap(&mut dom, &mut tree, "Change selected rooms");
+    tap(&mut dom, &mut tree, "Review price and terms");
+    tap(&mut dom, &mut tree, "Confirm changes");
+    (dom, tree)
+}
+
+fn drive_cancel(fake: Fake) -> (VirtualDom, Tree) {
+    install_converter();
+    let mut dom = VirtualDom::new_with_props(manage_root, props(fake, "mgmt-1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_tree(&mut dom, &mut tree);
+    tap(&mut dom, &mut tree, "Cancel entire booking");
+    tap(&mut dom, &mut tree, "Cancel entire booking");
+    (dom, tree)
+}
+
+fn hits(probe: &Arc<Mutex<Vec<&'static str>>>, name: &'static str) -> usize {
+    probe
+        .lock()
+        .expect("probe lock")
+        .iter()
+        .filter(|call| **call == name)
+        .count()
+}
+
+#[test]
+fn manage_action_confirm_definitive_discards() {
+    let mut fake = Fake::sample();
+    fake.confirm_fail = Some(BookingError::QuoteRejected("quote changed".to_owned()));
+    let probe = fake.probe.clone();
+    let (mut dom, mut tree) = drive_confirm(fake);
+    let text = tree.text_of(0);
+    assert!(
+        text.contains("quote changed"),
+        "missing confirm error: {text:?}"
+    );
+    assert!(
+        text.contains("Your original confirmation was rejected. Discard it to review new changes."),
+        "missing definitive notice: {text:?}"
+    );
+    assert!(
+        text.contains("Discard and start over"),
+        "missing discard action: {text:?}"
+    );
+    assert!(
+        !text.contains("Recover original confirmation"),
+        "definitive error offered replay: {text:?}"
+    );
+    assert!(
+        !text.contains("result of your original confirmation is uncertain"),
+        "definitive error shown as uncertain: {text:?}"
+    );
+    tap(&mut dom, &mut tree, "Discard and start over");
+    let text = tree.text_of(0);
+    assert!(
+        !text.contains("was rejected. Discard it"),
+        "discard kept rejected notice: {text:?}"
+    );
+    assert!(
+        !text.contains("quote changed"),
+        "discard kept confirm error: {text:?}"
+    );
+    assert!(
+        text.contains("Confirm changes"),
+        "discard lost the proposal: {text:?}"
+    );
+    assert_eq!(hits(&probe, "change_confirm"), 1);
+}
+
+#[test]
+fn manage_action_confirm_unavailable_recovers() {
+    let mut fake = Fake::sample();
+    fake.confirm_fail = Some(BookingError::Unavailable(
+        "confirmation outcome unknown".to_owned(),
+    ));
+    let (_, tree) = drive_confirm(fake);
+    let text = tree.text_of(0);
+    assert!(
+        text.contains("confirmation outcome unknown"),
+        "missing confirm error: {text:?}"
+    );
+    assert!(
+        text.contains(
+            "The result of your original confirmation is uncertain. Recover it before making other changes."
+        ),
+        "missing uncertain notice: {text:?}"
+    );
+    assert!(
+        text.contains("Recover original confirmation"),
+        "missing recover action: {text:?}"
+    );
+    assert!(
+        !text.contains("Discard and start over"),
+        "uncertain error offered discard: {text:?}"
+    );
+    assert!(
+        !text.contains("was rejected. Discard it"),
+        "uncertain error shown as rejected: {text:?}"
+    );
+}
+
+#[test]
+fn manage_action_cancel_definitive_discards() {
+    let mut fake = Fake::sample();
+    fake.managed.purchases.settle_existing = true;
+    fake.cancel_fail = Some(BookingError::Invalid("cancellation rejected".to_owned()));
+    let probe = fake.probe.clone();
+    let (mut dom, mut tree) = drive_cancel(fake);
+    let text = tree.text_of(0);
+    assert!(
+        text.contains("cancellation rejected"),
+        "missing cancel error: {text:?}"
+    );
+    assert!(
+        text.contains("Your original cancellation was rejected. Discard it before trying again."),
+        "missing definitive notice: {text:?}"
+    );
+    assert!(
+        text.contains("Discard and start over"),
+        "missing discard action: {text:?}"
+    );
+    assert!(
+        !text.contains("Recover original cancellation"),
+        "definitive error offered replay: {text:?}"
+    );
+    assert!(
+        !text.contains("result of your original cancellation is uncertain"),
+        "definitive error shown as uncertain: {text:?}"
+    );
+    tap(&mut dom, &mut tree, "Discard and start over");
+    let text = tree.text_of(0);
+    assert!(
+        !text.contains("was rejected. Discard it"),
+        "discard kept rejected notice: {text:?}"
+    );
+    assert!(
+        !text.contains("cancellation rejected"),
+        "discard kept cancel error: {text:?}"
+    );
+    assert!(
+        text.contains("Cancel entire booking"),
+        "discard lost the booking actions: {text:?}"
+    );
+    assert_eq!(hits(&probe, "cancel_booking"), 1);
+}
+
+#[test]
+fn manage_action_cancel_unavailable_recovers() {
+    let mut fake = Fake::sample();
+    fake.managed.purchases.settle_existing = true;
+    fake.cancel_fail = Some(BookingError::Unavailable(
+        "cancellation outcome unknown".to_owned(),
+    ));
+    let (_, tree) = drive_cancel(fake);
+    let text = tree.text_of(0);
+    assert!(
+        text.contains("cancellation outcome unknown"),
+        "missing cancel error: {text:?}"
+    );
+    assert!(
+        text.contains(
+            "The result of your original cancellation is uncertain. Recover it before making other changes."
+        ),
+        "missing uncertain notice: {text:?}"
+    );
+    assert!(
+        text.contains("Recover original cancellation"),
+        "missing recover action: {text:?}"
+    );
+    assert!(
+        !text.contains("Discard and start over"),
+        "uncertain error offered discard: {text:?}"
+    );
+    assert!(
+        !text.contains("was rejected. Discard it"),
+        "uncertain error shown as rejected: {text:?}"
+    );
+}
+
+fn fill_field(dom: &mut VirtualDom, tree: &mut Tree, html_id: &str, value: &str) {
+    let id = tree.field_id(html_id);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+    settle_tree(dom, tree);
+}
+
+#[test]
+fn manage_clear_switch_final_dom_denies_and_recovers() {
+    install_converter();
+    let gate = Arc::new(AtomicBool::new(false));
+    let fake = Fake::sample();
+    let probe = fake.probe.clone();
+    let recover_calls = fake.recover_calls.clone();
+    let switch_props = ManageSwitchProps {
+        port: Port(Arc::new(fake)),
+        gate: gate.clone(),
+    };
+    let mut dom = VirtualDom::new_with_props(manage_clear_root, switch_props);
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_tree(&mut dom, &mut tree);
+    let authorized = tree.text_of(0);
+    assert!(
+        authorized.contains("Deluxe Sea View"),
+        "authorized room missing: {authorized:?}"
+    );
+    assert!(
+        authorized.contains("ada@example.com"),
+        "authorized guest missing: {authorized:?}"
+    );
+    assert!(
+        authorized.contains("invoice"),
+        "authorized document missing: {authorized:?}"
+    );
+    let manage_calls = hits(&probe, "manage");
+    assert!(manage_calls > 0, "authorized manage fetch was not probed");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_tree(&mut dom, &mut tree);
+    let denied = tree.text_of(0);
+    for needle in [
+        "Link not valid",
+        "no longer valid",
+        "Find your booking",
+        "Confirmation number",
+        "Booking email",
+        "Email a private link",
+    ] {
+        assert!(
+            denied.contains(needle),
+            "missing {needle:?} in final denied DOM: {denied:?}"
+        );
+    }
+    for stale in [
+        "Deluxe Sea View",
+        "Change selected rooms",
+        "Cancel selected rooms",
+        "Refresh booking",
+        "ada@example.com",
+        "invoice",
+        "2026-10-28",
+        "BKG-1",
+        "3,000.00 THB",
+        "Refunds",
+        "Booking history",
+    ] {
+        assert!(
+            !denied.contains(stale),
+            "stale {stale:?} in final denied DOM: {denied:?}"
+        );
+    }
+    assert_eq!(hits(&probe, "manage"), manage_calls);
+    fill_field(&mut dom, &mut tree, "bk-rc-number", "BKG-1");
+    fill_field(&mut dom, &mut tree, "bk-rc-email", "ada@example.com");
+    tap(&mut dom, &mut tree, "Email a private link");
+    settle_tree(&mut dom, &mut tree);
+    let recovered = tree.text_of(0);
+    assert!(
+        recovered.contains(RECOVERY_MESSAGE),
+        "missing recovery confirmation in final DOM: {recovered:?}"
+    );
+    assert_eq!(recover_calls.load(Ordering::SeqCst), 1);
+    for stale in ["Deluxe Sea View", "invoice", "2026-10-28"] {
+        assert!(
+            !recovered.contains(stale),
+            "stale {stale:?} after recovery: {recovered:?}"
+        );
+    }
+}
+
+#[test]
+fn manage_unavailable_failure_final_dom_shows_error_retry_and_recover() {
+    install_converter();
+    let fake = Fake::failing(BookingError::Unavailable(
+        "booking service unavailable".to_owned(),
+    ));
+    let mut dom = VirtualDom::new_with_props(manage_root, props(fake, "mgmt-1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_tree(&mut dom, &mut tree);
+    let text = tree.text_of(0);
+    assert!(
+        text.contains("booking service unavailable"),
+        "missing load failure: {text:?}"
+    );
+    assert!(text.contains("Try again"), "missing retry: {text:?}");
+    assert!(
+        text.contains("Find your booking"),
+        "missing recover panel: {text:?}"
+    );
+    assert!(
+        text.contains("Email a private link"),
+        "missing recovery action: {text:?}"
+    );
+    for stale in [
+        "Deluxe Sea View",
+        "Change selected rooms",
+        "ada@example.com",
+        "invoice",
+        "BKG-1",
+    ] {
+        assert!(
+            !text.contains(stale),
+            "stale {stale:?} in failure DOM: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn document_record_switch_to_denied_token_drops_stale_and_restores() {
+    install_converter();
+    let gate = Arc::new(AtomicBool::new(false));
+    let fake = Fake::sample();
+    let probe = fake.probe.clone();
+    let switch_props = ManageSwitchProps {
+        port: Port(Arc::new(fake)),
+        gate: gate.clone(),
+    };
+    let mut dom = VirtualDom::new_with_props(document_switch_root, switch_props);
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_tree(&mut dom, &mut tree);
+    let allowed = tree.text_of(0);
+    assert!(
+        allowed.contains("PMS-doc-1"),
+        "authorized document missing: {allowed:?}"
+    );
+    assert!(
+        allowed.contains("Download document"),
+        "authorized download missing: {allowed:?}"
+    );
+    assert!(
+        allowed.contains("Room Deluxe"),
+        "authorized entry missing: {allowed:?}"
+    );
+    let document_calls = hits(&probe, "document");
+    assert!(document_calls > 0, "authorized document fetch was not probed");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_tree(&mut dom, &mut tree);
+    let denied = tree.text_of(0);
+    assert!(
+        denied.contains("Link not valid"),
+        "missing denied response: {denied:?}"
+    );
+    assert!(
+        denied.contains("no longer valid"),
+        "missing denied detail: {denied:?}"
+    );
+    for stale in [
+        "PMS-doc-1",
+        "Download document",
+        "Room Deluxe",
+        "Ada Lovelace",
+        "Guest account",
+        "3,000.00 THB",
+    ] {
+        assert!(
+            !denied.contains(stale),
+            "stale {stale:?} in denied DOM: {denied:?}"
+        );
+    }
+    let denied_calls = hits(&probe, "document");
+    assert!(
+        denied_calls > document_calls,
+        "token switch did not refetch the denied document"
+    );
+    tap(&mut dom, &mut tree, "Try again");
+    let retried = tree.text_of(0);
+    assert!(
+        retried.contains("Link not valid"),
+        "retry changed denied response: {retried:?}"
+    );
+    for stale in ["PMS-doc-1", "Download document", "Room Deluxe"] {
+        assert!(
+            !retried.contains(stale),
+            "stale {stale:?} after denied retry: {retried:?}"
+        );
+    }
+    assert!(
+        hits(&probe, "document") > denied_calls,
+        "denied retry did not refetch the denied document"
+    );
+    for action in [
+        "quote",
+        "reserve",
+        "change_quote",
+        "change_confirm",
+        "cancel_booking",
+    ] {
+        assert_eq!(hits(&probe, action), 0, "unexpected action {action:?}");
+    }
+    gate.store(false, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_tree(&mut dom, &mut tree);
+    let restored = tree.text_of(0);
+    assert!(
+        restored.contains("PMS-doc-1"),
+        "restored document missing: {restored:?}"
+    );
+    assert!(
+        restored.contains("Download document"),
+        "restored download missing: {restored:?}"
+    );
+    assert!(
+        restored.contains("Room Deluxe"),
+        "restored entry missing: {restored:?}"
+    );
+    assert!(
+        !restored.contains("Link not valid"),
+        "denied response survived restore: {restored:?}"
+    );
 }

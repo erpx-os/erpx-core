@@ -147,12 +147,42 @@ pub fn retryable(error: &BookingError) -> bool {
     )
 }
 
+pub fn catalog_denied(error: &BookingError) -> bool {
+    matches!(error, BookingError::NotFound)
+}
+
+pub fn show_record(picked: bool, attempt: bool, denied: bool) -> bool {
+    picked && !attempt && !denied
+}
+
+pub fn show_search(attempt: bool, ready: bool) -> bool {
+    !attempt && ready
+}
+
 pub fn quote_refresh(error: &BookingError, replayed: bool) -> bool {
     !replayed && matches!(error, BookingError::QuoteRejected(_))
 }
 
 pub fn confirm_refresh(error: &BookingError, replayed: bool) -> bool {
     !replayed && matches!(error, BookingError::ProposalStale(_))
+}
+
+pub fn definitive(error: &BookingError) -> bool {
+    !matches!(error, BookingError::Unavailable(_))
+}
+
+pub fn reserve_discard(error: &BookingError, replayed: bool) -> bool {
+    definitive(error) && !quote_refresh(error, replayed)
+}
+
+pub fn write_revoked(
+    quote: &Option<BookingError>,
+    confirm: &Option<BookingError>,
+    cancel: &Option<BookingError>,
+) -> bool {
+    matches!(quote.as_ref(), Some(BookingError::Unauthorized))
+        || matches!(confirm.as_ref(), Some(BookingError::Unauthorized))
+        || matches!(cancel.as_ref(), Some(BookingError::Unauthorized))
 }
 
 fn join_bits(parts: &[&str]) -> String {
@@ -579,12 +609,26 @@ pub fn hash_without_token(hash: &str) -> String {
         .join("&")
 }
 
+pub fn hash_clears_token(hash: &str) -> bool {
+    hash_params(hash)
+        .iter()
+        .any(|(name, value)| {
+            percent_decode(name).as_deref() == Some("token")
+                && percent_decode(value).as_deref() == Some("")
+        })
+}
+
 pub fn manage_token(prop: &str, hash: Option<&str>, stored: Option<&str>) -> Option<String> {
     if valid_link(prop) {
         return Some(prop.to_owned());
     }
-    if let Some(token) = hash.and_then(hash_token) {
-        return Some(token);
+    if let Some(hash) = hash {
+        if hash_clears_token(hash) {
+            return None;
+        }
+        if let Some(token) = hash_token(hash) {
+            return Some(token);
+        }
     }
     stored.filter(|token| valid_link(token)).map(str::to_owned)
 }
@@ -614,7 +658,14 @@ pub fn resolve_live(
     start_scope == live_scope && start_token == live_token
 }
 
-pub fn query_attempt(search: &str) -> Option<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttemptParam {
+    Missing,
+    Valid(String),
+    Invalid,
+}
+
+pub fn attempt_param(search: &str) -> AttemptParam {
     let body = search.strip_prefix('?').unwrap_or(search);
     let mut found = None;
     for pair in body.split('&').filter(|pair| !pair.is_empty()) {
@@ -624,12 +675,28 @@ pub fn query_attempt(search: &str) -> Option<String> {
         };
         if percent_decode(name).as_deref() == Some("attempt") {
             if found.is_some() {
-                return None;
+                return AttemptParam::Invalid;
             }
-            found = percent_decode(value);
+            let Some(decoded) = percent_decode(value) else {
+                return AttemptParam::Invalid;
+            };
+            if !attempt_ok(&decoded) {
+                return AttemptParam::Invalid;
+            }
+            found = Some(decoded);
         }
     }
-    found.filter(|attempt| attempt_ok(attempt))
+    match found {
+        Some(attempt) => AttemptParam::Valid(attempt),
+        None => AttemptParam::Missing,
+    }
+}
+
+pub fn query_attempt(search: &str) -> Option<String> {
+    match attempt_param(search) {
+        AttemptParam::Valid(attempt) => Some(attempt),
+        _ => None,
+    }
 }
 
 pub fn search_ready(search: &SearchInput) -> bool {
@@ -1985,6 +2052,8 @@ fn ManageDetail(
         )
     });
     let cancel_conflict = matches!(cancel_error, Some(BookingError::Conflict(_)));
+    let confirm_definitive = confirm_error.as_ref().is_some_and(definitive);
+    let cancel_definitive = cancel_error.as_ref().is_some_and(definitive);
     let now_now = *clock.read();
     let proposal_is_expired = proposal
         .as_ref()
@@ -2315,6 +2384,28 @@ fn ManageDetail(
         let mut r = cancel_res;
         r.restart();
     });
+    let revoked_scope = scope_now.clone();
+    let on_revoked = on_refresh_close;
+    use_effect(move || {
+        let quote_got = quote_res.read();
+        let quote_bad = match scoped_state((*quote_got).as_ref(), &revoked_scope) {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let confirm_got = confirm_res.read();
+        let confirm_bad = match scoped_state((*confirm_got).as_ref(), &revoked_scope) {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let cancel_got = cancel_res.read();
+        let cancel_bad = match scoped_state((*cancel_got).as_ref(), &revoked_scope) {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if write_revoked(&quote_bad, &confirm_bad, &cancel_bad) {
+            on_revoked.call(());
+        }
+    });
     let selected_now = selected.read().clone();
     let drafts_now = drafts.read().clone();
     let dirty_now = drafts_dirty(&baseline.read(), &drafts_now);
@@ -2429,6 +2520,13 @@ fn ManageDetail(
                             onclick: move |_| on_refresh_close.call(()),
                             "Refresh booking"
                         }
+                    } else if confirm_definitive {
+                        p { "Your original confirmation was rejected. Discard it to review new changes." }
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_discard_confirm.call(()),
+                            "Discard and start over"
+                        }
                     } else {
                         p { "The result of your original confirmation is uncertain. Recover it before making other changes." }
                         button {
@@ -2459,6 +2557,13 @@ fn ManageDetail(
                             onclick: move |_| on_refresh_close.call(()),
                             "Refresh booking"
                         }
+                    } else if cancel_definitive {
+                        p { "Your original cancellation was rejected. Discard it before trying again." }
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_discard_cancel.call(()),
+                            "Discard and start over"
+                        }
                     } else {
                         p { "The result of your original cancellation is uncertain. Recover it before making other changes." }
                         button {
@@ -2473,7 +2578,7 @@ fn ManageDetail(
             if let Some(error) = &cancel_error {
                 div {
                     p { class: "bk-error", role: "alert", "{error_line(error)}" }
-                    if matches!(error, BookingError::Invalid(_)) {
+                    if definitive(error) {
                         button {
                             class: "bk-btn bk-btn-ghost",
                             onclick: move |_| on_discard_cancel.call(()),
@@ -2495,7 +2600,7 @@ fn ManageDetail(
             if let Some(error) = &confirm_error {
                 div {
                     p { class: "bk-error", role: "alert", "{error_line(error)}" }
-                    if matches!(error, BookingError::Invalid(_)) {
+                    if definitive(error) {
                         button {
                             class: "bk-btn bk-btn-ghost",
                             onclick: move |_| on_discard_confirm.call(()),
@@ -3353,6 +3458,13 @@ fn SelForm(
                                 onclick: move |_| on_refresh_quote.call(()),
                                 "Refresh quote"
                             }
+                        } else if reserve_error.as_ref().is_some_and(|error| reserve_discard(error, pending.as_ref().is_some_and(|call| call.replayed))) {
+                            p { "Your original reservation was rejected. Discard it to review a new price." }
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                onclick: move |_| on_discard.call(()),
+                                "Discard and start over"
+                            }
                         } else {
                             p { "The result of your original reservation is uncertain. Recover it before starting another request. Your newer details are retained." }
                             button {
@@ -3370,7 +3482,7 @@ fn SelForm(
                 if let Some(error) = &reserve_error {
                     div {
                         p { class: "bk-error", role: "alert", "{error_line(error)}" }
-                        if matches!(error, BookingError::Invalid(_)) {
+                        if reserve_discard(error, pending.as_ref().is_some_and(|call| call.replayed)) {
                             button {
                                 class: "bk-btn bk-btn-ghost",
                                 onclick: move |_| on_discard.call(()),
@@ -3844,6 +3956,13 @@ fn OfferForm(
                                 onclick: move |_| on_refresh_quote.call(()),
                                 "Refresh quote"
                             }
+                        } else if reserve_error.as_ref().is_some_and(|error| reserve_discard(error, pending.as_ref().is_some_and(|call| call.replayed))) {
+                            p { "Your original reservation was rejected. Discard it to review a new price." }
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                onclick: move |_| on_discard.call(()),
+                                "Discard and start over"
+                            }
                         } else {
                             p { "The result of your original reservation is uncertain. Recover it before starting another request. Your newer details are retained." }
                             button {
@@ -3861,7 +3980,7 @@ fn OfferForm(
                 if let Some(error) = &reserve_error {
                     div {
                         p { class: "bk-error", role: "alert", "{error_line(error)}" }
-                        if matches!(error, BookingError::Invalid(_)) {
+                        if reserve_discard(error, pending.as_ref().is_some_and(|call| call.replayed)) {
                             button {
                                 class: "bk-btn bk-btn-ghost",
                                 onclick: move |_| on_discard.call(()),
@@ -4114,7 +4233,7 @@ pub fn HotelRecord(
 ) -> Element {
     let language = use_signal(|| "en".to_owned());
     let theme = use_signal(|| "system".to_owned());
-    let mut payment_attempt = use_signal(|| None::<String>);
+    let mut payment_attempt = use_signal(|| AttemptParam::Missing);
     use_future(move || async move {
         #[cfg(target_arch = "wasm32")]
         {
@@ -4122,9 +4241,7 @@ pub fn HotelRecord(
                 .join::<String>()
                 .await
                 .unwrap_or_default();
-            if let Some(found) = query_attempt(&search) {
-                payment_attempt.set(Some(found));
-            }
+            payment_attempt.set(attempt_param(&search));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -4158,13 +4275,22 @@ pub fn HotelRecord(
     let mut search_error = use_signal(|| None::<String>);
     let mut cart = use_signal(Vec::<Sel>::new);
     let mut cart_hotel = use_signal(|| None::<String>);
-    let pend = use_signal(|| false);
+    let mut pend = use_signal(|| false);
     let mut live_ctx =
         use_signal(|| (port.clone(), booking_scope(&port, &holding_slug, &property_id)));
     let scope_now = booking_scope(&port, &holding_slug, &property_id);
     if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
         live_ctx.set((port.clone(), scope_now.clone()));
+        cart.set(Vec::new());
+        cart_hotel.set(None);
+        pend.set(false);
     }
+    let catalog = use_resource(move || {
+        async move {
+            let (p, scope) = live_ctx.read().clone();
+            (scope, p.catalog().await)
+        }
+    });
     let want = property_id.clone();
     let record = use_resource(move || {
         let want = want.clone();
@@ -4179,9 +4305,18 @@ pub fn HotelRecord(
         }
     });
     let got = record.read();
+    let got_catalog = catalog.read();
+    let catalog_ready_now = matches!(
+        scoped_view((*got_catalog).as_ref(), &scope_now),
+        View::Ready(_)
+    );
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+    });
+    let retry_catalog = Callback::new(move |_: ()| {
+        let mut c = catalog;
+        c.restart();
     });
     let apply = Callback::new(move |_: ()| {
         if let Some(message) = search_block(*pend.read()) {
@@ -4218,11 +4353,20 @@ pub fn HotelRecord(
     let ready_now = search_ready(&applied.read());
     let today_now = today_text(now_ms());
     let payment_attempt_now = payment_attempt.read().clone();
+    let attempt_present_now = matches!(payment_attempt_now, AttemptParam::Valid(_));
+    let attempt_invalid_now = payment_attempt_now == AttemptParam::Invalid;
+    let payment_attempt_text = match &payment_attempt_now {
+        AttemptParam::Valid(found) => found.clone(),
+        _ => String::new(),
+    };
     let body = rsx! {
         div {
             {head("Hotel", &holding_slug)}
-            {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_now.clone().unwrap_or_default(), Some(property_id.clone()))}
-            if payment_attempt_now.is_none() {
+            {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_text, Some(property_id.clone()))}
+            if attempt_invalid_now {
+                {not_found("Booking payment not found")}
+            }
+            if show_search(attempt_present_now || attempt_invalid_now, catalog_ready_now) {
             section { class: "bk-card", aria_label: "Search availability",
                 div { class: "bk-form",
                     div {
@@ -4344,9 +4488,16 @@ pub fn HotelRecord(
                 }
             }
             }
-            if payment_attempt_now.is_none() {
+            if !attempt_present_now && !attempt_invalid_now {
             section { class: "bk-card", aria_label: "Hotel record",
-                match scoped_view((*got).as_ref(), &scope_now) {
+                match scoped_view((*got_catalog).as_ref(), &scope_now) {
+                    View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
+                    View::Fail(error) => if catalog_denied(error) {
+                        not_found("Hotel not found")
+                    } else {
+                        fail_block(error, retry_catalog)
+                    },
+                    View::Ready(_) => match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(record)) => rsx! {
@@ -4369,6 +4520,7 @@ pub fn HotelRecord(
                         true => not_found("Hotel not found"),
                         false => rsx! { p { class: "bk-muted", "Choose your dates and guests, then search availability." } },
                     },
+                    },
                 }
             }
             }
@@ -4381,7 +4533,7 @@ pub fn HotelRecord(
 pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: SearchInput) -> Element {
     let language = use_signal(|| "en".to_owned());
     let theme = use_signal(|| "system".to_owned());
-    let mut payment_attempt = use_signal(|| None::<String>);
+    let mut payment_attempt = use_signal(|| AttemptParam::Missing);
     use_future(move || async move {
         #[cfg(target_arch = "wasm32")]
         {
@@ -4389,9 +4541,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                 .join::<String>()
                 .await
                 .unwrap_or_default();
-            if let Some(found) = query_attempt(&search) {
-                payment_attempt.set(Some(found));
-            }
+            payment_attempt.set(attempt_param(&search));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -4413,8 +4563,18 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let mut picked = use_signal(|| None::<String>);
     let mut cart = use_signal(Vec::<Sel>::new);
     let mut cart_hotel = use_signal(|| None::<String>);
-    let pend = use_signal(|| false);
+    let mut pend = use_signal(|| false);
     let mut offers_intent = use_signal(|| None::<SearchInput>);
+    let mut last_scope = use_signal(|| scope_now.clone());
+    let scope_changed = *last_scope.peek() != scope_now;
+    if scope_changed {
+        last_scope.set(scope_now.clone());
+        picked.set(None);
+        cart.set(Vec::new());
+        cart_hotel.set(None);
+        offers_intent.set(None);
+        pend.set(false);
+    }
     let start = search_start(&search, now_ms());
     let mut applied = use_signal(|| start.clone());
     let mut arrival = use_signal(|| start.arrival.clone());
@@ -4463,11 +4623,12 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
         }
     });
     let got = catalog.read();
-    let (rows, hotels_now, list_error) = match scoped_view((*got).as_ref(), &scope_now) {
-        View::Ready(hotels) => (hotel_rows(hotels), hotels.clone(), None),
-        View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), Vec::new(), None),
-    };
+    let (rows, hotels_now, list_error, catalog_ready_now) =
+        match scoped_view((*got).as_ref(), &scope_now) {
+            View::Ready(hotels) => (hotel_rows(hotels), hotels.clone(), None, true),
+            View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), Vec::new(), None, false),
+        };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -4523,11 +4684,20 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let error_now = search_error.read().clone();
     let today_now = today_text(now_ms());
     let payment_attempt_now = payment_attempt.read().clone();
+    let attempt_present_now = matches!(payment_attempt_now, AttemptParam::Valid(_));
+    let attempt_invalid_now = payment_attempt_now == AttemptParam::Invalid;
+    let payment_attempt_text = match &payment_attempt_now {
+        AttemptParam::Valid(found) => found.clone(),
+        _ => String::new(),
+    };
     let body = rsx! {
         div {
             {head("Hotels", &holding_slug)}
-            {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_now.clone().unwrap_or_default(), None)}
-            if payment_attempt_now.is_none() {
+            {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_text, None)}
+            if attempt_invalid_now {
+                {not_found("Booking payment not found")}
+            }
+            if show_search(attempt_present_now || attempt_invalid_now, catalog_ready_now) {
             section { class: "bk-card", aria_label: "Search availability",
                 div { class: "bk-form",
                     div {
@@ -4649,12 +4819,16 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                 }
             }
             }
-            if payment_attempt_now.is_none() {
+            if !attempt_present_now && !attempt_invalid_now {
             section { class: "bk-card", aria_label: "Hotels",
                 if waiting {
                     p { class: "bk-muted", role: "status", "Loading…" }
                 } else if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                    if catalog_denied(error) {
+                        {not_found("Hotel not found")}
+                    } else {
+                        {fail_block(error, retry_list)}
+                    }
                 } else if rows.is_empty() {
                     p { class: "bk-muted", "Online reservations are not open yet." }
                 } else {
@@ -4689,7 +4863,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                 }
             }
             }
-            if want.is_some() && payment_attempt_now.is_none() {
+            if show_record(want.is_some(), attempt_present_now || attempt_invalid_now, !catalog_ready_now) {
                 section { class: "bk-card", aria_label: "Hotel record",
                     match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
@@ -4719,7 +4893,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                     }
                 }
             }
-            if offers_searched && payment_attempt_now.is_none() {
+            if offers_searched && show_search(attempt_present_now || attempt_invalid_now, catalog_ready_now) {
                 section { class: "bk-card", aria_label: "Available rooms",
                     match scoped_view(got_offers.as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
@@ -5021,6 +5195,12 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
                         .join::<serde_json::Value>()
                         .await;
                     }
+                } else if hash_clears_token(&hash) {
+                    let _ = document::eval(&format!(
+                        "(()=>{{try{{sessionStorage.removeItem({key_js})}}catch{{}}}})()"
+                    ))
+                    .join::<serde_json::Value>()
+                    .await;
                 }
                 if !resolve_live(
                     &start_scope,
@@ -5753,6 +5933,37 @@ mod tests {
     }
 
     #[test]
+    fn catalog_not_found_is_denied_state_not_load_error() {
+        assert!(catalog_denied(&BookingError::NotFound));
+        assert!(!catalog_denied(&BookingError::Unauthorized));
+        assert!(!catalog_denied(&BookingError::Unavailable("down".to_owned())));
+        assert!(!catalog_denied(&BookingError::Invalid("bad".to_owned())));
+        assert!(!retryable(&BookingError::NotFound));
+    }
+
+    #[test]
+    fn denied_catalog_hides_hotel_record() {
+        assert!(show_record(true, false, false));
+        assert!(!show_record(true, false, true));
+        assert!(!show_record(
+            true,
+            false,
+            catalog_denied(&BookingError::NotFound)
+        ));
+        assert!(!show_record(false, false, false));
+        assert!(!show_record(true, true, false));
+    }
+
+    #[test]
+    fn catalog_not_ready_hides_search_and_record() {
+        assert!(show_search(false, true));
+        assert!(!show_search(false, false));
+        assert!(!show_search(true, true));
+        assert!(!show_record(true, false, !show_search(false, false)));
+        assert!(show_record(true, false, !show_search(false, true)));
+    }
+
+    #[test]
     fn submit_ok_only_when_no_mutation_in_flight() {
         assert!(submit_ok(false));
         assert!(!submit_ok(true));
@@ -6007,6 +6218,83 @@ mod tests {
     }
 
     #[test]
+    fn definitive_errors_offer_discard_not_replay() {
+        assert!(definitive(&BookingError::Invalid("bad".to_owned())));
+        assert!(definitive(&BookingError::QuoteRejected("changed".to_owned())));
+        assert!(definitive(&BookingError::ProposalStale("stale".to_owned())));
+        assert!(definitive(&BookingError::Conflict("changed".to_owned())));
+        assert!(definitive(&BookingError::Unauthorized));
+        assert!(definitive(&BookingError::NotFound));
+        assert!(!definitive(&BookingError::Unavailable("down".to_owned())));
+    }
+
+    #[test]
+    fn reserve_discard_only_after_definitive_rejection_without_quote_refresh() {
+        assert!(reserve_discard(&BookingError::Invalid("bad".to_owned()), false));
+        assert!(reserve_discard(
+            &BookingError::Conflict("changed".to_owned()),
+            false
+        ));
+        assert!(reserve_discard(&BookingError::Unauthorized, false));
+        assert!(reserve_discard(&BookingError::NotFound, false));
+        assert!(reserve_discard(
+            &BookingError::ProposalStale("stale".to_owned()),
+            true
+        ));
+        assert!(reserve_discard(
+            &BookingError::QuoteRejected("changed".to_owned()),
+            true
+        ));
+        assert!(!reserve_discard(
+            &BookingError::QuoteRejected("changed".to_owned()),
+            false
+        ));
+        assert!(!reserve_discard(
+            &BookingError::Unavailable("down".to_owned()),
+            false
+        ));
+        assert!(!reserve_discard(
+            &BookingError::Unavailable("down".to_owned()),
+            true
+        ));
+    }
+
+    #[test]
+    fn write_revoked_only_on_unauthorized_write_errors() {
+        assert!(!write_revoked(&None, &None, &None));
+        assert!(write_revoked(
+            &Some(BookingError::Unauthorized),
+            &None,
+            &None
+        ));
+        assert!(write_revoked(
+            &None,
+            &Some(BookingError::Unauthorized),
+            &None
+        ));
+        assert!(write_revoked(
+            &None,
+            &None,
+            &Some(BookingError::Unauthorized)
+        ));
+        assert!(!write_revoked(
+            &Some(BookingError::Unavailable("down".to_owned())),
+            &None,
+            &None
+        ));
+        assert!(!write_revoked(
+            &None,
+            &Some(BookingError::Invalid("bad".to_owned())),
+            &None
+        ));
+        assert!(!write_revoked(
+            &None,
+            &None,
+            &Some(BookingError::Conflict("changed".to_owned()))
+        ));
+    }
+
+    #[test]
     fn night_amounts_scale_every_component_by_quantity() {
         let night = Night {
             date: "2026-11-01".to_owned(),
@@ -6134,6 +6422,33 @@ mod tests {
         assert_eq!(manage_token("", Some("#token="), Some("")), None);
         assert_eq!(manage_token("", None, None), None);
         assert_eq!(access_key("acme"), "booking-access:acme");
+    }
+
+    #[test]
+    fn empty_manage_fragment_token_clears_stored_access() {
+        assert!(hash_clears_token("#token="));
+        assert!(hash_clears_token("#token"));
+        assert!(hash_clears_token("#from=pay&token="));
+        assert!(!hash_clears_token("#from=pay"));
+        assert!(!hash_clears_token("#token=mgmt-1"));
+        assert_eq!(manage_token("", Some("#token="), Some("stored-1")), None);
+        assert_eq!(manage_token("", Some("#token"), Some("stored-1")), None);
+        assert_eq!(
+            manage_token("", Some("#from=pay&token="), Some("stored-1")),
+            None
+        );
+        assert_eq!(
+            manage_token("", Some("#from=pay"), Some("stored-1")),
+            Some("stored-1".to_owned())
+        );
+        assert_eq!(
+            manage_token("", Some("#token=a&token=b"), Some("stored-1")),
+            Some("stored-1".to_owned())
+        );
+        assert_eq!(
+            manage_token("", Some("#token=hash-1"), Some("stored-1")),
+            Some("hash-1".to_owned())
+        );
     }
 
     #[test]
@@ -6433,6 +6748,35 @@ mod tests {
         assert_eq!(query_attempt("?attempt=has%20space"), None);
         assert_eq!(query_attempt("?attempt=has+space"), None);
         assert_eq!(query_attempt(&format!("?attempt={}", "a".repeat(201))), None);
+    }
+
+    #[test]
+    fn attempt_param_distinguishes_missing_valid_and_invalid() {
+        assert_eq!(attempt_param(""), AttemptParam::Missing);
+        assert_eq!(attempt_param("?"), AttemptParam::Missing);
+        assert_eq!(attempt_param("?x=1"), AttemptParam::Missing);
+        assert_eq!(
+            attempt_param("?attempt=pay-1.sig"),
+            AttemptParam::Valid("pay-1.sig".to_owned())
+        );
+        assert_eq!(
+            attempt_param(&format!("?attempt={}", "a".repeat(200))),
+            AttemptParam::Valid("a".repeat(200))
+        );
+        assert_eq!(attempt_param("?attempt=a&attempt=b"), AttemptParam::Invalid);
+        assert_eq!(attempt_param("?attempt=%zz&attempt=ok"), AttemptParam::Invalid);
+        assert_eq!(attempt_param("?attempt="), AttemptParam::Invalid);
+        assert_eq!(attempt_param("?attempt"), AttemptParam::Invalid);
+        assert_eq!(attempt_param("?attempt=has%20space"), AttemptParam::Invalid);
+        assert_eq!(attempt_param("?attempt=%FF"), AttemptParam::Invalid);
+        assert_eq!(
+            attempt_param(&format!("?attempt={}", "a".repeat(201))),
+            AttemptParam::Invalid
+        );
+        assert_eq!(
+            attempt_param(&format!("?attempt={}", "😀".repeat(101))),
+            AttemptParam::Invalid
+        );
     }
 
     #[test]

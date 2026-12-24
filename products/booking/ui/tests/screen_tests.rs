@@ -11,15 +11,16 @@ use erpx_booking_product_ui::port::{
     valid_checkout_url, valid_origin,
 };
 use erpx_booking_product_ui::screens::{
-    Pick, Sel, View, access_key, add_sel, auto_poll, can_cancel_all, check_edit_bounds,
-    child_ages_of, clear_on_reject, content_line, directory_manage_href, doc_date, drop_sel,
-    edit_of, entry_row, error_line, find_hotel, guest_brand_href, guest_manage_href, guest_of,
-    guest_slug, hash_token, hash_without_token, history_row, hotel_line, hotel_rows, manage_href,
-    manage_token, media_href, money, nights_total, offer_row,
-    pay_note, pay_title, pending_attempt, pick_hotel, pin_ok, policy_line, polls, purchase_label,
-    proposal_expired, recover_of, refund_label, retryable, room_content_of, room_of, room_row,
-    search_of,
-    sel_label, sel_qty, sel_rooms, show_history, view,
+    AttemptParam, Pick, Sel, View, access_key, add_sel, attempt_param, auto_poll, can_cancel_all,
+    catalog_denied, check_edit_bounds, child_ages_of, clear_on_reject, content_line, definitive,
+    directory_manage_href, doc_date, drop_sel, edit_of, entry_row, error_line, find_hotel,
+    guest_brand_href, guest_manage_href, guest_of, guest_slug, hash_clears_token, hash_token,
+    hash_without_token, history_row, hotel_line, hotel_rows, manage_href, manage_token, media_href,
+    money, nights_total, offer_row, pay_note, pay_title, pending_attempt, pick_hotel, pin_ok,
+    policy_line, polls, purchase_label, proposal_expired, query_attempt, quote_fits, recover_of,
+    refund_label, reserve_discard, retryable, room_content_of, room_of, room_row, search_of,
+    sel_label, sel_qty, sel_rooms, show_history, show_record, show_search, submit_ok, view,
+    write_revoked,
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::{Value, json};
@@ -517,6 +518,50 @@ fn http_payment_not_found_code_is_none_and_mismatch_is_none() {
 }
 
 #[test]
+fn http_payment_coming_soon_is_none_only_on_404() {
+    let rec = Rec::new(
+        404,
+        &err_body(
+            "BOOKING_COMING_SOON",
+            "Online booking is not available in the pilot",
+        ),
+    );
+    assert_eq!(
+        run(port(rec.clone()).payment_status("pay-1.sig", Some("hotel-1")))
+            .expect("payment read"),
+        None
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/reservations?attempt=pay-1.sig"
+    );
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+    assert_eq!(header(&calls[0].2, "origin"), None);
+    let denied = Rec::new(
+        403,
+        &err_body(
+            "BOOKING_COMING_SOON",
+            "Online booking is not available in the pilot",
+        ),
+    );
+    assert_eq!(
+        run(port(denied.clone()).payment_status("pay-1.sig", Some("hotel-1"))),
+        Err(BookingError::Unauthorized)
+    );
+    let denied_calls = denied.calls();
+    assert_eq!(denied_calls.len(), 1);
+    assert_eq!(
+        denied_calls[0].1,
+        "https://acme.example/api/public/booking/acme/reservations?attempt=pay-1.sig"
+    );
+    assert_public_headers(&denied_calls[0].2);
+}
+
+#[test]
 fn http_payment_denied_generic404_and_transport_are_errors() {
     let denied = Rec::new(
         401,
@@ -933,6 +978,24 @@ fn http_constructor_rejects_bad_inputs_before_transport() {
         ),
         Err(BookingError::Invalid(_))
     ));
+    for origin in [
+        "https://acme.evil.example",
+        "https://acme.evil.example.test",
+    ] {
+        assert!(
+            matches!(
+                HttpBookingPort::new(
+                    "https://acme.example",
+                    "acme",
+                    origin,
+                    vec![],
+                    rec.clone()
+                ),
+                Err(BookingError::Invalid(_))
+            ),
+            "{origin}"
+        );
+    }
     assert!(rec.calls().is_empty());
 }
 
@@ -2622,6 +2685,53 @@ fn http_quote_then_reserve_sequence_uses_grant_and_key() {
 }
 
 #[test]
+fn http_reserve_retry_after_unavailable_replays_same_key_and_keeps_selection() {
+    let cart = add_sel(&Vec::new(), sel_item("flex", 1)).expect("add flex");
+    let cart = add_sel(&cart, sel_item("saver", 2)).expect("add saver");
+    let kept = cart.clone();
+    let intent = sel_rooms(&cart);
+    let seq = Seq::new(vec![
+        (503, err_body("UNAVAILABLE", "Status unavailable")),
+        (200, data_body(receipt_json())),
+    ]);
+    let p = HttpBookingPort::new(
+        "https://acme.example",
+        "acme",
+        "https://acme.example",
+        stale_headers(),
+        seq.clone(),
+    )
+    .expect("port");
+    let key = uuid_key("0123456789abcdef0123456789abcdef").expect("key");
+    let input = reserve_in();
+    let failed = run(p.reserve(&input, &key)).expect_err("first reserve uncertain");
+    assert!(matches!(failed, BookingError::Unavailable(_)), "{failed:?}");
+    assert!(retryable(&failed));
+    assert!(!definitive(&failed));
+    assert!(definitive(&BookingError::Unauthorized));
+    assert!(!submit_ok(true));
+    assert_eq!(cart, kept);
+    assert_eq!(sel_rooms(&cart), intent);
+    assert!(quote_fits(&intent, &cart));
+    let receipt = run(p.reserve(&input, &key)).expect("reserve retry");
+    assert_eq!(receipt.number, "BKG-1");
+    assert_eq!(receipt.state, "payment_pending");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.0, "POST");
+        assert_eq!(
+            call.1,
+            "https://acme.example/api/public/booking/acme/reservations"
+        );
+        assert_eq!(header(&call.2, "idempotency-key"), Some(key.as_str()));
+        assert_eq!(header(&call.2, "authorization"), None);
+        assert_public_headers(&call.2);
+    }
+    assert_eq!(calls[0].3, calls[1].3);
+}
+
+#[test]
 fn http_recover_request_shape_and_message_parse() {
     let rec = Rec::new(200, &data_body(json!({"message": RECOVERY_MESSAGE})));
     let found = run(port(rec.clone()).recover(" BKG-1 ", " ADA@Example.COM "))
@@ -3821,6 +3931,70 @@ fn http_change_receipt_requires_paired_attempt_and_known_state() {
 }
 
 #[test]
+fn http_change_receipt_state_must_match_kind() {
+    let bad_response = BookingError::Unavailable("invalid booking response".to_owned());
+    let receipt = |state: &str| {
+        data_body(json!({"id": "res-1", "number": "BKG-1", "state": state}))
+    };
+    for state in ["cancelled", "expired", "refund_review"] {
+        let rec = Rec::new(200, &receipt(state));
+        assert_eq!(
+            run(port(rec).change_confirm(
+                "mgmt-1",
+                ChangeKind::Change,
+                "prop-1.sig",
+                2,
+                KEY,
+                "res-1",
+                "BKG-1"
+            )),
+            Err(bad_response.clone()),
+            "change {state}"
+        );
+    }
+    for state in ["expired", "refund_review"] {
+        let rec = Rec::new(200, &receipt(state));
+        assert_eq!(
+            run(port(rec).change_confirm(
+                "mgmt-1",
+                ChangeKind::Cancel,
+                "prop-1.sig",
+                2,
+                KEY,
+                "res-1",
+                "BKG-1"
+            )),
+            Err(bad_response.clone()),
+            "cancel-confirm {state}"
+        );
+        let rec = Rec::new(200, &receipt(state));
+        assert_eq!(
+            run(port(rec).cancel_booking("mgmt-1", "cancel-key-1", 2, "res-1", "BKG-1")),
+            Err(bad_response.clone()),
+            "cancel {state}"
+        );
+    }
+    let rec = Rec::new(200, &receipt("confirmed"));
+    assert_eq!(
+        run(port(rec).cancel_booking("mgmt-1", "cancel-key-1", 2, "res-1", "BKG-1")),
+        Err(bad_response),
+        "whole cancel confirmed"
+    );
+    let rec = Rec::new(200, &receipt("confirmed"));
+    let partial = run(port(rec).change_confirm(
+        "mgmt-1",
+        ChangeKind::Cancel,
+        "prop-1.sig",
+        2,
+        KEY,
+        "res-1",
+        "BKG-1",
+    ))
+    .expect("partial cancel");
+    assert_eq!(partial.state, "confirmed");
+}
+
+#[test]
 fn proposal_expired_rules_hold() {
     assert!(proposal_expired(100, 100));
     assert!(proposal_expired(99, 100));
@@ -3996,4 +4170,168 @@ fn transient_manage_errors_keep_the_stored_token() {
         manage_token("", None, Some("mgmt-1")),
         Some("mgmt-1".to_owned())
     );
+}
+
+#[test]
+fn http_change_quote_mismatched_item_quote_is_unavailable() {
+    let bad = BookingError::Unavailable("invalid booking response".to_owned());
+    let mut shifted = change_quote_json("change");
+    shifted["proposal"]["items"][0]["quote"]["lines"][0]["arrival"] = json!("2026-11-02");
+    assert_eq!(
+        run(port(Rec::new(200, &data_body(shifted))).change_quote(
+            "mgmt-1",
+            ChangeKind::Change,
+            &[edit_room()]
+        )),
+        Err(bad.clone())
+    );
+    let mut wrong_total = change_quote_json("change");
+    wrong_total["proposal"]["items"][0]["newTotal"] = json!(299999);
+    assert_eq!(
+        run(port(Rec::new(200, &data_body(wrong_total))).change_quote(
+            "mgmt-1",
+            ChangeKind::Change,
+            &[edit_room()]
+        )),
+        Err(bad.clone())
+    );
+    let mut unknown = change_quote_json("change");
+    unknown["proposal"]["items"][0]["stayId"] = json!("room-9");
+    assert_eq!(
+        run(port(Rec::new(200, &data_body(unknown))).change_quote(
+            "mgmt-1",
+            ChangeKind::Change,
+            &[edit_room()]
+        )),
+        Err(bad)
+    );
+}
+
+#[test]
+fn http_directory_dedupes_slugs_and_empty_window_reads_nothing() {
+    let rec = Rec::new(200, &data_body(json!([hotel_json("hotel-1")])));
+    let found = run(
+        port(rec.clone())
+            .with_directory_slugs(vec![
+                "acme".to_owned(),
+                "globex".to_owned(),
+                "acme".to_owned(),
+            ])
+            .directory(),
+    )
+    .expect("directory read");
+    assert_eq!(found.len(), 2);
+    assert_eq!(rec.calls().len(), 2);
+    let rec = Rec::new(200, &data_body(json!([hotel_json("hotel-1")])));
+    let found = run(port(rec.clone()).with_directory_slugs(Vec::new()).directory())
+        .expect("directory read");
+    assert!(found.is_empty());
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_catalog_fractional_size_sqm_rounds_and_bounds() {
+    let mut hotel = hotel_json("hotel-1");
+    hotel["roomContent"][0]["sizeSqm"] = json!(42.5);
+    let rec = Rec::new(200, &data_body(json!([hotel])));
+    let found = run(port(rec).catalog()).expect("catalog read");
+    assert_eq!(found[0].rooms[0].size_sqm, Some(43));
+    let mut hotel = hotel_json("hotel-1");
+    hotel["roomContent"][0]["sizeSqm"] = json!(10000.5);
+    let rec = Rec::new(200, &data_body(json!([hotel])));
+    assert_eq!(
+        run(port(rec).catalog()),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn attempt_param_distinguishes_missing_valid_and_invalid() {
+    assert_eq!(attempt_param(""), AttemptParam::Missing);
+    assert_eq!(attempt_param("?x=1"), AttemptParam::Missing);
+    assert_eq!(
+        attempt_param("?attempt=pay-1.sig"),
+        AttemptParam::Valid("pay-1.sig".to_owned())
+    );
+    assert_eq!(attempt_param("?attempt="), AttemptParam::Invalid);
+    assert_eq!(attempt_param("?attempt=a&attempt=b"), AttemptParam::Invalid);
+    assert_eq!(attempt_param("?attempt=has%20space"), AttemptParam::Invalid);
+    assert_eq!(
+        query_attempt("?attempt=pay-1.sig"),
+        Some("pay-1.sig".to_owned())
+    );
+    assert_eq!(query_attempt("?attempt="), None);
+    assert_eq!(query_attempt(""), None);
+}
+
+#[test]
+fn empty_manage_fragment_token_clears_stored_access() {
+    assert!(hash_clears_token("#token="));
+    assert!(hash_clears_token("#from=pay&token="));
+    assert!(!hash_clears_token("#token=mgmt-1"));
+    assert!(!hash_clears_token("#from=pay"));
+    assert_eq!(manage_token("", Some("#token="), Some("stored-1")), None);
+    assert_eq!(
+        manage_token("", Some("#from=pay&token="), Some("stored-1")),
+        None
+    );
+    assert_eq!(
+        manage_token("", Some("#from=pay"), Some("stored-1")),
+        Some("stored-1".to_owned())
+    );
+}
+
+#[test]
+fn catalog_and_write_guards_follow_new_screen_rules() {
+    assert!(catalog_denied(&BookingError::NotFound));
+    assert!(!catalog_denied(&BookingError::Unauthorized));
+    assert!(!catalog_denied(
+        &BookingError::Unavailable("down".to_owned())
+    ));
+    assert!(show_search(false, true));
+    assert!(!show_search(false, false));
+    assert!(!show_search(true, true));
+    assert!(show_record(true, false, false));
+    assert!(!show_record(true, false, true));
+    assert!(!show_record(true, true, false));
+    assert!(!show_record(false, false, false));
+    assert!(reserve_discard(
+        &BookingError::Invalid("bad".to_owned()),
+        false
+    ));
+    assert!(!reserve_discard(
+        &BookingError::QuoteRejected("changed".to_owned()),
+        false
+    ));
+    assert!(reserve_discard(
+        &BookingError::QuoteRejected("changed".to_owned()),
+        true
+    ));
+    assert!(!reserve_discard(
+        &BookingError::Unavailable("down".to_owned()),
+        false
+    ));
+    assert!(!write_revoked(&None, &None, &None));
+    assert!(write_revoked(
+        &Some(BookingError::Unauthorized),
+        &None,
+        &None
+    ));
+    assert!(write_revoked(
+        &None,
+        &Some(BookingError::Unauthorized),
+        &None
+    ));
+    assert!(write_revoked(
+        &None,
+        &None,
+        &Some(BookingError::Unauthorized)
+    ));
+    assert!(!write_revoked(
+        &Some(BookingError::Unavailable("down".to_owned())),
+        &None,
+        &None
+    ));
 }
