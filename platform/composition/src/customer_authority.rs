@@ -54,8 +54,8 @@ use erpx_identity_access_server::public::{
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_customer_authority_server::public::customer_authority_wave3::{
-    CustomerAuthorityWave3Command, CustomerAuthorityWave3Future, execute_customer_authority_wave3,
-    plan_customer_authority_wave3,
+    CustomerAuthorityWave3Command, CustomerAuthorityWave3ExecuteFuture,
+    CustomerAuthorityWave3Future, execute_customer_authority_wave3, plan_customer_authority_wave3,
 };
 use erpx_customer_authority_server::public::read_execute::{
     PgCustomerAuthorityReadExecute, is_execute_kind,
@@ -68,6 +68,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -78,6 +79,13 @@ fn scope() -> BusinessError {
         "CUSTOMER_AUTHORITY_SCOPE_REQUIRED",
         "Choose the current authorized Company workspace.",
     )
+}
+
+fn require_company(configured: &CompanyId, selected: &CompanyId) -> Result<(), BusinessError> {
+    if configured != selected {
+        return Err(scope());
+    }
+    Ok(())
 }
 
 fn not_found() -> BusinessError {
@@ -216,9 +224,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
         let company = self.configuration.company.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
-                return Err(scope());
-            }
+            require_company(&company, &request.company_id)?;
             request.mutation = false;
             Ok(request)
         }
@@ -1580,6 +1586,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
     {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -1590,6 +1597,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let clock = clock.clone();
                     let binding_id = binding_id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -1598,6 +1606,14 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("commerce.read")?;
+                        let actor = access_actor(current)?;
+                        let now = clock.now().get();
+                        actor.require_read(now)?;
+                        actor.require_sales(now)?;
+                        access_detail(
+                            &mut PgCustomerAccess::new(connection), &actor, &binding_id, now,
+                        )
+                        .await?;
                         let mut repository = PgPortalInvitation::new(connection);
                         let history = invitation_history(&mut repository, &binding_id).await?;
                         Ok(CustomerAccessHttpResponse {
@@ -1954,13 +1970,25 @@ impl<C: Clock + Send + Sync + 'static> SalesReviewCountsBackend for CustomerAuth
 }
 
 pub struct CustomerAuthorityWave3PgExecutor {
-    pool: DatabasePool,
+    pools: BTreeMap<String, DatabasePool>,
 }
 
 impl CustomerAuthorityWave3PgExecutor {
-    pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+    pub fn new(pools: BTreeMap<String, DatabasePool>) -> Self {
+        Self { pools }
     }
+
+    fn pool(&self, scope: &str) -> Result<DatabasePool, BusinessError> {
+        self.pools.get(scope).cloned().ok_or_else(wave3_unavailable)
+    }
+}
+
+fn wave3_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "CUSTOMER_AUTHORITY_WAVE3_UNAVAILABLE",
+        "The Customer Authority write is unavailable.",
+    )
 }
 
 impl crate::customer_authority_wave3::CustomerAuthorityWave3Executor
@@ -1975,23 +2003,43 @@ impl crate::customer_authority_wave3::CustomerAuthorityWave3Executor
         _key: &'a str,
     ) -> CustomerAuthorityWave3Future<'a> {
         Box::pin(async move {
+            plan_customer_authority_wave3(&CustomerAuthorityWave3Command {
+                kind: kind.to_owned(),
+                values: values.to_vec(),
+                now,
+            })
+        })
+    }
+
+    fn execute_plan<'a>(
+        &'a self,
+        scope: &'a str,
+        kind: &'a str,
+        values: &'a [Value],
+        now: i64,
+        _key: &'a str,
+    ) -> CustomerAuthorityWave3ExecuteFuture<'a> {
+        Box::pin(async move {
             let command = CustomerAuthorityWave3Command {
                 kind: kind.to_owned(),
                 values: values.to_vec(),
                 now,
             };
-            let statement = plan_customer_authority_wave3(&command)?;
-            PgUnitOfWork::new(self.pool.clone())
+            plan_customer_authority_wave3(&command)?;
+            let pool = self.pool(scope)?;
+            let value = PgUnitOfWork::new(pool)
                 .run_once(TransactionOptions::default(), move |connection| {
                     let command = command.clone();
-                    let statement = statement.clone();
                     Box::pin(async move {
-                        execute_customer_authority_wave3(connection, &command).await?;
-                        Ok(statement)
+                        execute_customer_authority_wave3(connection, &command).await
                     })
                 })
                 .await
-                .map_err(business)
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => wave3_unavailable(),
+                })?;
+            Ok(Some(value))
         })
     }
 }
@@ -2036,7 +2084,10 @@ mod tests {
 
     #[tokio::test]
     async fn wave3_executor_rejects_unsupported_kind_before_pool() {
-        let executor = CustomerAuthorityWave3PgExecutor::new(pool());
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::from([(
+            "acme".to_owned(),
+            pool(),
+        )]));
         let error = crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute(
             &executor,
             "acme",
@@ -2049,5 +2100,81 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "CUSTOMER_AUTHORITY_WAVE3_WRITE_INVALID");
         assert_eq!(error.kind, FailureKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn wave3_execute_plans_without_pool() {
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
+        let statement = crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute(
+            &executor,
+            "unknown-tenant",
+            "portal_evidence_event",
+            &[
+                serde_json::json!("event-1"),
+                serde_json::json!("binding-1"),
+                serde_json::json!(1),
+                serde_json::json!("actor-1"),
+                serde_json::json!("bound"),
+                serde_json::json!(2),
+            ],
+            0,
+            "key-1",
+        )
+        .await
+        .unwrap();
+        assert!(statement.sql.contains("customer_access_events"));
+    }
+
+    #[tokio::test]
+    async fn wave3_execute_plan_rejects_unknown_kind_before_pool() {
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
+        let error =
+            crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute_plan(
+                &executor,
+                "unknown-tenant",
+                "bogus.kind",
+                &[],
+                0,
+                "key-1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_AUTHORITY_WAVE3_WRITE_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn wave3_execute_plan_fails_closed_for_unknown_scope() {
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
+        let error =
+            crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute_plan(
+                &executor,
+                "unknown-tenant",
+                "portal_evidence_event",
+                &[
+                    serde_json::json!("event-1"),
+                    serde_json::json!("binding-1"),
+                    serde_json::json!(1),
+                    serde_json::json!("actor-1"),
+                    serde_json::json!("bound"),
+                    serde_json::json!(2),
+                ],
+                0,
+                "key-1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_AUTHORITY_WAVE3_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn company_switch_invalidates_scope() {
+        let configured = CompanyId::new("company-a").unwrap();
+        let other = CompanyId::new("company-b").unwrap();
+        require_company(&configured, &configured).unwrap();
+        let error = require_company(&configured, &other).unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_AUTHORITY_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
     }
 }

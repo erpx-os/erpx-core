@@ -20,7 +20,9 @@ use erpx_crm_server::public::activity_workspace_http::{
     CrmActivityWorkspaceHttpResponse, CrmActivityWorkspaceHttpTarget,
     CrmActivityWorkspaceReadKind, CrmActivityWorkspaceReadRequest,
 };
-use erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request;
+use erpx_identity_access_server::public::account_inbound_http::{
+    parse_inbound_account_request, unique_request_header,
+};
 use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
     WorkAuthorizationRequest,
@@ -45,6 +47,16 @@ fn scope() -> BusinessError {
         "CRM_SCOPE_REQUIRED",
         "Choose the current authorized Company workspace.",
     )
+}
+
+fn require_selected_company(
+    headers: &HeaderMap,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    match unique_request_header(headers, "x-erpx-context-company")? {
+        Some(selected) if selected != company.as_str() => Err(scope()),
+        _ => Ok(()),
+    }
 }
 
 fn not_found() -> BusinessError {
@@ -146,6 +158,10 @@ impl PurchaseControls {
             "revision": self.revision,
         })
     }
+}
+
+fn history_denied(purchase: Option<&PurchaseControls>) -> bool {
+    purchase.is_some_and(|purchase| !purchase.history)
 }
 
 async fn purchase_fact(
@@ -382,6 +398,9 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                         let mut repository = PgActivityWorkspace::new(connection);
                         let data = match kind {
                             CrmActivityWorkspaceReadKind::Workspace { lead_id } => {
+                                if history_denied(purchase.as_ref()) {
+                                    return Err(package_required().into());
+                                }
                                 let lead = repository
                                     .lead(&actor, &lead_id)
                                     .await?
@@ -400,9 +419,6 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                                 })
                                 .map_err(|_| unavailable())?;
                                 if let Some(purchase) = purchase {
-                                    if !purchase.history {
-                                        return Err(package_required().into());
-                                    }
                                     value
                                         .as_object_mut()
                                         .ok_or_else(unavailable)?
@@ -417,16 +433,13 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                                         context: context(current),
                                     });
                                 }
-                                let rows = repository.work_rows(&actor).await?;
-                                if purchase
-                                    .as_ref()
-                                    .is_some_and(|purchase| !purchase.history)
-                                {
+                                if history_denied(purchase.as_ref()) {
                                     return Ok(ReadResponse {
                                         data: json!([]),
                                         context: context(current),
                                     });
                                 }
+                                let rows = repository.work_rows(&actor).await?;
                                 let mut items =
                                     serde_json::to_value(work_items(&rows, &row_actor(current, &rows)))
                                         .map_err(|_| unavailable())?;
@@ -513,6 +526,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceBackend<C> {
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
         }
+        require_selected_company(headers, &self.service.configuration.company)?;
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
@@ -551,4 +565,42 @@ pub fn crm_activity_workspace_router(
     targets: Vec<CrmActivityWorkspaceHttpTarget>,
 ) -> Result<Router, BusinessError> {
     erpx_crm_server::public::activity_workspace_http::crm_activity_workspace_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revoked_history_denies_workspace_detail() {
+        let controls = |history| PurchaseControls {
+            new_work: true,
+            settle_existing: true,
+            history,
+            revision: "rev".to_owned(),
+        };
+        assert!(history_denied(Some(&controls(false))));
+        assert!(!history_denied(Some(&controls(true))));
+        assert!(!history_denied(None));
+    }
+
+    #[test]
+    fn mismatched_company_header_denies_after_switch() {
+        use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+        let company = CompanyId::new("co-1").expect("company");
+        let headers = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            let name = HeaderName::from_static("x-erpx-context-company");
+            for value in values {
+                headers.append(name.clone(), HeaderValue::from_str(value).expect("header"));
+            }
+            headers
+        };
+        assert!(require_selected_company(&headers(&[]), &company).is_ok());
+        assert!(require_selected_company(&headers(&["co-1"]), &company).is_ok());
+        let denied = require_selected_company(&headers(&["co-2"]), &company).unwrap_err();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "CRM_SCOPE_REQUIRED");
+        assert!(require_selected_company(&headers(&["co-1", "co-2"]), &company).is_err());
+    }
 }
