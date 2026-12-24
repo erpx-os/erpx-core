@@ -639,6 +639,7 @@ if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
   HLD_READ_JOBS_ROLE="erpx_holding_read_jobs"
   ST_LOAD=0
   ST_BOOTFAIL=0
+  ST_BOOTSTRAPFAIL=0
   ST_PROG="$BIN"
   ST_TABLE=0
   ST_SEED=0
@@ -654,6 +655,9 @@ if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
         return 0
         ;;
       bootstrap)
+        if [ "$ST_BOOTSTRAPFAIL" = 1 ]; then
+          return 1
+        fi
         ST_LOAD=1
         return 0
         ;;
@@ -930,13 +934,92 @@ if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
       *) stf=$((stf + 1)) ;;
     esac
     st_upg_done="$st_upg_done rb7"
+    PBK=""
+    PMODE=""
+    POWNID=""
+    ST_LOAD=1
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=0
+    was_loaded=0
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 0 ]; then stf=$((stf + 1)); fi
+    if [ -n "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"no previous version was preserved (fresh install); booted out the failed agent"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb8"
+    PBK=""
+    PMODE=""
+    POWNID=""
+    ST_LOAD=1
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=1
+    was_loaded=0
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    ST_BOOTFAIL=0
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 1 ]; then stf=$((stf + 1)); fi
+    if [ -n "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"no previous version was preserved (fresh install); the failed agent could not be booted out and is still loaded"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb9"
+    PBK=""
+    PMODE=""
+    POWNID=""
+    ST_LOAD=0
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=0
+    was_loaded=0
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 0 ]; then stf=$((stf + 1)); fi
+    if [ -n "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"no previous version was preserved; nothing was loaded to roll back"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$rb_note" in
+      *"booted out the failed agent"*) stf=$((stf + 1)) ;;
+      *) ;;
+    esac
+    st_upg_done="$st_upg_done rb10"
+    st_plist "$PST_DIR/old.plist" ""
+    PBK="$PST_DIR/old.plist"
+    PMODE=""
+    POWNID=""
+    st_plist "$PST" "newest4"
+    ST_LOAD=1
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=0
+    ST_BOOTSTRAPFAIL=1
+    ST_TABLE=1
+    was_loaded=1
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    ST_BOOTSTRAPFAIL=0
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 0 ]; then stf=$((stf + 1)); fi
+    if grep -q 'ERPX_UPGRADE' "$PST"; then stf=$((stf + 1)); fi
+    if [ -z "$PBK" ] || [ ! -f "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"previous plist restored to $PST but the reloaded agent did not verify (rollback bootstrap failed"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb11"
     ST_PROG="$BIN"
     discp >/dev/null 2>&1
     ST_LOAD=0
     was_loaded=0
     PBK=""
   else
-    st_upg_skip="rb1 rb2 rb3 rb4 rb5 rb6 rb7"
+    st_upg_skip="rb1 rb2 rb3 rb4 rb5 rb6 rb7 rb8 rb9 rb10 rb11"
     ST_LOAD=0
     was_loaded=0
   fi
