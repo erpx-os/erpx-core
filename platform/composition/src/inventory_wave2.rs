@@ -8,7 +8,7 @@
 //! admitted owner statement and commits the receipt/audit/outbox ledger in
 //! that same unit. No TypeScript writer or SQL mirror remains on this path.
 use erpx_inventory_server::public::native_command::{
-    ActorScope, PgNativeCommandRepository, admit, execute_native_command,
+    ActorScope, PgNativeCommandRepository, admit, execute_native_command, fingerprint,
 };
 use erpx_inventory_server::public::native_command_http::{
     NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
@@ -51,6 +51,7 @@ fn business(e: Error) -> BusinessError {
 struct Caller {
     user_id: String,
     company_id: String,
+    branch_id: Option<String>,
     assignment_id: String,
     revision: i64,
     assignment_version: i64,
@@ -75,6 +76,7 @@ fn caller(headers: &HeaderMap) -> Result<Caller, BusinessError> {
     Ok(Caller {
         user_id: header(headers, CONTEXT_USER).unwrap_or_default(),
         company_id: header(headers, CONTEXT_COMPANY)?,
+        branch_id: header(headers, CONTEXT_BRANCH).ok().filter(|value| value != "-"),
         assignment_id: header(headers, CONTEXT_ASSIGNMENT).unwrap_or_else(|_| "system".to_owned()),
         revision: header(headers, CONTEXT_REVISION)
             .ok()
@@ -92,18 +94,20 @@ async fn ledger(
     caller: &Caller,
     kind: &str,
     key: &str,
+    values: &[serde_json::Value],
     now: i64,
     rows: u64,
 ) -> Result<(), Error> {
-    let authority = json!({"companyId": caller.company_id, "assignmentId": caller.assignment_id, "revision": caller.revision, "assignmentVersion": caller.assignment_version}).to_string();
+    let hash = fingerprint(kind, values);
+    let authority = json!({"companyId": caller.company_id, "branchId": caller.branch_id.as_deref(), "assignmentId": caller.assignment_id, "revision": caller.revision, "assignmentVersion": caller.assignment_version}).to_string();
     let result = json!({"kind": kind, "rows": rows}).to_string();
     let stored = sqlx::query_scalar::<_, String>(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO UPDATE SET command_id=excluded.command_id RETURNING request_hash",
     )
-    .bind(key).bind(kind).bind(&caller.user_id).bind(key).bind(kind).bind(&result).bind(now).bind(&authority)
+    .bind(key).bind(kind).bind(&caller.user_id).bind(&hash).bind(kind).bind(&result).bind(now).bind(&authority)
     .fetch_one(&mut *connection).await?;
-    if stored != key {
+    if stored != hash {
         return Err(BusinessError::new(
             FailureKind::Conflict,
             "IDEMPOTENCY_CONFLICT",
@@ -138,7 +142,14 @@ async fn ledger_envelope(
     now: i64,
     rows: u64,
 ) -> Result<(), Error> {
-    let authority = serde_json::to_string(&receipt.authority)
+    let mut authority_value = receipt.authority.clone();
+    if let Some(object) = authority_value.as_object_mut() {
+        object.insert(
+            "branchId".to_owned(),
+            serde_json::json!(caller.branch_id.as_deref()),
+        );
+    }
+    let authority = serde_json::to_string(&authority_value)
         .map_err(|_| BusinessError::invalid("INVENTORY_NATIVE_COMMAND_INVALID", "Use one bounded native command."))?;
     let result = serde_json::to_string(&receipt.result)
         .map_err(|_| BusinessError::invalid("INVENTORY_NATIVE_COMMAND_INVALID", "Use one bounded native command."))?;
@@ -180,7 +191,6 @@ async fn ledger_envelope(
     .bind(&caller.user_id)
     .bind(&caller.assignment_id)
     .bind(&record_type)
-    .bind(&receipt.operation)
     .bind(&receipt.record_id)
     .bind(version)
     .bind(now)
@@ -269,7 +279,7 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for InventoryNat
                     let kind = kind.clone();
                     Box::pin(async move {
                         let outcome = {
-                            let mut repository = PgNativeCommandRepository::new(connection);
+                            let mut repository = PgNativeCommandRepository::new(connection, &actor);
                             execute_native_command(&write_command, &write_key, &actor, &mut repository)
                                 .await
                                 .map_err(PgTransactionError::Business)?
@@ -279,7 +289,7 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for InventoryNat
                                 ledger_envelope(connection, &caller, receipt, &write_key, now, outcome.rows).await?;
                             }
                             None => {
-                                ledger(connection, &caller, &kind, &write_key, now, outcome.rows).await?;
+                                ledger(connection, &caller, &kind, &write_key, &write_command.values, now, outcome.rows).await?;
                             }
                         }
                         Ok(outcome.rows)

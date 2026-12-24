@@ -13,12 +13,56 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 pub struct PgNativeCommandRepository<'a> {
     connection: &'a mut PgConnection,
+    user: String,
+    company: String,
+    branch: Option<String>,
 }
 
 impl<'a> PgNativeCommandRepository<'a> {
-    pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+    pub fn new(connection: &'a mut PgConnection, actor: &native_command::ActorScope) -> Self {
+        Self {
+            connection,
+            user: actor.user.clone(),
+            company: actor.company.clone(),
+            branch: actor.branch.clone(),
+        }
     }
+}
+
+fn replay_rows(
+    stored_actor: &str,
+    authority: Option<&str>,
+    result: &str,
+    user: &str,
+    company: &str,
+    branch: Option<&str>,
+) -> Result<u64, BusinessError> {
+    let parsed = authority.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let stored_company = parsed
+        .as_ref()
+        .and_then(|value| value.get("companyId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let stored_branch = parsed
+        .as_ref()
+        .and_then(|value| value.get("branchId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if stored_actor != user
+        || stored_company.as_deref() != Some(company)
+        || stored_branch.as_deref() != branch
+    {
+        return Err(native_command::conflict());
+    }
+    Ok(serde_json::from_str::<Value>(result)
+        .ok()
+        .and_then(|value| {
+            value
+                .as_object()
+                .and_then(|object| object.get("rows"))
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0))
 }
 
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
@@ -94,7 +138,7 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
             }
             let row = sqlx::query(
                 AssertSqlSafe(
-                    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                    "SELECT request_hash,result_json,actor_id,authority_json FROM command_receipts WHERE command_id=$1",
                 ),
             )
             .bind(key)
@@ -110,15 +154,20 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
                     let result: String = row
                         .try_get("result_json")
                         .map_err(|_| native_command::unavailable())?;
-                    let rows = serde_json::from_str::<Value>(&result)
-                        .ok()
-                        .and_then(|value| {
-                            value
-                                .as_object()
-                                .and_then(|object| object.get("rows"))
-                                .and_then(Value::as_u64)
-                        })
-                        .unwrap_or(0);
+                    let stored_actor: String = row
+                        .try_get("actor_id")
+                        .map_err(|_| native_command::unavailable())?;
+                    let authority: Option<String> = row
+                        .try_get("authority_json")
+                        .map_err(|_| native_command::unavailable())?;
+                    let rows = replay_rows(
+                        &stored_actor,
+                        authority.as_deref(),
+                        &result,
+                        &self.user,
+                        &self.company,
+                        self.branch.as_deref(),
+                    )?;
                     Ok(Some(Receipt {
                         fingerprint: stored,
                         rows,
@@ -169,6 +218,58 @@ mod tests {
             query = bind(query, value).expect("typed bind");
         }
         let _ = query;
+    }
+
+    #[test]
+    fn replay_conflicts_across_user_company_and_missing_authority() {
+        let authority = r#"{"companyId":"company-1","branchId":"branch-1","assignmentId":"assignment-1"}"#;
+        let result = r#"{"kind":"inventory_stmt_9","rows":7}"#;
+        assert_eq!(
+            replay_rows("user-1", Some(authority), result, "user-1", "company-1", Some("branch-1")).unwrap(),
+            7
+        );
+        assert_eq!(
+            replay_rows(
+                "user-1",
+                Some(r#"{"companyId":"company-1","assignmentId":"assignment-1"}"#),
+                result,
+                "user-1",
+                "company-1",
+                None,
+            )
+            .unwrap(),
+            7
+        );
+        for (actor, scope_authority, user, company, branch) in [
+            ("user-2", Some(authority), "user-1", "company-1", Some("branch-1")),
+            (
+                "user-1",
+                Some(r#"{"companyId":"company-2","branchId":"branch-1"}"#),
+                "user-1",
+                "company-1",
+                Some("branch-1"),
+            ),
+            ("user-1", None, "user-1", "company-1", Some("branch-1")),
+            (
+                "user-1",
+                Some(r#"{"assignmentId":"assignment-1"}"#),
+                "user-1",
+                "company-1",
+                Some("branch-1"),
+            ),
+            ("user-1", Some(authority), "user-1", "company-1", Some("branch-2")),
+            ("user-1", Some(authority), "user-1", "company-1", None),
+            (
+                "user-1",
+                Some(r#"{"companyId":"company-1","assignmentId":"assignment-1"}"#),
+                "user-1",
+                "company-1",
+                Some("branch-1"),
+            ),
+        ] {
+            let error = replay_rows(actor, scope_authority, result, user, company, branch).unwrap_err();
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        }
     }
 
     #[test]
