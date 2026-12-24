@@ -170,7 +170,8 @@ impl<'de> Deserialize<'de> for ProjectedSchema {
         let raw = Raw::deserialize(deserializer)?;
         let schema_only = raw.fields.len() <= MAX_FIELDS
             && raw.fields.iter().all(|field| {
-                field.default.is_none()
+                field.label == field.name
+                    && field.default.is_none()
                     && field.audience.is_empty()
                     && field.read_audience.is_empty()
                     && field.export_audience.is_empty()
@@ -222,7 +223,7 @@ pub fn project_schema(
             }
             Some(MenuField {
                 name: field.name.clone(),
-                label: field.label.clone(),
+                label: field.name.clone(),
                 kind: field.kind,
                 required: field.required,
                 validation: projected_validation(field),
@@ -341,7 +342,10 @@ mod tests {
     #[test]
     fn emits_only_the_readable_unlocked_field_without_money_permission() {
         let mut definition = source();
-        definition.fields[0].default = Some(json!("copied production value"));
+        definition.fields[0].label = "Customer Visible Label".to_owned();
+        definition.fields[0].default = Some(
+            json!({"nested": ["copied production value", {"deep": "PRODUCTION-SECRET-918273", "count": 918273}]}),
+        );
         definition.fields[0].audience = vec!["managers".to_owned()];
         definition.fields[0].validation = Some(MenuFieldRule {
             min_length: Some(1),
@@ -353,7 +357,7 @@ mod tests {
         assert_eq!(projected.fields.len(), 1);
         let note = &projected.fields[0];
         assert_eq!(note.name, "note");
-        assert_eq!(note.label, "Note");
+        assert_eq!(note.label, "note");
         assert_eq!(note.kind, MenuFieldKind::Text);
         assert_eq!(note.extension_field, "shift.note");
         assert!(note.default.is_none());
@@ -370,6 +374,9 @@ mod tests {
             "hours",
             "shift.hours",
             "copied production value",
+            "Customer Visible Label",
+            "PRODUCTION-SECRET-918273",
+            "918273",
             "managers",
         ] {
             assert!(!payload.contains(forbidden), "{forbidden} in {payload}");
@@ -657,6 +664,15 @@ mod tests {
 
         let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
         value["fields"][0]["default"] = json!("copied production value");
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fields"][0]["default"] =
+            json!({"nested": ["copied production value", {"deep": 918273}]});
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fields"][0]["label"] = json!("Customer Visible Label");
         assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
 
         let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
