@@ -52,6 +52,16 @@ fn scope() -> BusinessError {
     )
 }
 
+fn require_configured_company(
+    requested: &CompanyId,
+    configured: &CompanyId,
+) -> Result<(), BusinessError> {
+    if requested != configured {
+        return Err(scope());
+    }
+    Ok(())
+}
+
 fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
@@ -153,7 +163,8 @@ impl<C: Clock + Send + Sync + 'static> AgentGovernanceService<C> {
         body: Value,
     ) -> Result<Value, Error> {
         let holding = self.configuration.holding.clone();
-        let company = selection.company_id.clone();
+        let company = self.configuration.company.clone();
+        let selection_company = company.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -161,6 +172,7 @@ impl<C: Clock + Send + Sync + 'static> AgentGovernanceService<C> {
                 proof,
                 move || {
                     let mut request = selection;
+                    require_configured_company(&request.company_id, &selection_company)?;
                     request.mutation = true;
                     Ok(request)
                 },
@@ -183,6 +195,7 @@ impl<C: Clock + Send + Sync + 'static> AgentGovernanceService<C> {
                         {
                             return Err(scope().into());
                         }
+                        current.require_permission("ai.manage")?;
                         let actor = agent_actor(current, &holding)?;
                         let now = clock.now().get();
                         let mut ports = PgAgentGovernance::new(connection, &actor, now);
@@ -286,6 +299,7 @@ impl<C: Clock + Send + Sync + 'static> AgentGovernanceService<C> {
                         {
                             return Err(scope().into());
                         }
+                        current.require_permission("records.read")?;
                         let actor = agent_actor(current, &holding)?;
                         let now = clock.now().get();
                         let mut ports = PgAgentWorkspaceRead::new(connection, &actor, now);
@@ -395,8 +409,8 @@ impl AgentsPublicReadBackend for AgentsPublicWorkspace {
             let evidence_view = url::form_urlencoded::parse(request.query.unwrap_or("").as_bytes())
                 .find(|(name, _)| name == "view")
                 .is_some_and(|(_, value)| value == "evidence");
-            let evidence = match &self.evidence {
-                Some(backend) => Some(
+            let mut data = match (&self.evidence, evidence_view) {
+                (Some(backend), true) => {
                     backend
                         .read(AgentEvidenceHttpReadRequest {
                             host: request.host,
@@ -412,33 +426,46 @@ impl AgentsPublicReadBackend for AgentsPublicWorkspace {
                                 error
                             }
                         })?
-                        .data,
-                ),
-                None => None,
-            };
-            let mut data = if evidence_view && evidence.is_some() {
-                evidence.ok_or_else(evidence_unavailable)?
-            } else {
-                let mut data = self
-                    .workspace
-                    .read(AgentWorkspaceHttpReadRequest {
-                        host: request.host,
-                        holding_slug: request.holding_slug,
-                        holding_id: request.holding_id,
-                        headers: request.headers,
-                        kind: AgentWorkspaceHttpKind::Workspace {
-                            include_evidence: false,
-                        },
-                    })
-                    .await?;
-                if evidence_view {
-                    return Err(evidence_unavailable());
+                        .data
                 }
-                if let Some(evidence) = evidence {
-                    data["invocations"] = evidence["invocations"].clone();
-                    data["sessions"] = evidence["sessions"].clone();
+                _ => {
+                    let mut data = self
+                        .workspace
+                        .read(AgentWorkspaceHttpReadRequest {
+                            host: request.host,
+                            holding_slug: request.holding_slug,
+                            holding_id: request.holding_id,
+                            headers: request.headers,
+                            kind: AgentWorkspaceHttpKind::Workspace {
+                                include_evidence: false,
+                            },
+                        })
+                        .await?;
+                    if evidence_view {
+                        return Err(evidence_unavailable());
+                    }
+                    if let Some(backend) = &self.evidence {
+                        let evidence = backend
+                            .read(AgentEvidenceHttpReadRequest {
+                                host: request.host,
+                                holding_slug: request.holding_slug,
+                                headers: request.headers,
+                                query: AgentEvidenceHttpQuery::Workspace,
+                            })
+                            .await
+                            .map_err(|error| {
+                                if error.kind == FailureKind::Unavailable {
+                                    evidence_unavailable()
+                                } else {
+                                    error
+                                }
+                            })?
+                            .data;
+                        data["invocations"] = evidence["invocations"].clone();
+                        data["sessions"] = evidence["sessions"].clone();
+                    }
+                    data
                 }
-                data
             };
             canonical_destination_links(&mut data);
             Ok(data)
@@ -650,5 +677,71 @@ mod public_workspace_tests {
         .await
         .unwrap_err();
         assert_eq!(unavailable.code, "NATIVE_AGENT_UNAVAILABLE");
+    }
+
+    #[test]
+    fn command_selection_must_match_configured_company_scope() {
+        let configured = CompanyId::new("company-a").unwrap();
+        let other = CompanyId::new("company-b").unwrap();
+        assert!(require_configured_company(&configured, &configured).is_ok());
+        let error = require_configured_company(&other, &configured).unwrap_err();
+        assert_eq!(error.code, "AGENT_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    struct DenyingWorkspace;
+
+    impl AgentWorkspaceHttpBackend for DenyingWorkspace {
+        fn read<'a>(
+            &'a self,
+            _request: AgentWorkspaceHttpReadRequest<'a>,
+        ) -> AgentWorkspaceHttpFuture<'a, Value> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "AGENT_SCOPE_REQUIRED",
+                    "Choose the current authorized Company workspace.",
+                ))
+            })
+        }
+    }
+
+    struct CountingEvidence(Arc<AtomicUsize>);
+
+    impl AgentEvidenceHttpBackend for CountingEvidence {
+        fn read<'a>(
+            &'a self,
+            _request: AgentEvidenceHttpReadRequest<'a>,
+        ) -> AgentEvidenceHttpFuture<'a, AgentEvidenceHttpResponse> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(AgentEvidenceHttpResponse {
+                    data: json!({"now": 123, "invocations": [{"id": "invocation"}], "sessions": []}),
+                    context: json!({"notPublic": true}),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_denial_skips_supplementary_evidence_fetch() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let backend = AgentsPublicWorkspace {
+            workspace: Arc::new(DenyingWorkspace),
+            evidence: Some(Arc::new(CountingEvidence(calls.clone()))),
+        };
+        let headers = HeaderMap::new();
+        let error = backend
+            .read(AgentsPublicReadRequest {
+                host: "holding.example",
+                holding_slug: "holding",
+                holding_id: "holding-id",
+                headers: &headers,
+                query: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "AGENT_SCOPE_REQUIRED");
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 }
