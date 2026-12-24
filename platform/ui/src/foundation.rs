@@ -30788,12 +30788,29 @@ fn agent_form_values(
     fields: &[crate::FormField],
     submission: &crate::FormSubmission,
 ) -> Option<String> {
-    let mut body = String::from("{");
-    let mut first = true;
-    for (name, value) in &submission.values {
+    let mut seen: Vec<&str> = Vec::new();
+    for (name, _) in &submission.values {
+        if seen.contains(&name.as_str()) {
+            return None;
+        }
         if !fields.iter().any(|field| &field.id == name) {
             return None;
         }
+        seen.push(name);
+    }
+    for name in &submission.cleared {
+        if seen.contains(&name.as_str()) {
+            return None;
+        }
+        let field = fields.iter().find(|field| &field.id == name)?;
+        if field.required || field.read_only {
+            return None;
+        }
+        seen.push(name);
+    }
+    let mut body = String::from("{");
+    let mut first = true;
+    for (name, value) in &submission.values {
         if !first {
             body.push(',');
         }
@@ -30808,15 +30825,127 @@ fn agent_form_values(
             }
         }
     }
+    for name in &submission.cleared {
+        if !first {
+            body.push(',');
+        }
+        first = false;
+        agent_json_string(name, &mut body);
+        body.push_str(":null");
+    }
     body.push('}');
     Some(body)
 }
 
-struct AgentFormPort;
+const AGENT_FORM_UNAVAILABLE: &str = "This form is not available for the current workspace.";
+
+struct AgentFormPort {
+    port: Arc<dyn erpx_agent_product_ui::MenuEditorPort>,
+    document: Option<crate::WorkspaceDocumentView>,
+    host: Arc<std::sync::Mutex<Option<crate::SupplementaryPageHost>>>,
+    menu_version: Option<i64>,
+    scope: String,
+    live_scope: dioxus::signals::SyncSignal<String>,
+    pending: dioxus::signals::SyncSignal<Option<String>>,
+    error: dioxus::signals::SyncSignal<Option<String>>,
+    saved: dioxus::signals::SyncSignal<Option<String>>,
+}
+
+impl AgentFormPort {
+    fn begin(
+        &self,
+        widget: &str,
+        submission: &crate::FormSubmission,
+        now_ms: i64,
+    ) -> Result<erpx_agent_product_ui::port::WorkspaceSubmissionInput, String> {
+        if self.pending.peek().is_some() {
+            return Err(AGENT_FORM_UNAVAILABLE.to_owned());
+        }
+        let document = self
+            .document
+            .as_ref()
+            .ok_or_else(|| AGENT_FORM_UNAVAILABLE.to_owned())?;
+        let host = self
+            .host
+            .lock()
+            .ok()
+            .and_then(|host| host.clone())
+            .ok_or_else(|| AGENT_FORM_UNAVAILABLE.to_owned())?;
+        let input =
+            agent_form_input(document, &host, self.menu_version, widget, submission, now_ms)
+                .ok_or_else(|| AGENT_FORM_UNAVAILABLE.to_owned())?;
+        let mut pending = self.pending;
+        let mut error = self.error;
+        let mut saved = self.saved;
+        pending.set(Some(submission.key.clone()));
+        error.set(None);
+        saved.set(None);
+        Ok(input)
+    }
+}
+
+fn agent_form_outcome(
+    result: &Result<
+        erpx_agent_product_ui::port::SubmissionReceipt,
+        erpx_agent_product_ui::port::MenuEditorError,
+    >,
+) -> crate::workspace_form::SubmitOutcome {
+    match result {
+        Ok(_) => crate::workspace_form::SubmitOutcome::Delivered,
+        Err(error)
+            if matches!(
+                error,
+                erpx_agent_product_ui::port::MenuEditorError::Unavailable(_)
+            ) =>
+        {
+            crate::workspace_form::SubmitOutcome::Uncertain(error.to_string())
+        }
+        Err(error) => crate::workspace_form::SubmitOutcome::Rejected(error.to_string()),
+    }
+}
 
 impl crate::FormPort for AgentFormPort {
     fn submit(&self, _submission: &crate::FormSubmission) -> Result<(), String> {
         Err("pending".to_owned())
+    }
+
+    fn submit_widget(
+        &self,
+        widget: &str,
+        submission: &crate::FormSubmission,
+        complete: Box<dyn FnOnce(crate::workspace_form::SubmitOutcome)>,
+    ) {
+        let input = match self.begin(widget, submission, now_millis()) {
+            Ok(input) => input,
+            Err(message) => {
+                complete(crate::workspace_form::SubmitOutcome::Rejected(message));
+                return;
+            }
+        };
+        let key = submission.key.clone();
+        let port = self.port.clone();
+        let mut pending = self.pending;
+        let mut error = self.error;
+        let mut saved = self.saved;
+        let live_scope = self.live_scope;
+        let scope = self.scope.clone();
+        spawn(async move {
+            use erpx_agent_product_ui::MenuEditorPort as _;
+            let result = port.submit_workspace_form(&input).await;
+            if pending.peek().as_deref() == Some(key.as_str()) {
+                pending.set(None);
+            }
+            if live_scope.peek().as_str() == scope.as_str() {
+                match &result {
+                    Ok(receipt) => saved.set(Some(format!(
+                        "Saved {} version {}.",
+                        receipt.menu_id, receipt.version
+                    ))),
+                    Err(fail) => error.set(Some(fail.to_string())),
+                }
+            }
+            complete(agent_form_outcome(&result));
+        });
     }
 }
 
@@ -30957,7 +31086,7 @@ fn AgentPanel(
         .filter(|work| context_live(work))
         .and_then(|work| crate::WorkspaceRenderContext::from_work(work, now_millis()));
     let scope = agent_scope_stamp(work.as_ref(), company_snapshot().as_ref());
-    let mut live_scope = use_signal(|| scope.clone());
+    let mut live_scope = use_signal_sync(|| scope.clone());
     let mut load_epoch = use_signal(|| 0u64);
     if live_scope.peek().as_str() != scope.as_str() {
         live_scope.set(scope.clone());
@@ -31004,6 +31133,21 @@ fn AgentPanel(
         _ => None,
     };
     let load_error = menu_requested_now.then_some(load_error).flatten();
+    let mut form_pending = use_signal_sync(|| None::<String>);
+    let mut form_error = use_signal_sync(|| None::<String>);
+    let mut form_saved = use_signal_sync(|| None::<String>);
+    let form_slot = Arc::new(std::sync::Mutex::new(None::<crate::SupplementaryPageHost>));
+    let agent_port = crate::FormPortHandle(Arc::new(AgentFormPort {
+        port: port.0.clone(),
+        document: document.clone(),
+        host: form_slot.clone(),
+        menu_version,
+        scope: scope.clone(),
+        live_scope,
+        pending: form_pending,
+        error: form_error,
+        saved: form_saved,
+    }));
     let host = match (&document, &page) {
         (Some(document), Some(page)) => {
             let widgets = ctx
@@ -31016,66 +31160,18 @@ fn AgentPanel(
                 1_200,
                 widgets,
                 None,
-                Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+                Some(agent_port),
                 now_millis(),
             )
             .ok()
         }
         _ => None,
     };
-    let mut form_pending = use_signal(|| None::<String>);
-    let mut form_error = use_signal(|| None::<String>);
-    let mut form_saved = use_signal(|| None::<String>);
-    let submit_port = port.0.clone();
-    let submit_document = document.clone();
-    let submit_host = host.clone();
-    let submit_scope = scope.clone();
+    if let Ok(mut slot) = form_slot.lock() {
+        *slot = host.clone();
+    }
     let on_move: Option<EventHandler<String>> = None;
     let on_action: Option<EventHandler<String>> = None;
-    let on_widget_event = EventHandler::new(move |event: crate::ApprovedWidgetEvent| {
-        let crate::ApprovedWidgetEvent::FormSubmitted { widget, submission } = event else {
-            return;
-        };
-        if form_pending.peek().is_some() {
-            return;
-        }
-        let unavailable = "This form is not available for the current workspace.".to_owned();
-        let Some(document) = submit_document.as_ref() else {
-            form_error.set(Some(unavailable));
-            return;
-        };
-        let Some(host) = submit_host.as_ref() else {
-            form_error.set(Some(unavailable));
-            return;
-        };
-        let Some(input) = agent_form_input(document, host, menu_version, &widget, &submission, now_millis()) else {
-            form_error.set(Some(unavailable));
-            return;
-        };
-        let key = submission.key.clone();
-        form_pending.set(Some(key.clone()));
-        form_error.set(None);
-        form_saved.set(None);
-        let port = submit_port.clone();
-        let submit_scope = submit_scope.clone();
-        spawn(async move {
-            use erpx_agent_product_ui::MenuEditorPort as _;
-            let result = port.submit_workspace_form(&input).await;
-            if form_pending.peek().as_deref() == Some(key.as_str()) {
-                form_pending.set(None);
-            }
-            if live_scope.peek().as_str() != submit_scope.as_str() {
-                return;
-            }
-            match result {
-                Ok(receipt) => form_saved.set(Some(format!(
-                    "Saved {} version {}.",
-                    receipt.menu_id, receipt.version
-                ))),
-                Err(error) => form_error.set(Some(error.to_string())),
-            }
-        });
-    });
     let pending_line = form_pending.read().clone();
     let error_line = form_error.read().clone();
     let saved_line = form_saved.read().clone();
@@ -31124,7 +31220,7 @@ fn AgentPanel(
             ctx: ctx,
             on_move: on_move,
             on_action: on_action,
-            on_widget_event: Some(on_widget_event),
+            on_widget_event: None,
         }
     }
 }
@@ -36971,6 +37067,90 @@ mod tests {
         assert!(!agent_active(Some("agent"), &[], &[]));
     }
 
+    struct AgentStubPort;
+
+    impl erpx_agent_product_ui::MenuEditorPort for AgentStubPort {}
+
+    #[derive(Clone)]
+    struct AgentPortProbeInput {
+        slot: Arc<std::sync::Mutex<Option<AgentFormPort>>>,
+        document: Option<crate::WorkspaceDocumentView>,
+        host: Arc<std::sync::Mutex<Option<crate::SupplementaryPageHost>>>,
+        menu_version: Option<i64>,
+        scope: String,
+        live_scope: String,
+    }
+
+    thread_local! {
+        static AGENT_PORT_PROBE: std::cell::RefCell<Option<AgentPortProbeInput>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn agent_port_probe() -> Element {
+        let input = AGENT_PORT_PROBE
+            .with(|probe| probe.borrow().clone())
+            .expect("agent port probe input");
+        let live_scope = use_signal_sync(|| input.live_scope.clone());
+        let pending = use_signal_sync(|| None::<String>);
+        let error = use_signal_sync(|| None::<String>);
+        let saved = use_signal_sync(|| None::<String>);
+        let mut slot = input.slot.lock().expect("agent port probe slot");
+        if slot.is_none() {
+            *slot = Some(AgentFormPort {
+                port: Arc::new(AgentStubPort),
+                document: input.document.clone(),
+                host: input.host.clone(),
+                menu_version: input.menu_version,
+                scope: input.scope.clone(),
+                live_scope,
+                pending,
+                error,
+                saved,
+            });
+        }
+        rsx! {}
+    }
+
+    fn agent_form_port(
+        document: Option<crate::WorkspaceDocumentView>,
+        host: Arc<std::sync::Mutex<Option<crate::SupplementaryPageHost>>>,
+        menu_version: Option<i64>,
+        scope: String,
+        live_scope: String,
+    ) -> AgentFormPort {
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        AGENT_PORT_PROBE.with(|probe| {
+            *probe.borrow_mut() = Some(AgentPortProbeInput {
+                slot: slot.clone(),
+                document,
+                host,
+                menu_version,
+                scope,
+                live_scope,
+            });
+        });
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new(agent_port_probe);
+        let _ = dom.rebuild_to_vec();
+        AGENT_PORT_PROBE.with(|probe| *probe.borrow_mut() = None);
+        let port = slot
+            .lock()
+            .expect("agent port probe slot")
+            .take()
+            .expect("agent port probed");
+        std::mem::forget(dom);
+        port
+    }
+
+    fn agent_stub_form_port() -> AgentFormPort {
+        agent_form_port(
+            None,
+            Arc::new(std::sync::Mutex::new(None)),
+            None,
+            String::new(),
+            String::new(),
+        )
+    }
+
     fn agent_form_fixture() -> (
         crate::WorkspaceDocumentView,
         crate::SupplementaryPageHost,
@@ -37038,7 +37218,7 @@ mod tests {
             now_ms: 0,
         };
         let widgets = crate::ApprovedWidgetHost::new("page-main", 1_200, vec![widget]).with_form_port(
-            crate::FormPortHandle(std::sync::Arc::new(AgentFormPort)),
+            crate::FormPortHandle(std::sync::Arc::new(agent_stub_form_port())),
         );
         let host = crate::SupplementaryPageHost::resolve(
             &document,
@@ -37054,6 +37234,7 @@ mod tests {
                 ("note".to_owned(), crate::FieldValueView::Text("done".to_owned())),
                 ("qty".to_owned(), crate::FieldValueView::Number(2)),
             ],
+            cleared: Vec::new(),
         };
         (document, host, submission)
     }
@@ -37077,11 +37258,83 @@ mod tests {
                 "salary".to_owned(),
                 crate::FieldValueView::Number(999),
             )],
+            cleared: Vec::new(),
         };
         assert!(agent_form_input(&document, &host, Some(3), "frm", &forged, 1_000).is_none());
         assert!(agent_form_input(&document, &host, Some(3), "nope", &submission, 1_000).is_none());
         assert!(agent_form_input(&document, &host, None, "frm", &submission, 1_000).is_none());
         assert!(agent_form_input(&document, &host, Some(3), "node-form", &submission, 10_000).is_none());
+    }
+
+    #[test]
+    fn agent_form_values_emits_explicit_null_only_for_optional_clear() {
+        let (document, host, submission) = agent_form_fixture();
+        let cleared_qty = crate::FormSubmission {
+            key: submission.key.clone(),
+            values: vec![(
+                "note".to_owned(),
+                crate::FieldValueView::Text("done".to_owned()),
+            )],
+            cleared: vec!["qty".to_owned()],
+        };
+        let input = agent_form_input(&document, &host, Some(3), "node-form", &cleared_qty, 1_000)
+            .expect("optional clear");
+        let values = input.values.to_string();
+        assert!(values.contains("\"note\":\"done\""), "{values}");
+        assert!(values.contains("\"qty\":null"), "{values}");
+        let fields = vec![
+            crate::FormField::new("note", "Note", crate::FormFieldKind::Text).required(true),
+            crate::FormField::new("qty", "Quantity", crate::FormFieldKind::Number),
+            crate::FormField::new("locked", "Locked", crate::FormFieldKind::Text).read_only(true),
+        ];
+        let untouched = crate::FormSubmission {
+            key: submission.key.clone(),
+            values: vec![(
+                "note".to_owned(),
+                crate::FieldValueView::Text("done".to_owned()),
+            )],
+            cleared: Vec::new(),
+        };
+        assert_eq!(
+            agent_form_values(&fields, &untouched).as_deref(),
+            Some("{\"note\":\"done\"}")
+        );
+        let required_clear = crate::FormSubmission {
+            key: submission.key.clone(),
+            values: Vec::new(),
+            cleared: vec!["note".to_owned()],
+        };
+        assert!(agent_form_values(&fields, &required_clear).is_none());
+        for cleared in [
+            vec!["locked".to_owned()],
+            vec!["qty".to_owned(), "qty".to_owned()],
+            vec!["salary".to_owned()],
+        ] {
+            let rejected = crate::FormSubmission {
+                key: submission.key.clone(),
+                values: vec![(
+                    "note".to_owned(),
+                    crate::FieldValueView::Text("done".to_owned()),
+                )],
+                cleared,
+            };
+            assert!(agent_form_values(&fields, &rejected).is_none());
+        }
+        let conflicting = crate::FormSubmission {
+            key: submission.key.clone(),
+            values: vec![("qty".to_owned(), crate::FieldValueView::Number(2))],
+            cleared: vec!["qty".to_owned()],
+        };
+        assert!(agent_form_values(&fields, &conflicting).is_none());
+        let duplicate = crate::FormSubmission {
+            key: submission.key.clone(),
+            values: vec![
+                ("qty".to_owned(), crate::FieldValueView::Number(2)),
+                ("qty".to_owned(), crate::FieldValueView::Number(3)),
+            ],
+            cleared: Vec::new(),
+        };
+        assert!(agent_form_values(&fields, &duplicate).is_none());
     }
 
     #[test]
@@ -37116,7 +37369,7 @@ mod tests {
             1_200,
             agent_projected_widgets(&document, "page-main", &ctx),
             None,
-            Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+            Some(crate::FormPortHandle(Arc::new(agent_stub_form_port()))),
             1_000,
         )
         .unwrap();
@@ -37141,7 +37394,7 @@ mod tests {
             1_200,
             tampered,
             None,
-            Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+            Some(crate::FormPortHandle(Arc::new(agent_stub_form_port()))),
             1_000,
         )
         .is_err());
@@ -37157,7 +37410,7 @@ mod tests {
             1_200,
             unbound,
             None,
-            Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+            Some(crate::FormPortHandle(Arc::new(agent_stub_form_port()))),
             1_000,
         )
         .is_err());
@@ -37172,7 +37425,74 @@ mod tests {
         let panel = &source[panel_at..screen_at];
         assert!(panel.contains("agent_projected_widgets(document, page, ctx)"));
         assert!(panel.contains("resolve_with_widgets("));
-        assert!(panel.contains("Some(crate::FormPortHandle(Arc::new(AgentFormPort)))"));
+        assert!(panel.contains("crate::FormPortHandle(Arc::new(AgentFormPort {"));
+        assert!(!panel.contains("FormSubmitted"));
+        assert!(!panel.contains("submit_workspace_form"));
+    }
+
+    #[test]
+    fn agent_form_port_begin_gates_widget_flight_and_outcome() {
+        let (document, host, submission) = agent_form_fixture();
+        let port = agent_form_port(
+            Some(document),
+            Arc::new(std::sync::Mutex::new(Some(host))),
+            Some(3),
+            "co-a|user-1".to_owned(),
+            "co-a|user-1".to_owned(),
+        );
+        for forged in ["", "frm", "nope"] {
+            let rejected = port.begin(forged, &submission, 1_000);
+            assert!(matches!(rejected, Err(message) if message == AGENT_FORM_UNAVAILABLE));
+            assert!(port.pending.peek().is_none());
+        }
+        let input = port
+            .begin("node-form", &submission, 1_000)
+            .expect("approved widget");
+        assert_eq!(input.workspace, "workspace-shift");
+        assert_eq!(input.form, "node-form");
+        assert_eq!(
+            port.pending.peek().as_deref(),
+            Some(submission.key.as_str())
+        );
+        assert!(port.begin("node-form", &submission, 1_000).is_err());
+        let null = erpx_client::wire::json_value("null").expect("null value");
+        let receipt = erpx_agent_product_ui::port::SubmissionReceipt {
+            menu_id: "workspace-shift".to_owned(),
+            company_id: "company-1".to_owned(),
+            version: 3,
+            collection: "records".to_owned(),
+            values: null.clone(),
+            extension_values: null,
+        };
+        assert_eq!(
+            agent_form_outcome(&Ok(receipt)),
+            crate::workspace_form::SubmitOutcome::Delivered
+        );
+        assert_eq!(
+            agent_form_outcome(&Err(
+                erpx_agent_product_ui::port::MenuEditorError::Unavailable(
+                    "offline".to_owned()
+                )
+            )),
+            crate::workspace_form::SubmitOutcome::Uncertain("unavailable: offline".to_owned())
+        );
+        assert_eq!(
+            agent_form_outcome(&Err(
+                erpx_agent_product_ui::port::MenuEditorError::Conflict("version".to_owned())
+            )),
+            crate::workspace_form::SubmitOutcome::Rejected("conflict: version".to_owned())
+        );
+        let source = include_str!("foundation.rs");
+        let impl_at = source
+            .find("impl crate::FormPort for AgentFormPort")
+            .expect("agent port impl");
+        let widgets_at = source
+            .find("fn agent_projected_widgets(")
+            .expect("projected widgets");
+        let source_port = &source[impl_at..widgets_at];
+        assert!(source_port.contains("fn submit_widget("));
+        assert!(source_port.contains("submit_workspace_form(&input).await"));
+        assert!(source_port.contains("complete(agent_form_outcome(&result))"));
     }
 
     #[test]
