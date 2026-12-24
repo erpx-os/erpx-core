@@ -19593,17 +19593,28 @@ fn account_launch_mount(
                         backend: legal_backend.clone(),
                     },
                 );
-                let legal_family = Arc::new(crate::legal::LegalFamilyBackend::new(
-                    config.policy.clone(),
-                    Arc::new(FinanceJournalReadScopeHeaders),
-                    authorizer.clone(),
-                    crate::legal::LegalConfiguration::new(
-                        holding.registration.holding_id.clone(),
-                        holding.registration.slug.clone(),
-                        company.clone(),
-                    ),
+                let legal_purchase_controls = erpx_legal_server::public::auxiliary::PgLegalPurchaseControls::with_current_catalogue(
                     Arc::new(SharedClock(clock.clone())),
-                ));
+                )
+                .ok()
+                .map(|controls| {
+                    Arc::new(controls)
+                        as Arc<dyn erpx_legal_server::public::auxiliary::LegalPurchaseControlsPort>
+                });
+                let legal_family = Arc::new(
+                    crate::legal::LegalFamilyBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        authorizer.clone(),
+                        crate::legal::LegalConfiguration::new(
+                            holding.registration.holding_id.clone(),
+                            holding.registration.slug.clone(),
+                            company.clone(),
+                        ),
+                        Arc::new(SharedClock(clock.clone())),
+                    )
+                    .with_purchase_controls(legal_purchase_controls.clone()),
+                );
                 legal_features_targets.push(
                     erpx_legal_server::public::legal_features_http::LegalFeaturesHttpTarget {
                         host: holding.host.clone(),
@@ -19783,16 +19794,6 @@ fn account_launch_mount(
                     },
                 );
                 {
-                    let legal_purchase_controls = erpx_legal_server::public::auxiliary::PgLegalPurchaseControls::with_current_catalogue(
-                        Arc::new(SharedClock(clock.clone())),
-                    )
-                    .ok()
-                    .map(|controls| {
-                        Arc::new(controls)
-                            as Arc<
-                                dyn erpx_legal_server::public::auxiliary::LegalPurchaseControlsPort,
-                            >
-                    });
                     legal_uploads_targets.push(
                         erpx_legal_server::public::legal_uploads_http::LegalUploadsHttpTarget {
                             host: holding.host.clone(),
