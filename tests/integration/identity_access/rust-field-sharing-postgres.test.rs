@@ -1,10 +1,9 @@
 use erpx_identity_access_server::public::field_sharing::{
     AppGrantBatch, AppGrantBatchOutcome, AppGrantChange, DecidePair, FieldClass,
-    FieldSharingError,
-    FieldSharingKey, InstallationId, InstallationPair, InstallationPairRepository, PairAppGrant,
-    PairAppGrantRepository, PairDirection, PairState, PgFieldSharing, ProposePair,
-    PublicationRegistry, PublishedField, SharingDecision, SharingDisposition,
-    SnapshotFreshness,
+    FieldSharingError, FieldSharingKey, InstallationId, InstallationPair,
+    InstallationPairRepository, PairAppGrant, PairAppGrantRepository, PairDirection, PairState,
+    PgFieldSharing, ProjectedField, ProposePair, PublicationRegistry, PublishedField,
+    SharingDecision, SharingDisposition, SnapshotFreshness,
     admit_pair_app_traffic, apply_pair_app_grant_batch, decide_installation_pair,
     field_sharing_decision, pair_app_grant_revision, project_publication,
     propose_installation_pair, revoke_installation_pair,
@@ -648,10 +647,22 @@ fn field_sharing_persistence_pair_grants_register_and_projection() {
                 ],
             )
             .unwrap();
-            assert_eq!(projected.len(), 1);
-            assert_eq!(projected[0].key, key("customer.phone"));
-            assert_eq!(projected[0].value, "555-0100");
-            assert!(!projected[0].masked);
+            assert_eq!(
+                projected,
+                vec![ProjectedField {
+                    key: key("customer.phone"),
+                    value: "555-0100".to_owned(),
+                    masked: false,
+                }]
+            );
+            assert!(projected.iter().all(|field| {
+                field.key != key("customer.secret")
+                    && field.key != key("customer.core")
+                    && field.key != key("customer.email")
+                    && field.value != "hidden"
+                    && field.value != "core-value"
+                    && field.value != "a@example.test"
+            }));
         })
     });
 }
@@ -877,6 +888,116 @@ fn expired_proposal_never_activates_and_duplicate_confirmation_is_rejected() {
             assert_eq!(business_code(&error), "INSTALLATION_PAIR_STATE_INVALID");
             assert_eq!(reread_named(&pool, "pair-6").await, Some(active));
             assert_eq!(grant_count(&pool, "pair-6").await, 0);
+        })
+    });
+}
+
+#[test]
+fn explicit_not_shareable_under_shareable_wildcard_is_not_published() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            run_propose(&pool, propose()).await.unwrap();
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+
+            sqlx::query(
+                "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,\
+                 field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,\
+                 created_at,updated_at,field_class,fresh_until) VALUES \
+                 ('pair-1','crm','crm','customer','*','shareable','contact',\
+                 'person-peer',150,$1,1,100,100,'normal',2000000),\
+                 ('pair-1','crm','crm','customer','customer.phone','shareable','contact',\
+                 'person-peer',150,$1,1,100,100,'normal',2000000),\
+                 ('pair-1','crm','crm','customer','customer.email','shareable_masked','contact',\
+                 'person-peer',150,$1,1,100,100,'normal',2000000),\
+                 ('pair-1','crm','crm','customer','customer.secret','not_shareable','contact',\
+                 'person-peer',150,$1,1,100,100,'normal',2000000)",
+            )
+            .bind(revision())
+            .execute(pool.raw())
+            .await
+            .unwrap();
+
+            let decision = run_decision(&pool, key("customer.phone")).await.unwrap();
+            assert_eq!(decision, SharingDecision::Share);
+            let decision = run_decision(&pool, key("customer.email")).await.unwrap();
+            assert_eq!(decision, SharingDecision::ShareMasked);
+            let error = run_decision(&pool, key("customer.secret"))
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(&error), "FIELD_SHARING_NOT_SHAREABLE");
+            let decision = run_decision(&pool, key("customer.other")).await.unwrap();
+            assert_eq!(decision, SharingDecision::Share);
+            let mut unregistered = key("customer.other");
+            unregistered.record_type = "invoice".to_owned();
+            let error = run_decision(&pool, unregistered).await.unwrap_err();
+            assert_eq!(business_code(&error), "FIELD_SHARING_NOT_REGISTERED");
+
+            let freshness = SnapshotFreshness {
+                source_installation_id: InstallationId::new("install-a").unwrap(),
+                version: 1,
+                captured_at: 150,
+                fresh_until: 1_000_000,
+                digest: "c".repeat(64),
+            };
+            let registry = load_registry(&pool, active.clone(), freshness).await;
+            let expected = vec![
+                entry("*", SharingDisposition::Shareable, FieldClass::Normal),
+                entry(
+                    "customer.email",
+                    SharingDisposition::ShareableMasked,
+                    FieldClass::Normal,
+                ),
+                entry(
+                    "customer.phone",
+                    SharingDisposition::Shareable,
+                    FieldClass::Normal,
+                ),
+                entry(
+                    "customer.secret",
+                    SharingDisposition::NotShareable,
+                    FieldClass::Normal,
+                ),
+            ];
+            assert_eq!(registry.fields.len(), expected.len());
+            for field in &expected {
+                assert!(registry.fields.contains(field), "{field:?}");
+            }
+            assert_eq!(registry.freshness.fresh_until, 1_000_000);
+
+            let projected = project_publication(
+                &active,
+                &registry,
+                "contact",
+                200,
+                &[
+                    (key("customer.secret"), "hidden".to_owned()),
+                    (key("customer.phone"), "555-0100".to_owned()),
+                    (key("customer.email"), "a@example.test".to_owned()),
+                ],
+            )
+            .unwrap();
+            assert_eq!(
+                projected,
+                vec![
+                    ProjectedField {
+                        key: key("customer.phone"),
+                        value: "555-0100".to_owned(),
+                        masked: false,
+                    },
+                    ProjectedField {
+                        key: key("customer.email"),
+                        value: "a@example.test".to_owned(),
+                        masked: true,
+                    },
+                ]
+            );
+            assert!(
+                projected
+                    .iter()
+                    .all(|field| field.key != key("customer.secret") && field.value != "hidden")
+            );
         })
     });
 }

@@ -1,5 +1,5 @@
 use erpx_identity_access_server::public::field_sharing::{
-    CentralCopyRetention, DecidePair, FieldAccess, FieldAccessGrant, FieldDisposition,
+    CentralCopyRetention, DecidePair, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
     FieldRevocationTombstone, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
     InstallationId, InstallationPair, InstallationPairRepository, PairState, PgFieldSharing,
     ProposePair, RevocationScope, SharingDisposition, admit_field_export, admit_field_read,
@@ -83,7 +83,7 @@ fn policy(field_id: &str, fresh_until: Option<i64>) -> FieldSharingPolicy {
         effective_at: 150,
         grant_revision: revision(),
         version: 1,
-        field_class: None,
+        field_class: Some(FieldClass::Normal),
         fresh_until,
     }
 }
@@ -426,9 +426,9 @@ fn field_disposition_persists_and_gates_after_reload() {
             sqlx::query(
                 "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,\
                  field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,\
-                 fresh_until,created_at,updated_at) VALUES \
+                 field_class,fresh_until,created_at,updated_at) VALUES \
                  ('pair-1','crm','crm','customer','customer.legacy','shareable','contact',\
-                 'person-peer',150,$1,1,2000000,100,100)",
+                 'person-peer',150,$1,1,NULL,2000000,100,100)",
             )
             .bind(revision())
             .execute(pool.raw())
@@ -484,23 +484,24 @@ fn field_disposition_persists_and_gates_after_reload() {
 
             let legacy_row = find_policy(&loaded_policies, "customer.legacy");
             let legacy_rule = find_access(&loaded_accesses, "customer.legacy");
+            assert_eq!(legacy_row.field_class, None);
             assert_eq!(
                 admit_field_write(&active, legacy_row, legacy_rule, 2_500, &revision(), 200)
                     .unwrap_err()
                     .code,
-                "FIELD_SHARING_WRITE_DENIED"
+                "FIELD_SHARING_NOT_SHAREABLE"
             );
             assert_eq!(
                 admit_field_read(&active, legacy_row, legacy_rule, &revision(), 200)
                     .unwrap_err()
                     .code,
-                "FIELD_SHARING_READ_DENIED"
+                "FIELD_SHARING_NOT_SHAREABLE"
             );
             assert_eq!(
                 admit_field_export(&active, legacy_row, legacy_rule, &revision(), 200)
                     .unwrap_err()
                     .code,
-                "FIELD_SHARING_EXPORT_DENIED"
+                "FIELD_SHARING_NOT_SHAREABLE"
             );
         })
     });

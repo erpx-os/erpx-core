@@ -1,10 +1,11 @@
 use erpx_crm_server::public::field_publication::lead_field_publication;
 use erpx_identity_access_server::public::field_sharing::{
-    DecidePair, FieldRegistration, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
-    FreshnessDecision, InstallationId, InstallationPair, InstallationPairRepository, PairState,
-    PgFieldSharing, ProposePair, PublicationRegistry, SharingDisposition, SnapshotFreshness,
-    assess_freshness, decide_installation_pair, project_publication, propose_installation_pair,
-    validate_field_publications, validate_field_sharing_register,
+    CommandIntent, CommandReceipt, DecidePair, FieldClass, FieldRegistration, FieldSharingError,
+    FieldSharingKey, FieldSharingPolicy, FreshnessDecision, InstallationId, InstallationPair,
+    InstallationPairRepository, PairCommandRepository, PairState, PgFieldSharing, ProjectedField,
+    ProposePair, PublicationRegistry, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
+    assess_freshness, command_payload_hash, decide_installation_pair, project_publication,
+    propose_installation_pair, validate_field_publications, validate_field_sharing_register,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
@@ -191,7 +192,86 @@ async fn load_policies(pool: &DatabasePool) -> Vec<FieldSharingPolicy> {
             |connection| {
                 Box::pin(async move {
                     let mut repository = PgFieldSharing::new(connection);
-                    repository.load_policies("pair-1").await
+                    InstallationPairRepository::load_policies(&mut repository, "pair-1").await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+fn intent() -> CommandIntent {
+    let fields = vec![ProjectedField {
+        key: lead_key("lead.contact_name"),
+        value: 1,
+        masked: false,
+    }];
+    CommandIntent {
+        command_id: "cmd-1".to_owned(),
+        pair_id: pair_id(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        package_id: "crm".to_owned(),
+        kind: "lead.share".to_owned(),
+        purpose: "contact".to_owned(),
+        payload_hash: command_payload_hash(&pair_id(), "crm", "lead.share", "contact", &fields)
+            .unwrap(),
+        grant_revision: revision(),
+        prepared_at: 250,
+        sent_at: Some(260),
+        fields,
+        target: None,
+    }
+}
+
+fn receipt(intent: &CommandIntent, outcome: ReceiptOutcome, checked_at: i64) -> CommandReceipt {
+    CommandReceipt {
+        command_id: intent.command_id.clone(),
+        pair_id: intent.pair_id.clone(),
+        package_id: intent.package_id.clone(),
+        kind: intent.kind.clone(),
+        payload_hash: intent.payload_hash.clone(),
+        outcome,
+        reason: None,
+        recorded_at: 270,
+        checked_at,
+    }
+}
+
+async fn save_intent(pool: &DatabasePool, intent: CommandIntent) -> Result<(), FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let intent = intent.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository.save_command_intent(&intent).await
+            })
+        })
+        .await
+}
+
+async fn save_receipt(
+    pool: &DatabasePool,
+    value: CommandReceipt,
+) -> Result<(), FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let value = value.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository.save_command_receipt(&value).await
+            })
+        })
+        .await
+}
+
+async fn load_receipt(pool: &DatabasePool) -> Option<CommandReceipt> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<Option<CommandReceipt>, BusinessError, _>(
+            TransactionOptions::default(),
+            |connection| {
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    repository.load_command_receipt("cmd-1").await
                 })
             },
         )
@@ -225,6 +305,29 @@ async fn load_registry(
         )
         .await
         .unwrap()
+}
+
+fn assert_registry(registry: &PublicationRegistry) {
+    registry.validate().unwrap();
+    assert_eq!(registry.fields.len(), 3);
+    assert_eq!(registry.fields[0].key, lead_key("lead.brief"));
+    assert_eq!(registry.fields[0].sharing, SharingDisposition::Shareable);
+    assert_eq!(registry.fields[0].kind, FieldClass::Private);
+    assert_eq!(registry.fields[0].purpose, "contact");
+    assert_eq!(registry.fields[0].effective_at, 150);
+    assert_eq!(registry.fields[1].key, lead_key("lead.contact_detail"));
+    assert_eq!(
+        registry.fields[1].sharing,
+        SharingDisposition::ShareableMasked
+    );
+    assert_eq!(registry.fields[1].kind, FieldClass::Normal);
+    assert_eq!(registry.fields[1].purpose, "contact");
+    assert_eq!(registry.fields[1].effective_at, 150);
+    assert_eq!(registry.fields[2].key, lead_key("lead.contact_name"));
+    assert_eq!(registry.fields[2].sharing, SharingDisposition::Shareable);
+    assert_eq!(registry.fields[2].kind, FieldClass::Normal);
+    assert_eq!(registry.fields[2].purpose, "contact");
+    assert_eq!(registry.fields[2].effective_at, 150);
 }
 
 fn with_database<F, Fut>(test: F)
@@ -339,14 +442,7 @@ fn crm_pilot_register_round_trip_and_projection() {
                 digest: "c".repeat(64),
             };
             let registry = load_registry(&pool, active.clone(), freshness).await;
-            assert_eq!(registry.fields.len(), 2);
-            assert_eq!(registry.fields[0].key, lead_key("lead.contact_detail"));
-            assert_eq!(
-                registry.fields[0].sharing,
-                SharingDisposition::ShareableMasked
-            );
-            assert_eq!(registry.fields[1].key, lead_key("lead.contact_name"));
-            assert_eq!(registry.fields[1].sharing, SharingDisposition::Shareable);
+            assert_registry(&registry);
             assert_eq!(registry.freshness.fresh_until, 1_000_000);
 
             let projected = project_publication(
@@ -372,6 +468,24 @@ fn crm_pilot_register_round_trip_and_projection() {
             assert_eq!(projected[1].key, lead_key("lead.contact_detail"));
             assert_eq!(projected[1].value, "ada@example.test");
             assert!(projected[1].masked);
+            assert!(projected
+                .iter()
+                .all(|field| field.key != lead_key("lead.brief")
+                    && field.key != lead_key("lead.title")
+                    && field.value != "internal notes"
+                    && field.value != "Quarterly deal"));
+            let denied = project_publication(
+                &active,
+                &registry,
+                "contact",
+                200,
+                &[
+                    (lead_key("lead.brief"), "internal notes".to_owned()),
+                    (lead_key("lead.title"), "Quarterly deal".to_owned()),
+                ],
+            )
+            .unwrap();
+            assert!(denied.is_empty());
 
             let mut revised = policies.clone();
             for policy in &mut revised {
@@ -421,7 +535,7 @@ fn offline_receipt_outdated_policy_on_reconnect_preserves_lawful_original() {
             ];
             let receipt = snapshot(1, 150, 500, "c".repeat(64));
             let offline = load_registry(&pool, active.clone(), receipt.clone()).await;
-            assert_eq!(offline.fields.len(), 2);
+            assert_registry(&offline);
             assert_eq!(offline.freshness.fresh_until, 500);
             assert_eq!(
                 assess_freshness(&active, None, &receipt, 200).unwrap(),
@@ -443,7 +557,7 @@ fn offline_receipt_outdated_policy_on_reconnect_preserves_lawful_original() {
             save_policies(&pool, revised.clone()).await.unwrap();
             let current_snapshot = snapshot(2, 300, 4_000_000, "d".repeat(64));
             let current = load_registry(&pool, active.clone(), current_snapshot).await;
-            assert_eq!(current.fields.len(), 2);
+            assert_registry(&current);
             assert_eq!(current.freshness.fresh_until, 2_000_000);
 
             let regressed = assess_freshness(&active, Some(&current.freshness), &receipt, 400)
@@ -480,6 +594,40 @@ fn offline_receipt_outdated_policy_on_reconnect_preserves_lawful_original() {
             assert!(!lawful[0].masked);
             assert_eq!(lawful[1].value, "ada@example.test");
             assert!(lawful[1].masked);
+        })
+    });
+}
+
+#[test]
+fn stale_receipt_refresh_never_overwrites_accepted_outcome() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            run_propose(&pool, propose()).await.unwrap();
+            run_decide(&pool, decide()).await.unwrap();
+            save_policies(&pool, pilot_policies()).await.unwrap();
+
+            let intent = intent();
+            save_intent(&pool, intent.clone()).await.unwrap();
+
+            let accepted = receipt(&intent, ReceiptOutcome::Confirmed, 270);
+            save_receipt(&pool, accepted.clone()).await.unwrap();
+            assert_eq!(load_receipt(&pool).await, Some(accepted.clone()));
+
+            let mut refreshed = accepted.clone();
+            refreshed.checked_at = 300;
+            save_receipt(&pool, refreshed.clone()).await.unwrap();
+            assert_eq!(load_receipt(&pool).await, Some(refreshed.clone()));
+
+            let mut stale = accepted.clone();
+            stale.checked_at = 280;
+            save_receipt(&pool, stale).await.unwrap();
+            assert_eq!(load_receipt(&pool).await, Some(refreshed.clone()));
+
+            let racing = receipt(&intent, ReceiptOutcome::Denied, 400);
+            let error = save_receipt(&pool, racing).await.unwrap_err();
+            assert_eq!(business_code(&error), "PAIR_COMMAND_CONFLICT");
+            assert_eq!(load_receipt(&pool).await, Some(refreshed));
         })
     });
 }
