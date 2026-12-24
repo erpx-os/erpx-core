@@ -481,10 +481,8 @@ pub struct ManageErpxOnboardingCommandBackend {
         erpx_identity_access_server::public::account_holding_bindings::ConfiguredHoldingRegistry,
     >,
     control: erpx_platform_runtime_server::public::postgres::DatabasePool,
-    holdings: std::collections::BTreeMap<
-        String,
-        erpx_platform_runtime_server::public::postgres::DatabasePool,
-    >,
+    holdings:
+        std::collections::BTreeMap<String, erpx_platform_runtime_server::public::postgres::DatabasePool>,
     resources: Vec<erpx_manage_erpx_server::public::onboarding_command::OnboardingCommandResource>,
     limits: erpx_manage_erpx_server::public::onboarding_command::OnboardingCommandLimits,
     enabled: bool,
@@ -535,9 +533,7 @@ impl erpx_manage_erpx_server::public::onboarding_command_http::ManageErpxOnboard
                 PgOnboardingBootstrap, PgOnboardingControl, activate_onboarding,
                 provision_onboarding, reserve_onboarding,
             };
-            use erpx_platform_runtime_server::public::postgres::{
-                PgUnitOfWork, TransactionOptions,
-            };
+            use erpx_platform_runtime_server::public::postgres::{PgUnitOfWork, TransactionOptions};
 
             let input = OnboardingCommandInput::from_json(request.body)?;
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -728,7 +724,8 @@ mod tests {
             origin_headers(&["https://acme.example.test/"]),
             origin_headers(&["https://ACME.example.test"]),
         ] {
-            let error = require_holding_origin(&headers, "https://acme.example.test").unwrap_err();
+            let error =
+                require_holding_origin(&headers, "https://acme.example.test").unwrap_err();
             assert_eq!(error.kind, FailureKind::Forbidden);
             assert_eq!(error.code, "ORIGIN_FORBIDDEN");
         }
@@ -736,7 +733,10 @@ mod tests {
 
     #[test]
     fn duplicate_origin_is_rejected_before_any_onboarding_work() {
-        let headers = origin_headers(&["https://acme.example.test", "https://acme.example.test"]);
+        let headers = origin_headers(&[
+            "https://acme.example.test",
+            "https://acme.example.test",
+        ]);
         let error = require_holding_origin(&headers, "https://acme.example.test").unwrap_err();
         assert_eq!(error.code, "AMBIGUOUS_REQUEST_AUTHORITY");
     }
@@ -759,8 +759,8 @@ mod tests {
             (&HoldingId::new("h002").unwrap(), &company),
             (&holding, &CompanyId::new("other-co").unwrap()),
         ] {
-            let error =
-                require_scope(actual_holding, actual_company, &holding, &company).unwrap_err();
+            let error = require_scope(actual_holding, actual_company, &holding, &company)
+                .unwrap_err();
             assert_eq!(error.kind, FailureKind::Forbidden);
             assert_eq!(error.code, "MANAGE_ERPX_SCOPE_REQUIRED");
         }

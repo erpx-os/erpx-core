@@ -76,7 +76,7 @@ impl RuntimeDatabase {
         const INVALID: &str = "RUNTIME_DATABASE_IDENTITY_INVALID";
         use sqlx::Row as _;
         let row = sqlx::query(
-            "SELECT current_database()::text AS database,current_user::text AS role",
+            "SELECT current_database()::text AS database,current_user::text AS role,session_user::text AS session_role",
         )
         .fetch_one(pool.raw())
         .await
@@ -87,7 +87,10 @@ impl RuntimeDatabase {
         let role: String = row
             .try_get("role")
             .map_err(|_| PersistenceError::new(INVALID))?;
-        if durable_session_matches(identity, &role, &database) {
+        let session_role: String = row
+            .try_get("session_role")
+            .map_err(|_| PersistenceError::new(INVALID))?;
+        if durable_session_matches(identity, &role, &session_role, &database) {
             Ok(pool)
         } else {
             Err(PersistenceError::new(INVALID))
@@ -103,13 +106,19 @@ impl RuntimeDatabase {
     }
 }
 
-fn durable_session_matches(identity: &(String, String), role: &str, database: &str) -> bool {
+fn durable_session_matches(
+    identity: &(String, String),
+    role: &str,
+    session_role: &str,
+    database: &str,
+) -> bool {
     !identity.0.is_empty()
         && !identity.1.is_empty()
         && identity.0.len() <= MAX_PG_IDENTIFIER
         && identity.1.len() <= MAX_PG_IDENTIFIER
         && identity.0.as_str() == database
         && identity.1.as_str() == role
+        && identity.1.as_str() == session_role
 }
 
 fn pg_alias_eq(left: &str, right: &str) -> bool {
@@ -143,6 +152,13 @@ pub(crate) struct IsolatedDatabaseBinding {
 impl fmt::Debug for IsolatedDatabaseBinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("IsolatedDatabaseBinding([REDACTED])")
+    }
+}
+impl PartialEq for IsolatedDatabaseBinding {
+    fn eq(&self, other: &Self) -> bool {
+        self.expected == other.expected
+            && self.database.durable_identity() == other.database.durable_identity()
+            && self.database.database_name() == other.database.database_name()
     }
 }
 impl IsolatedDatabaseBinding {
@@ -616,6 +632,29 @@ mod tests {
                 .code,
             "ISOLATED_DATABASE_IDENTITY_INVALID"
         );
+    }
+
+    #[test]
+    fn binding_equality_uses_expected_and_durable_identity() {
+        let binding = binding("erpx_dev_files", "erpx_dev_files_app");
+        assert_eq!(binding.clone(), binding);
+        let forged_expected = IsolatedDatabaseBinding {
+            database: durable("erpx_dev_files", "erpx_dev_files_app"),
+            expected: (
+                "erpx_dev_files".to_owned(),
+                "erpx_dev_h001_write_app".to_owned(),
+            ),
+        };
+        assert_ne!(binding, forged_expected);
+        let forged_identity = IsolatedDatabaseBinding {
+            database: durable("erpx_dev_h001_write", "erpx_dev_h001_write_app"),
+            expected: binding.expected_identity().clone(),
+        };
+        assert_ne!(binding, forged_identity);
+        assert!(matches!(
+            Ok::<Option<IsolatedDatabaseBinding>, &str>(None),
+            Ok(None)
+        ));
     }
 
     #[test]
@@ -1661,19 +1700,29 @@ mod tests {
         assert!(durable_session_matches(
             &identity,
             "erpx_dev_files_app",
+            "erpx_dev_files_app",
             "erpx_dev_files"
         ));
-        for (role, database) in [
-            ("erpx_test_admin", "erpx_dev_files"),
-            ("postgres", "erpx_dev_files"),
-            ("erpx_dev_h001_write_app", "erpx_dev_files"),
-            ("erpx_dev_files_app", "erpx_dev_h001_write"),
-            ("", "erpx_dev_files"),
-            ("erpx_dev_files_app", ""),
+        for (role, session_role, database) in [
+            ("erpx_test_admin", "erpx_test_admin", "erpx_dev_files"),
+            ("postgres", "postgres", "erpx_dev_files"),
+            ("erpx_dev_h001_write_app", "erpx_dev_h001_write_app", "erpx_dev_files"),
+            ("erpx_dev_files_app", "erpx_dev_files_app", "erpx_dev_h001_write"),
+            ("", "", "erpx_dev_files"),
+            ("erpx_dev_files_app", "erpx_dev_files_app", ""),
+            ("erpx_dev_files_app", "erpx_test_admin", "erpx_dev_files"),
+            ("erpx_dev_files_app", "postgres", "erpx_dev_files"),
+            (
+                "erpx_dev_files_app",
+                "erpx_dev_h001_write_app",
+                "erpx_dev_files",
+            ),
+            ("erpx_test_admin", "erpx_dev_files_app", "erpx_dev_files"),
+            ("erpx_dev_files_app", "", "erpx_dev_files"),
         ] {
             assert!(
-                !durable_session_matches(&identity, role, database),
-                "{role} {database}"
+                !durable_session_matches(&identity, role, session_role, database),
+                "{role} {session_role} {database}"
             );
         }
         let scoped_identity = (
@@ -1683,10 +1732,18 @@ mod tests {
         assert!(!durable_session_matches(
             &scoped_identity,
             "erpx_test_admin",
+            "erpx_test_admin",
+            "erpx_dev_h001_write"
+        ));
+        assert!(!durable_session_matches(
+            &scoped_identity,
+            "erpx_dev_h001_write_app",
+            "erpx_test_admin",
             "erpx_dev_h001_write"
         ));
         assert!(!durable_session_matches(
             &("".to_owned(), "erpx_dev_files_app".to_owned()),
+            "erpx_dev_files_app",
             "erpx_dev_files_app",
             "",
         ));
@@ -1825,6 +1882,7 @@ mod tests {
         let overlong_identity = (first.clone(), format!("{first}_app"));
         assert!(!durable_session_matches(
             &overlong_identity,
+            &overlong_identity.1,
             &overlong_identity.1,
             &overlong_identity.0
         ));

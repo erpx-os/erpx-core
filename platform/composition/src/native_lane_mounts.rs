@@ -23,7 +23,7 @@ use erpx_platform_shared_server::public::{
     TimestampMillis, UserId,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::Arc,
 };
 
@@ -341,10 +341,15 @@ fn operations_read_exec_router(
 pub struct LearnerPageTarget {
     pub host: String,
     pub holding_slug: String,
+    pub authority:
+        Arc<dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority>,
 }
 
 struct LearnerPageState {
-    targets: BTreeSet<(String, String)>,
+    targets: BTreeMap<
+        (String, String),
+        Arc<dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority>,
+    >,
 }
 
 fn learner_page_valid_slug(slug: &str) -> bool {
@@ -364,27 +369,105 @@ fn learner_page_valid_id(id: &str) -> bool {
 }
 
 fn learner_page_not_found() -> Response {
-    (
+    let mut response = (
         StatusCode::NOT_FOUND,
         Json(serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Not found."}})),
     )
-        .into_response()
+        .into_response();
+    learner_page_headers(&mut response);
+    response
 }
 
-fn learner_page_ok(state: &LearnerPageState, headers: &HeaderMap, slug: &str) -> bool {
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let Some(host) = hosts.next() else {
-        return false;
-    };
-    if hosts.next().is_some() {
-        return false;
+fn learner_page_host(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.len() > 253
+        || raw
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
     }
-    let Ok(host) = host.to_str() else {
-        return false;
+    if raw.contains(['/', '\\', '@', ',', ';']) {
+        return None;
+    }
+    let lowered = raw.to_ascii_lowercase();
+    let host = match lowered.rsplit_once(':') {
+        Some((name, port)) => {
+            if port != "443" || name.contains(':') {
+                return None;
+            }
+            name.to_owned()
+        }
+        None => lowered,
     };
-    state
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return None;
+    }
+    Some(host)
+}
+
+fn learner_page_authority(
+    state: &LearnerPageState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Option<(
+    String,
+    Arc<dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority>,
+)> {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = hosts.next()?;
+    if hosts.next().is_some() {
+        return None;
+    }
+    let presented = host.to_str().ok()?;
+    if let Some(authority) = state
         .targets
-        .contains(&(host.to_owned(), slug.to_owned()))
+        .get(&(presented.to_owned(), slug.to_owned()))
+    {
+        return Some((presented.to_owned(), authority.clone()));
+    }
+    let host = learner_page_host(presented)?;
+    let authority = state.targets.get(&(host.clone(), slug.to_owned()))?;
+    Some((host, authority.clone()))
+}
+
+fn learner_page_headers(response: &mut Response) {
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+}
+
+fn learner_page_error(error: BusinessError) -> Response {
+    let mut response = push_get_error_response(error);
+    learner_page_headers(&mut response);
+    response
+}
+
+async fn learner_page_authorized(
+    authority: &Arc<
+        dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority,
+    >,
+    host: String,
+    slug: &str,
+    headers: HeaderMap,
+) -> Result<(), Response> {
+    let actor = authority
+        .authorize(
+            &erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthorityRequest {
+                host,
+                holding_slug: slug.to_owned(),
+                headers,
+            },
+        )
+        .await
+        .map_err(learner_page_error)?;
+    lws::require_company_hr(&actor).map_err(learner_page_error)
 }
 
 fn learner_page_descriptor(slug: &str, screen: &str, person_id: Option<&str>) -> Response {
@@ -397,15 +480,7 @@ fn learner_page_descriptor(slug: &str, screen: &str, person_id: Option<&str>) ->
         })),
     )
         .into_response();
-    for (name, value) in [
-        (header::CACHE_CONTROL, "private, no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ] {
-        response
-            .headers_mut()
-            .insert(name, HeaderValue::from_static(value));
-    }
+    learner_page_headers(&mut response);
     response
 }
 
@@ -414,10 +489,12 @@ async fn learning_learner_list(
     Path(slug): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if learner_page_ok(&state, &headers, &slug) {
-        learner_page_descriptor(&slug, "LearnerSettings", None)
-    } else {
-        learner_page_not_found()
+    let Some((host, authority)) = learner_page_authority(&state, &headers, &slug) else {
+        return learner_page_not_found();
+    };
+    match learner_page_authorized(&authority, host, &slug, headers).await {
+        Ok(()) => learner_page_descriptor(&slug, "LearnerSettings", None),
+        Err(response) => response,
     }
 }
 
@@ -426,21 +503,28 @@ async fn learning_learner_detail(
     Path((slug, person_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if learner_page_ok(&state, &headers, &slug) && learner_page_valid_id(&person_id) {
-        learner_page_descriptor(&slug, "LearnerRecord", Some(person_id.as_str()))
-    } else {
-        learner_page_not_found()
+    let Some((host, authority)) = learner_page_authority(&state, &headers, &slug) else {
+        return learner_page_not_found();
+    };
+    if !learner_page_valid_id(&person_id) {
+        return learner_page_not_found();
+    }
+    match learner_page_authorized(&authority, host, &slug, headers).await {
+        Ok(()) => learner_page_descriptor(&slug, "LearnerRecord", Some(person_id.as_str())),
+        Err(response) => response,
     }
 }
 
 fn learning_learner_pages_router(
     targets: Vec<LearnerPageTarget>,
 ) -> Result<Router, &'static str> {
-    let mut configured = BTreeSet::new();
+    let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
             || !learner_page_valid_slug(&target.holding_slug)
-            || !configured.insert((target.host, target.holding_slug))
+            || configured
+                .insert((target.host, target.holding_slug), target.authority)
+                .is_some()
         {
             return Err("PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID");
         }
@@ -836,6 +920,7 @@ struct LearningWorkerStartupBackend {
     authorizer: Arc<HoldingWorkAuthorizer>,
     holding_id: HoldingId,
     company: CompanyId,
+    module: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -913,6 +998,7 @@ impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::Lear
                 );
             let holding_id = self.holding_id.clone();
             let company = self.company.clone();
+            let module = self.module.clone();
             self.authorizer
                 .execute_with_sources_deferred(
                     &request.host,
@@ -920,7 +1006,7 @@ impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::Lear
                     move || captured.resolve_rendered_read(),
                     erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
                         permission: erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement::SelectedAssignment,
-                        module: Some("people_payroll".into()),
+                        module,
                         destination: "people/learning-worker-startup".into(),
                         api: true,
                     },
@@ -982,6 +1068,1117 @@ impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::Lear
                 .await
                 .map_err(learning_worker_startup_business)
         })
+    }
+}
+
+use erpx_people_payroll_server::public::native_r3_learning_worker_startup as lws;
+
+fn lws_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+fn lws_text_of(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
+    use sqlx::Row;
+    row.try_get::<Option<String>, _>(column)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            row.try_get::<Option<i64>, _>(column)
+                .ok()
+                .flatten()
+                .map(|value| value.to_string())
+        })
+}
+
+fn lws_bool_of(row: &sqlx::postgres::PgRow, column: &str) -> bool {
+    use sqlx::Row;
+    row.try_get::<Option<bool>, _>(column)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            row.try_get::<Option<i64>, _>(column)
+                .ok()
+                .flatten()
+                .map(|number| number != 0)
+        })
+        .or_else(|| {
+            row.try_get::<Option<String>, _>(column)
+                .ok()
+                .flatten()
+                .map(|text| text == "1" || text.eq_ignore_ascii_case("true"))
+        })
+        .unwrap_or(false)
+}
+
+fn lws_row_to_value(row: &sqlx::postgres::PgRow) -> serde_json::Value {
+    use sqlx::{Column, Row};
+    let mut map = serde_json::Map::new();
+    for column in row.columns() {
+        let name = column.name();
+        let value = row
+            .try_get::<Option<String>, _>(name)
+            .ok()
+            .flatten()
+            .map(serde_json::Value::String)
+            .or_else(|| {
+                row.try_get::<Option<i64>, _>(name)
+                    .ok()
+                    .flatten()
+                    .map(|number| serde_json::json!(number))
+            })
+            .or_else(|| {
+                row.try_get::<Option<bool>, _>(name)
+                    .ok()
+                    .flatten()
+                    .map(serde_json::Value::Bool)
+            })
+            .or_else(|| row.try_get::<serde_json::Value, _>(name).ok())
+            .unwrap_or(serde_json::Value::Null);
+        map.insert(name.to_owned(), value);
+    }
+    serde_json::Value::Object(map)
+}
+
+fn lws_text_at(binds: &[serde_json::Value], index: usize) -> Option<String> {
+    match binds.get(index) {
+        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(serde_json::Value::Number(number)) => number.as_i64().map(|v| v.to_string()),
+        _ => None,
+    }
+}
+
+async fn lws_org_source_on(
+    connection: &mut sqlx::PgConnection,
+    company_id: &str,
+) -> Result<(Vec<lws::WsNode>, Vec<serde_json::Value>, Vec<lws::WsPosition>, String), BusinessError>
+{
+    let nodes = sqlx::query(lws::SQL_WORKER_STARTUP_ORG_NODES)
+        .bind(company_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| lws::unavailable())?
+        .iter()
+        .map(|row| lws::WsNode {
+            id: lws_text_of(row, "id").unwrap_or_default(),
+            kind: lws_text_of(row, "kind").unwrap_or_default(),
+            display_name: lws_text_of(row, "display_name").unwrap_or_default(),
+            branch_id: lws_text_of(row, "branch_id"),
+        })
+        .collect();
+    let positions = sqlx::query(lws::SQL_WORKER_STARTUP_ORG_POSITIONS)
+        .bind(company_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| lws::unavailable())?
+        .iter()
+        .map(|row| lws::WsPosition {
+            id: lws_text_of(row, "id").unwrap_or_default(),
+            title: lws_text_of(row, "title").unwrap_or_default(),
+            branch_id: lws_text_of(row, "branch_id"),
+            department_id: lws_text_of(row, "department_id"),
+            level_id: lws_text_of(row, "level_id"),
+            is_ceo: lws_bool_of(row, "is_ceo"),
+        })
+        .collect();
+    let levels = sqlx::query(lws::SQL_WORKER_STARTUP_ORG_LEVELS)
+        .bind(company_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| lws::unavailable())?
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": lws_text_of(row, "id").unwrap_or_default(),
+                "name": lws_text_of(row, "name").unwrap_or_default()
+            })
+        })
+        .collect();
+    let mut image_query = sqlx::query_scalar::<_, String>(lws::SQL_WORKER_STARTUP_ORG_IMAGE);
+    for _ in 0..4 {
+        image_query = image_query.bind(company_id);
+    }
+    let image = image_query
+        .fetch_optional(&mut *connection)
+        .await
+        .map(|row| row.unwrap_or_default())
+        .map_err(|_| lws::unavailable())?;
+    Ok((nodes, levels, positions, image))
+}
+
+async fn lws_control_account_on(
+    control_pool: &DatabasePool,
+    account_id: &str,
+) -> Result<Option<serde_json::Value>, BusinessError> {
+    let account_id = account_id.to_owned();
+    PgUnitOfWork::new(control_pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let account_id = account_id.clone();
+            Box::pin(async move {
+                let row = sqlx::query(lws::SQL_WORKER_STARTUP_CONTROL_ACCOUNT)
+                    .bind(account_id.as_str())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| PgTransactionError::Business(lws::unavailable()))?;
+                Ok(row.as_ref().map(lws_row_to_value))
+            })
+        })
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => lws::unavailable(),
+        })
+}
+
+async fn lws_subject_on(
+    connection: &mut sqlx::PgConnection,
+    control_pool: &DatabasePool,
+    company_id: &str,
+    account_id: &str,
+    retained_selection: bool,
+) -> Result<Option<lws::WsAccount>, BusinessError> {
+    let members: Vec<serde_json::Value> = sqlx::query(lws::SQL_WORKER_STARTUP_SUBJECT_MEMBERS)
+        .bind(company_id)
+        .bind(account_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| lws::unavailable())?
+        .iter()
+        .map(lws_row_to_value)
+        .collect();
+    if members.is_empty() && !retained_selection {
+        return Ok(None);
+    }
+    let Some(account) = lws_control_account_on(control_pool, account_id).await? else {
+        return Ok(None);
+    };
+    let field = |key: &str| {
+        account
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (id, name, email) = (field("id"), field("name"), field("email"));
+    if members.is_empty() {
+        let assignments: Vec<serde_json::Value> =
+            sqlx::query(lws::SQL_WORKER_STARTUP_SUBJECT_RETAINED)
+                .bind(company_id)
+                .bind(account_id)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|_| lws::unavailable())?
+                .iter()
+                .map(lws_row_to_value)
+                .collect();
+        let image = serde_json::json!({"account": account, "assignments": assignments}).to_string();
+        return Ok(Some(lws::WsAccount {
+            id,
+            name,
+            email,
+            active: false,
+            image,
+            person_ids: Vec::new(),
+        }));
+    }
+    let linkage: Vec<serde_json::Value> = sqlx::query(lws::SQL_WORKER_STARTUP_SUBJECT_LINKAGE)
+        .bind(company_id)
+        .bind(account_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| lws::unavailable())?
+        .iter()
+        .map(lws_row_to_value)
+        .collect();
+    let person_ids = linkage
+        .iter()
+        .filter_map(|row| row.get("person_id").and_then(serde_json::Value::as_str))
+        .map(ToOwned::to_owned)
+        .collect();
+    let image = serde_json::json!({"account": account, "members": members, "linkage": linkage}).to_string();
+    Ok(Some(lws::WsAccount {
+        id,
+        name,
+        email,
+        active: true,
+        image,
+        person_ids,
+    }))
+}
+
+fn lws_identity(holding_id: &str, actor: &lws::LearningWorkerStartupActor) -> lws::WsUnitIdentity {
+    lws::WsUnitIdentity {
+        holding_id: holding_id.to_owned(),
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        user_id: actor.user_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        role: if actor.role.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(actor.role)
+        },
+        authority: match &actor.authority {
+            Some(authority) => serde_json::json!({
+                "sessionId": authority.session_id,
+                "revision": authority.revision,
+                "assignmentVersion": authority.assignment_version,
+            }),
+            None => serde_json::Value::Null,
+        },
+        iam: if actor.iam.is_object() {
+            actor.iam.clone()
+        } else {
+            serde_json::json!({"permissions": actor.permissions})
+        },
+        assignment_scope_kind: actor.assignment_scope_kind.clone(),
+        assignment_scope_node_id: actor.assignment_scope_node_id.clone(),
+    }
+}
+
+struct LearningWorkerStartupTxBackend<'c> {
+    conn: Arc<tokio::sync::Mutex<&'c mut sqlx::PgConnection>>,
+    control_pool: DatabasePool,
+    catalogue: Arc<erpx_commercial_server::public::purchases::CommercialCatalogue>,
+    holding_id: String,
+    pool_backend: Arc<lws::PgWsPoolBackend>,
+}
+
+impl lws::WsBackend for LearningWorkerStartupTxBackend<'_> {
+    fn access<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        consumer: lws::WsConsumer,
+        purpose: lws::WsPurpose,
+    ) -> lws::LearningWorkerStartupFuture<'a, lws::WsAccess> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let catalogue = self.catalogue.clone();
+        let company_id = actor.company_id.clone();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            sqlx::query(lws::SQL_WORKER_STARTUP_PURCHASE_LOCKS)
+                .execute(&mut **connection)
+                .await
+                .map_err(|_| lws::unavailable())?;
+            lws::require_releases_on(&mut **connection, &company_id, consumer).await?;
+            lws::PgWsBackend
+                .access_on(
+                    &mut **connection,
+                    &catalogue,
+                    &company_id,
+                    consumer,
+                    purpose,
+                    TimestampMillis::new(lws_now_ms()),
+                )
+                .await
+        })
+    }
+
+    fn state<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        consumer: lws::WsConsumer,
+        selection: &'a lws::LearningWorkerStartupSelection,
+    ) -> lws::LearningWorkerStartupFuture<'a, lws::WsState> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let control_pool = self.control_pool.clone();
+        let actor = actor.clone();
+        let selection = selection.clone();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::require_releases_on(&mut **connection, &actor.company_id, consumer).await?;
+            let (account_id, retained) = lws::PgWsBackend
+                .resolve_account_id_on(&mut **connection, &actor.company_id, consumer, &selection)
+                .await?;
+            let account = match &account_id {
+                Some(id) => {
+                    lws_subject_on(
+                        &mut **connection,
+                        &control_pool,
+                        &actor.company_id,
+                        id,
+                        retained,
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            let holding = lws::PgWsBackend
+                .state_reads_on(
+                    &mut **connection,
+                    &actor.company_id,
+                    consumer,
+                    account.as_ref(),
+                    selection.person_id.as_deref(),
+                    retained,
+                )
+                .await?;
+            let (nodes, levels, positions, org_image) =
+                lws_org_source_on(&mut **connection, &actor.company_id).await?;
+            Ok(lws::WsState {
+                retained_selection: retained,
+                account,
+                person: holding.person,
+                people: holding.people,
+                engagement: holding.engagement,
+                engagements: holding.engagements,
+                org_image,
+                nodes,
+                levels,
+                positions,
+                managers: holding.managers,
+                source: holding.source,
+                starter_count: holding.starter_count,
+                placements: holding.placements,
+                marked: holding.marked,
+            })
+        })
+    }
+
+    fn active_staff<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        account_id: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, Option<String>> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let company_id = actor.company_id.clone();
+        let account_id = account_id.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::PgWsBackend
+                .active_staff_person_on(&mut **connection, &company_id, &account_id)
+                .await
+        })
+    }
+
+    fn accounts<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        query: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, Vec<serde_json::Value>> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let control_pool = self.control_pool.clone();
+        let company_id = actor.company_id.clone();
+        let query = query.to_owned();
+        Box::pin(async move {
+            let subjects = {
+                let mut connection = conn.lock().await;
+                lws::PgWsBackend
+                    .owner_source_locks_on(&mut **connection, false)
+                    .await?;
+                sqlx::query_scalar::<_, String>(lws::SQL_WORKER_STARTUP_SUBJECTS)
+                    .bind(company_id.as_str())
+                    .fetch_all(&mut **connection)
+                    .await
+                    .map_err(|_| lws::unavailable())?
+            };
+            if subjects.is_empty() {
+                return Ok(Vec::new());
+            }
+            let joined = subjects.join(",");
+            PgUnitOfWork::new(control_pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let joined = joined.clone();
+                    let query = query.clone();
+                    Box::pin(async move {
+                        let rows = sqlx::query(lws::SQL_WORKER_STARTUP_CONTROL_OPTIONS)
+                            .bind(joined.as_str())
+                            .bind(query.as_str())
+                            .bind(query.as_str())
+                            .fetch_all(&mut *connection)
+                            .await
+                            .map_err(|_| PgTransactionError::Business(lws::unavailable()))?;
+                        Ok(rows.iter().map(lws_row_to_value).collect())
+                    })
+                })
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => lws::unavailable(),
+                })
+        })
+    }
+
+    fn receipt<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        key: &'a str,
+        operation: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, Option<serde_json::Value>> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let actor = actor.clone();
+        let key = key.to_owned();
+        let operation = operation.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::PgWsBackend
+                .receipt_on(&mut **connection, &actor, &key, &operation)
+                .await
+        })
+    }
+
+    fn source_witness<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        consumer: lws::WsConsumer,
+        person_id: &'a str,
+        key: &'a str,
+        account_id: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, bool> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let company_id = actor.company_id.clone();
+        let person_id = person_id.to_owned();
+        let key = key.to_owned();
+        let account_id = account_id.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::require_releases_on(&mut **connection, &company_id, consumer).await?;
+            lws::PgWsBackend
+                .source_witness_on(
+                    &mut **connection,
+                    consumer,
+                    &company_id,
+                    &person_id,
+                    &key,
+                    &account_id,
+                )
+                .await
+        })
+    }
+
+    fn placement_witness<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        consumer: lws::WsConsumer,
+        result_id: &'a str,
+        key: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, bool> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let company_id = actor.company_id.clone();
+        let result_id = result_id.to_owned();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::require_releases_on(&mut **connection, &company_id, consumer).await?;
+            lws::PgWsBackend
+                .placement_witness_on(&mut **connection, consumer, &company_id, &result_id, &key)
+                .await
+        })
+    }
+
+    fn replay<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        key: &'a str,
+        operation: &'a str,
+        record_id: &'a str,
+        input: &'a serde_json::Value,
+    ) -> lws::LearningWorkerStartupFuture<'a, Option<serde_json::Value>> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let pool_backend = self.pool_backend.clone();
+        let actor = actor.clone();
+        let key = key.to_owned();
+        let operation = operation.to_owned();
+        let record_id = record_id.to_owned();
+        let input = input.clone();
+        Box::pin(async move {
+            lws::WsBackend::replay(
+                &*pool_backend,
+                &actor,
+                &key,
+                &operation,
+                &record_id,
+                &input,
+            )
+            .await
+        })
+    }
+
+    fn directory<'a>(
+        &'a self,
+        request: &'a lws::WsDirectoryRequest<'a>,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, request.actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let actor = request.actor;
+        let consumer = request.consumer;
+        let key = request.key;
+        let operation = request.operation;
+        let input = request.input;
+        let proof = request.proof;
+        let person_id = request.person_id;
+        let identity = lws_identity(&self.holding_id, actor);
+        let mut registry = lws::WsUnitRegistry::new();
+        if let Err(error) = registry.register(identity.clone(), consumer) {
+            return Box::pin(async move { Err(error) });
+        }
+        let binding = lws::WsNativeBinding {
+            key: key.to_owned(),
+            operation: operation.to_owned(),
+            input: input.clone(),
+            marker: lws::ws_policy(consumer).startup_marker.to_owned(),
+            proof: proof.clone(),
+        };
+        if let Err(error) = registry.set_binding(&identity, binding) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let actor = actor.clone();
+        let key = key.to_owned();
+        let input = input.clone();
+        let person_id = person_id.map(ToOwned::to_owned);
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::require_pool_hr(&identity.holding_id, &actor)?;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, true)
+                .await?;
+            lws::require_releases_on(&mut **connection, &actor.company_id, consumer).await?;
+            lws::save_directory_person_on(
+                &mut **connection,
+                &identity,
+                &registry,
+                person_id.as_deref(),
+                &input,
+                &key,
+            )
+            .await
+        })
+    }
+
+    fn directory_person<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        person_id: &'a str,
+        engagement_id: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let company_id = actor.company_id.clone();
+        let person_id = person_id.to_owned();
+        let engagement_id = engagement_id.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::PgWsBackend
+                .directory_person_on(
+                    &mut **connection,
+                    &company_id,
+                    &person_id,
+                    Some(&engagement_id),
+                    None,
+                    None,
+                )
+                .await
+        })
+    }
+
+    fn preview<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        input: &'a serde_json::Value,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let identity = lws_identity(&self.holding_id, actor);
+        let conn = self.conn.clone();
+        let input = input.clone();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::preview_lifecycle_on(&mut **connection, &identity, &input).await
+        })
+    }
+
+    fn submit<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        consumer: lws::WsConsumer,
+        key: &'a str,
+        proof: &'a serde_json::Value,
+        input: &'a serde_json::Value,
+        token: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let identity = lws_identity(&self.holding_id, actor);
+        let mut registry = lws::WsUnitRegistry::new();
+        if let Err(error) = registry.register(identity.clone(), consumer) {
+            return Box::pin(async move { Err(error) });
+        }
+        let binding = lws::WsNativeBinding {
+            key: key.to_owned(),
+            operation: lws::OP_LIFECYCLE_SUBMIT.to_owned(),
+            input: input.clone(),
+            marker: lws::ws_policy(consumer).placement_marker.to_owned(),
+            proof: proof.clone(),
+        };
+        if let Err(error) = registry.set_binding(&identity, binding) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let actor = actor.clone();
+        let key = key.to_owned();
+        let input = input.clone();
+        let token = token.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::require_pool_hr(&identity.holding_id, &actor)?;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, true)
+                .await?;
+            lws::require_releases_on(&mut **connection, &actor.company_id, consumer).await?;
+            lws::save_lifecycle_on(
+                &mut **connection,
+                &identity,
+                &registry,
+                &input,
+                &key,
+                &token,
+            )
+            .await
+        })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        case_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let identity = lws_identity(&self.holding_id, actor);
+        let registry = lws::WsUnitRegistry::new();
+        let conn = self.conn.clone();
+        let actor = actor.clone();
+        let case_id = case_id.to_owned();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::require_pool_hr(&identity.holding_id, &actor)?;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, true)
+                .await?;
+            lws::cancel_lifecycle_on(
+                &mut **connection,
+                &identity,
+                &registry,
+                &case_id,
+                expected_version,
+                &key,
+            )
+            .await
+        })
+    }
+
+    fn person_image<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        person_id: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, String> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let company_id = actor.company_id.clone();
+        let person_id = person_id.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::PgWsBackend
+                .person_image_on(&mut **connection, &company_id, &person_id)
+                .await
+        })
+    }
+
+    fn evidence<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        record_id: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, String> {
+        if let Err(error) = lws::require_pool_hr(&self.holding_id, actor) {
+            return Box::pin(async move { Err(error) });
+        }
+        let conn = self.conn.clone();
+        let company_id = actor.company_id.clone();
+        let record_id = record_id.to_owned();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            lws::PgWsBackend
+                .owner_source_locks_on(&mut **connection, false)
+                .await?;
+            lws::PgWsBackend
+                .evidence_on(&mut **connection, &company_id, &record_id)
+                .await
+        })
+    }
+}
+
+struct LearningWorkerStartupTxWrites<'c> {
+    conn: Arc<tokio::sync::Mutex<&'c mut sqlx::PgConnection>>,
+}
+
+impl lws::LearningWorkerStartupStorePort for LearningWorkerStartupTxWrites<'_> {
+    fn execute<'a>(
+        &'a self,
+        statement: &'a str,
+        binds: &'a [serde_json::Value],
+    ) -> lws::LearningWorkerStartupFuture<'a, u64> {
+        let conn = self.conn.clone();
+        let statement = statement.to_owned();
+        let binds = binds.to_vec();
+        Box::pin(async move {
+            let mut connection = conn.lock().await;
+            let need = |index: usize| {
+                lws_text_at(&binds, index).ok_or_else(|| {
+                    lws::invalid("VALIDATION_FAILED", "Invalid worker-startup bind.")
+                })
+            };
+            if statement == lws::SQL_WORKER_STARTER_INSERT {
+                if binds.len() != 9 {
+                    return Err(lws::invalid(
+                        "VALIDATION_FAILED",
+                        "Unknown worker-startup statement.",
+                    ));
+                }
+                return lws::PgWsBackend
+                    .starter_insert_on(
+                        &mut **connection,
+                        lws::WsConsumer::Learn,
+                        &need(0)?,
+                        &need(1)?,
+                        &need(2)?,
+                        &need(3)?,
+                        &need(4)?,
+                        &need(5)?,
+                        &need(7)?,
+                    )
+                    .await;
+            }
+            if statement == lws::SQL_WORKER_PLACEMENT_INSERT {
+                if binds.len() != 9 {
+                    return Err(lws::invalid(
+                        "VALIDATION_FAILED",
+                        "Unknown worker-startup statement.",
+                    ));
+                }
+                return lws::PgWsBackend
+                    .placement_insert_on(
+                        &mut **connection,
+                        lws::WsConsumer::Learn,
+                        &need(0)?,
+                        &need(1)?,
+                        &need(2)?,
+                        &need(3)?,
+                        &need(4)?,
+                        &need(5)?,
+                        &need(6)?,
+                    )
+                    .await;
+            }
+            if statement == lws::SQL_WORKER_STARTUP_SCHEMA && binds.len() == 2 {
+                return lws::PgWsBackend
+                    .schema_on(&mut **connection, lws::WsConsumer::Learn)
+                    .await
+                    .map(u64::from);
+            }
+            Err(lws::invalid(
+                "VALIDATION_FAILED",
+                "Unknown worker-startup statement.",
+            ))
+        })
+    }
+}
+
+struct LearningWorkerStartupTxEngine {
+    pool: DatabasePool,
+    control_pool: DatabasePool,
+    catalogue: Arc<erpx_commercial_server::public::purchases::CommercialCatalogue>,
+    holding_id: String,
+    pool_backend: Arc<lws::PgWsPoolBackend>,
+}
+
+#[derive(Clone)]
+enum LearningWorkerStartupOp {
+    Workspace {
+        actor: lws::LearningWorkerStartupActor,
+        selection: lws::LearningWorkerStartupSelection,
+    },
+    Accounts {
+        actor: lws::LearningWorkerStartupActor,
+        query: String,
+    },
+    Prepare {
+        actor: lws::LearningWorkerStartupActor,
+        body: serde_json::Value,
+        key: String,
+    },
+    Preview {
+        actor: lws::LearningWorkerStartupActor,
+        person_id: String,
+        body: serde_json::Value,
+    },
+    Submit {
+        actor: lws::LearningWorkerStartupActor,
+        person_id: String,
+        body: serde_json::Value,
+        key: String,
+    },
+    Cancel {
+        actor: lws::LearningWorkerStartupActor,
+        person_id: String,
+        case_id: String,
+        body: serde_json::Value,
+        key: String,
+    },
+}
+
+impl LearningWorkerStartupTxEngine {
+    async fn execute(&self, op: LearningWorkerStartupOp) -> Result<serde_json::Value, BusinessError> {
+        let mut attempt = 0;
+        loop {
+            let op = op.clone();
+            let pool = self.pool.clone();
+            let control_pool = self.control_pool.clone();
+            let catalogue = self.catalogue.clone();
+            let holding_id = self.holding_id.clone();
+            let pool_backend = self.pool_backend.clone();
+            let result = PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let op = op.clone();
+                    let control_pool = control_pool.clone();
+                    let catalogue = catalogue.clone();
+                    let holding_id = holding_id.clone();
+                    let pool_backend = pool_backend.clone();
+                    Box::pin(async move {
+                        let shared = Arc::new(tokio::sync::Mutex::new(connection));
+                        let backend = Arc::new(LearningWorkerStartupTxBackend {
+                            conn: shared.clone(),
+                            control_pool,
+                            catalogue,
+                            holding_id,
+                            pool_backend,
+                        });
+                        let writes = Arc::new(LearningWorkerStartupTxWrites { conn: shared });
+                        let engine = lws::WorkerStartupEngine::learn(backend, writes);
+                        let result = match op {
+                            LearningWorkerStartupOp::Workspace { actor, selection } => {
+                                lws::LearningWorkerStartupEnginePort::workspace(
+                                    &engine,
+                                    &actor,
+                                    &selection,
+                                )
+                                .await
+                            }
+                            LearningWorkerStartupOp::Accounts { actor, query } => {
+                                lws::LearningWorkerStartupEnginePort::accounts(
+                                    &engine, &actor, &query,
+                                )
+                                .await
+                            }
+                            LearningWorkerStartupOp::Prepare { actor, body, key } => {
+                                lws::LearningWorkerStartupEnginePort::prepare(
+                                    &engine, &actor, &body, &key,
+                                )
+                                .await
+                            }
+                            LearningWorkerStartupOp::Preview {
+                                actor,
+                                person_id,
+                                body,
+                            } => {
+                                lws::LearningWorkerStartupEnginePort::preview(
+                                    &engine, &actor, &person_id, &body,
+                                )
+                                .await
+                            }
+                            LearningWorkerStartupOp::Submit {
+                                actor,
+                                person_id,
+                                body,
+                                key,
+                            } => {
+                                lws::LearningWorkerStartupEnginePort::submit(
+                                    &engine, &actor, &person_id, &body, &key,
+                                )
+                                .await
+                            }
+                            LearningWorkerStartupOp::Cancel {
+                                actor,
+                                person_id,
+                                case_id,
+                                body,
+                                key,
+                            } => {
+                                lws::LearningWorkerStartupEnginePort::cancel(
+                                    &engine, &actor, &person_id, &case_id, &body, &key,
+                                )
+                                .await
+                            }
+                        };
+                        result.map_err(PgTransactionError::Business)
+                    })
+                })
+                .await;
+            match result {
+                Ok(value) => return Ok(value),
+                Err(PgTransactionError::Business(error)) => return Err(error),
+                Err(PgTransactionError::Persistence(error))
+                    if error.code == "TRANSACTION_COMMIT_AMBIGUOUS" && attempt == 0 =>
+                {
+                    attempt += 1;
+                }
+                Err(PgTransactionError::Persistence(_)) => {
+                    return Err(learning_worker_startup_unavailable());
+                }
+            }
+        }
+    }
+}
+
+impl lws::LearningWorkerStartupEnginePort for LearningWorkerStartupTxEngine {
+    fn workspace<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        selection: &'a lws::LearningWorkerStartupSelection,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        let op = LearningWorkerStartupOp::Workspace {
+            actor: actor.clone(),
+            selection: selection.clone(),
+        };
+        Box::pin(async move { self.execute(op).await })
+    }
+
+    fn accounts<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        query: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        let op = LearningWorkerStartupOp::Accounts {
+            actor: actor.clone(),
+            query: query.to_owned(),
+        };
+        Box::pin(async move { self.execute(op).await })
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        body: &'a serde_json::Value,
+        key: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        let op = LearningWorkerStartupOp::Prepare {
+            actor: actor.clone(),
+            body: body.clone(),
+            key: key.to_owned(),
+        };
+        Box::pin(async move { self.execute(op).await })
+    }
+
+    fn preview<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        person_id: &'a str,
+        body: &'a serde_json::Value,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        let op = LearningWorkerStartupOp::Preview {
+            actor: actor.clone(),
+            person_id: person_id.to_owned(),
+            body: body.clone(),
+        };
+        Box::pin(async move { self.execute(op).await })
+    }
+
+    fn submit<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        person_id: &'a str,
+        body: &'a serde_json::Value,
+        key: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        let op = LearningWorkerStartupOp::Submit {
+            actor: actor.clone(),
+            person_id: person_id.to_owned(),
+            body: body.clone(),
+            key: key.to_owned(),
+        };
+        Box::pin(async move { self.execute(op).await })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        actor: &'a lws::LearningWorkerStartupActor,
+        person_id: &'a str,
+        case_id: &'a str,
+        body: &'a serde_json::Value,
+        key: &'a str,
+    ) -> lws::LearningWorkerStartupFuture<'a, serde_json::Value> {
+        let op = LearningWorkerStartupOp::Cancel {
+            actor: actor.clone(),
+            person_id: person_id.to_owned(),
+            case_id: case_id.to_owned(),
+            body: body.clone(),
+            key: key.to_owned(),
+        };
+        Box::pin(async move { self.execute(op).await })
     }
 }
 
@@ -1721,16 +2918,44 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_LEARNING_LANE31_INVALID")?,
     );
 
-    router = router.merge(learning_learner_pages_router(
-        config
-            .holdings
-            .iter()
-            .map(|holding| LearnerPageTarget {
+    {
+        let mut learner_page_targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let Some(company) = config.holding_company(&holding.registration.holding_id) else {
+                continue;
+            };
+            let company = CompanyId::new(&company)
+                .map_err(|_| "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID")?;
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID")?,
+            );
+            let authority: Arc<
+                dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority,
+            > = Arc::new(LearningWorkerStartupBackend {
+                policy: config.account_policy(),
+                authorizer,
+                holding_id: holding.registration.holding_id.clone(),
+                company,
+                module: None,
+            });
+            learner_page_targets.push(LearnerPageTarget {
                 host: holding.host.clone(),
                 holding_slug: holding.registration.slug.clone(),
-            })
-            .collect(),
-    )?);
+                authority,
+            });
+        }
+        if !learner_page_targets.is_empty() {
+            router = router.merge(learning_learner_pages_router(learner_page_targets)?);
+        }
+    }
 
     // Benefits lane 32: released payroll inputs.
     router = router.merge(
@@ -3936,30 +5161,28 @@ pub fn mount(
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_INVALID")?,
             );
-            let backend = Arc::new(
+            let holding_id = holding.registration.holding_id.as_str().to_owned();
+            let pool_backend = Arc::new(
                 erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend::new(
                     pools[i + 1].clone(),
                     pools[0].clone(),
                     erpx_commercial_server::public::purchases::current_package_catalogue()
                         .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_INVALID")?,
-                    holding.registration.holding_id.as_str().to_owned(),
-                ),
-            );
-            let writes: Arc<
-                dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupStorePort,
-            > = Arc::new(
-                erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgLearningWorkerStartupStore::new(
-                    pools[i + 1].clone(),
+                    holding_id.clone(),
                 ),
             );
             let engine: Arc<
                 dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupEnginePort,
-            > = Arc::new(
-                erpx_people_payroll_server::public::native_r3_learning_worker_startup::WorkerStartupEngine::learn(
-                    backend,
-                    writes,
+            > = Arc::new(LearningWorkerStartupTxEngine {
+                pool: pools[i + 1].clone(),
+                control_pool: pools[0].clone(),
+                catalogue: Arc::new(
+                    erpx_commercial_server::public::purchases::current_package_catalogue()
+                        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_INVALID")?,
                 ),
-            );
+                holding_id,
+                pool_backend,
+            });
             let authority: Arc<
                 dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority,
             > = Arc::new(LearningWorkerStartupBackend {
@@ -3967,6 +5190,7 @@ pub fn mount(
                 authorizer,
                 holding_id: holding.registration.holding_id.clone(),
                 company,
+                module: Some("people_payroll".into()),
             });
             learning_worker_startup_targets.push((
                 erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupTarget {
@@ -5898,15 +7122,96 @@ mod tests {
         assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
     }
 
-    fn page_target() -> LearnerPageTarget {
-        LearnerPageTarget {
-            host: "acme.example.test".into(),
-            holding_slug: "acme".into(),
+    #[derive(Clone, Copy)]
+    enum PageAuthorityResult {
+        Authorized,
+        Denied(&'static [&'static str]),
+        Unauthenticated,
+        Forbidden,
+    }
+
+    struct PageAuthority {
+        result: PageAuthorityResult,
+    }
+
+    impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority
+        for PageAuthority
+    {
+        fn authorize<'a>(
+            &'a self,
+            _request: &'a erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthorityRequest,
+        ) -> erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupFuture<
+            'a,
+            erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor,
+        > {
+            let result = match self.result {
+                PageAuthorityResult::Authorized => Ok(
+                    erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor {
+                        company_id: "co-1".into(),
+                        user_id: "user-1".into(),
+                        assignment_id: "asg-1".into(),
+                        permissions: vec!["people.manage".into(), "organization.manage".into()],
+                        role: String::new(),
+                        branch_id: None,
+                        department_id: None,
+                        authority: None,
+                        iam: serde_json::Value::Null,
+                        assignment_scope_kind: "holding".into(),
+                        assignment_scope_node_id: None,
+                    },
+                ),
+                PageAuthorityResult::Denied(permissions) => Ok(
+                    erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor {
+                        company_id: "co-1".into(),
+                        user_id: "user-1".into(),
+                        assignment_id: "asg-1".into(),
+                        permissions: permissions.iter().map(|permission| (*permission).to_owned()).collect(),
+                        role: String::new(),
+                        branch_id: None,
+                        department_id: None,
+                        authority: None,
+                        iam: serde_json::Value::Null,
+                        assignment_scope_kind: "holding".into(),
+                        assignment_scope_node_id: None,
+                    },
+                ),
+                PageAuthorityResult::Unauthenticated => Err(
+                    erpx_platform_shared_server::public::BusinessError::new(
+                        erpx_platform_shared_server::public::FailureKind::Unauthenticated,
+                        "UNAUTHENTICATED",
+                        "Sign in to continue.",
+                    ),
+                ),
+                PageAuthorityResult::Forbidden => Err(
+                    erpx_platform_shared_server::public::BusinessError::new(
+                        erpx_platform_shared_server::public::FailureKind::Forbidden,
+                        "LEARNING_WORKER_SCOPE_REQUIRED",
+                        "Choose the current authorized Company workspace.",
+                    ),
+                ),
+            };
+            Box::pin(async move { result })
         }
     }
 
+    fn page_target_with(result: PageAuthorityResult) -> LearnerPageTarget {
+        LearnerPageTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            authority: std::sync::Arc::new(PageAuthority { result }),
+        }
+    }
+
+    fn page_target() -> LearnerPageTarget {
+        page_target_with(PageAuthorityResult::Authorized)
+    }
+
     fn page_router() -> Router {
-        learning_learner_pages_router(vec![page_target()]).expect("router")
+        page_router_with(PageAuthorityResult::Authorized)
+    }
+
+    fn page_router_with(result: PageAuthorityResult) -> Router {
+        learning_learner_pages_router(vec![page_target_with(result)]).expect("router")
     }
 
     async fn get_page(
@@ -5949,6 +7254,9 @@ mod tests {
             learning_learner_pages_router(vec![LearnerPageTarget {
                 host: "acme.example.test".into(),
                 holding_slug: "ACME".into(),
+                authority: std::sync::Arc::new(PageAuthority {
+                    result: PageAuthorityResult::Authorized,
+                }),
             }])
             .map(|_| ())
             .unwrap_err(),
@@ -5958,6 +7266,9 @@ mod tests {
             learning_learner_pages_router(vec![LearnerPageTarget {
                 host: String::new(),
                 holding_slug: "acme".into(),
+                authority: std::sync::Arc::new(PageAuthority {
+                    result: PageAuthorityResult::Authorized,
+                }),
             }])
             .map(|_| ())
             .unwrap_err(),
@@ -5990,6 +7301,274 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["screen"], "LearnerSettings");
         assert_eq!(body["person_id"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_reject_unauthenticated_request() {
+        let (status, body) = get_page(
+            page_router_with(PageAuthorityResult::Unauthenticated),
+            "/holdings/acme/knowledge/learning/settings",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
+        let (status, body) = get_page(
+            page_router_with(PageAuthorityResult::Unauthenticated),
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_reject_cross_scope_actor() {
+        let (status, body) = get_page(
+            page_router_with(PageAuthorityResult::Forbidden),
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "LEARNING_WORKER_SCOPE_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_require_company_hr_permissions() {
+        let denied_sets: &[&[&str]] = &[
+            &[],
+            &["people.manage"],
+            &["organization.manage"],
+            &["records.read"],
+        ];
+        for &denied in denied_sets {
+            let (status, body) = get_page(
+                page_router_with(PageAuthorityResult::Denied(denied)),
+                "/holdings/acme/knowledge/learning/settings/learners",
+                "acme.example.test",
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"]["code"], "COMPANY_HR_REQUIRED");
+            let (status, body) = get_page(
+                page_router_with(PageAuthorityResult::Denied(denied)),
+                "/holdings/acme/knowledge/learning/settings/learners/person-1",
+                "acme.example.test",
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"]["code"], "COMPANY_HR_REQUIRED");
+        }
+    }
+
+    #[test]
+    fn learning_worker_startup_tx_backend_requires_holding_hr() {
+        use erpx_people_payroll_server::public::native_r3_learning_worker_startup as lws;
+        fn actor(branch_id: Option<String>, scope_kind: &str) -> lws::LearningWorkerStartupActor {
+            lws::LearningWorkerStartupActor {
+                company_id: "co-1".to_owned(),
+                user_id: "user-1".to_owned(),
+                assignment_id: "asg-1".to_owned(),
+                permissions: vec![
+                    "people.manage".to_owned(),
+                    "organization.manage".to_owned(),
+                ],
+                role: "hr_admin".to_owned(),
+                branch_id,
+                department_id: None,
+                authority: Some(lws::SealedWorkAuthority {
+                    session_id: "session-1".to_owned(),
+                    revision: 1,
+                    assignment_version: 1,
+                }),
+                iam: serde_json::json!({"beta": false}),
+                assignment_scope_kind: scope_kind.to_owned(),
+                assignment_scope_node_id: None,
+            }
+        }
+        for denied in [
+            actor(Some("branch-1".to_owned()), "holding"),
+            actor(None, "branch"),
+        ] {
+            let error = lws::require_pool_hr("hold-1", &denied).unwrap_err();
+            assert_eq!(error.code, "COMPANY_HR_REQUIRED");
+        }
+        assert!(lws::require_pool_hr("hold-1", &actor(None, "holding")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_accept_edge_normalized_host() {
+        for host in [
+            "ACME.EXAMPLE.TEST",
+            "acme.example.test:443",
+            "ACME.EXAMPLE.TEST:443",
+        ] {
+            let (status, _) = get_page(
+                page_router(),
+                "/holdings/acme/knowledge/learning/settings/learners",
+                host,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        for host in ["acme.example.test:8443", "acme.example.test:443:443"] {
+            let (status, body) = get_page(
+                page_router(),
+                "/holdings/acme/knowledge/learning/settings/learners",
+                host,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body["error"]["code"], "NOT_FOUND");
+        }
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_resolve_port_carrying_configured_host() {
+        struct CapturingPageAuthority {
+            seen: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        }
+
+        impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority
+            for CapturingPageAuthority
+        {
+            fn authorize<'a>(
+                &'a self,
+                request: &'a erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthorityRequest,
+            ) -> erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupFuture<
+                'a,
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor,
+            > {
+                *self.seen.lock().unwrap() = Some(request.host.clone());
+                Box::pin(async move {
+                    Ok(
+                        erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor {
+                            company_id: "co-1".into(),
+                            user_id: "user-1".into(),
+                            assignment_id: "asg-1".into(),
+                            permissions: vec![
+                                "people.manage".into(),
+                                "organization.manage".into(),
+                            ],
+                            role: String::new(),
+                            branch_id: None,
+                            department_id: None,
+                            authority: None,
+                            iam: serde_json::Value::Null,
+                            assignment_scope_kind: "holding".into(),
+                            assignment_scope_node_id: None,
+                        },
+                    )
+                })
+            }
+        }
+
+        for configured_host in [
+            "acme.erpxbrowser.test:3102",
+            "acme.erpx.localhost:3443",
+        ] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let target = LearnerPageTarget {
+                host: configured_host.into(),
+                holding_slug: "acme".into(),
+                authority: std::sync::Arc::new(CapturingPageAuthority {
+                    seen: seen.clone(),
+                }),
+            };
+            let (status, body) = get_page(
+                learning_learner_pages_router(vec![target]).expect("router"),
+                "/holdings/acme/knowledge/learning/settings/learners",
+                configured_host,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["screen"], "LearnerSettings");
+            assert_eq!(
+                seen.lock().unwrap().clone(),
+                Some(configured_host.to_owned())
+            );
+        }
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let port_router = learning_learner_pages_router(vec![LearnerPageTarget {
+            host: "acme.erpxbrowser.test:3102".into(),
+            holding_slug: "acme".into(),
+            authority: std::sync::Arc::new(CapturingPageAuthority {
+                seen: seen.clone(),
+            }),
+        }])
+        .expect("router");
+        let (status, body) = get_page(
+            port_router.clone(),
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+            "acme.erpxbrowser.test:3102",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["screen"], "LearnerRecord");
+        assert_eq!(body["person_id"], "person-1");
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            Some("acme.erpxbrowser.test:3102".to_owned())
+        );
+        *seen.lock().unwrap() = None;
+        for host in [
+            "acme.erpxbrowser.test",
+            "acme.erpxbrowser.test:3103",
+            "acme.erpxbrowser.test:443",
+        ] {
+            let (status, body) = get_page(
+                port_router.clone(),
+                "/holdings/acme/knowledge/learning/settings/learners",
+                host,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body["error"]["code"], "NOT_FOUND");
+        }
+        assert_eq!(seen.lock().unwrap().clone(), None);
+
+        let denied_router = learning_learner_pages_router(vec![LearnerPageTarget {
+            host: "acme.erpxbrowser.test:3102".into(),
+            holding_slug: "acme".into(),
+            authority: std::sync::Arc::new(PageAuthority {
+                result: PageAuthorityResult::Unauthenticated,
+            }),
+        }])
+        .expect("router");
+        let (status, body) = get_page(
+            denied_router,
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "acme.erpxbrowser.test:3102",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_not_found_carries_no_store() {
+        let response = page_router()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/holdings/northstar/knowledge/learning/settings/learners")
+                    .header("host", "acme.example.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-store")
+        );
     }
 
     #[tokio::test]
@@ -6058,5 +7637,39 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"]["code"], "NOT_FOUND");
+    }
+
+    #[test]
+    fn learning_worker_startup_tx_identity_and_binds_match_owner_contract() {
+        let actor =
+            erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor {
+                company_id: "co-1".into(),
+                user_id: "user-1".into(),
+                assignment_id: "asg-1".into(),
+                permissions: vec!["people.manage".into(), "organization.manage".into()],
+                role: String::new(),
+                branch_id: None,
+                department_id: None,
+                authority: None,
+                iam: serde_json::Value::Null,
+                assignment_scope_kind: "holding".into(),
+                assignment_scope_node_id: None,
+            };
+        let identity = super::lws_identity("hold-1", &actor);
+        assert_eq!(identity.holding_id, "hold-1");
+        assert_eq!(identity.role, serde_json::Value::Null);
+        assert_eq!(identity.authority, serde_json::Value::Null);
+        assert_eq!(
+            identity.iam,
+            serde_json::json!({"permissions": ["people.manage", "organization.manage"]})
+        );
+        let binds = vec![
+            serde_json::json!("person-1"),
+            serde_json::json!(7),
+            serde_json::json!(true),
+        ];
+        assert_eq!(super::lws_text_at(&binds, 0).as_deref(), Some("person-1"));
+        assert_eq!(super::lws_text_at(&binds, 1).as_deref(), Some("7"));
+        assert_eq!(super::lws_text_at(&binds, 2), None);
     }
 }

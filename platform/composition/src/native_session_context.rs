@@ -7,7 +7,7 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience, SystemAccountClock,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::HoldingWorkSourcePreparation,
     native_lane_44::{
         ActiveWorkFn, ActiveWorkRoleView, RouteFuture, SessionContextTarget, WorkScopeLease,
@@ -53,6 +53,20 @@ fn require_active(proof: &DeviceProof) -> Result<(), BusinessError> {
     Ok(())
 }
 
+async fn verify_session(
+    entry: &Entry,
+    host: &str,
+    proof: DeviceProof,
+) -> Result<(), BusinessError> {
+    entry
+        .inspector
+        .with_holding_account(host, proof, SessionSources, |_, _| {
+            Box::pin(async { Ok(()) })
+        })
+        .await
+        .map_err(business)
+}
+
 fn changed() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -82,21 +96,30 @@ pub struct SessionContextLease {
 
 impl SessionContextLease {
     fn company(&self, headers: &HeaderMap, holding_id: &str) -> Option<CompanyId> {
+        match unique_request_header(headers, "x-erpx-requested-company") {
+            Ok(Some(requested)) => return CompanyId::new(requested).ok(),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
         let cookie = format!("erpx_company_{holding_id}=");
-        let from_cookie = headers
+        let mut distinct: Vec<&str> = Vec::new();
+        for value in headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok())
             .flat_map(|value| value.split(';'))
             .map(str::trim)
-            .find_map(|pair| pair.strip_prefix(cookie.as_str()))
-            .filter(|value| !value.is_empty());
-        let value = from_cookie.or_else(|| {
-            headers
-                .get("x-erpx-requested-company")
-                .and_then(|value| value.to_str().ok())
-        })?;
-        CompanyId::new(value).ok()
+            .filter_map(|pair| pair.strip_prefix(cookie.as_str()))
+            .filter(|value| !value.is_empty())
+        {
+            if !distinct.contains(&value) {
+                distinct.push(value);
+            }
+        }
+        match distinct.as_slice() {
+            [only] => CompanyId::new(*only).ok(),
+            _ => None,
+        }
     }
 }
 
@@ -128,17 +151,17 @@ impl WorkScopeLease for SessionContextLease {
                     // No company signal: verify the session before answering
                     // 409, so a presented-but-invalid proof still sees 401.
                     // An authenticated caller keeps WORK_CONTEXT_CHANGED.
-                    entry
-                        .inspector
-                        .with_holding_account(&host, proof, SessionSources, |_, _| {
-                            Box::pin(async { Ok(()) })
-                        })
-                        .await
-                        .map_err(business)?;
+                    verify_session(entry, &host, proof).await?;
                     return Err(changed());
                 }
             };
-            let (branch, department) = scopes.slugs(&headers)?;
+            let (branch, department) = match scopes.slugs(&headers) {
+                Ok(slugs) => slugs,
+                Err(error) => {
+                    verify_session(entry, &host, proof).await?;
+                    return Err(error);
+                }
+            };
             let request = HoldingWorkspaceRequest {
                 company_id: company,
                 branch_slug: branch,
@@ -247,7 +270,6 @@ mod tests {
     use erpx_identity_access_server::public::{HoldingOrigin, SecretDigest};
     use erpx_platform_runtime_server::public::http_support::HeaderValue;
     use erpx_platform_shared_server::public::TimestampMillis;
-    use std::str::FromStr;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct FixedClock;
@@ -321,6 +343,62 @@ mod tests {
         assert_eq!(company.as_str(), "co-1");
         assert!(lease.company(&HeaderMap::new(), "h001").is_none());
         assert!(lease.company(&headers, "h999").is_none());
+    }
+
+    fn requested_headers(requested: &str, cookie: &str) -> HeaderMap {
+        let mut headers = cookie_headers(cookie);
+        headers.insert(
+            "x-erpx-requested-company",
+            HeaderValue::from_str(requested).unwrap(),
+        );
+        headers
+    }
+
+    #[test]
+    fn requested_company_beats_cookie() {
+        let lease = lease();
+        let headers = requested_headers("co-requested", "erpx_company_h001=co-cookie");
+        assert_eq!(
+            lease.company(&headers, "h001").unwrap().as_str(),
+            "co-requested"
+        );
+    }
+
+    #[test]
+    fn invalid_requested_company_never_falls_back_to_cookie() {
+        let lease = lease();
+        let headers = requested_headers("", "erpx_company_h001=co-cookie");
+        assert!(lease.company(&headers, "h001").is_none());
+    }
+
+    #[test]
+    fn duplicate_requested_company_headers_resolve_to_no_company() {
+        let lease = lease();
+        let mut headers = requested_headers("co-1", "erpx_company_h001=co-cookie");
+        headers.append(
+            "x-erpx-requested-company",
+            HeaderValue::from_str("co-1").unwrap(),
+        );
+        assert!(lease.company(&headers, "h001").is_none());
+    }
+
+    #[test]
+    fn duplicate_distinct_cookies_resolve_to_no_company() {
+        let lease = lease();
+        let headers = cookie_headers("erpx_company_h001=co-1; erpx_company_h001=co-2");
+        assert!(lease.company(&headers, "h001").is_none());
+    }
+
+    #[test]
+    fn duplicate_identical_cookies_and_empty_first_resolve_the_value() {
+        let lease = lease();
+        let same = cookie_headers("erpx_company_h001=co-1; erpx_company_h001=co-1");
+        assert_eq!(lease.company(&same, "h001").unwrap().as_str(), "co-1");
+        let empty_first = cookie_headers("erpx_company_h001=; erpx_company_h001=co-1");
+        assert_eq!(
+            lease.company(&empty_first, "h001").unwrap().as_str(),
+            "co-1"
+        );
     }
 
     #[tokio::test]

@@ -105,6 +105,8 @@ impl ProjectTasksPort for ProjectCatchallTasks {
                                 now,
                                 actor_user_id: actor.user_id.clone(),
                                 actor_company_id: actor.company_id.clone(),
+                                actor_assignment_id: actor.assignment_id.clone(),
+                                actor_role: current.selection().assignment().role.clone(),
                             });
                             let rows = list_tasks(
                                 &actor,

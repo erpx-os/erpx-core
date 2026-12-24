@@ -43,14 +43,14 @@ use erpx_operations_server::public::guided_intake::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use erpx_work_projection_server::public::guided_intake_ports::{
-    GuidedIntakeCapabilities, GuidedIntakeTarget, GuidedIntakeWorkspaceScope,
+    GuidedIntakeCapabilities, GuidedIntakeHrefs, GuidedIntakeTarget, GuidedIntakeWorkspaceScope,
     guided_intake_hrefs, read_guided_intake_capabilities,
 };
 use erpx_work_projection_server::public::work_capability_probes::{
-    InventoryPreparation, WorkCapabilityScope,
+    ExpenseCreationProbe, InventoryPreparation, WorkCapabilityScope, expense_creation_available,
 };
 use erpx_workflow_server::public::agent_bootstrap_assertions::clear_agent_bootstrap_assertion;
 use erpx_workflow_server::public::command_guards::work_context_guards;
@@ -263,31 +263,7 @@ impl GuidedIntakeRuntime for GuidedIntakeUnitRuntime<'_> {
             branch_slug: self.branch_slug.as_deref(),
             department_slug: self.department_slug.as_deref(),
         };
-        let hrefs = guided_intake_hrefs(scope);
-        const LABELS: [(&str, &str); 5] = [
-            ("purchase", "Buy something"),
-            ("expense", "Claim an expense"),
-            ("leave", "Request leave"),
-            ("task", "Create a task"),
-            ("post", "Post an update"),
-        ];
-        GuidedIntakeTarget::ALL
-            .into_iter()
-            .filter(|target| self.capabilities.available(*target))
-            .zip(LABELS)
-            .map(|(target, (id, label))| GuidedIntakeAction {
-                id: match id {
-                    "purchase" => IntakeIntent::Purchase,
-                    "expense" => IntakeIntent::Expense,
-                    "leave" => IntakeIntent::Leave,
-                    "task" => IntakeIntent::Task,
-                    _ => IntakeIntent::Post,
-                },
-                label: label.to_owned(),
-                href: hrefs.for_target(target).to_owned(),
-                suggested: suggested.as_str() == id,
-            })
-            .collect()
+        guided_actions(self.capabilities, &guided_intake_hrefs(scope), suggested)
     }
 
     fn canonical_page(&self, path: &str) -> Result<String, BusinessError> {
@@ -609,6 +585,7 @@ struct Target {
 #[derive(Clone)]
 pub struct GuidedIntakeAuthority {
     targets: Arc<BTreeMap<(String, String), Target>>,
+    expense_probe: Option<Arc<dyn ExpenseCreationProbe>>,
 }
 
 impl GuidedIntakeAuthority {
@@ -635,7 +612,13 @@ impl GuidedIntakeAuthority {
                     })
                     .collect(),
             ),
+            expense_probe: None,
         }
+    }
+
+    pub fn with_expense_probe(mut self, probe: Arc<dyn ExpenseCreationProbe>) -> Self {
+        self.expense_probe = Some(probe);
+        self
     }
 
     /// The single composition mount: one backend per registered Holding.
@@ -687,6 +670,8 @@ impl GuidedIntakeAuthority {
             let origin = target.origin.clone();
             let simulation = target.simulation;
             let authorizer = target.authorizer.clone();
+            let holding_slug = slug.clone();
+            let expense_probe = self.expense_probe.clone();
             let action = hrtb_action::<GuidedIntakeResultOrOptions, _>(
                 move |connection: &mut PgConnection, current: &AuthorizedWorkContext| {
                     let facts = IntakeFacts::from_context(
@@ -694,6 +679,8 @@ impl GuidedIntakeAuthority {
                         IntakeContext {
                             company: &company,
                             holding: &holding,
+                            holding_slug: &holding_slug,
+                            expense_probe: expense_probe.clone(),
                             key: key.clone().unwrap_or_else(|| format!("intake:{now}")),
                             input: input.clone(),
                             ai: ai.clone(),
@@ -817,6 +804,8 @@ impl HoldingWorkSourcePreparation for Sources {
 struct IntakeFacts {
     company: CompanyId,
     holding: HoldingId,
+    holding_slug: String,
+    expense_probe: Option<Arc<dyn ExpenseCreationProbe>>,
     user_id: String,
     assignment_id: String,
     branch_id: Option<String>,
@@ -845,6 +834,8 @@ struct IntakeFacts {
 struct IntakeContext<'a> {
     company: &'a CompanyId,
     holding: &'a HoldingId,
+    holding_slug: &'a str,
+    expense_probe: Option<Arc<dyn ExpenseCreationProbe>>,
     key: String,
     input: Option<PrepareInput>,
     ai: Arc<dyn GuidedIntakeAi>,
@@ -857,6 +848,8 @@ impl IntakeFacts {
         let IntakeContext {
             company,
             holding,
+            holding_slug,
+            expense_probe,
             key,
             input,
             ai,
@@ -875,6 +868,8 @@ impl IntakeFacts {
         Self {
             company: company.clone(),
             holding: holding.clone(),
+            holding_slug: holding_slug.to_owned(),
+            expense_probe,
             user_id: current.user_id().as_str().to_owned(),
             assignment_id: assignment.id.as_str().to_owned(),
             branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
@@ -903,6 +898,32 @@ impl IntakeFacts {
     }
 }
 
+fn guided_actions(
+    capabilities: GuidedIntakeCapabilities,
+    hrefs: &GuidedIntakeHrefs,
+    suggested: IntakeIntent,
+) -> Vec<GuidedIntakeAction> {
+    capabilities
+        .available_targets()
+        .into_iter()
+        .map(|target| {
+            let (intent, label) = match target {
+                GuidedIntakeTarget::Purchase => (IntakeIntent::Purchase, "Buy something"),
+                GuidedIntakeTarget::Expense => (IntakeIntent::Expense, "Claim an expense"),
+                GuidedIntakeTarget::Leave => (IntakeIntent::Leave, "Request leave"),
+                GuidedIntakeTarget::Task => (IntakeIntent::Task, "Create a task"),
+                GuidedIntakeTarget::Post => (IntakeIntent::Post, "Post an update"),
+            };
+            GuidedIntakeAction {
+                id: intent,
+                label: label.to_owned(),
+                href: hrefs.for_target(target).to_owned(),
+                suggested: suggested == intent,
+            }
+        })
+        .collect()
+}
+
 fn provider_env(simulation: bool) -> AiProviderEnv {
     let mut env = ai_provider_env_from_environment();
     env.simulation_enabled = simulation;
@@ -916,6 +937,8 @@ async fn build_and_run(
     let IntakeFacts {
         company,
         holding,
+        holding_slug,
+        expense_probe,
         user_id,
         assignment_id,
         branch_id,
@@ -994,6 +1017,19 @@ async fn build_and_run(
         identity_version,
     ])
     .to_string();
+    let expense_available = match expense_probe.as_deref() {
+        Some(probe) => {
+            expense_creation_available(
+                probe,
+                connection,
+                company.as_str(),
+                TimestampMillis::new(now),
+            )
+            .await
+            .map_err(into_business)?
+        }
+        None => false,
+    };
     let capabilities = read_guided_intake_capabilities(
         connection,
         &WorkCapabilityScope {
@@ -1008,7 +1044,7 @@ async fn build_and_run(
             can_prepare_counts: can_prepare_inventory,
             can_prepare_transfers: can_prepare_inventory,
         },
-        false,
+        expense_available,
     )
     .await
     .map_err(|_| unavailable())?;
@@ -1019,7 +1055,7 @@ async fn build_and_run(
         company.as_str(),
         &env,
         AiProviderKind::Text,
-        Some(holding.as_str()),
+        Some(holding_slug.as_str()),
     )
     .await
     {
@@ -1040,7 +1076,7 @@ async fn build_and_run(
         company_id: actor.company_id.clone(),
         assignment_id: actor.assignment_id.clone(),
         scope_key: scope_key.clone(),
-        holding_slug: holding.as_str().to_owned(),
+        holding_slug,
         branch_id: actor.branch_id.clone(),
         context_path: input.as_ref().map(|value| value.context_path.clone()).unwrap_or_default(),
         message: input.as_ref().map(|value| value.message.clone()).unwrap_or_default(),
@@ -1183,7 +1219,15 @@ pub fn authority(
     if targets.is_empty() {
         return Ok(None);
     }
-    Ok(Some(GuidedIntakeAuthority::new(targets)))
+    let expense_probe = Arc::new(crate::work_expense_probe::CommercialExpenseProbe::new(
+        Arc::new(
+            erpx_commercial_server::public::purchases::current_package_catalogue()
+                .map_err(|_| ERROR)?,
+        ),
+    ));
+    Ok(Some(
+        GuidedIntakeAuthority::new(targets).with_expense_probe(expense_probe),
+    ))
 }
 
 #[cfg(test)]
@@ -1243,5 +1287,49 @@ mod tests {
         assert!(transport_available(&snapshot).is_err());
         let deployment = AiProviderSnapshot { connection_id: None, deployment_digest: Some("digest".into()), ..snapshot };
         assert!(transport_available(&deployment).is_ok());
+    }
+
+    #[test]
+    fn actions_keep_target_identity_when_earlier_targets_unavailable() {
+        let hrefs = GuidedIntakeHrefs {
+            purchase: "/purchase".into(),
+            expense: "/expense".into(),
+            leave: "/leave".into(),
+            task: "/task".into(),
+            post: "/post".into(),
+        };
+        let actions = guided_actions(
+            GuidedIntakeCapabilities {
+                purchase: false,
+                expense: true,
+                leave: false,
+                task: true,
+                post: true,
+            },
+            &hrefs,
+            IntakeIntent::Task,
+        );
+        assert_eq!(
+            actions.iter().map(|action| action.id).collect::<Vec<_>>(),
+            vec![IntakeIntent::Expense, IntakeIntent::Task, IntakeIntent::Post]
+        );
+        assert_eq!(
+            actions.iter().map(|action| action.label.as_str()).collect::<Vec<_>>(),
+            vec!["Claim an expense", "Create a task", "Post an update"]
+        );
+        assert_eq!(
+            actions.iter().map(|action| action.href.as_str()).collect::<Vec<_>>(),
+            vec!["/expense", "/task", "/post"]
+        );
+        assert_eq!(
+            actions.iter().map(|action| action.suggested).collect::<Vec<_>>(),
+            vec![false, true, false]
+        );
+    }
+
+    #[test]
+    fn provider_env_preserves_mount_time_simulation_local() {
+        assert!(!provider_env(false).simulation_enabled);
+        assert!(provider_env(true).simulation_enabled);
     }
 }

@@ -1593,6 +1593,23 @@ pub(crate) fn flow_resolution_actor(
     }
 }
 
+fn resolved_or_unavailable(
+    facts: Vec<Option<EnrichedFlowFact>>,
+    expected: usize,
+) -> Result<Vec<OtherFlowResolved>, Error> {
+    if facts.len() != expected {
+        return unavailable();
+    }
+    let mut resolved = Vec::with_capacity(facts.len());
+    for fact in facts {
+        match fact {
+            Some(fact) => resolved.push(OtherFlowResolved { fact }),
+            None => return unavailable(),
+        }
+    }
+    Ok(resolved)
+}
+
 impl DomainWorkProbe for WorkSnapshotProbe {
     fn other_flow_rows<'a>(
         &'a self,
@@ -1844,21 +1861,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             let facts = routing
                 .resolve_enriched_batch(connection, &actor, &batch_refs, now)
                 .await?;
-            // The source zips survivors with facts by index and a
-            // resolved slot cannot hold None, so a mid-list refusal
-            // cannot drop just that row here. Truncate at the first
-            // refusal: the admitted prefix keeps exact pairing and
-            // the tail drops (fail-closed over-drop, never a wrong
-            // pairing). The faithful fix is an Option fact in the
-            // source probe; see the R7T6W12 report.
-            let mut resolved = Vec::with_capacity(facts.len());
-            for fact in facts {
-                match fact {
-                    Some(fact) => resolved.push(OtherFlowResolved { fact }),
-                    None => break,
-                }
-            }
-            Ok(resolved)
+            resolved_or_unavailable(facts, refs.len())
         })
     }
 
@@ -4678,6 +4681,8 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     now: now.get(),
                     actor_user_id: actor.user_id.clone(),
                     actor_company_id: actor.company_id.clone(),
+                    actor_assignment_id: actor.assignment_id.clone(),
+                    actor_role: current.selection().assignment().role.clone(),
                 },
             );
             let rows = erpx_operations_server::public::staff_tasks::staff_task_work_rows(
@@ -5472,5 +5477,69 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             }
             Ok(items)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fact(key: &str) -> EnrichedFlowFact {
+        EnrichedFlowFact {
+            can_act: false,
+            has_current: true,
+            current_action: None,
+            current_team_name: Some("Team".into()),
+            current_primary: None,
+            blocker: None,
+            step_primary_user_ids: vec![],
+            history_actor_names: vec![],
+            history_actor_user_ids: vec![],
+            can_manage: false,
+            current_key: Some(key.to_owned()),
+            state: Some("in_review".into()),
+            route_blocked_reason: None,
+        }
+    }
+
+    fn assert_unavailable(result: Result<Vec<OtherFlowResolved>, Error>) {
+        match result {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.kind, FailureKind::Unavailable);
+                assert_eq!(error.code, "WORK_PROBE_UNAVAILABLE");
+            }
+            other => panic!("expected unavailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolved_or_unavailable_keeps_all_facts_in_order() {
+        let resolved = resolved_or_unavailable(
+            vec![Some(fact("submitted")), Some(fact("in_review"))],
+            2,
+        )
+        .unwrap();
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].fact.current_key.as_deref(), Some("submitted"));
+        assert_eq!(resolved[1].fact.current_key.as_deref(), Some("in_review"));
+        assert!(resolved_or_unavailable(vec![], 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolved_or_unavailable_fails_loud_on_any_missing_fact() {
+        assert_unavailable(resolved_or_unavailable(
+            vec![Some(fact("submitted")), None, Some(fact("in_review"))],
+            3,
+        ));
+        assert_unavailable(resolved_or_unavailable(
+            vec![Some(fact("submitted")), None],
+            2,
+        ));
+        assert_unavailable(resolved_or_unavailable(vec![None], 1));
+        assert_unavailable(resolved_or_unavailable(vec![Some(fact("submitted"))], 2));
+        assert_unavailable(resolved_or_unavailable(
+            vec![Some(fact("submitted")), Some(fact("in_review"))],
+            1,
+        ));
     }
 }

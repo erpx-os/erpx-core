@@ -381,7 +381,9 @@ pub fn mount_publications(
             crate::media_publication_manage::DispatcherPublicationManagePort::new(
                 pools[index + 1].clone(),
                 holding_id,
-                crate::attachment_dispatcher_ports::PublicationActorEnrichment,
+                crate::attachment_dispatcher_ports::PublicationActorEnrichment::new(
+                    parsed_holding_id,
+                ),
                 crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
                 crate::media_publication_manage::permission_ids().clone(),
                 environment.clone(),
