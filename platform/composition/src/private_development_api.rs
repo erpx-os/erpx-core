@@ -17980,8 +17980,8 @@ async fn assemble_checked(
                                     company.clone(),
                                 ),
                                 Arc::new(SharedClock(clock.clone())),
-                            )
-                            .with_control_pool(pools[0].clone()),
+                                pools[0].clone(),
+                            ),
                         ),
                     ));
                 iam_roles_targets.push(
@@ -18012,8 +18012,8 @@ async fn assemble_checked(
                                     company.clone(),
                                 ),
                                 Arc::new(SharedClock(clock.clone())),
-                            )
-                            .with_control_pool(pools[0].clone()),
+                                pools[0].clone(),
+                            ),
                         ),
                     )
                     .with_holding_pool(pools[i + 1].clone())
@@ -18069,8 +18069,8 @@ async fn assemble_checked(
                                         company.clone(),
                                     ),
                                     Arc::new(SharedClock(clock.clone())),
-                                )
-                                .with_control_pool(pools[0].clone()),
+                                    pools[0].clone(),
+                                ),
                             ),
                         )),
                     },
@@ -18091,8 +18091,8 @@ async fn assemble_checked(
                                         company.clone(),
                                     ),
                                     Arc::new(SharedClock(clock.clone())),
-                                )
-                                .with_control_pool(pools[0].clone()),
+                                    pools[0].clone(),
+                                ),
                             ),
                         )),
                     },
@@ -18111,8 +18111,8 @@ async fn assemble_checked(
                                     company.clone(),
                                 ),
                                 Arc::new(SharedClock(clock.clone())),
-                            )
-                            .with_control_pool(pools[0].clone()),
+                                pools[0].clone(),
+                            ),
                         ),
                     )
                     .with_delivery_databases(pools[0].clone(), pools[i + 1].clone()),

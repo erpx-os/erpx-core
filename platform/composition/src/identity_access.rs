@@ -650,20 +650,14 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: IdentityAccessConfiguration,
         clock: Arc<C>,
+        control: DatabasePool,
     ) -> Self {
         Self {
             authorizer,
             configuration,
             clock,
-            control: None,
+            control: Some(control),
         }
-    }
-
-    /// Supply the Control pool for the fresh-MFA fact of a sensitive Directory
-    /// command. Without it every write fails closed with `FRESH_MFA_REQUIRED`.
-    pub fn with_control_pool(mut self, control: DatabasePool) -> Self {
-        self.control = Some(control);
-        self
     }
 
     pub fn company(&self) -> &CompanyId {
