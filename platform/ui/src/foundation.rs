@@ -8486,10 +8486,9 @@ fn projects_entry_panel_wires_typed_entry_and_back_to_list() {
     assert!(unavailable_at < back_at);
 }
 
-
 #[component]
 fn ProjectsHomeView(port: ProjectsPort, slug: String) -> Element {
-    erpx_projects_product_ui::ProjectsHome(port.0, slug)
+    erpx_projects_product_ui::ProjectsRoot(port.0, slug)
 }
 
 #[component]
@@ -45161,6 +45160,134 @@ mod tests {
         }
     }
 
+    struct ProjectsHomeStub {
+        stamp: String,
+        project: erpx_projects_product_ui::Project,
+        milestones: Vec<erpx_projects_product_ui::Milestone>,
+        members: Vec<erpx_projects_product_ui::ProjectMember>,
+    }
+
+    impl erpx_projects_product_ui::ProjectsPort for ProjectsHomeStub {
+        fn scope_stamp(&self) -> String {
+            self.stamp.clone()
+        }
+
+        fn list_projects<'a>(
+            &'a self,
+        ) -> erpx_projects_product_ui::port::Fut<'a, erpx_projects_product_ui::ProjectPage> {
+            let page = erpx_projects_product_ui::ProjectPage {
+                items: vec![self.project.clone()],
+            };
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn get_project<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> erpx_projects_product_ui::port::Fut<'a, Option<erpx_projects_product_ui::Project>> {
+            let found = (self.project.id == id).then(|| self.project.clone());
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn list_milestones<'a>(
+            &'a self,
+            _project_id: &'a str,
+        ) -> erpx_projects_product_ui::port::Fut<'a, erpx_projects_product_ui::MilestonePage> {
+            let page = erpx_projects_product_ui::MilestonePage {
+                items: self.milestones.clone(),
+            };
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn get_wbs<'a>(
+            &'a self,
+            project_id: &'a str,
+        ) -> erpx_projects_product_ui::port::Fut<'a, Option<erpx_projects_product_ui::Wbs>> {
+            let found = (self.project.id == project_id).then(|| erpx_projects_product_ui::Wbs {
+                project: self.project.clone(),
+                milestones: self.milestones.clone(),
+            });
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn list_members<'a>(
+            &'a self,
+            _project_id: &'a str,
+        ) -> erpx_projects_product_ui::port::Fut<'a, erpx_projects_product_ui::MemberPage> {
+            let page = erpx_projects_product_ui::MemberPage {
+                items: self.members.clone(),
+            };
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn project_access<'a>(
+            &'a self,
+            _project_id: &'a str,
+        ) -> erpx_projects_product_ui::port::Fut<'a, erpx_projects_product_ui::ProjectAccess> {
+            Box::pin(async move {
+                Ok(erpx_projects_product_ui::ProjectAccess {
+                    is_owner: true,
+                    can_write: true,
+                })
+            })
+        }
+    }
+
+    fn projects_home_stub(stamp: &str, user: &str, milestone: &str) -> ProjectsPort {
+        ProjectsPort(Arc::new(ProjectsHomeStub {
+            stamp: stamp.to_owned(),
+            project: erpx_projects_product_ui::Project {
+                id: "project-1".to_owned(),
+                title: "Alpha".to_owned(),
+                description: "Site build".to_owned(),
+                owner: user.to_owned(),
+                state: "active".to_owned(),
+                version: 2,
+                updated_at: 1_768_435_200_000,
+            },
+            milestones: vec![erpx_projects_product_ui::Milestone {
+                id: "ms-1".to_owned(),
+                project_id: "project-1".to_owned(),
+                title: milestone.to_owned(),
+                description: "Pour slab".to_owned(),
+                state: "planned".to_owned(),
+                version: 1,
+                due_at: 1_768_435_200_000,
+                owner: "Ada".to_owned(),
+                owner_user_id: user.to_owned(),
+                overdue: false,
+                depends_on: Vec::new(),
+                blocked_by: Vec::new(),
+            }],
+            members: vec![erpx_projects_product_ui::ProjectMember {
+                user_id: user.to_owned(),
+            }],
+        }))
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ProjectsSwitchProps {
+        first: ProjectsPort,
+        second: ProjectsPort,
+        third: ProjectsPort,
+        fourth: ProjectsPort,
+        slug: String,
+    }
+
+    fn projects_switch_root(props: ProjectsSwitchProps) -> Element {
+        let second = props.second.clone();
+        let third = props.third.clone();
+        let fourth = props.fourth.clone();
+        let mut scope = use_signal(|| (props.first.clone(), props.slug.clone()));
+        let current = scope.read().clone();
+        rsx! {
+            button { aria_label: "Switch projects holding", onclick: move |_| scope.set((second.clone(), "northstar".to_owned())), "Other holding" }
+            button { aria_label: "Switch projects branch", onclick: move |_| scope.set((third.clone(), "northstar".to_owned())), "Other branch" }
+            button { aria_label: "Switch projects revision", onclick: move |_| scope.set((fourth.clone(), "northstar".to_owned())), "Other revision" }
+            ProjectsPanel { port: current.0, slug: current.1 }
+        }
+    }
+
     #[derive(Clone, PartialEq, Props)]
     struct AssetsRootProps {
         port: AssetPort,
@@ -45970,6 +46097,41 @@ mod tests {
     }
 
     #[test]
+    fn projects_panel_scope_switch_clears_picked_member() {
+        let mut live = PanelLive::start(
+            projects_switch_root,
+            ProjectsSwitchProps {
+                first: projects_home_stub("acme|bkk|rev-1", "user-1", "M-one"),
+                second: projects_home_stub("acme|bkk|rev-1", "user-2", "M-two"),
+                third: projects_home_stub("acme|chiangmai|rev-1", "user-3", "M-three"),
+                fourth: projects_home_stub("acme|chiangmai|rev-2", "user-4", "M-four"),
+                slug: "acme".to_owned(),
+            },
+        );
+        assert!(live.text().contains("M-one"), "{}", live.text());
+        live.click_text("user-1Member");
+        assert!(live.text().contains("Project owner"), "{}", live.text());
+        live.click("Switch projects holding");
+        assert!(live.text().contains("M-two"), "{}", live.text());
+        assert!(!live.text().contains("Member not found"), "{}", live.text());
+        assert!(!live.text().contains("Project owner"), "{}", live.text());
+        live.click_text("user-2Member");
+        assert!(live.text().contains("Project owner"), "{}", live.text());
+        live.click("Switch projects branch");
+        assert!(live.text().contains("M-three"), "{}", live.text());
+        assert!(!live.text().contains("Member not found"), "{}", live.text());
+        assert!(!live.text().contains("Project owner"), "{}", live.text());
+        live.click_text("user-3Member");
+        assert!(live.text().contains("Project owner"), "{}", live.text());
+        live.click("Switch projects revision");
+        assert!(live.text().contains("M-four"), "{}", live.text());
+        assert!(!live.text().contains("Member not found"), "{}", live.text());
+        assert!(!live.text().contains("Project owner"), "{}", live.text());
+        live.click_text("user-4Member");
+        assert!(live.text().contains("Project owner"), "{}", live.text());
+    }
+
+    #[test]
     fn projects_panel_workers_and_tasks_screens_render_their_surfaces() {
         let http = erpx_projects_product_ui::HttpProjectsPort::new(
             "https://localhost:57325",
@@ -46024,6 +46186,56 @@ mod tests {
         assert!(
             got.iter().any(|url| url.contains("personId=person-9")),
             "{got:?}"
+        );
+    }
+
+    #[test]
+    fn projects_worker_seed_port_injects_linked_account_only_for_linked_person() {
+        let stub = projects_home_stub("s", "u", "m");
+        let both = WorkerSeedPort {
+            inner: stub.0.clone(),
+            account: Some("a1".to_owned()),
+            person: Some("p1".to_owned()),
+        };
+        let linked = erpx_projects_product_ui::WorkerSelection {
+            account_id: None,
+            person_id: Some("p1".to_owned()),
+        };
+        assert_eq!(
+            both.seeded(&linked),
+            erpx_projects_product_ui::WorkerSelection {
+                account_id: Some("a1".to_owned()),
+                person_id: Some("p1".to_owned()),
+            }
+        );
+        let other_person = erpx_projects_product_ui::WorkerSelection {
+            account_id: None,
+            person_id: Some("p9".to_owned()),
+        };
+        assert_eq!(both.seeded(&other_person), other_person);
+        let explicit = erpx_projects_product_ui::WorkerSelection {
+            account_id: Some("a9".to_owned()),
+            person_id: Some("p1".to_owned()),
+        };
+        assert_eq!(both.seeded(&explicit), explicit);
+        let account_only = WorkerSeedPort {
+            inner: stub.0,
+            account: Some("a1".to_owned()),
+            person: None,
+        };
+        assert_eq!(
+            account_only.seeded(&erpx_projects_product_ui::WorkerSelection::default()),
+            erpx_projects_product_ui::WorkerSelection {
+                account_id: Some("a1".to_owned()),
+                person_id: None,
+            }
+        );
+        assert_eq!(
+            account_only.seeded(&linked),
+            erpx_projects_product_ui::WorkerSelection {
+                account_id: None,
+                person_id: Some("p1".to_owned()),
+            }
         );
     }
 
