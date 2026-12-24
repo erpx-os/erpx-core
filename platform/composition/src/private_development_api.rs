@@ -4370,9 +4370,17 @@ fn check_local_web_bundle_dir(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+struct LocalWebBundleFormsState {
+    dir: std::path::PathBuf,
+    hosts: Vec<(String, String)>,
+}
+
 const LOCAL_WEB_BUNDLE_PREFIXES: [&str; 2] = ["blitz", "dom"];
 
-fn local_web_bundle_router(root: std::path::PathBuf) -> Result<Router, &'static str> {
+fn local_web_bundle_router(
+    root: std::path::PathBuf,
+    forms_hosts: &[(String, String)],
+) -> Result<Router, &'static str> {
     check_local_web_bundle_dir(&root)?;
     let mut router = Router::new();
     for prefix in LOCAL_WEB_BUNDLE_PREFIXES {
@@ -4414,8 +4422,29 @@ fn local_web_bundle_router(root: std::path::PathBuf) -> Result<Router, &'static 
             "/forms/{holding}/{form}",
             axum::routing::get(local_web_bundle_forms_file),
         )
-        .with_state(Arc::clone(&dom_dir));
+        .with_state(Arc::new(LocalWebBundleFormsState {
+            dir: (*dom_dir).clone(),
+            hosts: forms_hosts.to_vec(),
+        }));
     router = router.merge(forms);
+    let pms = Router::new()
+        .route(
+            "/front/{holding}/{company}/pms/housekeeping/records/{kind}/{id}/overview",
+            axum::routing::get(local_web_bundle_pms_file),
+        )
+        .route(
+            "/front/{holding}/{company}/pms/holding/housekeeping/records/{kind}/{id}/overview",
+            axum::routing::get(local_web_bundle_pms_file),
+        )
+        .route(
+            "/front/{holding}/{company}/pms/departments/{department}/housekeeping/records/{kind}/{id}/overview",
+            axum::routing::get(local_web_bundle_pms_department_file),
+        )
+        .with_state(Arc::new(LocalWebBundleFormsState {
+            dir: (*dom_dir).clone(),
+            hosts: forms_hosts.to_vec(),
+        }));
+    router = router.merge(pms);
     Ok(router)
 }
 
@@ -4444,14 +4473,111 @@ async fn local_web_bundle_support_file(
 }
 
 async fn local_web_bundle_forms_file(
-    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
     axum::extract::Path((holding, form)): axum::extract::Path<(String, String)>,
 ) -> Response {
     if local_web_bundle_forms_entry(&holding, &form) {
-        local_web_bundle_serve(&dir, "").await
+        local_web_bundle_serve(&state.dir, "").await
     } else {
         (StatusCode::NOT_FOUND, "Not Found").into_response()
     }
+}
+
+async fn local_web_bundle_pms_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path((holding, company, kind, id)): axum::extract::Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+) -> Response {
+    if local_web_bundle_pms_entry(&state.hosts, &headers, &holding, &company, None, &kind, &id) {
+        local_web_bundle_serve(&state.dir, "").await
+    } else {
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
+    }
+}
+
+async fn local_web_bundle_pms_department_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path((holding, company, department, kind, id)): axum::extract::Path<(
+        String,
+        String,
+        String,
+        String,
+        String,
+    )>,
+) -> Response {
+    if local_web_bundle_pms_entry(
+        &state.hosts,
+        &headers,
+        &holding,
+        &company,
+        Some(&department),
+        &kind,
+        &id,
+    ) {
+        local_web_bundle_serve(&state.dir, "").await
+    } else {
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
+    }
+}
+
+fn local_web_bundle_pms_entry(
+    hosts: &[(String, String)],
+    headers: &axum::http::HeaderMap,
+    holding: &str,
+    company: &str,
+    department: Option<&str>,
+    kind: &str,
+    id: &str,
+) -> bool {
+    local_web_bundle_pms_host_entry(hosts, headers, holding)
+        && local_web_bundle_forms_entry(holding, company)
+        && local_web_bundle_pms_segment(company)
+        && department.is_none_or(local_web_bundle_pms_segment)
+        && matches!(
+            kind,
+            "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+        )
+        && local_web_bundle_pms_segment(id)
+}
+
+fn local_web_bundle_pms_host_entry(
+    hosts: &[(String, String)],
+    headers: &axum::http::HeaderMap,
+    holding: &str,
+) -> bool {
+    let mut values = headers.get_all(header::HOST).iter();
+    let host = match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    };
+    let Some(host) = host else {
+        return false;
+    };
+    let mut slugs = hosts
+        .iter()
+        .filter(|(registered, _)| registered.as_str() == host)
+        .map(|(_, slug)| slug.as_str());
+    let Some(slug) = slugs.next() else {
+        return false;
+    };
+    slug == holding && slugs.all(|other| other == slug)
+}
+
+fn local_web_bundle_pms_segment(segment: &str) -> bool {
+    segment.trim() == segment
+        && !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment.chars().count() <= 100
+        && !segment.contains('/')
+        && !segment.contains('\\')
+        && !segment.chars().any(|ch| ch.is_control() || ch.is_whitespace())
 }
 
 fn local_web_bundle_forms_entry(holding: &str, form: &str) -> bool {
@@ -5564,6 +5690,11 @@ pub async fn run_local_api_file(
     let lan = configuration.lan.clone();
     let web_bundle_dir = configuration.web_bundle_dir().map(Path::to_path_buf);
     let configuration = configuration.into_development_configuration()?;
+    let forms_hosts: Vec<(String, String)> = configuration
+        .holdings
+        .iter()
+        .map(|holding| (holding.host.clone(), holding.registration.slug.clone()))
+        .collect();
     let runtime = assemble_development_api(
         configuration,
         Arc::new(SystemAccountClock),
@@ -5572,7 +5703,7 @@ pub async fn run_local_api_file(
     .await?;
     let mut router = runtime.router();
     if let Some(dir) = &web_bundle_dir {
-        router = router.merge(local_web_bundle_router(dir.clone())?);
+        router = router.merge(local_web_bundle_router(dir.clone(), &forms_hosts)?);
     }
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
@@ -36334,6 +36465,11 @@ pub async fn run_development_api_file(
         check_local_web_bundle_dir(dir)?;
     }
     let web_bundle_dir = configuration.web_bundle_dir().map(Path::to_path_buf);
+    let forms_hosts: Vec<(String, String)> = configuration
+        .holdings
+        .iter()
+        .map(|holding| (holding.host.clone(), holding.registration.slug.clone()))
+        .collect();
     let runtime = assemble_development_api(
         configuration,
         Arc::new(SystemAccountClock),
@@ -36342,7 +36478,7 @@ pub async fn run_development_api_file(
     .await?;
     let mut router = runtime.router();
     if let Some(dir) = &web_bundle_dir {
-        router = router.merge(local_web_bundle_router(dir.clone())?);
+        router = router.merge(local_web_bundle_router(dir.clone(), &forms_hosts)?);
     }
     let listener = match tokio::net::TcpListener::bind(runtime.listen_address()).await {
         Ok(listener) => listener,
@@ -43616,7 +43752,7 @@ mod local_web_bundle_tests {
         );
         assert_eq!(check_local_web_bundle_dir(&root), Ok(()));
         assert_eq!(
-            local_web_bundle_router(root.join("absent")).err(),
+            local_web_bundle_router(root.join("absent"), &[]).err(),
             Some("LOCAL_WEB_BUNDLE_UNAVAILABLE")
         );
         let _ = fs::remove_dir_all(&root);
@@ -43634,7 +43770,7 @@ mod local_web_bundle_tests {
             Err("LOCAL_WEB_BUNDLE_UNAVAILABLE")
         );
         assert_eq!(
-            local_web_bundle_router(root.clone()).err(),
+            local_web_bundle_router(root.clone(), &[]).err(),
             Some("LOCAL_WEB_BUNDLE_UNAVAILABLE")
         );
         let _ = fs::remove_dir_all(&root);
@@ -43642,7 +43778,7 @@ mod local_web_bundle_tests {
         fs::remove_file(linked.join("dom/index.html")).unwrap();
         std::os::unix::fs::symlink(outside.join("secret.txt"), linked.join("dom/index.html"))
             .unwrap();
-        let router = local_web_bundle_router(linked.clone()).unwrap();
+        let router = local_web_bundle_router(linked.clone(), &[]).unwrap();
         let (status, _, body) = get(&router, "/dom/").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!body.contains("secret"), "{body}");
@@ -43659,6 +43795,33 @@ mod local_web_bundle_tests {
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, content_type, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn get_with_hosts(
+        router: &Router,
+        uri: &str,
+        hosts: &[&str],
+    ) -> (StatusCode, String, String) {
+        let mut builder = axum::http::Request::builder().uri(uri);
+        for host in hosts {
+            builder = builder.header("host", *host);
+        }
+        let response = router
+            .clone()
+            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
             .await
             .unwrap();
         let status = response.status();
@@ -43697,7 +43860,7 @@ mod local_web_bundle_tests {
     #[tokio::test]
     async fn local_web_bundle_serves_blitz_and_dom_indexes_and_assets() {
         let root = bundle_root();
-        let router = local_web_bundle_router(root.clone()).unwrap();
+        let router = local_web_bundle_router(root.clone(), &[]).unwrap();
         let (status, content_type, body) = get(&router, "/blitz").await;
         assert_eq!(status, StatusCode::OK);
         assert!(content_type.starts_with("text/html"), "{content_type}");
@@ -43758,7 +43921,7 @@ mod local_web_bundle_tests {
     #[tokio::test]
     async fn local_web_bundle_serves_forms_document_for_valid_entry_only() {
         let root = bundle_root();
-        let router = local_web_bundle_router(root.clone()).unwrap();
+        let router = local_web_bundle_router(root.clone(), &[]).unwrap();
         for uri in [
             "/forms/acme/form-1",
             "/forms/acme/form-1?renderer=self",
@@ -43799,9 +43962,119 @@ mod local_web_bundle_tests {
     }
 
     #[tokio::test]
+    async fn local_web_bundle_serves_front_pms_record_only_on_exact_registered_host() {
+        let root = bundle_root();
+        let hosts: Vec<(String, String)> = [
+            ("acme.jesadakorn.com", "acme"),
+            ("northstar.jesadakorn.com", "northstar"),
+            ("amb.example.test", "acme"),
+            ("amb.example.test", "northstar"),
+        ]
+        .iter()
+        .map(|(host, slug)| (host.to_string(), slug.to_string()))
+        .collect();
+        let router = local_web_bundle_router(root.clone(), &hosts).unwrap();
+        for uri in [
+            "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co1/pms/housekeeping/records/pms_entry/e1/overview",
+            "/front/acme/co1/pms/housekeeping/records/pms_hotel_sources/h1/overview?x=1",
+            "/front/acme/co1/pms/holding/housekeeping/records/pms_record/t1/overview",
+            "/front/acme/co1/pms/departments/dp1/housekeeping/records/pms_hotel_record/h1/overview",
+        ] {
+            let (status, content_type, body) =
+                get_with_hosts(&router, uri, &["acme.jesadakorn.com"]).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(content_type.starts_with("text/html"), "{uri} {content_type}");
+            assert!(body.contains("dom index"), "{uri} {body}");
+        }
+        let (status, _, body) = get_with_hosts(
+            &router,
+            "/front/northstar/co1/pms/housekeeping/records/pms_record/t1/overview",
+            &["northstar.jesadakorn.com"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        let record = "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview";
+        for (uri, present) in [
+            (record, vec![]),
+            (record, vec!["northstar.jesadakorn.com"]),
+            (
+                "/front/northstar/co1/pms/housekeeping/records/pms_record/t1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/front/other/co1/pms/housekeeping/records/pms_record/t1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (record, vec!["unknown.example.test"]),
+            (record, vec!["ACME.jesadakorn.com"]),
+            (record, vec!["acme.jesadakorn.com:443"]),
+            (
+                record,
+                vec!["acme.jesadakorn.com", "northstar.jesadakorn.com"],
+            ),
+            (record, vec!["amb.example.test"]),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_record/t1/details",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_unknown/t1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/front/acme/co1/pos/housekeeping/records/pms_record/t1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_record/%2e%2e/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_record/a%2f1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/front/acme//pms/housekeeping/records/pms_record/t1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            ("/front/acme/co1/pms/housekeeping", vec!["acme.jesadakorn.com"]),
+            (
+                "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview/extra",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/front/Acme/co1/pms/housekeeping/records/pms_record/t1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+        ] {
+            let (status, _, _) = get_with_hosts(&router, uri, &present).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {present:?}");
+        }
+        let unscoped = local_web_bundle_router(root.clone(), &[]).unwrap();
+        let (status, _, _) =
+            get_with_hosts(&unscoped, record, &["acme.jesadakorn.com"]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(record)
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn local_web_bundle_rejects_traversal_missing_files_and_writes() {
         let root = bundle_root();
-        let router = local_web_bundle_router(root.clone()).unwrap();
+        let router = local_web_bundle_router(root.clone(), &[]).unwrap();
         for uri in [
             "/blitz/%2e%2e/secret.txt",
             "/blitz/../secret.txt",
