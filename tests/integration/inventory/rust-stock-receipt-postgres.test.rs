@@ -1993,6 +1993,74 @@ mod commerce_receipt {
             );
             denied(&pool, actor(), changed, "IDEMPOTENCY_CONFLICT").await;
 
+            let scoped_before: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) =
+                sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM commerce_fulfillments),\
+             (SELECT count(*) FROM commerce_stock_moves),\
+             (SELECT count(*) FROM inventory_lot_moves WHERE source_type='goods_receipt'),\
+             (SELECT count(*) FROM inventory_fulfillment_lot_allocations),\
+             (SELECT count(*) FROM inventory_quality_holds WHERE source_type='goods_receipt'),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='receipt-one'),\
+             (SELECT count(*) FROM audit_events WHERE command_id='receipt-one'),\
+             (SELECT count(*) FROM outbox_events WHERE command_id='receipt-one'),\
+             (SELECT quantity_milli FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'),\
+             (SELECT value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'),\
+             (SELECT version FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'),\
+             (SELECT version FROM commerce_orders WHERE id='order-1')",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(
+                scoped_before,
+                (1, 1, 2, 2, 1, 1, 1, 1, 3_000, 6_000, 3, 4)
+            );
+            denied(
+                &pool,
+                CommerceOrderActor {
+                    user_id: UserId::new("receiver-other").unwrap(),
+                    ..actor()
+                },
+                lot_allocation(),
+                "IDEMPOTENCY_CONFLICT",
+            )
+            .await;
+            denied(
+                &pool,
+                CommerceOrderActor {
+                    company_id: CompanyId::new("foreign").unwrap(),
+                    branch_id: None,
+                    user_id: UserId::new("foreign-user").unwrap(),
+                    assignment_id: AssignmentId::new("assignment-foreign").unwrap(),
+                    role: Some("warehouse_manager".into()),
+                    ..actor()
+                },
+                lot_allocation(),
+                "IDEMPOTENCY_CONFLICT",
+            )
+            .await;
+            let scoped_after: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) =
+                sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM commerce_fulfillments),\
+             (SELECT count(*) FROM commerce_stock_moves),\
+             (SELECT count(*) FROM inventory_lot_moves WHERE source_type='goods_receipt'),\
+             (SELECT count(*) FROM inventory_fulfillment_lot_allocations),\
+             (SELECT count(*) FROM inventory_quality_holds WHERE source_type='goods_receipt'),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='receipt-one'),\
+             (SELECT count(*) FROM audit_events WHERE command_id='receipt-one'),\
+             (SELECT count(*) FROM outbox_events WHERE command_id='receipt-one'),\
+             (SELECT quantity_milli FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'),\
+             (SELECT value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'),\
+             (SELECT version FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'),\
+             (SELECT version FROM commerce_orders WHERE id='order-1')",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(scoped_after, scoped_before);
+            let scoped_retry = run(&pool, actor(), lot_allocation()).await.unwrap();
+            assert_eq!(scoped_retry, receipt);
+
             let partial = command(
                 "receipt-two",
                 4,
@@ -2500,8 +2568,33 @@ mod commerce_receipt {
 #[tokio::test]
 async fn quality_origin_allocation_cte_matches_actual_typescript_join() {
     use erpx_inventory_server::public::quality_origin_allocation_join::{inspect_quality_origin_allocation_join,lock_quality_origin_allocation_join};
-    let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const {commerceQualityOriginRows}=await import('./modules/commerce/server/src/adapters/quality-purchase-sources.ts');const receipt=commerceQualityOriginRows.match(/WHERE a\.quality_hold_id IS NOT NULL AND a\.disposition='quarantine'/);const tracked=commerceQualityOriginRows.match(/JOIN inventory_fulfillment_lot_allocations original ON ([^\n]+)/);if(!receipt||!tracked)throw Error('QUALITY_INVENTORY_TS_SOURCE_MISSING');process.stdout.write(JSON.stringify({receipt:receipt[0],tracked:tracked[1]}));"#;
-    let out=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).args(["--conditions=react-server","-e",script]).output().unwrap();assert!(out.status.success(),"actual Quality source unavailable");let original:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();
+    let script=r#"
+const {writeSync}=await import('node:fs');
+const fail=c=>{writeSync(2,'QUALITY_DIAGNOSTIC:'+c+'\n');process.exit(1);};
+if(Bun.version!=='1.4.3')fail('PINNED_BUN_REQUIRED');
+const {commerceQualityOriginRowsAsync}=await import('@erpx/commerce-server/public/quality-purchase-sources');
+const {nativeCommerceReadPlan}=await import('./modules/commerce/server/src/adapters/native-commerce-read.ts');
+const category=e=>{const c=e&&typeof e.code==='string'?e.code:'';return ['COMMERCE_READ_UNAVAILABLE','COMMERCE_READ_CONFIG_INVALID','COMMERCE_READ_RESPONSE_INVALID','COMMERCE_READ_FAILED'].includes(c)?c:'QUALITY_SOURCE_UNAVAILABLE';};
+let rows;try{rows=await commerceQualityOriginRowsAsync();}catch(e){fail(category(e));}
+if(typeof rows!=='string'||!rows.startsWith('SELECT '))fail('QUALITY_ORIGIN_ROWS_INVALID');
+let plan;try{plan=await nativeCommerceReadPlan('commerce_rd_quality_origin_rows',[]);}catch(e){fail(category(e));}
+if(!plan||plan.sql!==rows||!Array.isArray(plan.values)||plan.values.length!==0)fail('QUALITY_ORIGIN_PLAN_VALUES_MISMATCH');
+const receipt="WHERE a.quality_hold_id IS NOT NULL AND a.disposition='quarantine'";
+const receiptAt=rows.indexOf(receipt);
+const trackedMatch=rows.match(/JOIN inventory_fulfillment_lot_allocations original ON ([^\n]+)/);
+const unionAt=rows.indexOf('UNION ALL');
+if(receiptAt<0||unionAt<0||receiptAt>unionAt||!rows.slice(0,receiptAt).includes('FROM inventory_fulfillment_lot_allocations a')||!trackedMatch||trackedMatch.index<unionAt)fail('QUALITY_INVENTORY_TS_SOURCE_MISSING');
+const tracked=trackedMatch[1].trim();
+const expected=['original.id=allocation.fulfillment_allocation_id','original.fulfillment_line_id=fl.id','original.lot_id=allocation.lot_id'];
+const actual=tracked.split(' AND ').map(s=>s.trim());
+if(actual.length!==expected.length||!expected.every(e=>actual.includes(e)))fail('QUALITY_ORIGIN_TRACKED_JOIN_MISMATCH');
+process.stdout.write(JSON.stringify({receipt,tracked,values:plan.values}));
+"#;
+    let out=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).args(["--conditions=react-server","-e",script]).output().unwrap();
+    let diagnostic=String::from_utf8_lossy(&out.stderr).split("QUALITY_DIAGNOSTIC:").nth(1).map(|rest|rest.chars().take_while(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||*c=='_').collect::<String>()).filter(|token|["PINNED_BUN_REQUIRED","QUALITY_ORIGIN_ROWS_INVALID","QUALITY_INVENTORY_TS_SOURCE_MISSING","QUALITY_ORIGIN_TRACKED_JOIN_MISMATCH","QUALITY_ORIGIN_PLAN_VALUES_MISMATCH","COMMERCE_READ_UNAVAILABLE","COMMERCE_READ_CONFIG_INVALID","COMMERCE_READ_RESPONSE_INVALID","COMMERCE_READ_FAILED"].contains(&token.as_str())).unwrap_or_else(||"QUALITY_SOURCE_UNAVAILABLE".to_string());
+    assert!(out.status.success(),"actual Quality source unavailable: {diagnostic}");
+    let original:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(original["values"],serde_json::json!([]));
     fixture::with_database(2,|pool|async move {
         facts::setup(&pool,"lot",true).await;
         sqlx::raw_sql("INSERT INTO inventory_quality_holds(id,company_id,branch_id,warehouse_id,product_id,reason,due_date,created_by,created_at,updated_at,lot_id,held_quantity_milli,source_type,source_id,quantity_scope) VALUES('hold','company','branch','warehouse','product','Review','2026-11-10','maker',0,0,'lot-existing',1000,'goods_receipt','allocation','partial'); INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,lot_code,created_by,created_at) VALUES('lot-second','company','product','lot','SECOND','maker',1); INSERT INTO inventory_fulfillment_lot_allocations(id,fulfillment_line_id,lot_id,quantity_milli,value_minor,disposition,quality_hold_id) VALUES('allocation','delivery-key-0','lot-existing',1000,2500,'quarantine','hold'),('not-quarantine','delivery-key-0','lot-second',1000,2500,'available',NULL)").execute(pool.raw()).await.unwrap();
