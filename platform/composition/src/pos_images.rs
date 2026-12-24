@@ -80,7 +80,7 @@ use erpx_files_server::public::attachment_create_set::{
     create_set_environment,
 };
 use erpx_files_server::public::attachment_reserve::{
-    ReserveFileInput, reserve_attachment_file,
+    ReserveFileInput, StoragePolicySnapshot, reserve_attachment_file,
 };
 use erpx_files_server::public::attachment_upload::{
     CompleteGenericUploadOutcome, GenericUploadAuthority, GenericUploadEnvironment, GenericUploadReservation, GenericUploadScanner,
@@ -205,6 +205,12 @@ fn read_changed() -> BusinessError {
         "POS_IMAGE_READ_CHANGED",
         "The product image, original POS scope or current account changed while its private bytes were read.",
     )
+}
+fn policy_snapshot(
+    company: &CompanyId,
+    limit: Option<i64>,
+) -> Result<StoragePolicySnapshot, BusinessError> {
+    StoragePolicySnapshot::new(vec![(company.as_str().to_owned(), limit)])
 }
 
 // ---------- byte reader (TS FileStore.get, pos-images.ts:181-183) ----------
@@ -761,9 +767,16 @@ impl PosImageStorePort for PgPosImageStore<'_> {
             .map_err(business)?;
             // 2. reserve (files.rs:1136-1178 precedent; reserve_attachment_file
             //    signature attachment_reserve_use_cases.rs:289-300).
+            let storage_limit = erpx_manage_erpx_server::public::company_storage_limit(
+                self.connection,
+                &actor.company_id,
+            )
+            .await
+            .map_err(business)?;
             let reserve_ports =
-                erpx_files_server::public::attachment_reserve::PostgresAttachmentReserve::new(
+                erpx_files_server::public::attachment_reserve::PostgresAttachmentReserve::with_storage_policy_snapshot(
                     self.authority(),
+                    policy_snapshot(&actor.company_id, storage_limit)?,
                 );
             let reserved = reserve_attachment_file(
                 self.connection,
@@ -2130,6 +2143,20 @@ impl<C: Clock + Send + Sync + 'static> PosImagesHttpBackend for PosImagesBackend
 mod tests {
     use super::*;
 
+    #[test]
+    fn policy_snapshot_keeps_explicit_limit() {
+        let company = CompanyId::new("co-1").unwrap();
+        let zero = policy_snapshot(&company, Some(0)).unwrap();
+        assert_eq!(zero.limit(company.as_str()), Some(0));
+        let open = policy_snapshot(&company, None).unwrap();
+        assert_eq!(open.limit(company.as_str()), None);
+        assert!(!open.is_empty());
+        assert_eq!(
+            policy_snapshot(&company, Some(-1)).unwrap_err().code,
+            "STORAGE_POLICY_SNAPSHOT_INVALID"
+        );
+    }
+
     fn webp(kind: &[u8; 4], size: u32, body: &[u8]) -> Vec<u8> {
         let mut bytes = b"RIFF\x00\x00\x00\x00WEBP".to_vec();
         bytes.extend_from_slice(kind);
@@ -2157,7 +2184,7 @@ mod tests {
 
     #[test]
     fn valid_webp_chunks_keep_dimensions() {
-        let vp8x = image_metadata(&webp(b"VP8X", 10, &[0, 0, 0, 0, 2, 0, 0, 1, 0, 0])).unwrap();
+        let vp8x = image_metadata(&webp(b"VP8X", 10, &[0, 0, 0, 2, 0, 0, 1, 0, 0, 0])).unwrap();
         assert_eq!((vp8x.width, vp8x.height), (Some(3), Some(2)));
         let v = 4u32 | (3 << 14);
         let mut body = vec![0x2f];
