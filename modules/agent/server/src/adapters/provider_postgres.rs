@@ -29,6 +29,11 @@ const REVISION_SQL: &str = "SELECT r.connection_id,r.revision,r.base_url,r.auth_
      r.tested_at,r.test_error,r.credential_json IS NOT NULL has_credential \
      FROM ai_connection_revisions r JOIN ai_connections c ON c.id=r.connection_id \
      WHERE r.connection_id=$1 AND r.revision=$2 AND c.company_id=$3 AND c.deleted_at IS NULL";
+const TEST_REVISION_SQL: &str = "UPDATE ai_connection_revisions SET tested_at=$1,text_verified=$2,image_verified=$3,test_error=$4 \
+     WHERE connection_id=$5 AND revision=$6 \
+     AND EXISTS(SELECT 1 FROM ai_connections c WHERE c.id=ai_connection_revisions.connection_id AND c.company_id=$7 AND c.deleted_at IS NULL)";
+const OWNED_CONNECTION_SQL: &str = "SELECT EXISTS(SELECT 1 FROM ai_connections \
+     WHERE id=$1 AND company_id=$2 AND deleted_at IS NULL AND disabled=0)";
 
 pub type AiProviderError = PgTransactionError<BusinessError>;
 
@@ -554,19 +559,20 @@ impl AiProviderPorts for PgAiProvider<'_> {
                 if locked.version != *expected_version {
                     return Err(conflict().into());
                 }
-                sqlx::query(
-                    "UPDATE ai_connection_revisions SET tested_at=$1,text_verified=$2,image_verified=$3,test_error=$4 \
-                     WHERE connection_id=$5 AND revision=$6",
-                )
+                let changed = sqlx::query(TEST_REVISION_SQL)
                 .bind(now)
                 .bind(i64::from(*text_verified))
                 .bind(i64::from(*image_verified))
                 .bind(error)
                 .bind(connection_id)
                 .bind(revision.revision)
+                .bind(&company)
                 .execute(&mut *self.connection)
                 .await
                 .map_err(statement_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(conflict().into());
+                }
                 sqlx::query(
                     "UPDATE ai_connections SET version=version+1,updated_at=$1 WHERE id=$2 AND company_id=$3 AND version=$4",
                 )
@@ -678,6 +684,23 @@ impl AiProviderPorts for PgAiProvider<'_> {
                 if current_version != input.expected_version {
                     return Err(conflict().into());
                 }
+                for connection_id in [
+                    input.text_connection_id.as_deref(),
+                    input.image_connection_id.as_deref(),
+                ] {
+                    if let Some(connection_id) = connection_id {
+                        let owned: bool = sqlx::query_scalar(OWNED_CONNECTION_SQL)
+                            .bind(connection_id)
+                            .bind(&company)
+                            .fetch_one(&mut *self.connection)
+                            .await?;
+                        if !owned {
+                            return Err(
+                                crate::domain::providers::connection_not_found().into(),
+                            );
+                        }
+                    }
+                }
                 let next = input.expected_version + 1;
                 let home_name = input
                     .home_ai_name
@@ -785,7 +808,9 @@ pub async fn social_ai_display_name(
 
 #[cfg(test)]
 mod tests {
-    use super::{KEEP_CREDENTIAL_SQL, OPEN_KEY_SQL, REVISION_SQL};
+    use super::{
+        KEEP_CREDENTIAL_SQL, OPEN_KEY_SQL, OWNED_CONNECTION_SQL, REVISION_SQL, TEST_REVISION_SQL,
+    };
 
     #[test]
     fn revision_lookup_is_scoped_to_actor_company() {
@@ -805,4 +830,18 @@ mod tests {
         assert!(KEEP_CREDENTIAL_SQL.contains("c.company_id=$3"));
         assert!(KEEP_CREDENTIAL_SQL.contains("c.deleted_at IS NULL"));
     }
+
+    #[test]
+    fn test_update_is_scoped_to_actor_company() {
+        assert!(TEST_REVISION_SQL.contains("c.company_id=$7"));
+        assert!(TEST_REVISION_SQL.contains("c.deleted_at IS NULL"));
+    }
+
+    #[test]
+    fn selection_ids_must_be_owned_by_actor_company() {
+        assert!(OWNED_CONNECTION_SQL.contains("id=$1 AND company_id=$2"));
+        assert!(OWNED_CONNECTION_SQL.contains("deleted_at IS NULL"));
+        assert!(OWNED_CONNECTION_SQL.contains("disabled=0"));
+    }
+
 }

@@ -74,6 +74,13 @@ fn origin_forbidden() -> BusinessError {
         "Use the application origin.",
     )
 }
+fn company_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "AI_COMPANY_MISMATCH",
+        "The AI provider configuration belongs to another Company scope.",
+    )
+}
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "AI_CONFIGURATION_INVALID",
@@ -124,12 +131,14 @@ fn status(kind: FailureKind) -> StatusCode {
         FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
-fn credential_key(name: &str) -> bool {
-    let normalized: String = name
-        .to_lowercase()
+fn normalized_key(name: &str) -> String {
+    name.to_lowercase()
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
+        .collect()
+}
+fn credential_key(name: &str) -> bool {
+    let normalized = normalized_key(name);
     normalized == "token"
         || normalized == "key"
         || [
@@ -406,6 +415,35 @@ fn respond(
         Err(error) => error_response(error, secrets),
     }
 }
+fn scope_conflicts(body: &serde_json::Value, slug: &str) -> bool {
+    match body {
+        serde_json::Value::Object(map) => map.iter().any(|(name, value)| {
+            if value.is_null() {
+                return false;
+            }
+            let key = normalized_key(name);
+            let named = if key.contains("holdingslug") {
+                value.as_str() != Some(slug)
+            } else {
+                [
+                    "companyid",
+                    "holdingid",
+                    "tenantid",
+                    "companyslug",
+                    "tenantslug",
+                ]
+                .iter()
+                .any(|stem| key.contains(stem))
+                    || matches!(key.as_str(), "company" | "holding" | "tenant")
+            };
+            named || scope_conflicts(value, slug)
+        }),
+        serde_json::Value::Array(items) => {
+            items.iter().any(|item| scope_conflicts(item, slug))
+        }
+        _ => false,
+    }
+}
 fn target<'a>(
     state: &'a AiProviderHttpState,
     headers: &HeaderMap,
@@ -479,6 +517,9 @@ async fn read_at(
 ) -> Response {
     let headers = request.headers().clone();
     let secrets = header_secrets(&headers);
+    if request.uri().query().is_some() {
+        return error_response(malformed(), &secrets);
+    }
     let result: Result<serde_json::Value, BusinessError> = async move {
         let target = target(&state, &headers, &slug)?;
         require_origin(target, &headers, false)?;
@@ -524,6 +565,9 @@ async fn command_at(
 ) -> Response {
     let headers = request.headers().clone();
     let mut secrets = header_secrets(&headers);
+    if request.uri().query().is_some() {
+        return error_response(malformed(), &secrets);
+    }
     let body = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(body) => body,
         Err(_) => return error_response(malformed(), &secrets),
@@ -551,6 +595,9 @@ async fn command_at(
         let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| malformed())?;
         if !value.is_object() {
             return Err(malformed());
+        }
+        if scope_conflicts(&value, &slug) {
+            return Err(company_mismatch());
         }
         target
             .backend
@@ -661,6 +708,163 @@ mod tests {
         assert_eq!(scrub_text("model-1", &[]), "model-1");
     }
 
+
+    #[test]
+    fn scope_assertions_must_match_path_holding() {
+        assert!(!scope_conflicts(
+            &serde_json::json!({"name": "Provider"}),
+            "erpx"
+        ));
+        assert!(!scope_conflicts(
+            &serde_json::json!({"holdingSlug": "erpx"}),
+            "erpx"
+        ));
+        assert!(!scope_conflicts(
+            &serde_json::json!({"holdingSlug": null, "companyId": null}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"holdingSlug": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"holding_slug": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"companyId": "other-co"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"company_id": "other-co"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"holdingId": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"tenantId": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"holdingSlug": 7}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"nested": {"companyId": "other"}}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"targetCompanyId": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"companySlug": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"tenantSlug": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"company": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"tenant": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"holding": "other"}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"mode": "custom", "textConnectionId": "c-1", "selection": {"companyId": "other"}}),
+            "erpx"
+        ));
+        assert!(scope_conflicts(
+            &serde_json::json!({"items": [{"holdingSlug": "other"}]}),
+            "erpx"
+        ));
+        assert!(!scope_conflicts(
+            &serde_json::json!({"nested": {"holdingSlug": "erpx"}}),
+            "erpx"
+        ));
+        assert!(!scope_conflicts(
+            &serde_json::json!({"nested": {"companyId": null}}),
+            "erpx"
+        ));
+    }
+
+    struct Stub;
+
+    impl AiProviderHttpBackend for Stub {
+        fn read<'a>(
+            &'a self,
+            _: AiProviderHttpReadRequest<'a>,
+        ) -> AiProviderHttpFuture<'a, serde_json::Value> {
+            Box::pin(async move { Err(missing()) })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _: AiProviderHttpCommandRequest<'a>,
+        ) -> AiProviderHttpFuture<'a, serde_json::Value> {
+            Box::pin(async move { Err(missing()) })
+        }
+    }
+
+    impl AiProviderHttpBackend for Stub {
+        fn read<'a>(
+            &'a self,
+            _: AiProviderHttpReadRequest<'a>,
+        ) -> AiProviderHttpFuture<'a, serde_json::Value> {
+            Box::pin(async move { Err(missing()) })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _: AiProviderHttpCommandRequest<'a>,
+        ) -> AiProviderHttpFuture<'a, serde_json::Value> {
+            Box::pin(async move { Err(missing()) })
+        }
+    }
+
+    #[test]
+    fn target_requires_registered_host_and_slug_pair() {
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            (
+                "erpx-internal.example.test".to_owned(),
+                "erpx".to_owned(),
+            ),
+            AiProviderHttpTarget {
+                host: "erpx-internal.example.test".into(),
+                holding_slug: "erpx".into(),
+                origin: "https://erpx-internal.example.test".into(),
+                backend: Arc::new(Stub),
+            },
+        );
+        let state = AiProviderHttpState { targets };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("erpx-internal.example.test"),
+        );
+        assert!(target(&state, &headers, "erpx").is_ok());
+        assert!(target(&state, &headers, "other")
+            .err()
+            .is_some_and(|error| error.code == "NOT_FOUND"));
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("other.example.test"),
+        );
+        assert!(target(&state, &headers, "erpx")
+            .err()
+            .is_some_and(|error| error.code == "NOT_FOUND"));
+    }
+
     #[test]
     fn collects_request_byok_and_header_secrets() {
         let body = serde_json::json!({
@@ -683,5 +887,79 @@ mod tests {
         assert!(found
             .iter()
             .any(|value| value == "Bearer token-value-123"));
+    }
+
+    #[tokio::test]
+    async fn query_scope_assertions_rejected_before_backend() {
+        async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(raw.as_bytes()).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            let status = text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|value| value.parse().ok())
+                .unwrap();
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            (
+                status,
+                serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+            )
+        }
+        let router = ai_provider_http_router(vec![AiProviderHttpTarget {
+            host: "erpx-internal.example.test".into(),
+            holding_slug: "erpx".into(),
+            origin: "https://erpx-internal.example.test".into(),
+            backend: Arc::new(Stub),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
+                .await;
+        });
+        let host = "erpx-internal.example.test";
+        let (status, _) = http(
+            addr,
+            format!("GET /api/v1/holdings/erpx/ai-providers HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, body) = http(
+            addr,
+            format!("GET /api/v1/holdings/erpx/ai-providers?companyId=other-company HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "AI_REQUEST_INVALID");
+        let payload = r#"{"name":"Provider"}"#;
+        let post = |path: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Type: application/json\r\nIdempotency-Key: provider-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            )
+        };
+        let (status, _) = http(addr, post("/api/v1/holdings/erpx/ai-providers")).await;
+        assert_eq!(status, 404);
+        let (status, body) = http(
+            addr,
+            post("/api/v1/holdings/erpx/ai-providers?holdingSlug=other"),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "AI_REQUEST_INVALID");
+        let nested_payload = r#"{"mode":"custom","nested":{"targetCompanyId":"other"}}"#;
+        let nested = format!(
+            "POST /api/v1/holdings/erpx/ai-providers/selection HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Type: application/json\r\nIdempotency-Key: provider-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{nested_payload}",
+            nested_payload.len()
+        );
+        let (status, body) = http(addr, nested).await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "AI_COMPANY_MISMATCH");
     }
 }
