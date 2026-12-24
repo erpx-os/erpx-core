@@ -196,6 +196,7 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &PeopleError) -> String {
     match error {
         PeopleError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        PeopleError::Forbidden(message) => message.clone(),
         PeopleError::NotFound => "That record was not found.".to_owned(),
         PeopleError::Unavailable(message) => message.clone(),
         PeopleError::Invalid(message) => message.clone(),
