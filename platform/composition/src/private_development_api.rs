@@ -4078,6 +4078,9 @@ impl DevelopmentApiConfiguration {
                 crate::workspace_query::sales::SalesOwnerQuery::target(
                     erpx_sales_server::public::sales_documents::SalesDocumentKind::Sales,
                 ),
+                crate::workspace_query::support::SupportOwnerQuery::target(),
+                crate::workspace_query::finance::FinanceOwnerQuery::target(),
+                crate::workspace_query::pos::PosOwnerQuery::target(),
             ];
             let mut bindings = BTreeMap::new();
             let mut menus = BTreeSet::new();
@@ -14449,11 +14452,13 @@ async fn assemble_checked(
                     (holding_id == &holding.registration.holding_id).then_some(company)
                 })
             {
-                if !config
+                let Some(approved_fields) = config
                     .supplementary_menu_extension_fields
                     .get(&(holding.registration.holding_id.clone(), company.clone()))
-                    .is_some_and(|fields| !fields.is_empty())
-                {
+                else {
+                    return Err("PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID");
+                };
+                if approved_fields.is_empty() {
                     return Err("PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID");
                 }
                 let authorizer = Arc::new(
@@ -14476,6 +14481,7 @@ async fn assemble_checked(
                         authorizer,
                         pools[index + 1].clone(),
                     )
+                    .with_approved_fields(approved_fields.clone())
                     .into_target()
                     .map_err(|_| "PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID")?,
                 );
@@ -43000,6 +43006,9 @@ mod workspace_query_configuration_tests {
                 binding("supply", "procurement", "purchase_order", "menu-procurement"),
                 binding("sales", "sales", "quote", "menu-quote"),
                 binding("sales", "sales", "sales", "menu-sales"),
+                binding("support", "support", "ticket", "menu-support"),
+                binding("finance", "invoices", "invoice", "menu-finance"),
+                binding("pos", "pos", "sale", "menu-pos"),
             ]),
         )])))
         .unwrap();
@@ -43011,7 +43020,7 @@ mod workspace_query_configuration_tests {
                 CompanyId::new("co-1").unwrap(),
             ))
             .unwrap();
-        assert_eq!(scoped.len(), 7);
+        assert_eq!(scoped.len(), 10);
         for (app, module, record_type, menu_id) in [
             ("pms", "pms", "booking", "menu-pms"),
             ("ops", "people", "person", "menu-people"),
@@ -43020,6 +43029,9 @@ mod workspace_query_configuration_tests {
             ("supply", "procurement", "purchase_order", "menu-procurement"),
             ("sales", "sales", "quote", "menu-quote"),
             ("sales", "sales", "sales", "menu-sales"),
+            ("support", "support", "ticket", "menu-support"),
+            ("finance", "invoices", "invoice", "menu-finance"),
+            ("pos", "pos", "sale", "menu-pos"),
         ] {
             let target = crate::workspace_query::Target {
                 app: app.to_owned(),
@@ -43047,9 +43059,6 @@ mod workspace_query_configuration_tests {
     #[test]
     fn unapproved_and_near_miss_targets_are_denied() {
         for (app, module, record_type) in [
-            ("finance", "invoices", "invoice"),
-            ("pos", "pos", "sale"),
-            ("support", "support", "ticket"),
             ("assets", "assets", "asset"),
             ("pms", "pms", "customer"),
             ("sales", "sales", "order"),
