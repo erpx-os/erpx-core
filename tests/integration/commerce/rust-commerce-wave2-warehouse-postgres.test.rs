@@ -37,9 +37,16 @@ async fn setup(pool: &DatabasePool) {
     .unwrap();
 }
 
-async fn run_save(pool: &DatabasePool, body: Value, key: &str) -> Result<Value, Error> {
+async fn run_save(
+    pool: &DatabasePool,
+    actor: &str,
+    body: Value,
+    key: &str,
+) -> Result<Value, Error> {
+    let actor = actor.to_owned();
     PgUnitOfWork::new(pool.clone())
         .run::<Value, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
             let body = body.clone();
             let key = key.to_owned();
             Box::pin(async move {
@@ -50,31 +57,47 @@ async fn run_save(pool: &DatabasePool, body: Value, key: &str) -> Result<Value, 
                     .to_owned();
                 let command_key = CommandKey::new(key)?;
                 let mut repository = PgWarehouseSave::new(&mut *connection, &scope);
-                save_warehouse("actor-1", &body, Some(&command_key), &mut repository, NOW).await
+                save_warehouse(&actor, &body, Some(&command_key), &mut repository, NOW).await
             })
         })
         .await
+}
+
+async fn run_save_error(
+    pool: &DatabasePool,
+    actor: &str,
+    body: Value,
+    key: &str,
+) -> BusinessError {
+    match run_save(pool, actor, body, key).await {
+        Err(PgTransactionError::Business(error)) => error,
+        Err(error) => panic!("SAVE_FAILED error={error:?}"),
+        Ok(value) => panic!("SAVE_SUCCEEDED value={value}"),
+    }
+}
+
+async fn counts(pool: &DatabasePool) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+         (SELECT count(*) FROM commerce_warehouses WHERE id='warehouse-k'),\
+         (SELECT count(*) FROM command_receipts WHERE command_id='wave2:wave2-key-1'),\
+         (SELECT count(*) FROM audit_events WHERE command_id='wave2-key-1'),\
+         (SELECT count(*) FROM outbox_events WHERE command_id='wave2-key-1')",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
 async fn warehouse_create_writes_receipt_audit_outbox_and_replays() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
-        let result = run_save(&pool, raw(), "wave2-key-1")
+        let result = run_save(&pool, "actor-1", raw(), "wave2-key-1")
             .await
             .unwrap_or_else(|error| panic!("SAVE_FAILED error={error:?}"));
         assert_eq!(result, serde_json::json!({"id":"warehouse-k","companyId":"company"}));
-        let counts: (i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT \
-             (SELECT count(*) FROM commerce_warehouses WHERE id='warehouse-k'),\
-             (SELECT count(*) FROM command_receipts WHERE command_id='wave2:wave2-key-1'),\
-             (SELECT count(*) FROM audit_events WHERE command_id='wave2-key-1'),\
-             (SELECT count(*) FROM outbox_events WHERE command_id='wave2-key-1')",
-        )
-        .fetch_one(pool.raw())
-        .await
-        .unwrap();
-        assert_eq!(counts, (1, 1, 1, 1));
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
         let row = sqlx::query(
             "SELECT result_json::jsonb AS result, authority_json::jsonb AS authority FROM command_receipts WHERE command_id='wave2:wave2-key-1'",
         )
@@ -89,15 +112,12 @@ async fn warehouse_create_writes_receipt_audit_outbox_and_replays() {
         .await
         .unwrap();
         assert_eq!(payload["recordId"], "warehouse-k");
-        let replay = run_save(&pool, raw(), "wave2-key-1").await.unwrap();
+        let replay = run_save(&pool, "actor-1", raw(), "wave2-key-1").await.unwrap();
         assert_eq!(replay, result);
-        let total: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM command_receipts WHERE command_id='wave2:wave2-key-1'",
-        )
-        .fetch_one(pool.raw())
-        .await
-        .unwrap();
-        assert_eq!(total, 1);
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
+        let denied = run_save_error(&pool, "actor-2", raw(), "wave2-key-1").await;
+        assert_eq!(denied.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
     })
     .await;
 }
