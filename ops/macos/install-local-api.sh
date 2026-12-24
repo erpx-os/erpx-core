@@ -27,6 +27,8 @@ U_ID="$(id -u)"
 PBK=""
 PMODE=""
 POWNID=""
+rb_note=""
+was_loaded=0
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
@@ -421,8 +423,77 @@ pok() { agent_loaded && lown && has_table; }
 kpbk() {
   if [ -n "$PBK" ]; then
     printf 'KEPT: preserved previous plist %s; to roll back run: launchctl bootout gui/%s/%s; cp "%s" "%s"; launchctl bootstrap gui/%s "%s"\n' "$PBK" "$U_ID" "$LABEL" "$PBK" "$PST" "$U_ID" "$PST"
+    printf 'KEPT: rollback is plist-only; this installer does not preserve, install or restore the server binary %s or config %s, and does not undo database migrations applied at first start (replace the binary manually to roll back)\n' "$BIN" "$CFG"
   else
     warn "no preserved previous plist exists (fresh install; nothing to roll back to)"
+  fi
+}
+discp() {
+  if [ -n "$PBK" ]; then
+    rm -f "$PBK"
+    printf 'DISCARDED: preserved plist %s (previous install no longer needed)\n' "$PBK"
+    PBK=""
+  fi
+  PMODE=""
+  POWNID=""
+}
+rollbk() {
+  local rbb=1 rbn=0
+  local rbo="rollback is plist-only; this installer does not preserve, install or restore the server binary $BIN or config $CFG, and does not undo database migrations applied at first start"
+  rb_note="no previous plist was preserved"
+  if [ -z "$PBK" ]; then
+    if agent_loaded && lown; then
+      if launchctl bootout "gui/$U_ID/$LABEL" >/dev/null 2>&1; then
+        rb_note="no previous version was preserved (fresh install); booted out the failed agent"
+      else
+        rb_note="no previous version was preserved (fresh install); the failed agent could not be booted out and is still loaded"
+      fi
+    elif agent_loaded; then
+      rb_note="no previous version was preserved (fresh install); gui/$U_ID/$LABEL is loaded but does not match this install and is still loaded"
+    else
+      rb_note="no previous version was preserved; nothing was loaded to roll back"
+    fi
+    return 0
+  fi
+  rb_note="preserved previous plist kept for manual recovery"
+  if agent_loaded && lown; then
+    if ! launchctl bootout "gui/$U_ID/$LABEL" >/dev/null 2>&1; then
+      rbb=0
+    fi
+  fi
+  if ! restorep; then
+    rb_note="could not restore the preserved plist (kept at $PBK for manual recovery)"
+    return 0
+  fi
+  rb_note="previous plist restored to $PST"
+  if [ "$rbb" = 0 ] && agent_loaded; then
+    rb_note="previous plist restored to $PST but the failed-upgrade agent could not be booted out and is still loaded from the new plist in memory; preserved copy kept at $PBK for manual recovery"
+    return 0
+  fi
+  if agent_loaded && ! lown; then
+    rb_note="previous plist restored to $PST but gui/$U_ID/$LABEL is loaded and does not match this install; preserved copy kept at $PBK for manual recovery"
+    return 0
+  fi
+  if [ "$was_loaded" = 0 ]; then
+    discp
+    rb_note="previous plist restored to $PST (agent was not loaded before the upgrade); $rbo"
+    return 0
+  fi
+  if ! agent_loaded; then
+    launchctl bootstrap "gui/$U_ID" "$PST" >/dev/null 2>&1 || true
+  fi
+  if agent_loaded && lown; then
+    while [ "$rbn" -lt 30 ] && ! pok; do
+      rbn=$((rbn + 1))
+      sleep 1
+    done
+  fi
+  if pok; then
+    printf 'RELOADED: previous plist %s via launchctl bootstrap after rollback\n' "$PST"
+    discp
+    rb_note="previous plist restored and reloaded ($rbo)"
+  else
+    rb_note="previous plist restored to $PST but the reloaded agent did not verify (rollback bootstrap failed, the loaded agent does not match this install, or its service did not become ready); preserved copy kept at $PBK for manual recovery"
   fi
 }
 
@@ -567,12 +638,26 @@ if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
   CTL_READ_JOBS_ROLE="erpx_read_jobs"
   HLD_READ_JOBS_ROLE="erpx_holding_read_jobs"
   ST_LOAD=0
+  ST_BOOTFAIL=0
   ST_PROG="$BIN"
   ST_TABLE=0
   ST_SEED=0
   ST_GRANT=1
   stf=0
   launchctl() {
+    case "${1:-}" in
+      bootout)
+        if [ "$ST_BOOTFAIL" = 1 ]; then
+          return 1
+        fi
+        ST_LOAD=0
+        return 0
+        ;;
+      bootstrap)
+        ST_LOAD=1
+        return 0
+        ;;
+    esac
     if [ "$ST_LOAD" != 1 ]; then
       return 1
     fi
@@ -660,6 +745,213 @@ if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
   src=0
   grant_jobs_all >/dev/null 2>&1 || src=$?
   if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  st_sv_BIN="$BIN"
+  st_sv_DH="$DH"
+  st_sv_CFG="$CFG"
+  st_sv_PST="$PST"
+  st_sv_PSTD="$PST_DIR"
+  st_sv_PBK="$PBK"
+  st_sv_PM="$PMODE"
+  st_sv_PO="$POWNID"
+  st_sv_HC="${have_cfg:-}"
+  BIN="$st_root/erpx-server"
+  DH="$st_root/upg-home"
+  CFG="$DH/private.json"
+  PST_DIR="$st_root/LaunchAgents"
+  PST="$PST_DIR/$LABEL.plist"
+  mkdir -m 700 "$DH" "$PST_DIR"
+  printf 'old-binary\n' > "$BIN"
+  chmod 755 "$BIN"
+  printf '{"old":1}\n' > "$CFG"
+  chmod 600 "$CFG"
+  have_cfg=1
+  was_loaded=0
+  PMODE=""
+  POWNID=""
+  st_upg_done=""
+  st_upg_skip=""
+  st_plist() {
+    python3 -c 'import plistlib,sys; d={"Label":sys.argv[2],"ProgramArguments":[sys.argv[3],"local-api","--local-config",sys.argv[4]],"WorkingDirectory":sys.argv[5]}; d.update({"EnvironmentVariables":{"ERPX_UPGRADE":sys.argv[6]}}) if sys.argv[6] else None; plistlib.dump(d, open(sys.argv[1],"wb"), fmt=plistlib.FMT_XML)' "$1" "$LABEL" "$BIN" "$CFG" "$DH" "${2:-}" || stf=$((stf + 1))
+    chmod 600 "$1"
+  }
+  if python3 -c pass >/dev/null 2>&1; then
+    printf 'new-binary\n' > "$st_root/erpx-target"
+    chmod 755 "$st_root/erpx-target"
+    rm -f "$BIN"
+    ln -s "$st_root/erpx-target" "$BIN"
+    printf '{"new":2}\n' > "$CFG"
+    chmod 600 "$CFG"
+    st_plist "$PST_DIR/old.plist" ""
+    PBK="$PST_DIR/old.plist"
+    PMODE=""
+    POWNID=""
+    st_plist "$PST" "new"
+    ST_LOAD=0
+    ST_BOOTFAIL=0
+    was_loaded=0
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ ! -L "$BIN" ]; then stf=$((stf + 1)); fi
+    if ! grep -q 'new-binary' "$BIN"; then stf=$((stf + 1)); fi
+    if ! grep -q '"new":2' "$CFG"; then stf=$((stf + 1)); fi
+    if grep -q 'ERPX_UPGRADE' "$PST"; then stf=$((stf + 1)); fi
+    if [ -n "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"previous plist restored to $PST (agent was not loaded before the upgrade); rollback is plist-only"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb1"
+    rm -f "$BIN"
+    printf 'new-binary\n' > "$BIN"
+    chmod 755 "$BIN"
+    st_plist "$PST_DIR/old.plist" ""
+    PBK="$PST_DIR/old.plist"
+    PMODE=""
+    POWNID=""
+    st_plist "$PST" "newer"
+    ST_LOAD=1
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=0
+    was_loaded=1
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 1 ]; then stf=$((stf + 1)); fi
+    if grep -q 'ERPX_UPGRADE' "$PST"; then stf=$((stf + 1)); fi
+    if [ -n "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"previous plist restored and reloaded (rollback is plist-only"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb2"
+    st_plist "$PST_DIR/old.plist" ""
+    PBK="$PST_DIR/old.plist"
+    PMODE=""
+    POWNID=""
+    st_plist "$PST" "newest"
+    ST_LOAD=1
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=1
+    was_loaded=1
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 1 ]; then stf=$((stf + 1)); fi
+    if grep -q 'ERPX_UPGRADE' "$PST"; then stf=$((stf + 1)); fi
+    if [ -z "$PBK" ] || [ ! -f "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"could not be booted out"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb3"
+    ST_BOOTFAIL=0
+    discp >/dev/null 2>&1
+    st_plist "$PST" "badpbk"
+    PBK="$PST_DIR/missing.plist"
+    PMODE=""
+    POWNID=""
+    ST_LOAD=1
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=0
+    was_loaded=1
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 0 ]; then stf=$((stf + 1)); fi
+    if ! grep -q 'ERPX_UPGRADE' "$PST"; then stf=$((stf + 1)); fi
+    if [ "$PBK" != "$PST_DIR/missing.plist" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"could not restore the preserved plist"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb4"
+    st_plist "$PST_DIR/old.plist" ""
+    PBK="$PST_DIR/old.plist"
+    PMODE=""
+    POWNID=""
+    st_plist "$PST" "newest2"
+    ST_LOAD=1
+    ST_PROG="$BIN"
+    ST_BOOTFAIL=0
+    ST_TABLE=0
+    was_loaded=1
+    sleep() { :; }
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    unset -f sleep
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 1 ]; then stf=$((stf + 1)); fi
+    if grep -q 'ERPX_UPGRADE' "$PST"; then stf=$((stf + 1)); fi
+    if [ -z "$PBK" ] || [ ! -f "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"did not verify"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    ST_TABLE=1
+    st_upg_done="$st_upg_done rb5"
+    PBK=""
+    PMODE=""
+    POWNID=""
+    ST_LOAD=1
+    ST_PROG="/wrong/erpx-server"
+    ST_BOOTFAIL=0
+    was_loaded=0
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 1 ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"does not match this install and is still loaded"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$rb_note" in
+      *"nothing was loaded"*) stf=$((stf + 1)) ;;
+      *) ;;
+    esac
+    st_upg_done="$st_upg_done rb6"
+    st_plist "$PST_DIR/old.plist" ""
+    PBK="$PST_DIR/old.plist"
+    PMODE=""
+    POWNID=""
+    st_plist "$PST" "newest3"
+    ST_LOAD=1
+    ST_PROG="/wrong/erpx-server"
+    ST_BOOTFAIL=0
+    was_loaded=0
+    src=0
+    rollbk >/dev/null 2>&1 || src=$?
+    if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+    if [ "$ST_LOAD" != 1 ]; then stf=$((stf + 1)); fi
+    if grep -q 'ERPX_UPGRADE' "$PST"; then stf=$((stf + 1)); fi
+    if [ -z "$PBK" ] || [ ! -f "$PBK" ]; then stf=$((stf + 1)); fi
+    case "$rb_note" in
+      *"does not match this install; preserved copy kept at $PBK"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    st_upg_done="$st_upg_done rb7"
+    ST_PROG="$BIN"
+    discp >/dev/null 2>&1
+    ST_LOAD=0
+    was_loaded=0
+    PBK=""
+  else
+    st_upg_skip="rb1 rb2 rb3 rb4 rb5 rb6 rb7"
+    ST_LOAD=0
+    was_loaded=0
+  fi
+  discp >/dev/null 2>&1
+  ST_BOOTFAIL=0
+  BIN="$st_sv_BIN"
+  DH="$st_sv_DH"
+  CFG="$st_sv_CFG"
+  PST="$st_sv_PST"
+  PST_DIR="$st_sv_PSTD"
+  PBK="$st_sv_PBK"
+  PMODE="$st_sv_PM"
+  POWNID="$st_sv_PO"
+  have_cfg="$st_sv_HC"
+  was_loaded=0
   rdh="$st_root/home"
   rcfg="$rdh/private.json"
   rbak="$st_root/before.json"
@@ -1389,6 +1681,11 @@ EOF
   printf 'SELFTEST: install-local-api plist-rollback PASS (cases 1-4)\n'
   printf 'SELFTEST: install-local-api lan-revoke PASS (cases 5-10)\n'
   printf 'SELFTEST: install-local-api web-bundle PASS (cases executed:%s; skipped:%s)\n' "$st_web_done" "${st_web_skip:- none}"
+  if [ -n "${st_upg_skip:-}" ]; then
+    printf 'SELFTEST: install-local-api upgrade-rollback SKIP (cases executed:%s; skipped:%s)\n' "${st_upg_done:- none}" "$st_upg_skip"
+  else
+    printf 'SELFTEST: install-local-api upgrade-rollback PASS (cases executed:%s)\n' "${st_upg_done:-}"
+  fi
   printf 'SELFTEST: install-local-api tailscale PASS (cases 38-46)\n'
   exit 0
 fi
@@ -2970,7 +3267,7 @@ if [ "$DRY" = 1 ]; then
       printf 'DRY-RUN: would REFUSE to bootout gui/%s/%s (loaded agent does not match this install: plist %s, binary %s, data home %s)\n' "$U_ID" "$LABEL" "$PST" "$BIN" "$DH"
     else
       printf 'DRY-RUN: would run: launchctl bootout gui/%s/%s (only if the agent is already loaded and its plist path, binary and --local-config data home match this install exactly, so a relaunch reloads the freshly written plist; skipped on a clean install where it is absent)\n' "$U_ID" "$LABEL"
-      printf 'DRY-RUN: would preserve an existing owned plist %s (mktemp copy in %s, validated before publish) and restore it if bootout/bootstrap fails; a symlink plist or symlinked plist dir is never overwritten\n' "$PST" "$PST_DIR"
+      printf 'DRY-RUN: would preserve an existing owned plist %s (mktemp copy, validated before publish) and restore and reload it if bootout/bootstrap/verification fails (plist-only rollback: the server binary %s and config %s are not preserved, installed or restored by this installer; a symlinked binary is used as-is and never overwritten, and a symlink plist or plist dir is never overwritten)\n' "$PST" "$BIN" "$CFG"
       printf 'DRY-RUN: would run: launchctl bootstrap gui/%s "%s"\n' "$U_ID" "$PST"
       printf 'DRY-RUN: would wait up to 30s for holding_bindings, then seed and grant jobs; if the table never appears it warns with the log paths instead of reporting a silent success\n'
     fi
@@ -3506,6 +3803,10 @@ fi
 if [ -n "$POWNID" ] && ! chown "$POWNID" "$ptmp" 2>/dev/null; then
   warn "could not set ownership $POWNID on new plist $ptmp to match $PST; publishing with installer ownership"
 fi
+if [ "$LOAD" = 1 ] && agent_loaded && ! lown; then
+  rm -f "$ptmp"
+  die "loaded agent gui/$U_ID/$LABEL does not match this install (plist $PST, binary $BIN, data home $DH); refusing to replace $PST while it is running (preserved copy: ${PBK:-none})"
+fi
 mv "$ptmp" "$PST"
 printf 'WROTE: %s\n' "$PST"
 
@@ -3516,8 +3817,7 @@ if [ "$LOAD" = 1 ]; then
     if ! lown; then
       if [ -n "$PBK" ]; then
         if restorep; then
-          rm -f "$PBK"
-          PBK=""
+          discp
         else
           warn "could not restore preserved plist (kept at $PBK for manual recovery)"
         fi
@@ -3530,8 +3830,7 @@ if [ "$LOAD" = 1 ]; then
         restored_note="previous plist restored; the agent is still loaded from the previous plist in memory"
         if [ -n "$PBK" ]; then
           if restorep; then
-            rm -f "$PBK"
-            PBK=""
+            discp
           else
             restored_note="preserved previous plist kept at $PBK for manual recovery"
           fi
@@ -3561,14 +3860,20 @@ if [ "$LOAD" = 1 ]; then
     done
     if ! pok; then
       warn "loaded agent gui/$U_ID/$LABEL did not verify after bootstrap (expected agent loaded as this install: plist $PST, binary $BIN, --local-config $CFG, and holding_bindings table in $CTL_DB); treating the load as failed -- check $LOGD/local-api.error.log and $LOGD/local-api.log"
-      kpbk
-      die "launchctl bootstrap gui/$U_ID \"$PST\" registered but the agent did not verify after load; refusing to discard the preserved previous plist or report success (roll back via the KEPT line above, or fix the server logs and re-run the installer)"
+      rollbk
+      if [ -n "$PBK" ]; then
+        kpbk
+      fi
+      die "launchctl bootstrap gui/$U_ID \"$PST\" registered but the agent did not verify after load; refusing to report success (rollback: $rb_note)"
     fi
     src=0
     seed || src=$?
     if [ "$src" != 0 ]; then
-      kpbk
-      die "post-load seed failed (exit $src)${PBK:+; preserved previous plist kept at $PBK} -- fix the database error, then re-run the installer or roll back (see KEPT line above)"
+      rollbk
+      if [ -n "$PBK" ]; then
+        kpbk
+      fi
+      die "post-load seed failed (exit $src); rollback: $rb_note -- fix the database error, then re-run the installer"
     fi
     if [ "$RC" = 1 ]; then
       n=0
@@ -3587,53 +3892,19 @@ if [ "$LOAD" = 1 ]; then
     grc=0
     grant_jobs_all || grc=$?
     if [ "$grc" != 0 ]; then
-      kpbk
-      die "post-load jobs grant failed (exit $grc)${PBK:+; preserved previous plist kept at $PBK} -- fix the database error, then re-run the installer or roll back (see KEPT line above)"
-    fi
-    if [ -n "$PBK" ]; then
-      rm -f "$PBK"
-      printf 'DISCARDED: preserved plist %s (new plist loaded and verified)\n' "$PBK"
-      PBK=""
-    fi
-  else
-    rollback_note="no previous plist was preserved"
-    if [ -n "$PBK" ]; then
-      if restorep; then
-        rollback_note="previous plist restored to $PST"
-        if [ "$was_loaded" = 0 ]; then
-          rm -f "$PBK"
-          PBK=""
-        fi
-        if [ "$was_loaded" = 1 ] && ! agent_loaded; then
-          if launchctl bootstrap "gui/$U_ID" "$PST"; then
-            if lown; then
-              printf 'RELOADED: previous plist %s via launchctl bootstrap after rollback\n' "$PST"
-              rm -f "$PBK"
-              PBK=""
-              rollback_note="previous plist restored and reloaded"
-            else
-              warn "rollback bootstrap of $PST loaded gui/$U_ID/$LABEL but it does not match this install (plist $PST, binary $BIN, data home $DH); keeping preserved plist $PBK for manual recovery"
-              rollback_note="previous plist restored and bootstrapped but the loaded agent does not match this install; preserved copy kept at $PBK for manual recovery"
-            fi
-          elif agent_loaded; then
-            if lown; then
-              printf 'RELOADED: gui/%s/%s is loaded after rollback bootstrap\n' "$U_ID" "$LABEL"
-              rm -f "$PBK"
-              PBK=""
-              rollback_note="previous plist restored and loaded"
-            else
-              warn "gui/$U_ID/$LABEL is loaded after rollback bootstrap but does not match this install (plist $PST, binary $BIN, data home $DH); keeping preserved plist $PBK for manual recovery"
-              rollback_note="previous plist restored; rollback bootstrap failed and the loaded agent does not match this install; preserved copy kept at $PBK for manual recovery"
-            fi
-          else
-            rollback_note="previous plist restored to $PST but rollback bootstrap failed; preserved copy kept at $PBK for manual recovery"
-          fi
-        fi
-      else
-        rollback_note="could not restore the preserved plist (kept at $PBK for manual recovery)"
+      rollbk
+      if [ -n "$PBK" ]; then
+        kpbk
       fi
+      die "post-load jobs grant failed (exit $grc); rollback: $rb_note -- fix the database error, then re-run the installer"
     fi
-    die "launchctl bootstrap gui/$U_ID \"$PST\" failed; the agent was not (re)loaded ($rollback_note) (if gui/$U_ID/$LABEL is still loaded from an older plist, confirm it matches this install, then run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\")"
+    discp
+  else
+    rollbk
+    if [ -n "$PBK" ]; then
+      kpbk
+    fi
+    die "launchctl bootstrap gui/$U_ID \"$PST\" failed; the agent was not (re)loaded ($rb_note) (if gui/$U_ID/$LABEL is still loaded from an older plist, confirm it matches this install, then run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\")"
   fi
 else
   if agent_loaded; then
