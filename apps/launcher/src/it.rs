@@ -9,6 +9,10 @@ use erpx_it_product_ui::{
     evidence_query_ok, people_text_ok,
 };
 
+use crate::role_choice::{
+    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleOption, RolePort, RoleWrap, go,
+    launch_path, pick_still_valid, role_query, roles_revoked, visible_options,
+};
 use crate::select::{Gate, gate};
 
 #[derive(Clone)]
@@ -68,6 +72,7 @@ enum Screen {
     UsageRecord,
     PlatformUsage,
     Suite,
+    RoleChoice,
 }
 
 impl Screen {
@@ -116,6 +121,7 @@ impl Screen {
             Screen::UsageRecord => "it-usage-record",
             Screen::PlatformUsage => "it-platform-usage",
             Screen::Suite => "it-suite",
+            Screen::RoleChoice => "it-role-choice",
         }
     }
 
@@ -140,6 +146,7 @@ impl Screen {
             Screen::UsageRecord => "Usage record",
             Screen::PlatformUsage => "Platform usage",
             Screen::Suite => "Suite",
+            Screen::RoleChoice => "Work role",
         }
     }
 }
@@ -177,11 +184,22 @@ fn executive_ready(text: &str) -> bool {
 }
 
 fn plain_id(text: &str) -> bool {
-    id_ok(text) && !text.chars().any(char::is_whitespace)
+    id_ok(text)
+        && !text.chars().any(char::is_whitespace)
+        && text != "."
+        && text != ".."
+        && !text.contains('%')
+        && !text.contains('\\')
 }
 
 fn segment_ok(text: &str) -> bool {
-    !text.is_empty() && text.trim() == text && !text.chars().any(char::is_whitespace)
+    !text.is_empty()
+        && text.trim() == text
+        && !text.chars().any(char::is_whitespace)
+        && text != "."
+        && text != ".."
+        && !text.contains('%')
+        && !text.contains('\\')
 }
 
 fn clean_plain(text: &str) -> Option<String> {
@@ -220,6 +238,7 @@ enum Link {
     Approval(String, String),
     Executive(String),
     Usage(String, String),
+    RoleChoice(RoleEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,15 +248,53 @@ enum Entry {
     Unavailable,
 }
 
+fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
+    let Some(query) = query else {
+        return Entry::Unavailable;
+    };
+    let Some(role) = role_query(&format!("?{query}")) else {
+        return Entry::Unavailable;
+    };
+    if role.next.split('/').nth(2) != Some(slug) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::RoleChoice(role))
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let query = raw
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, query)| query);
+    if path == "/choose-work-role" {
+        return role_entry_for(slug, query);
+    }
+    if path.starts_with("/choose-work-role/") {
+        return Entry::Unavailable;
+    }
+    if path.starts_with("/holdings/") {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() >= 4 && parts[3] == "choose-work-role" {
+            if slug.is_empty() || parts.get(2) != Some(&slug) || parts.len() != 4 {
+                return Entry::Unavailable;
+            }
+            return role_entry_for(slug, query);
+        }
+        return Entry::Nav;
+    }
     if !path.starts_with("/it/") {
         return Entry::Nav;
     }
-    let parts: Vec<&str> = path.split('/').collect();
+    let mut parts: Vec<&str> = path.split('/').collect();
+    if parts.len() > 3 && parts.last() == Some(&"") {
+        parts.pop();
+    }
     if parts.len() == 3 && parts[1] == "it" && parts[2] == slug {
         return Entry::Nav;
     }
@@ -289,6 +346,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::Approval(..) => Screen::ApprovalRecord,
                 Link::Executive(_) => Screen::ExecutiveRecord,
                 Link::Usage(..) => Screen::UsageRecord,
+                Link::RoleChoice(_) => Screen::RoleChoice,
             },
             Some(link.clone()),
         )),
@@ -323,8 +381,9 @@ fn push_stamp(key: &mut String, value: &str) {
     key.push('|');
 }
 
-fn detail_stamp(context: &erpx_client::Context, user: Option<&str>) -> String {
+fn detail_stamp(slug: &str, context: &erpx_client::Context, user: Option<&str>) -> String {
     let mut key = String::new();
+    push_stamp(&mut key, slug);
     push_stamp(&mut key, context.company());
     push_stamp(&mut key, context.assignment());
     push_stamp(&mut key, &context.revision().to_string());
@@ -338,10 +397,72 @@ fn detail_stamp(context: &erpx_client::Context, user: Option<&str>) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Scope {
     base: String,
+    origin: Option<String>,
     slug: String,
     headers: Vec<(String, String)>,
     user: Option<String>,
     context: erpx_client::Context,
+}
+
+fn base_origin(base: &str) -> Option<String> {
+    let base = base.trim_end_matches('/');
+    let (scheme, rest) = base.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .filter(|authority| !authority.is_empty() && !authority.contains('@'))?;
+    erpx_ui::valid_account_origin(&format!("{scheme}://{authority}"))
+}
+
+fn loopback_origin(value: &str) -> bool {
+    let Some(rest) = value.split("://").nth(1) else {
+        return false;
+    };
+    let host = if let Some(bracket) = rest.strip_prefix('[') {
+        bracket.split(']').next().unwrap_or_default()
+    } else {
+        rest.split(':').next().unwrap_or_default()
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn host_origin(headers: &[(String, String)]) -> Option<String> {
+    let mut values = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.as_str());
+    let host = values.next()?;
+    if values.next().is_some()
+        || host.is_empty()
+        || host
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '?' | '#' | '@' | '\\'))
+    {
+        return None;
+    }
+    erpx_ui::valid_account_origin(&format!("https://{host}"))
+}
+
+fn origin(base: &str, headers: &[(String, String)]) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(value) = web_sys::window()
+        .and_then(|window| window.location().origin().ok())
+        .filter(|value| !value.is_empty() && value != "null")
+    {
+        if let Some(valid) = erpx_ui::valid_account_origin(&value) {
+            return Some(valid);
+        }
+    }
+    match base_origin(base) {
+        Some(value) if loopback_origin(&value) => {
+            host_origin(headers).or(Some(value))
+        }
+        value => value,
+    }
 }
 
 fn port_scope(
@@ -353,6 +474,7 @@ fn port_scope(
 ) -> Scope {
     Scope {
         base: base.to_owned(),
+        origin: origin(base, headers),
         slug: slug.to_owned(),
         headers: headers.to_vec(),
         user: user.map(str::to_owned),
@@ -366,6 +488,7 @@ struct Ports {
     approval: Arc<dyn ApprovalPort>,
     executive: Arc<dyn ExecutivePort>,
     usage: Arc<dyn UsagePort>,
+    role: Arc<dyn RolePort>,
 }
 
 fn synthesized_route(slug: &str) -> Option<String> {
@@ -645,6 +768,149 @@ fn SuiteView(port: ItP, slug: String) -> Element {
     ItSuite(port.0, slug)
 }
 
+fn role_row_key(company: &str, option: &RoleOption) -> String {
+    format!(
+        "{company}\u{1f}{}\u{1f}{}\u{1f}{}",
+        option.id, option.version, option.href
+    )
+}
+
+#[component]
+fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) -> Element {
+    let first = port.0.clone();
+    let confirm_port = port.0.clone();
+    let confirm_company = company.clone();
+    let confirm_next = next.clone();
+    let mut epoch = use_signal(|| 0u64);
+    let mut pick = use_signal(|| None::<RoleOption>);
+    let mut revision = use_signal(|| 0i64);
+    let mut failure = use_signal(String::new);
+    let mut done = use_signal(|| None::<String>);
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let got = list.read().clone();
+    let company_key = company.clone();
+    use_effect(move || {
+        if let Some(Ok(list)) = &*list.read() {
+            let held_pick = pick.read().clone();
+            if held_pick.is_some() && !pick_still_valid(list, &company_key, held_pick.as_ref()) {
+                pick.set(None);
+            }
+        }
+    });
+    let shown_options = match &got {
+        Some(Ok(list)) => visible_options(list, &company),
+        _ => Vec::new(),
+    };
+    let revoked = match &got {
+        Some(Ok(list)) => roles_revoked(list, &company),
+        _ => false,
+    };
+    let stamp = match &got {
+        Some(Ok(list)) => list.revision,
+        _ => 0,
+    };
+    let selected = pick.read().clone();
+    let pick_valid = match &got {
+        Some(Ok(list)) => pick_still_valid(list, &company, selected.as_ref()),
+        _ => false,
+    };
+    rsx! {
+        div { class: "it-root",
+            section { class: "it-card", aria_label: "Choose a work role",
+                h2 { class: "it-h2", "Choose a work role" }
+                p { class: "it-muted", "Choose the role to use in this workspace." }
+                if changed || revoked {
+                    p { class: "it-muted", role: "alert", "{CHANGED}" }
+                }
+                if !failure.read().is_empty() {
+                    p { class: "it-muted", role: "alert", "{failure.read().clone()}" }
+                }
+                match got {
+                    None => rsx! { p { class: "it-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "it-muted", role: "alert", "{error}" }
+                        button {
+                            class: "it-btn it-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = *epoch.read();
+                                epoch.set(next.wrapping_add(1));
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(_)) if shown_options.is_empty() => rsx! {
+                        p { class: "it-muted", role: "alert", "{NO_ROLE}" }
+                    },
+                    Some(Ok(_)) => rsx! {
+                        for option in shown_options.clone() {
+                            div { key: "{role_row_key(&company, &option)}",
+                                strong { "{option.label}" }
+                                button {
+                                    class: "it-btn it-btn-ghost",
+                                    type: "button",
+                                    aria_label: "Choose {option.label}",
+                                    onclick: move |_| {
+                                        revision.set(stamp);
+                                        pick.set(Some(option.clone()));
+                                        failure.set(String::new());
+                                        done.set(None);
+                                    },
+                                    "Choose"
+                                }
+                            }
+                        }
+                    },
+                }
+                if let Some(option) = &selected {
+                    strong { "{option.label}" }
+                    if let Some(path) = done.read().clone() {
+                        a { class: "it-btn", href: "{path}", "Open workspace" }
+                    } else {
+                        button {
+                            class: "it-btn",
+                            type: "button",
+                            onclick: move |_| {
+                                let picked = match pick.read().clone() {
+                                    Some(picked) => picked,
+                                    None => return,
+                                };
+                                if !pick_valid {
+                                    failure.set(CHANGED.to_owned());
+                                    let next = *epoch.read();
+                                    epoch.set(next.wrapping_add(1));
+                                    pick.set(None);
+                                    return;
+                                }
+                                failure.set(String::new());
+                                match confirm_port.select(&picked.id, picked.version, *revision.read()) {
+                                    Ok(_) => {
+                                        let path = launch_path(&confirm_company, &confirm_next);
+                                        go(&path);
+                                        done.set(Some(path));
+                                    }
+                                    Err(RoleError::Conflict(_)) => {
+                                        failure.set(CHANGED.to_owned());
+                                        let next = *epoch.read();
+                                        epoch.set(next.wrapping_add(1));
+                                        pick.set(None);
+                                    }
+                                    Err(_) => failure.set(FAIL.to_owned()),
+                                }
+                            },
+                            "Use this role"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn ItStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
@@ -679,25 +945,37 @@ pub fn ItStandalone() -> Element {
             }
         };
     };
-    let stamp = detail_stamp(&context, held_user.as_deref());
+    let stamp = detail_stamp(&stand.slug, &context, held_user.as_deref());
+    let role_company = context.company().to_owned();
     let scope = scoped.expect("open gate carries a port scope");
     let current = memo.read().clone();
     if current.0.as_ref() != Some(&scope) || current.1.is_none() {
         let make = || {
             let context = context.clone();
-            HttpItPort::new(
+            let port = HttpItPort::new(
                 scope.base.clone(),
                 scope.slug.clone(),
                 scope.headers.clone(),
                 erpx_ui::live_transport(),
             )
-            .with_context(context)
+            .with_context(context);
+            match &scope.origin {
+                Some(origin) => port.with_origin(origin.clone()),
+                None => port,
+            }
         };
         let ports = Ports {
             it: Arc::new(make()),
             approval: Arc::new(make()),
             executive: Arc::new(make()),
             usage: Arc::new(make()),
+            role: Arc::new(HttpRolePort::new(
+                scope.base.clone(),
+                scope.slug.clone(),
+                scope.headers.clone(),
+                role_company.clone(),
+                erpx_ui::live_transport(),
+            )),
         };
         memo.set((Some(scope.clone()), Some(ports)));
     }
@@ -706,6 +984,7 @@ pub fn ItStandalone() -> Element {
     let approval_port = ports.approval;
     let executive_port = ports.executive;
     let usage_port = ports.usage;
+    let role_port = ports.role;
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
     let linked_screen = match &entry {
@@ -715,6 +994,7 @@ pub fn ItStandalone() -> Element {
         Entry::Link(Link::Approval(..)) => Screen::ApprovalRecord,
         Entry::Link(Link::Executive(_)) => Screen::ExecutiveRecord,
         Entry::Link(Link::Usage(..)) => Screen::UsageRecord,
+        Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_entry = match &entry {
@@ -766,46 +1046,44 @@ pub fn ItStandalone() -> Element {
     let mut usage_pick = use_signal(|| linked_usage.clone());
     let mut seen_entry = use_signal(|| entry.clone());
     let _seen_route = route_tick;
-    let effect_entry = entry.clone();
-    use_effect(move || {
+    if *seen_entry.read() != entry {
         let prev = seen_entry.read().clone();
-        if prev != effect_entry {
-            seen_entry.set(effect_entry.clone());
-            if let Some((target, link)) = follow(&prev, &effect_entry) {
-                screen.set(target);
-                match link {
-                    Some(Link::Entry(id)) => {
-                        entry_text.set(id.clone());
-                        entry_id.set(Some(id));
-                    }
-                    Some(Link::Assignment(id)) => {
-                        assignment_text.set(id.clone());
-                        assignment_id.set(Some(id));
-                    }
-                    Some(Link::Agent(kind, id)) => {
-                        agent_kind_text.set(kind.clone());
-                        agent_id_text.set(id.clone());
-                        agent_pick.set(Some((kind, id)));
-                    }
-                    Some(Link::Approval(kind, id)) => {
-                        approval_kind_text.set(kind.clone());
-                        approval_id_text.set(id.clone());
-                        approval_pick.set(Some((kind, id)));
-                    }
-                    Some(Link::Executive(id)) => {
-                        executive_text.set(id.clone());
-                        executive_id.set(Some(id));
-                    }
-                    Some(Link::Usage(month, id)) => {
-                        record_month_text.set(month.clone());
-                        usage_item_text.set(id.clone());
-                        usage_pick.set(Some((month, id)));
-                    }
-                    None => {}
+        seen_entry.set(entry.clone());
+        if let Some((target, link)) = follow(&prev, &entry) {
+            screen.set(target);
+            match link {
+                Some(Link::Entry(id)) => {
+                    entry_text.set(id.clone());
+                    entry_id.set(Some(id));
                 }
+                Some(Link::Assignment(id)) => {
+                    assignment_text.set(id.clone());
+                    assignment_id.set(Some(id));
+                }
+                Some(Link::Agent(kind, id)) => {
+                    agent_kind_text.set(kind.clone());
+                    agent_id_text.set(id.clone());
+                    agent_pick.set(Some((kind, id)));
+                }
+                Some(Link::Approval(kind, id)) => {
+                    approval_kind_text.set(kind.clone());
+                    approval_id_text.set(id.clone());
+                    approval_pick.set(Some((kind, id)));
+                }
+                Some(Link::Executive(id)) => {
+                    executive_text.set(id.clone());
+                    executive_id.set(Some(id));
+                }
+                Some(Link::Usage(month, id)) => {
+                    record_month_text.set(month.clone());
+                    usage_item_text.set(id.clone());
+                    usage_pick.set(Some((month, id)));
+                }
+                Some(Link::RoleChoice(_)) => {}
+                None => {}
             }
         }
-    });
+    }
     let seed_month = use_signal(month_now);
     let active = *screen.read();
     let open_entry = entry_id.read().clone();
@@ -814,6 +1092,10 @@ pub fn ItStandalone() -> Element {
     let open_approval = approval_pick.read().clone();
     let open_executive = executive_id.read().clone();
     let open_usage = usage_pick.read().clone();
+    let open_role = match &entry {
+        Entry::Link(Link::RoleChoice(role)) => Some(role.clone()),
+        _ => None,
+    };
     let month_seed = seed_month.read().clone();
     let view = ItP(it_port.clone());
     let approval_view = ApP(approval_port.clone());
@@ -943,6 +1225,23 @@ pub fn ItStandalone() -> Element {
                 SuiteView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::RoleChoice => rsx! {
+            match &open_role {
+                Some(role) if role.company == role_company => rsx! {
+                    div { key: "{stamp}-{Screen::RoleChoice.key()}-{role.company}-{role.next}-{role.changed}",
+                        RoleChoiceView { port: RoleWrap(role_port.clone()), company: role.company.clone(), next: role.next.clone(), changed: role.changed }
+                    }
+                },
+                _ => rsx! {
+                    div { key: "{Screen::RoleChoice.key()}",
+                        section { class: "it-card", aria_label: "IT work role link unavailable",
+                            h2 { class: "it-h2", "Work role link unavailable" }
+                            p { class: "it-muted", "This work role link is unavailable for the signed-in workspace. Return to Apps to choose a workspace." }
+                        }
+                    }
+                },
+            }
+        },
     };
     rsx! {
         nav { class: "it-nav", aria_label: "IT screens",
@@ -965,7 +1264,8 @@ pub fn ItStandalone() -> Element {
 mod screen_tests {
     use super::{
         Entry, Gate, Link, Screen, agent_ready, approval_ready, detail_stamp, entry_for,
-        executive_ready, follow, gate, id_ok, item_ready, month_ready, port_scope, usage_ready,
+        executive_ready, follow, gate, id_ok, item_ready, month_ready, origin, port_scope,
+        usage_ready,
     };
 
     #[test]
@@ -1125,6 +1425,57 @@ mod screen_tests {
     }
 
     #[test]
+    fn cold_start_trailing_slash_keeps_root_and_record_identity() {
+        assert_eq!(entry_for("acme", Some("/it/acme/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry/entry-1/".to_owned())),
+            Entry::Link(Link::Entry("entry-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/usage/2026-12/item-1/".to_owned())),
+            Entry::Link(Link::Usage("2026-12".to_owned(), "item-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry/entry-1//".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/other/".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn cold_start_traversal_or_encoded_record_ids_fail_closed() {
+        for raw in [
+            "/it/acme/entry/..",
+            "/it/acme/entry/.",
+            "/it/acme/entry/%2e%2e",
+            "/it/acme/entry/entry%2D1",
+            "/it/acme/entry/a\\b",
+            "/it/acme/assignment/..",
+            "/it/acme/agent/agent_pool/%2e%2e",
+            "/it/acme/approval/expense/%2e%2e",
+            "/it/acme/executive/..",
+            "/it/acme/usage/2026-12/%2e%2e",
+            "/it/acme/usage/2026-12/a\\b",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "traversal or encoded record id must fail closed: {raw}"
+            );
+        }
+        let first = entry_for("acme", Some("/it/acme/entry/entry-1".to_owned()));
+        let hostile = entry_for("acme", Some("/it/acme/entry/%2e%2e".to_owned()));
+        assert_eq!(follow(&first, &hostile), None);
+    }
+
+    #[test]
     fn same_window_navigation_follows_the_new_entry_and_keeps_manual_picks() {
         let first = entry_for("acme", Some("/it/acme/entry/entry-1".to_owned()));
         let usage = entry_for("acme", Some("/it/acme/usage/2026-12/item-1".to_owned()));
@@ -1207,8 +1558,18 @@ mod screen_tests {
         let second =
             erpx_client::Context::new("co-north", "as-3", 1, 1, Some("main".to_owned()), Some("ops".to_owned()))
                 .expect("context");
-        assert_ne!(detail_stamp(&first, Some("u-1")), detail_stamp(&second, Some("u-1")));
-        assert_ne!(detail_stamp(&first, Some("u-1")), detail_stamp(&first, Some("u-2")));
+        assert_ne!(
+            detail_stamp("acme", &first, Some("u-1")),
+            detail_stamp("northstar", &second, Some("u-1"))
+        );
+        assert_ne!(
+            detail_stamp("acme", &first, Some("u-1")),
+            detail_stamp("acme", &first, Some("u-2"))
+        );
+        assert_ne!(
+            detail_stamp("acme", &first, Some("u-1")),
+            detail_stamp("northstar", &first, Some("u-1"))
+        );
     }
 
     #[test]
@@ -1321,7 +1682,7 @@ mod screen_tests {
         let Gate::Open(opened_old) = gate(unchanged) else {
             panic!("unchanged bound context must open the gate");
         };
-        let stamp_old = detail_stamp(&opened_old, Some("u-1"));
+        let stamp_old = detail_stamp("acme", &opened_old, Some("u-1"));
         for (live, fallback) in [
             (None, Some(changed.clone())),
             (Some(old.clone()), Some(old.clone())),
@@ -1339,14 +1700,18 @@ mod screen_tests {
         let Gate::Open(opened_new) = gate(rebound) else {
             panic!("agreed rebound context must open the gate");
         };
-        assert_ne!(stamp_old, detail_stamp(&opened_new, Some("u-1")));
+        assert_ne!(stamp_old, detail_stamp("acme", &opened_new, Some("u-1")));
         assert_ne!(
-            detail_stamp(&opened_new, Some("u-1")),
-            detail_stamp(&opened_new, Some("u-2"))
+            detail_stamp("acme", &opened_new, Some("u-1")),
+            detail_stamp("acme", &opened_new, Some("u-2"))
         );
         assert_ne!(
-            detail_stamp(&opened_new, Some("u-2")),
-            detail_stamp(&opened_new, None)
+            detail_stamp("acme", &opened_new, Some("u-2")),
+            detail_stamp("acme", &opened_new, None)
+        );
+        assert_ne!(
+            detail_stamp("acme", &opened_new, Some("u-1")),
+            detail_stamp("northstar", &opened_new, Some("u-1"))
         );
     }
 
@@ -1374,6 +1739,8 @@ mod screen_tests {
         assert!(!head.contains("fn company_selector("));
         assert!(!head.contains("bootstrap_denied(&mut inbox)"));
         assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_origin(origin.clone())"));
+        assert!(mount.contains("match &scope.origin"));
         assert_eq!(mount.matches("Arc::new(make())").count(), 4);
         assert!(mount.contains("Sign in required"));
     }
@@ -1383,8 +1750,10 @@ mod screen_tests {
         let base =
             erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), Some("ops".to_owned()))
                 .expect("context");
-        let stamp = detail_stamp(&base, Some("u-1"));
-        assert_eq!(stamp, detail_stamp(&base, Some("u-1")));
+        let stamp = detail_stamp("acme", &base, Some("u-1"));
+        assert_eq!(stamp, detail_stamp("acme", &base, Some("u-1")));
+        assert_ne!(stamp, detail_stamp("northstar", &base, Some("u-1")));
+        assert_ne!(stamp, detail_stamp("", &base, Some("u-1")));
         for changed in [
             erpx_client::Context::new("co-other", "as-7", 4, 2, Some("main".to_owned()), Some("ops".to_owned()))
                 .expect("context"),
@@ -1403,10 +1772,10 @@ mod screen_tests {
             erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
                 .expect("context"),
         ] {
-            assert_ne!(stamp, detail_stamp(&changed, Some("u-1")));
+            assert_ne!(stamp, detail_stamp("acme", &changed, Some("u-1")));
         }
-        assert_ne!(stamp, detail_stamp(&base, Some("u-2")));
-        assert_ne!(stamp, detail_stamp(&base, None));
+        assert_ne!(stamp, detail_stamp("acme", &base, Some("u-2")));
+        assert_ne!(stamp, detail_stamp("acme", &base, None));
         let split_a =
             erpx_client::Context::new("a-b", "c", 4, 2, Some("main".to_owned()), Some("ops".to_owned()))
                 .expect("context");
@@ -1414,8 +1783,12 @@ mod screen_tests {
             erpx_client::Context::new("a", "b-c", 4, 2, Some("main".to_owned()), Some("ops".to_owned()))
                 .expect("context");
         assert_ne!(
-            detail_stamp(&split_a, Some("u-1")),
-            detail_stamp(&split_b, Some("u-1"))
+            detail_stamp("acme", &split_a, Some("u-1")),
+            detail_stamp("acme", &split_b, Some("u-1"))
+        );
+        assert_ne!(
+            detail_stamp("ac", &split_b, Some("u-1")),
+            detail_stamp("acme", &split_a, Some("u-1"))
         );
     }
 
@@ -1431,7 +1804,9 @@ mod screen_tests {
             .expect("bootstrap");
         let resolved = mount.find("resolve_context").expect("resolved context");
         let gate_at = mount.find("Gate::Open").expect("gate");
-        let stamp_at = mount.find("detail_stamp(&context, held_user.as_deref())").expect("stamp");
+        let stamp_at = mount
+            .find("detail_stamp(&stand.slug, &context, held_user.as_deref())")
+            .expect("stamp");
         let port = mount.find("HttpItPort::new").expect("port");
         let view = mount.find("HomeView").expect("view");
         assert!(boot < resolved && resolved < gate_at);
@@ -1490,6 +1865,35 @@ mod screen_tests {
                 &context,
                 Some("u-1")
             )
+        );
+        assert_eq!(first.origin.as_deref(), Some("http://127.0.0.1:3100"));
+        let hosted = vec![
+            ("cookie".to_owned(), "session=one".to_owned()),
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ];
+        let hosted_scope = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &hosted,
+            &context,
+            Some("u-1"),
+        );
+        assert_eq!(
+            hosted_scope.origin.as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_ne!(first, hosted_scope);
+        assert_eq!(
+            port_scope(
+                "https://acme.jesadakorn.com:443/api",
+                "acme",
+                &headers,
+                &context,
+                Some("u-1"),
+            )
+            .origin
+            .as_deref(),
+            Some("https://acme.jesadakorn.com")
         );
         assert_ne!(
             first,
@@ -1575,6 +1979,89 @@ mod screen_tests {
     }
 
     #[test]
+    fn origin_derives_validated_scheme_and_authority_from_base() {
+        let host = vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())];
+        assert_eq!(
+            origin("https://acme.jesadakorn.com", &[]).as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            origin("https://acme.jesadakorn.com:443/api/v1?x=1", &[]).as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            origin("HTTPS://ACME.JESADAKORN.COM/", &[]).as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            origin("https://acme.jesadakorn.com", &[
+                ("host".to_owned(), "beacon.jesadakorn.com".to_owned())
+            ])
+            .as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:3100", &[]).as_deref(),
+            Some("http://127.0.0.1:3100")
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:3100", &host).as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            origin("http://localhost:3100", &[
+                ("Host".to_owned(), "ACME.JESADAKORN.COM:443".to_owned())
+            ])
+            .as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            origin("https://127.0.0.1:3100", &host).as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            origin("http://[::1]:3100", &host).as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(origin("http://acme.jesadakorn.com", &[]), None);
+        assert_eq!(origin("http://acme.jesadakorn.com", &host), None);
+        assert_eq!(origin("https://user@acme.jesadakorn.com", &[]), None);
+        assert_eq!(origin("https://user@acme.jesadakorn.com", &host), None);
+        assert_eq!(origin("https://acme.jesadakorn.com:99999", &[]), None);
+        assert_eq!(origin("https://acme.jesadakorn.com:99999", &host), None);
+        assert_eq!(origin("https://acme..jesadakorn.com", &[]), None);
+        assert_eq!(origin("ftp://acme.jesadakorn.com", &[]), None);
+        assert_eq!(origin("acme.jesadakorn.com", &[]), None);
+        assert_eq!(origin("", &[]), None);
+        assert_eq!(
+            origin("http://127.0.0.1:3100", &[
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("host".to_owned(), "beacon.jesadakorn.com".to_owned()),
+            ])
+            .as_deref(),
+            Some("http://127.0.0.1:3100")
+        );
+        for bad in [
+            "",
+            "acme jesadakorn",
+            "acme..jesadakorn.com",
+            "user@acme.jesadakorn.com",
+            "acme.jesadakorn.com:99999",
+            "acme.jesadakorn.com/path",
+            "-acme.jesadakorn.com",
+        ] {
+            assert_eq!(
+                origin("http://127.0.0.1:3100", &[
+                    ("host".to_owned(), bad.to_owned())
+                ])
+                .as_deref(),
+                Some("http://127.0.0.1:3100"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn standalone_reuses_ports_until_scope_changes() {
         let source = include_str!("it.rs");
         let start = source.find("pub fn ItStandalone").expect("mount");
@@ -1648,5 +2135,135 @@ mod screen_tests {
         let usage = entry_for("acme", Some("/it/acme/usage/2026-12/item-1".to_owned()));
         let root = entry_for("acme", Some("/it/acme".to_owned()));
         assert_eq!(follow(&usage, &root), Some((Screen::Home, None)));
+    }
+
+    #[test]
+    fn back_forward_same_route_id_change_syncs_before_render_and_rekeys_entry_and_assignment() {
+        let entry_first = entry_for("acme", Some("/it/acme/entry/entry-1".to_owned()));
+        let entry_second = entry_for("acme", Some("/it/acme/entry/entry-2".to_owned()));
+        assert_eq!(
+            follow(&entry_first, &entry_second),
+            Some((Screen::Entry, Some(Link::Entry("entry-2".to_owned()))))
+        );
+        assert_eq!(
+            follow(&entry_second, &entry_first),
+            Some((Screen::Entry, Some(Link::Entry("entry-1".to_owned()))))
+        );
+        let assign_first = entry_for("acme", Some("/it/acme/assignment/assign-1".to_owned()));
+        let assign_second = entry_for("acme", Some("/it/acme/assignment/assign-2".to_owned()));
+        assert_eq!(
+            follow(&assign_first, &assign_second),
+            Some((
+                Screen::Assignment,
+                Some(Link::Assignment("assign-2".to_owned()))
+            ))
+        );
+        assert_eq!(
+            follow(&assign_second, &assign_first),
+            Some((
+                Screen::Assignment,
+                Some(Link::Assignment("assign-1".to_owned()))
+            ))
+        );
+        assert_eq!(follow(&entry_second, &entry_second), None);
+        let foreign = entry_for("acme", Some("/it/other/entry/entry-2".to_owned()));
+        assert_eq!(follow(&entry_second, &foreign), None);
+        let source = include_str!("it.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let start = source.find("pub fn ItStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let sync_at = mount
+            .find("seen_entry.set(entry.clone())")
+            .expect("in-render route sync");
+        let active_at = mount.find("let active = *screen.read();").expect("active screen");
+        assert!(gate_at < sync_at && sync_at < active_at);
+        assert!(!mount.contains("use_effect"));
+        for key in ["it-entry-{id}-{stamp}", "it-assignment-{id}-{stamp}"] {
+            let key_at = mount.find(key).expect("id-scoped detail key");
+            assert!(active_at < key_at, "{key} must rekey detail after the sync");
+        }
+    }
+
+    #[test]
+    fn choose_work_role_access_change_link_dispatches_only_in_slug_scope() {
+        let changed = crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/home".to_owned(),
+            changed: true,
+        };
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&notice=access-changed"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::RoleChoice(changed.clone()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&notice=access-changed"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::RoleChoice(changed.clone()))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &Entry::Link(Link::RoleChoice(changed.clone()))
+            ),
+            Some((Screen::RoleChoice, Some(Link::RoleChoice(changed))))
+        );
+        assert!(!Screen::all().contains(&Screen::RoleChoice));
+        assert_eq!(Screen::all().len(), 19);
+        assert_eq!(Screen::RoleChoice.key(), "it-role-choice");
+        assert_eq!(Screen::RoleChoice.label(), "Work role");
+        for raw in [
+            "/choose-work-role".to_owned(),
+            "/choose-work-role?companyId=co-acme".to_owned(),
+            "/choose-work-role?next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            "/choose-work-role/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co%20acme&next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fchoose-work-role".to_owned(),
+            "/holdings/other/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome"
+                .to_owned(),
+            "/holdings/acme/choose-work-role/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
+                .to_owned(),
+            "/holdings/acme/choose-work-role".to_owned(),
+            "/it/acme/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "foreign or malformed work role link must fail closed: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some(
+                    "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&notice=access-changed"
+                        .to_owned()
+                )
+            ),
+            Entry::Unavailable
+        );
+        let source = include_str!("it.rs");
+        let start = source.find("pub fn ItStandalone").expect("mount");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("role.company == role_company"));
+        assert!(mount.contains("HttpRolePort::new"));
+        assert!(mount.contains("role_company.clone()"));
+        assert!(mount.contains("RoleChoiceView"));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let role_at = mount.find("role.company == role_company").expect("role gate");
+        assert!(gate_at < role_at);
     }
 }
