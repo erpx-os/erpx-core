@@ -834,14 +834,33 @@ enum FinanceRecord {
     InvoiceSection(String, &'static str),
     Invoice(String),
     Journal(String),
+    FixedAsset(String),
     Payment(String),
     Refund(String),
+    Instrument(String),
+    InstrumentRun(String),
+    TaxEntry(String),
+    TaxCorrection(String),
+    TaxPackage(String),
+    BusinessBill(String),
+    BusinessContract(String),
+    FinanceRecognition(String),
+    AssetPolicyRun(String),
+    CalculationRun(String),
+    AccrualRun(String),
+    AccrualSchedule(String),
+    StatementPackage(String),
+    CollectionCase(String),
+    BankProfile(String),
+    SetupPolicy,
+    Books,
+    SalesSettings,
 }
 
 fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
     let href = row.href.as_deref()?;
     let path = href.split(['?', '#']).next()?;
-    let raw = path.strip_prefix('/')?;
+    let raw = path.strip_prefix('/').unwrap_or(path);
     if raw.contains("//") || raw.ends_with('/') {
         return None;
     }
@@ -894,23 +913,237 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
         _ if query_section.is_some() && query_section.as_deref() != Some("overview") => return None,
         _ => {}
     }
-    if parts.len() != 3 || parts[0] != "finance" {
-        return None;
+    let (record, id, section) = match parts.len() {
+        3 => {
+            let id = parts[2];
+            let record = match (parts[0], parts[1]) {
+                ("finance", "invoices") => FinanceRecord::Invoice(id.to_string()),
+                ("finance", "journals") => FinanceRecord::Journal(id.to_string()),
+                ("finance", "payments") => FinanceRecord::Payment(id.to_string()),
+                ("finance", "refunds") => FinanceRecord::Refund(id.to_string()),
+                ("finance", "setup") if id == "policy" => FinanceRecord::SetupPolicy,
+                ("finance", "setup") if id == "books" => FinanceRecord::Books,
+                ("record-details", "finance_instrument") => FinanceRecord::Instrument(id.to_string()),
+                ("record-details", "finance_instrument_run") => FinanceRecord::InstrumentRun(id.to_string()),
+                ("record-details", "finance_business_bill") => {
+                    FinanceRecord::BusinessBill(id.to_string())
+                }
+                ("record-details", "finance_business_contract") => {
+                    FinanceRecord::BusinessContract(id.to_string())
+                }
+                ("record-details", "finance_recognition") => {
+                    FinanceRecord::FinanceRecognition(id.to_string())
+                }
+                ("record-details", "finance_asset_policy_run") => {
+                    FinanceRecord::AssetPolicyRun(id.to_string())
+                }
+                ("record-details", "accrual_run") => FinanceRecord::AccrualRun(id.to_string()),
+                ("record-details", "accrual_schedule") => {
+                    FinanceRecord::AccrualSchedule(id.to_string())
+                }
+                ("record-details", "collection_case") => {
+                    FinanceRecord::CollectionCase(id.to_string())
+                }
+                ("record-details", "calculation_run") => FinanceRecord::CalculationRun(id.to_string()),
+                _ => return None,
+            };
+            (record, id, None)
+        }
+        4 => {
+            if parts[0] == "finance" && parts[1] == "cash" && parts[2] == "refunds" {
+                let id = parts[3];
+                (FinanceRecord::Refund(id.to_string()), id, None)
+            } else if parts[0] == "finance" && parts[1] == "cash" && parts[2] == "payments" {
+                let id = parts[3];
+                (FinanceRecord::Payment(id.to_string()), id, None)
+            } else if parts[0] == "finance" && parts[1] == "documents" && parts[2] == "invoices" {
+                let id = parts[3];
+                (FinanceRecord::Invoice(id.to_string()), id, None)
+            } else if parts[0] == "finance" && parts[1] == "accounting" && parts[2] == "journals" {
+                let id = parts[3];
+                (FinanceRecord::Journal(id.to_string()), id, None)
+            } else if parts[0] == "finance" && parts[1] == "accounting" && parts[2] == "assets" {
+                let id = parts[3];
+                (FinanceRecord::FixedAsset(id.to_string()), id, None)
+            } else if parts[0] == "finance"
+                && parts[1] == "reports"
+                && parts[2] == "statement-packages"
+            {
+                let id = parts[3];
+                (FinanceRecord::StatementPackage(id.to_string()), id, None)
+            } else if parts[0] == "finance"
+                && parts[2] == "setup"
+                && parts[3] == "policy"
+                && !slug.is_empty()
+                && parts[1] == slug
+            {
+                let id = parts[3];
+                (FinanceRecord::SetupPolicy, id, None)
+            } else if parts[0] == "finance"
+                && parts[1] == "documents"
+                && parts[2] == "sales"
+                && parts[3] == "settings"
+            {
+                let id = parts[3];
+                (FinanceRecord::SalesSettings, id, None)
+            } else if parts[0] == "finance"
+                && parts[2] == "setup"
+                && parts[3] == "books"
+                && !slug.is_empty()
+                && parts[1] == slug
+            {
+                let id = parts[3];
+                (FinanceRecord::Books, id, None)
+            } else if parts[0] == "finance"
+                && parts[2] == "sales"
+                && parts[3] == "settings"
+                && !slug.is_empty()
+                && parts[1] == slug
+            {
+                let id = parts[3];
+                (FinanceRecord::SalesSettings, id, None)
+            } else {
+                if parts[0] != "finance" || parts[1] != "tax" {
+                    return None;
+                }
+                let id = parts[3];
+                let record = match parts[2] {
+                    "entries" => FinanceRecord::TaxEntry(id.to_string()),
+                    "corrections" => FinanceRecord::TaxCorrection(id.to_string()),
+                    "packages" => FinanceRecord::TaxPackage(id.to_string()),
+                    _ => return None,
+                };
+                (record, id, None)
+            }
+        }
+        5 | 6 => {
+            if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == "cash"
+                && parts[2] == "refunds"
+            {
+                let id = parts[3];
+                (FinanceRecord::Refund(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == "cash"
+                && parts[2] == "payments"
+            {
+                let id = parts[3];
+                (FinanceRecord::Payment(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == "documents"
+                && parts[2] == "invoices"
+            {
+                let id = parts[3];
+                (FinanceRecord::Invoice(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == "accounting"
+                && parts[2] == "journals"
+            {
+                let id = parts[3];
+                (FinanceRecord::Journal(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == "accounting"
+                && parts[2] == "assets"
+            {
+                let id = parts[3];
+                (FinanceRecord::FixedAsset(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == "reports"
+                && parts[2] == "statement-packages"
+            {
+                let id = parts[3];
+                (FinanceRecord::StatementPackage(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == slug
+                && !slug.is_empty()
+                && parts[2] == "documents"
+                && parts[3] == "sales"
+                && parts[4] == "settings"
+            {
+                let id = parts[4];
+                (FinanceRecord::SalesSettings, id, None)
+            } else if parts[0] == "finance"
+                && parts[1] == "cash"
+                && parts[2] == "records"
+                && parts[3] == "collection_case"
+            {
+                let id = parts[4];
+                (
+                    FinanceRecord::CollectionCase(id.to_string()),
+                    id,
+                    parts.get(5).copied(),
+                )
+            } else if parts[0] == "finance"
+                && parts[1] == "cash"
+                && parts[2] == "records"
+                && parts[3] == "bank_profile"
+            {
+                let id = parts[4];
+                (
+                    FinanceRecord::BankProfile(id.to_string()),
+                    id,
+                    parts.get(5).copied(),
+                )
+            } else {
+                if parts[0] != "finance" || parts[1] != "accounting" {
+                    return None;
+                }
+                let id = parts[4];
+                let record = match (parts[2], parts[3]) {
+                    ("tax", "entries") => FinanceRecord::TaxEntry(id.to_string()),
+                    ("tax", "corrections") => FinanceRecord::TaxCorrection(id.to_string()),
+                    ("tax", "packages") => FinanceRecord::TaxPackage(id.to_string()),
+                    ("records", "finance_instrument") => FinanceRecord::Instrument(id.to_string()),
+                    ("records", "finance_instrument_run") => {
+                        FinanceRecord::InstrumentRun(id.to_string())
+                    }
+                    ("records", "finance_business_bill") => {
+                        FinanceRecord::BusinessBill(id.to_string())
+                    }
+                    ("records", "finance_business_contract") => {
+                        FinanceRecord::BusinessContract(id.to_string())
+                    }
+                    ("records", "finance_recognition") => {
+                        FinanceRecord::FinanceRecognition(id.to_string())
+                    }
+                    ("records", "finance_asset_policy_run") => {
+                        FinanceRecord::AssetPolicyRun(id.to_string())
+                    }
+                    ("records", "calculation_run") => FinanceRecord::CalculationRun(id.to_string()),
+                    ("records", "accrual_run") => FinanceRecord::AccrualRun(id.to_string()),
+                    ("records", "accrual_schedule") => {
+                        FinanceRecord::AccrualSchedule(id.to_string())
+                    }
+                    _ => return None,
+                };
+                (record, id, parts.get(5).copied())
+            }
+        }
+        _ => return None,
+    };
+    if let Some(section) = section {
+        if erpx_finance_product_ui::screens::record_section(Some(section)).is_none() {
+            return None;
+        }
     }
-    let id = parts[2];
     if !record_id_ok(id) {
         return None;
     }
-    if row.source_id.as_deref().is_some_and(|source| source != id) {
+    if !matches!(
+        &record,
+        FinanceRecord::SetupPolicy | FinanceRecord::Books | FinanceRecord::SalesSettings
+    ) && row.source_id.as_deref().is_some_and(|source| source != id)
+    {
         return None;
     }
-    match parts[1] {
-        "invoices" => Some(FinanceRecord::Invoice(id.to_owned())),
-        "journals" => Some(FinanceRecord::Journal(id.to_owned())),
-        "payments" => Some(FinanceRecord::Payment(id.to_owned())),
-        "refunds" => Some(FinanceRecord::Refund(id.to_owned())),
-        _ => None,
-    }
+    Some(record)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3787,8 +4020,10 @@ enum FinanceScreen {
     FixedAssets,
     Instruments,
     Sales,
+    SalesSettings,
     Reports,
     Setup,
+    Collections,
     Accounts,
     Today,
     App,
@@ -3814,6 +4049,8 @@ fn finance_screen(tab: erpx_finance_product_ui::FinanceTab) -> Option<FinanceScr
         erpx_finance_product_ui::FinanceTab::Payments => Some(FinanceScreen::Payments),
         erpx_finance_product_ui::FinanceTab::Bank => Some(FinanceScreen::Bank),
         erpx_finance_product_ui::FinanceTab::Periods => Some(FinanceScreen::Periods),
+        erpx_finance_product_ui::FinanceTab::Collections => Some(FinanceScreen::Collections),
+        erpx_finance_product_ui::FinanceTab::Setup => Some(FinanceScreen::Setup),
         _ => None,
     }
 }
@@ -3874,8 +4111,17 @@ fn today_open_tab_maps_only_approved_destinations() {
     );
     assert_eq!(today_dest(&item("")), None);
     assert_eq!(today_dest(&item("finance/unknown")), None);
+    assert_eq!(
+        today_dest(&item("finance/setup")),
+        open(FinanceTab::Setup, TodayFilter::All)
+    );
+    assert_eq!(today_dest(&item("finance/collections")), None);
     assert_eq!(finance_screen(FinanceTab::Today), None);
-    assert_eq!(finance_screen(FinanceTab::Collections), None);
+    assert_eq!(
+        finance_screen(FinanceTab::Collections),
+        Some(FinanceScreen::Collections)
+    );
+    assert_eq!(finance_screen(FinanceTab::Setup), Some(FinanceScreen::Setup));
 }
 
 #[cfg(test)]
@@ -3923,7 +4169,7 @@ fn InvoiceSectionView(port: FinPort, slug: String, id: String, section: String) 
 
 #[component]
 fn InvoiceRecordView(port: FinPort, slug: String, id: String) -> Element {
-    erpx_finance_product_ui::InvoiceRecord(port.0, slug, id)
+    erpx_finance_product_ui::InvoiceRecordPane(port.0, slug, id)
 }
 
 #[component]
@@ -4026,13 +4272,100 @@ fn FixedAssetsView(port: FinPort, slug: String) -> Element {
 }
 
 #[component]
+fn FixedAssetRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::FixedAssetRecord(port.0, slug, id)
+}
+
+#[component]
 fn InstrumentsView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::Instruments(port.0, slug)
 }
 
 #[component]
+fn InstrumentRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::InstrumentRecord(port.0, slug, id)
+}
+
+#[component]
+fn InstrumentRunRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::InstrumentRunRecord(port.0, slug, id)
+}
+
+#[component]
+fn TaxEntryRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::TaxEntryRecord(port.0, slug, id)
+}
+
+#[component]
+fn TaxCorrectionRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::TaxCorrectionRecord(port.0, slug, id)
+}
+
+#[component]
+fn TaxPackageRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::TaxPackageRecord(port.0, slug, id)
+}
+
+#[component]
+fn BusinessBillRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::BusinessBillRecord(port.0, slug, id)
+}
+
+#[component]
+fn BusinessContractRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::ContractRecord(port.0, slug, id)
+}
+
+#[component]
+fn FinanceRecognitionRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::screens::FinanceRecognitionRecordSection(
+        port.0, slug, id, None,
+    )
+}
+
+#[component]
+fn AssetPolicyRunRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::screens::AssetPolicyRunRecordSection(port.0, slug, id, None)
+}
+
+#[component]
+fn CalculationRunRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::CalculationRunRecordPaneSection(port.0, slug, id, None)
+}
+
+#[component]
+fn AccrualRunRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::AccrualRunRecordSection(port.0, slug, id, None)
+}
+
+#[component]
+fn AccrualScheduleRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::AccrualScheduleRecordSection(port.0, slug, id, None)
+}
+
+#[component]
+fn StatementPackageRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::screens::StatementPackageRecordPaneSection(port.0, slug, id, None)
+}
+
+#[component]
+fn CollectionCaseRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::CollectionCaseRecord(port.0, slug, id)
+}
+
+#[component]
+fn BankProfileRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::screens::BankProfileRecordSection(port.0, slug, id, None)
+}
+
+#[component]
 fn SalesView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::Sales(port.0, slug)
+}
+
+#[component]
+fn SalesSettingsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::SalesSettings(port.0, slug)
 }
 
 #[component]
@@ -4043,6 +4376,11 @@ fn FinanceReportsView(port: FinPort, slug: String) -> Element {
 #[component]
 fn SetupView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::Setup(port.0, slug)
+}
+
+#[component]
+fn CollectionsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Collections(port.0, slug)
 }
 
 #[component]
@@ -4147,12 +4485,12 @@ fn FinanceAppView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::FinanceApp(port.0, slug)
 }
 
-const FIN_IDS: [&str; 29] = [
+const FIN_IDS: [&str; 31] = [
     "fx-fin-0", "fx-fin-1", "fx-fin-2", "fx-fin-3", "fx-fin-4", "fx-fin-5", "fx-fin-6",
     "fx-fin-7", "fx-fin-8", "fx-fin-9", "fx-fin-10", "fx-fin-11", "fx-fin-12", "fx-fin-13",
     "fx-fin-14", "fx-fin-15", "fx-fin-16", "fx-fin-17", "fx-fin-18", "fx-fin-19", "fx-fin-20",
     "fx-fin-21", "fx-fin-22", "fx-fin-23", "fx-fin-24", "fx-fin-25", "fx-fin-26",
-    "fx-fin-27", "fx-fin-28",
+    "fx-fin-27", "fx-fin-28", "fx-fin-29", "fx-fin-30",
 ];
 
 #[component]
@@ -4503,6 +4841,26 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     span { class: "fx-tile-label", "Today" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
+                button {
+                    class: if now == FinanceScreen::Collections { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Collections { "true" } else { "false" },
+                    id: FIN_IDS[29],
+                    aria_label: "Open collections",
+                    onfocus: move |_| fin_focus.set(29),
+                    onclick: move |_| go.call(FinanceScreen::Collections),
+                    span { class: "fx-tile-label", "Collections" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::SalesSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::SalesSettings { "true" } else { "false" },
+                    id: FIN_IDS[30],
+                    aria_label: "Open sales settings",
+                    onfocus: move |_| fin_focus.set(30),
+                    onclick: move |_| go.call(FinanceScreen::SalesSettings),
+                    span { class: "fx-tile-label", "Sales settings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
             }
             match now {
                 FinanceScreen::Home => rsx! {
@@ -4669,11 +5027,17 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 FinanceScreen::Sales => rsx! {
                     SalesView { port: port.clone(), slug: slug.clone() }
                 },
+                FinanceScreen::SalesSettings => rsx! {
+                    SalesSettingsView { port: port.clone(), slug: slug.clone() }
+                },
                 FinanceScreen::Reports => rsx! {
                     FinanceReportsView { port: port.clone(), slug: slug.clone() }
                 },
                 FinanceScreen::Setup => rsx! {
                     SetupView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Collections => rsx! {
+                    CollectionsView { port: port.clone(), slug: slug.clone() }
                 },
                 FinanceScreen::Accounts => rsx! {
                     AccountsView { port: port.clone(), slug: slug.clone() }
@@ -4695,11 +5059,68 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 Some(FinanceRecord::Journal(id)) if !(now == FinanceScreen::Journal && journal.as_ref() == Some(id)) => rsx! {
                     JournalRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                 },
+                Some(FinanceRecord::FixedAsset(id)) => rsx! {
+                    FixedAssetRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
                 Some(FinanceRecord::Payment(id)) if !(now == FinanceScreen::Payment && payment.as_ref() == Some(id)) => rsx! {
                     PaymentRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                 },
                 Some(FinanceRecord::Refund(id)) if !(now == FinanceScreen::Refund && refund.as_ref() == Some(id)) => rsx! {
                     RefundRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::Instrument(id)) => rsx! {
+                    InstrumentRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::InstrumentRun(id)) => rsx! {
+                    InstrumentRunRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::TaxEntry(id)) => rsx! {
+                    TaxEntryRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::TaxCorrection(id)) => rsx! {
+                    TaxCorrectionRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::TaxPackage(id)) => rsx! {
+                    TaxPackageRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::BusinessBill(id)) => rsx! {
+                    BusinessBillRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::BusinessContract(id)) => rsx! {
+                    BusinessContractRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::FinanceRecognition(id)) => rsx! {
+                    FinanceRecognitionRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::AssetPolicyRun(id)) => rsx! {
+                    AssetPolicyRunRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::CalculationRun(id)) => rsx! {
+                    CalculationRunRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::AccrualRun(id)) => rsx! {
+                    AccrualRunRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::AccrualSchedule(id)) => rsx! {
+                    AccrualScheduleRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::StatementPackage(id)) => rsx! {
+                    StatementPackageRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::CollectionCase(id)) => rsx! {
+                    CollectionCaseRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::BankProfile(id)) => rsx! {
+                    BankProfileRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::SetupPolicy) if now != FinanceScreen::Setup => rsx! {
+                    SetupView { port: port.clone(), slug: slug.clone() }
+                },
+                Some(FinanceRecord::Books) if now != FinanceScreen::Books => rsx! {
+                    BookMappingsView { port: port.clone(), slug: slug.clone() }
+                },
+                Some(FinanceRecord::SalesSettings) if now != FinanceScreen::SalesSettings => rsx! {
+                    SalesSettingsView { port: port.clone(), slug: slug.clone() }
                 },
                 _ => rsx! {},
             }
@@ -34645,6 +35066,106 @@ mod tests {
             Some(FinanceRecord::Refund("ref-1".to_owned()))
         );
         assert_eq!(finance_record(&cash[2], "acme"), None);
+        let canon = snapshot(&[
+            fin_item(
+                16,
+                "Canonical refund section",
+                "finance · refund",
+                Some("/holdings/acme/@record/finance/cash/refunds/ref-1/overview"),
+                Some("ref-1"),
+            ),
+            fin_item(
+                17,
+                "Canonical refund bare",
+                "finance · refund",
+                Some("/holdings/acme/@record/finance/cash/refunds/ref-1?tab=allocations"),
+                Some("ref-1"),
+            ),
+            fin_item(
+                18,
+                "Holdings refund",
+                "finance · refund",
+                Some("/holdings/acme/finance/cash/refunds/ref-1/overview?recordSection=overview"),
+                Some("ref-1"),
+            ),
+            fin_item(
+                19,
+                "Other holding refund",
+                "finance · refund",
+                Some("/holdings/other/@record/finance/cash/refunds/ref-1/overview"),
+                Some("ref-1"),
+            ),
+            fin_item(
+                20,
+                "Refund bad section",
+                "finance · refund",
+                Some("/holdings/acme/@record/finance/cash/refunds/ref-1/history"),
+                Some("ref-1"),
+            ),
+            fin_item(
+                21,
+                "Refund canonical mismatch",
+                "finance · refund",
+                Some("/holdings/acme/@record/finance/cash/refunds/ref-9/overview"),
+                Some("ref-1"),
+            ),
+            fin_item(
+                22,
+                "Canonical payment",
+                "finance · payment",
+                Some("/holdings/acme/@record/finance/cash/payments/pay-1/overview"),
+                Some("pay-1"),
+            ),
+            fin_item(
+                23,
+                "Canonical payment bare",
+                "finance · payment",
+                Some("/holdings/acme/@record/finance/cash/payments/pay-1"),
+                Some("pay-1"),
+            ),
+            fin_item(
+                24,
+                "Payment bad section",
+                "finance · payment",
+                Some("/holdings/acme/@record/finance/cash/payments/pay-1/history"),
+                Some("pay-1"),
+            ),
+            fin_item(
+                25,
+                "Payment canonical mismatch",
+                "finance · payment",
+                Some("/holdings/acme/@record/finance/cash/payments/pay-9/overview"),
+                Some("pay-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&canon[0], "acme"),
+            Some(FinanceRecord::Refund("ref-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&canon[1], "acme"),
+            Some(FinanceRecord::Refund("ref-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&canon[2], "acme"),
+            Some(FinanceRecord::Refund("ref-1".to_owned()))
+        );
+        assert_eq!(finance_record(&canon[3], "acme"), None);
+        assert_eq!(finance_record(&canon[3], ""), None);
+        assert_eq!(finance_record(&canon[4], "acme"), None);
+        assert_eq!(finance_record(&canon[5], "acme"), None);
+        assert_eq!(
+            finance_record(&canon[6], "acme"),
+            Some(FinanceRecord::Payment("pay-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&canon[7], "acme"),
+            Some(FinanceRecord::Payment("pay-1".to_owned()))
+        );
+        assert_eq!(finance_record(&canon[6], "other"), None);
+        assert_eq!(finance_record(&canon[6], ""), None);
+        assert_eq!(finance_record(&canon[8], "acme"), None);
+        assert_eq!(finance_record(&canon[9], "acme"), None);
         let sectioned = snapshot(&[
             fin_item(
                 12,
@@ -34685,6 +35206,1554 @@ mod tests {
         );
         assert_eq!(finance_record(&sectioned[2], "acme"), None);
         assert_eq!(finance_record(&sectioned[3], "acme"), None);
+    }
+
+    #[test]
+    fn finance_record_reads_collection_case_and_setup_policy_destinations_only() {
+        let cases = snapshot(&[
+            fin_item(
+                1,
+                "Collection case",
+                "finance · collection case",
+                Some("/holdings/acme/finance/cash/records/collection_case/case-1"),
+                Some("case-1"),
+            ),
+            fin_item(
+                2,
+                "Collection case record",
+                "finance · collection case",
+                Some("/holdings/acme/@record/finance/cash/records/collection_case/case-1/overview"),
+                Some("case-1"),
+            ),
+            fin_item(
+                3,
+                "Collection case bad section",
+                "finance · collection case",
+                Some("/holdings/acme/finance/cash/records/collection_case/case-1/history"),
+                Some("case-1"),
+            ),
+            fin_item(
+                4,
+                "Other holding collection case",
+                "finance · collection case",
+                Some("/holdings/other/finance/cash/records/collection_case/case-1/overview"),
+                Some("case-1"),
+            ),
+            fin_item(
+                5,
+                "Collection case mismatch",
+                "finance · collection case",
+                Some("/holdings/acme/finance/cash/records/collection_case/case-9/overview"),
+                Some("case-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&cases[0], "acme"),
+            Some(FinanceRecord::CollectionCase("case-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&cases[1], "acme"),
+            Some(FinanceRecord::CollectionCase("case-1".to_owned()))
+        );
+        assert_eq!(finance_record(&cases[2], "acme"), None);
+        assert_eq!(finance_record(&cases[3], "acme"), None);
+        assert_eq!(finance_record(&cases[3], ""), None);
+        assert_eq!(finance_record(&cases[4], "acme"), None);
+        let setup = snapshot(&[
+            fin_item(
+                6,
+                "Finance setup policy",
+                "finance · setup",
+                Some("/holdings/acme/finance/setup/policy"),
+                None,
+            ),
+            fin_item(
+                7,
+                "Finance setup policy record",
+                "finance · setup",
+                Some("/holdings/acme/@record/finance/setup/policy?step=policy"),
+                Some("setup-task-1"),
+            ),
+            fin_item(
+                8,
+                "Finance setup policy short",
+                "finance · setup",
+                Some("/finance/acme/setup/policy"),
+                None,
+            ),
+            fin_item(
+                9,
+                "Other holding setup policy",
+                "finance · setup",
+                Some("/holdings/other/finance/setup/policy"),
+                None,
+            ),
+            fin_item(
+                10,
+                "Other short setup policy",
+                "finance · setup",
+                Some("/finance/other/setup/policy"),
+                None,
+            ),
+            fin_item(
+                11,
+                "Finance setup books",
+                "finance · setup",
+                Some("/holdings/acme/finance/setup/books"),
+                None,
+            ),
+            fin_item(
+                12,
+                "Finance setup policy extra",
+                "finance · setup",
+                Some("/holdings/acme/finance/setup/policy/extra"),
+                None,
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&setup[0], "acme"),
+            Some(FinanceRecord::SetupPolicy)
+        );
+        assert_eq!(
+            finance_record(&setup[1], "acme"),
+            Some(FinanceRecord::SetupPolicy)
+        );
+        assert_eq!(
+            finance_record(&setup[2], "acme"),
+            Some(FinanceRecord::SetupPolicy)
+        );
+        assert_eq!(finance_record(&setup[2], "other"), None);
+        assert_eq!(finance_record(&setup[2], ""), None);
+        assert_eq!(finance_record(&setup[3], "acme"), None);
+        assert_eq!(finance_record(&setup[4], "acme"), None);
+        assert_eq!(
+            finance_record(&setup[5], "acme"),
+            Some(FinanceRecord::Books)
+        );
+        assert_eq!(finance_record(&setup[6], "acme"), None);
+    }
+
+    #[test]
+    fn finance_record_reads_canonical_journal_and_fixed_asset_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                1,
+                "Canonical journal",
+                "finance · journal",
+                Some("/holdings/acme/finance/accounting/journals/jv-1"),
+                Some("jv-1"),
+            ),
+            fin_item(
+                2,
+                "Record journal",
+                "finance · journal",
+                Some("/holdings/acme/@record/finance/accounting/journals/jv-1"),
+                Some("jv-1"),
+            ),
+            fin_item(
+                3,
+                "Canonical journal section",
+                "finance · journal",
+                Some("/holdings/acme/finance/accounting/journals/jv-1/overview"),
+                Some("jv-1"),
+            ),
+            fin_item(
+                4,
+                "Record journal section",
+                "finance · journal",
+                Some("/holdings/acme/@record/finance/accounting/journals/jv-1/overview"),
+                Some("jv-1"),
+            ),
+            fin_item(
+                5,
+                "Journal bad section",
+                "finance · journal",
+                Some("/holdings/acme/finance/accounting/journals/jv-1/bogus"),
+                Some("jv-1"),
+            ),
+            fin_item(
+                6,
+                "Other holding journal",
+                "finance · journal",
+                Some("/holdings/other/finance/accounting/journals/jv-1"),
+                Some("jv-1"),
+            ),
+            fin_item(
+                7,
+                "Journal mismatch",
+                "finance · journal",
+                Some("/holdings/acme/finance/accounting/journals/jv-1"),
+                Some("jv-9"),
+            ),
+            fin_item(
+                8,
+                "Fixed asset section",
+                "finance · fixed asset",
+                Some("/holdings/acme/finance/accounting/assets/ast-1/overview"),
+                Some("ast-1"),
+            ),
+            fin_item(
+                9,
+                "Fixed asset bare",
+                "finance · fixed asset",
+                Some("/holdings/acme/finance/accounting/assets/ast-1"),
+                Some("ast-1"),
+            ),
+            fin_item(
+                10,
+                "Record fixed asset section",
+                "finance · fixed asset",
+                Some("/holdings/acme/@record/finance/accounting/assets/ast-1/overview"),
+                Some("ast-1"),
+            ),
+            fin_item(
+                11,
+                "Fixed asset bad section",
+                "finance · fixed asset",
+                Some("/holdings/acme/finance/accounting/assets/ast-1/bogus"),
+                Some("ast-1"),
+            ),
+            fin_item(
+                12,
+                "Fixed asset extra segment",
+                "finance · fixed asset",
+                Some("/holdings/acme/finance/accounting/assets/ast-1/overview/extra"),
+                Some("ast-1"),
+            ),
+            fin_item(
+                13,
+                "Other holding fixed asset",
+                "finance · fixed asset",
+                Some("/holdings/other/finance/accounting/assets/ast-1/overview"),
+                Some("ast-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::Journal("jv-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::Journal("jv-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::Journal("jv-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[3], "acme"),
+            Some(FinanceRecord::Journal("jv-1".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[4], "acme"), None);
+        assert_eq!(finance_record(&rows[5], "acme"), None);
+        assert_eq!(finance_record(&rows[6], "acme"), None);
+        assert_eq!(
+            finance_record(&rows[7], "acme"),
+            Some(FinanceRecord::FixedAsset("ast-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[8], "acme"),
+            Some(FinanceRecord::FixedAsset("ast-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[9], "acme"),
+            Some(FinanceRecord::FixedAsset("ast-1".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[10], "acme"), None);
+        assert_eq!(finance_record(&rows[11], "acme"), None);
+        assert_eq!(finance_record(&rows[12], "acme"), None);
+        assert_eq!(finance_record(&rows[0], ""), None);
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[7], "other"), None);
+        assert_eq!(finance_record(&rows[7], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_instrument_and_tax_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                21,
+                "Instrument",
+                "finance · instrument",
+                Some("/finance/accounting/records/finance_instrument/inst-1"),
+                Some("inst-1"),
+            ),
+            fin_item(
+                22,
+                "Instrument run",
+                "finance · instrument run",
+                Some("/holdings/acme/@record/finance/accounting/records/finance_instrument_run/run-1/overview"),
+                Some("run-1"),
+            ),
+            fin_item(
+                23,
+                "Instrument legacy",
+                "finance · instrument",
+                Some("record-details/finance_instrument/inst-2"),
+                Some("inst-2"),
+            ),
+            fin_item(
+                24,
+                "Tax entry",
+                "finance · tax",
+                Some("/finance/tax/entries/tax-1"),
+                Some("tax-1"),
+            ),
+            fin_item(
+                25,
+                "Tax correction",
+                "finance · tax",
+                Some("/holdings/acme/finance/accounting/tax/corrections/tax-2"),
+                Some("tax-2"),
+            ),
+            fin_item(
+                26,
+                "Tax package",
+                "finance · tax",
+                Some("/finance/accounting/tax/packages/tax-3/overview"),
+                Some("tax-3"),
+            ),
+            fin_item(
+                27,
+                "Foreign instrument",
+                "finance · instrument",
+                Some("/holdings/other/finance/accounting/records/finance_instrument/inst-1"),
+                Some("inst-1"),
+            ),
+            fin_item(
+                28,
+                "Bad section",
+                "finance · tax",
+                Some("/finance/accounting/tax/entries/tax-1/history"),
+                Some("tax-1"),
+            ),
+            fin_item(
+                29,
+                "Mismatch",
+                "finance · tax",
+                Some("/finance/tax/packages/tax-9"),
+                Some("tax-3"),
+            ),
+            fin_item(
+                30,
+                "Extra segment",
+                "finance · instrument",
+                Some("/finance/accounting/records/finance_instrument/inst-1/overview/extra"),
+                Some("inst-1"),
+            ),
+            fin_item(
+                31,
+                "List href",
+                "finance · tax",
+                Some("/finance/tax/entries"),
+                Some("tax-1"),
+            ),
+            fin_item(
+                32,
+                "Tax package record",
+                "finance · tax",
+                Some("/holdings/acme/@record/finance/accounting/tax/packages/tax-4/overview"),
+                Some("tax-4"),
+            ),
+            fin_item(
+                33,
+                "Tax package record bad section",
+                "finance · tax",
+                Some("/holdings/acme/@record/finance/accounting/tax/packages/tax-4/history"),
+                Some("tax-4"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::Instrument("inst-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::InstrumentRun("run-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::Instrument("inst-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[3], "acme"),
+            Some(FinanceRecord::TaxEntry("tax-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[4], "acme"),
+            Some(FinanceRecord::TaxCorrection("tax-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[5], "acme"),
+            Some(FinanceRecord::TaxPackage("tax-3".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[6], "acme"), None);
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+        assert_eq!(finance_record(&rows[7], "acme"), None);
+        assert_eq!(finance_record(&rows[8], "acme"), None);
+        assert_eq!(finance_record(&rows[9], "acme"), None);
+        assert_eq!(finance_record(&rows[10], "acme"), None);
+        assert_eq!(
+            finance_record(&rows[11], "acme"),
+            Some(FinanceRecord::TaxPackage("tax-4".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[12], "acme"), None);
+        assert_eq!(finance_record(&rows[11], "other"), None);
+        assert_eq!(finance_record(&rows[11], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_business_bill_and_contract_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                41,
+                "Business bill",
+                "finance · business bill",
+                Some("/finance/accounting/records/finance_business_bill/bill-1"),
+                Some("bill-1"),
+            ),
+            fin_item(
+                42,
+                "Business contract",
+                "finance · business contract",
+                Some("/holdings/acme/@record/finance/accounting/records/finance_business_contract/con-1/overview"),
+                Some("con-1"),
+            ),
+            fin_item(
+                43,
+                "Business contract no source",
+                "finance · business contract",
+                Some("/holdings/acme/finance/accounting/records/finance_business_contract/con-2"),
+                None,
+            ),
+            fin_item(
+                44,
+                "Bare kind",
+                "finance · business bill",
+                Some("/finance/accounting/records/business_bill/bill-1"),
+                Some("bill-1"),
+            ),
+            fin_item(
+                45,
+                "Foreign bill",
+                "finance · business bill",
+                Some("/holdings/other/finance/accounting/records/finance_business_bill/bill-1"),
+                Some("bill-1"),
+            ),
+            fin_item(
+                46,
+                "Bad section",
+                "finance · business bill",
+                Some("/finance/accounting/records/finance_business_bill/bill-1/history"),
+                Some("bill-1"),
+            ),
+            fin_item(
+                47,
+                "Mismatch",
+                "finance · business contract",
+                Some("/finance/accounting/records/finance_business_contract/con-9"),
+                Some("con-1"),
+            ),
+            fin_item(
+                48,
+                "Dot id",
+                "finance · business contract",
+                Some("/finance/accounting/records/finance_business_contract/.."),
+                Some(".."),
+            ),
+            fin_item(
+                49,
+                "Space id",
+                "finance · business bill",
+                Some("/finance/accounting/records/finance_business_bill/has space"),
+                Some("has space"),
+            ),
+            fin_item(
+                50,
+                "Padded id",
+                "finance · business bill",
+                Some("/finance/accounting/records/finance_business_bill/bill-1 "),
+                Some("bill-1 "),
+            ),
+            fin_item(
+                51,
+                "Backslash id",
+                "finance · business bill",
+                Some("/finance/accounting/records/finance_business_bill/bill\\1"),
+                Some("bill\\1"),
+            ),
+            fin_item(
+                52,
+                "Empty id",
+                "finance · business contract",
+                Some("/finance/accounting/records/finance_business_contract/"),
+                Some("con-1"),
+            ),
+            fin_item(
+                53,
+                "Group edition",
+                "finance · group edition",
+                Some("/finance/accounting/records/finance_group_edition/grp-1"),
+                Some("grp-1"),
+            ),
+            fin_item(
+                54,
+                "Extra segment",
+                "finance · business bill",
+                Some("/finance/accounting/records/finance_business_bill/bill-1/overview/extra"),
+                Some("bill-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::BusinessBill("bill-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::BusinessContract("con-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::BusinessContract("con-2".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[3], "acme"), None);
+        assert_eq!(finance_record(&rows[4], "acme"), None);
+        assert_eq!(finance_record(&rows[5], "acme"), None);
+        assert_eq!(finance_record(&rows[6], "acme"), None);
+        assert_eq!(finance_record(&rows[7], "acme"), None);
+        assert_eq!(finance_record(&rows[8], "acme"), None);
+        assert_eq!(finance_record(&rows[9], "acme"), None);
+        assert_eq!(finance_record(&rows[10], "acme"), None);
+        assert_eq!(finance_record(&rows[11], "acme"), None);
+        assert_eq!(finance_record(&rows[12], "acme"), None);
+        assert_eq!(finance_record(&rows[13], "acme"), None);
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_bare_record_details_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                61,
+                "Bare business bill",
+                "finance · business bill",
+                Some("record-details/finance_business_bill/bill-2"),
+                Some("bill-2"),
+            ),
+            fin_item(
+                62,
+                "Bare business contract",
+                "finance · business contract",
+                Some("/holdings/acme/record-details/finance_business_contract/con-2"),
+                Some("con-2"),
+            ),
+            fin_item(
+                63,
+                "Bare accrual run",
+                "finance · accrual run",
+                Some("record-details/accrual_run/run-2"),
+                Some("run-2"),
+            ),
+            fin_item(
+                64,
+                "Bare accrual schedule",
+                "finance · accrual schedule",
+                Some("/record-details/accrual_schedule/sched-2"),
+                Some("sched-2"),
+            ),
+            fin_item(
+                65,
+                "Bare collection case",
+                "finance · collection case",
+                Some("record-details/collection_case/case-2"),
+                Some("case-2"),
+            ),
+            fin_item(
+                66,
+                "Foreign bill",
+                "finance · business bill",
+                Some("/holdings/other/record-details/finance_business_bill/bill-2"),
+                Some("bill-2"),
+            ),
+            fin_item(
+                67,
+                "Mismatch",
+                "finance · accrual run",
+                Some("record-details/accrual_run/run-9"),
+                Some("run-2"),
+            ),
+            fin_item(
+                68,
+                "Dot id",
+                "finance · collection case",
+                Some("record-details/collection_case/.."),
+                Some(".."),
+            ),
+            fin_item(
+                69,
+                "Unsupported kind",
+                "finance · group edition",
+                Some("record-details/finance_group_edition/grp-2"),
+                Some("grp-2"),
+            ),
+            fin_item(
+                70,
+                "Bare section form",
+                "finance · accrual run",
+                Some("record-details/accrual_run/run-2/overview"),
+                Some("run-2"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::BusinessBill("bill-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::BusinessContract("con-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::AccrualRun("run-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[3], "acme"),
+            Some(FinanceRecord::AccrualSchedule("sched-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[4], "acme"),
+            Some(FinanceRecord::CollectionCase("case-2".to_owned()))
+        );
+        for row in &rows[5..] {
+            assert_eq!(finance_record(row, "acme"), None);
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_calculation_run_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                61,
+                "Calculation run",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/run-1"),
+                Some("run-1"),
+            ),
+            fin_item(
+                62,
+                "Calculation run section",
+                "finance · calculation run",
+                Some("/holdings/acme/@record/finance/accounting/records/calculation_run/run-2/overview"),
+                Some("run-2"),
+            ),
+            fin_item(
+                63,
+                "Calculation run legacy",
+                "finance · calculation run",
+                Some("record-details/calculation_run/run-3"),
+                Some("run-3"),
+            ),
+            fin_item(
+                64,
+                "Calculation run no source",
+                "finance · calculation run",
+                Some("/holdings/acme/finance/accounting/records/calculation_run/run-4"),
+                None,
+            ),
+            fin_item(
+                65,
+                "Prefixed kind",
+                "finance · calculation run",
+                Some("/finance/accounting/records/finance_calculation_run/run-1"),
+                Some("run-1"),
+            ),
+            fin_item(
+                66,
+                "Foreign run",
+                "finance · calculation run",
+                Some("/holdings/other/finance/accounting/records/calculation_run/run-1"),
+                Some("run-1"),
+            ),
+            fin_item(
+                67,
+                "Bad section",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/run-1/history"),
+                Some("run-1"),
+            ),
+            fin_item(
+                68,
+                "Mismatch",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/run-9"),
+                Some("run-1"),
+            ),
+            fin_item(
+                69,
+                "Dot id",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/.."),
+                Some(".."),
+            ),
+            fin_item(
+                70,
+                "Space id",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/has space"),
+                Some("has space"),
+            ),
+            fin_item(
+                71,
+                "Padded id",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/run-1 "),
+                Some("run-1 "),
+            ),
+            fin_item(
+                72,
+                "Backslash id",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/run\\1"),
+                Some("run\\1"),
+            ),
+            fin_item(
+                73,
+                "Empty id",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/"),
+                Some("run-1"),
+            ),
+            fin_item(
+                74,
+                "Extra segment",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run/run-1/overview/extra"),
+                Some("run-1"),
+            ),
+            fin_item(
+                75,
+                "List href",
+                "finance · calculation run",
+                Some("/finance/accounting/records/calculation_run"),
+                Some("run-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::CalculationRun("run-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::CalculationRun("run-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::CalculationRun("run-3".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[3], "acme"),
+            Some(FinanceRecord::CalculationRun("run-4".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[4], "acme"), None);
+        assert_eq!(finance_record(&rows[5], "acme"), None);
+        assert_eq!(finance_record(&rows[6], "acme"), None);
+        assert_eq!(finance_record(&rows[7], "acme"), None);
+        assert_eq!(finance_record(&rows[8], "acme"), None);
+        assert_eq!(finance_record(&rows[9], "acme"), None);
+        assert_eq!(finance_record(&rows[10], "acme"), None);
+        assert_eq!(finance_record(&rows[11], "acme"), None);
+        assert_eq!(finance_record(&rows[12], "acme"), None);
+        assert_eq!(finance_record(&rows[13], "acme"), None);
+        assert_eq!(finance_record(&rows[14], "acme"), None);
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_accrual_run_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                91,
+                "Accrual run",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/run-1"),
+                Some("run-1"),
+            ),
+            fin_item(
+                92,
+                "Accrual run section",
+                "finance · accrual run",
+                Some("/holdings/acme/@record/finance/accounting/records/accrual_run/run-2/overview"),
+                Some("run-2"),
+            ),
+            fin_item(
+                93,
+                "Accrual run no source",
+                "finance · accrual run",
+                Some("/holdings/acme/finance/accounting/records/accrual_run/run-3/overview"),
+                None,
+            ),
+            fin_item(
+                94,
+                "Prefixed kind",
+                "finance · accrual run",
+                Some("/finance/accounting/records/finance_accrual_run/run-1"),
+                Some("run-1"),
+            ),
+            fin_item(
+                95,
+                "Foreign run",
+                "finance · accrual run",
+                Some("/holdings/other/finance/accounting/records/accrual_run/run-1/overview"),
+                Some("run-1"),
+            ),
+            fin_item(
+                96,
+                "Bad section",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/run-1/history"),
+                Some("run-1"),
+            ),
+            fin_item(
+                97,
+                "Mismatch",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/run-9/overview"),
+                Some("run-1"),
+            ),
+            fin_item(
+                98,
+                "Dot id",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/../overview"),
+                Some(".."),
+            ),
+            fin_item(
+                99,
+                "Space id",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/has space/overview"),
+                Some("has space"),
+            ),
+            fin_item(
+                100,
+                "Padded id",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/run-1 /overview"),
+                Some("run-1 "),
+            ),
+            fin_item(
+                101,
+                "Backslash id",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/run\\1/overview"),
+                Some("run\\1"),
+            ),
+            fin_item(
+                102,
+                "Empty id",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/"),
+                Some("run-1"),
+            ),
+            fin_item(
+                103,
+                "Extra segment",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run/run-1/overview/extra"),
+                Some("run-1"),
+            ),
+            fin_item(
+                104,
+                "List href",
+                "finance · accrual run",
+                Some("/finance/accounting/records/accrual_run"),
+                Some("run-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::AccrualRun("run-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::AccrualRun("run-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::AccrualRun("run-3".to_owned()))
+        );
+        for row in &rows[3..] {
+            assert_eq!(finance_record(row, "acme"), None);
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_recognition_and_asset_policy_run_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(401, "Recognition", "finance · recognition", Some("/finance/accounting/records/finance_recognition/rec-1"), Some("rec-1")),
+            fin_item(402, "Recognition section", "finance · recognition", Some("/holdings/acme/@record/finance/accounting/records/finance_recognition/rec-2/overview"), Some("rec-2")),
+            fin_item(403, "Recognition legacy", "finance · recognition", Some("/record-details/finance_recognition/rec-3"), Some("rec-3")),
+            fin_item(404, "Asset policy run", "finance · asset policy run", Some("/finance/accounting/records/finance_asset_policy_run/prun-1"), Some("prun-1")),
+            fin_item(405, "Asset policy run section", "finance · asset policy run", Some("/holdings/acme/@record/finance/accounting/records/finance_asset_policy_run/prun-2/overview"), Some("prun-2")),
+            fin_item(406, "Asset policy run legacy", "finance · asset policy run", Some("/record-details/finance_asset_policy_run/prun-3"), Some("prun-3")),
+            fin_item(407, "Foreign recognition", "finance · recognition", Some("/holdings/other/finance/accounting/records/finance_recognition/rec-1/overview"), Some("rec-1")),
+            fin_item(408, "Run bad section", "finance · asset policy run", Some("/finance/accounting/records/finance_asset_policy_run/prun-1/history"), Some("prun-1")),
+            fin_item(409, "Recognition mismatch", "finance · recognition", Some("/finance/accounting/records/finance_recognition/rec-9/overview"), Some("rec-1")),
+            fin_item(410, "Prefixed run kind", "finance · asset policy run", Some("/finance/accounting/records/asset_policy_run/prun-1"), Some("prun-1")),
+            fin_item(411, "Run list href", "finance · asset policy run", Some("/finance/accounting/records/finance_asset_policy_run"), Some("prun-1")),
+            fin_item(412, "Recognition dot id", "finance · recognition", Some("/finance/accounting/records/finance_recognition/../overview"), Some("..")),
+        ]);
+        assert_eq!(finance_record(&rows[0], "acme"), Some(FinanceRecord::FinanceRecognition("rec-1".to_owned())));
+        assert_eq!(finance_record(&rows[1], "acme"), Some(FinanceRecord::FinanceRecognition("rec-2".to_owned())));
+        assert_eq!(finance_record(&rows[2], "acme"), Some(FinanceRecord::FinanceRecognition("rec-3".to_owned())));
+        assert_eq!(finance_record(&rows[3], "acme"), Some(FinanceRecord::AssetPolicyRun("prun-1".to_owned())));
+        assert_eq!(finance_record(&rows[4], "acme"), Some(FinanceRecord::AssetPolicyRun("prun-2".to_owned())));
+        assert_eq!(finance_record(&rows[5], "acme"), Some(FinanceRecord::AssetPolicyRun("prun-3".to_owned())));
+        for row in &rows[6..] {
+            assert_eq!(finance_record(row, "acme"), None, "{}", row.title);
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_accrual_schedule_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                201,
+                "Accrual schedule",
+                "finance · accrual schedule",
+                Some("/finance/accounting/records/accrual_schedule/sched-1"),
+                Some("sched-1"),
+            ),
+            fin_item(
+                202,
+                "Accrual schedule section",
+                "finance · accrual schedule",
+                Some("/holdings/acme/@record/finance/accounting/records/accrual_schedule/sched-2/overview"),
+                Some("sched-2"),
+            ),
+            fin_item(
+                203,
+                "Accrual schedule no source",
+                "finance · accrual schedule",
+                Some("/holdings/acme/finance/accounting/records/accrual_schedule/sched-3/overview"),
+                None,
+            ),
+            fin_item(
+                204,
+                "Foreign schedule",
+                "finance · accrual schedule",
+                Some("/holdings/other/finance/accounting/records/accrual_schedule/sched-1/overview"),
+                Some("sched-1"),
+            ),
+            fin_item(
+                205,
+                "Bad section",
+                "finance · accrual schedule",
+                Some("/finance/accounting/records/accrual_schedule/sched-1/history"),
+                Some("sched-1"),
+            ),
+            fin_item(
+                206,
+                "Mismatch",
+                "finance · accrual schedule",
+                Some("/finance/accounting/records/accrual_schedule/sched-9/overview"),
+                Some("sched-1"),
+            ),
+            fin_item(
+                207,
+                "Dot id",
+                "finance · accrual schedule",
+                Some("/finance/accounting/records/accrual_schedule/../overview"),
+                Some(".."),
+            ),
+            fin_item(
+                208,
+                "Hyphenated kind",
+                "finance · accrual schedule",
+                Some("/finance/accounting/records/accrual-schedule/sched-1/overview"),
+                Some("sched-1"),
+            ),
+            fin_item(
+                209,
+                "Extra segment",
+                "finance · accrual schedule",
+                Some("/finance/accounting/records/accrual_schedule/sched-1/overview/extra"),
+                Some("sched-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::AccrualSchedule("sched-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::AccrualSchedule("sched-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::AccrualSchedule("sched-3".to_owned()))
+        );
+        for row in &rows[3..] {
+            assert_eq!(finance_record(row, "acme"), None);
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_bank_profile_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                211,
+                "Bank profile",
+                "finance · bank profile",
+                Some("/finance/cash/records/bank_profile/prof-1"),
+                Some("prof-1"),
+            ),
+            fin_item(
+                212,
+                "Bank profile section",
+                "finance · bank profile",
+                Some("/holdings/acme/@record/finance/cash/records/bank_profile/prof-2/overview"),
+                Some("prof-2"),
+            ),
+            fin_item(
+                213,
+                "Bank profile no source",
+                "finance · bank profile",
+                Some("/holdings/acme/finance/cash/records/bank_profile/prof-3/overview"),
+                None,
+            ),
+            fin_item(
+                214,
+                "Foreign profile",
+                "finance · bank profile",
+                Some("/holdings/other/finance/cash/records/bank_profile/prof-1/overview"),
+                Some("prof-1"),
+            ),
+            fin_item(
+                215,
+                "Bad section",
+                "finance · bank profile",
+                Some("/finance/cash/records/bank_profile/prof-1/history"),
+                Some("prof-1"),
+            ),
+            fin_item(
+                216,
+                "Mismatch",
+                "finance · bank profile",
+                Some("/finance/cash/records/bank_profile/prof-9/overview"),
+                Some("prof-1"),
+            ),
+            fin_item(
+                217,
+                "Dot id",
+                "finance · bank profile",
+                Some("/finance/cash/records/bank_profile/../overview"),
+                Some(".."),
+            ),
+            fin_item(
+                218,
+                "Hyphenated kind",
+                "finance · bank profile",
+                Some("/finance/cash/records/bank-profile/prof-1/overview"),
+                Some("prof-1"),
+            ),
+            fin_item(
+                219,
+                "Extra segment",
+                "finance · bank profile",
+                Some("/finance/cash/records/bank_profile/prof-1/overview/extra"),
+                Some("prof-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::BankProfile("prof-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::BankProfile("prof-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::BankProfile("prof-3".to_owned()))
+        );
+        for row in &rows[3..] {
+            assert_eq!(finance_record(row, "acme"), None);
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("BankProfileRecordSection(port.0, slug, id, None)"));
+        assert!(source.contains("Some(FinanceRecord::BankProfile(id)) => rsx! {"));
+        assert!(source.contains("BankProfileRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"));
+    }
+
+    #[test]
+    fn finance_record_reads_statement_package_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                111,
+                "Statement package",
+                "finance · statement package",
+                Some("/finance/reports/statement-packages/pkg-1"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                112,
+                "Statement package record",
+                "finance · statement package",
+                Some("/holdings/acme/@record/finance/reports/statement-packages/pkg-2"),
+                Some("pkg-2"),
+            ),
+            fin_item(
+                113,
+                "Statement package section",
+                "finance · statement package",
+                Some("/holdings/acme/finance/reports/statement-packages/pkg-3/overview"),
+                Some("pkg-3"),
+            ),
+            fin_item(
+                114,
+                "Statement package no source",
+                "finance · statement package",
+                Some("/holdings/acme/@record/finance/reports/statement-packages/pkg-4/overview"),
+                None,
+            ),
+            fin_item(
+                115,
+                "Singular kind",
+                "finance · statement package",
+                Some("/finance/reports/statement-package/pkg-1"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                116,
+                "Foreign package",
+                "finance · statement package",
+                Some("/holdings/other/@record/finance/reports/statement-packages/pkg-1"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                117,
+                "Bad section",
+                "finance · statement package",
+                Some("/holdings/acme/finance/reports/statement-packages/pkg-1/history"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                118,
+                "Mismatch",
+                "finance · statement package",
+                Some("/holdings/acme/@record/finance/reports/statement-packages/pkg-9/overview"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                119,
+                "Dot id",
+                "finance · statement package",
+                Some("/finance/reports/statement-packages/../overview"),
+                Some(".."),
+            ),
+            fin_item(
+                120,
+                "Space id",
+                "finance · statement package",
+                Some("/finance/reports/statement-packages/has space/overview"),
+                Some("has space"),
+            ),
+            fin_item(
+                121,
+                "Padded id",
+                "finance · statement package",
+                Some("/finance/reports/statement-packages/pkg-1 /overview"),
+                Some("pkg-1 "),
+            ),
+            fin_item(
+                122,
+                "Backslash id",
+                "finance · statement package",
+                Some("/finance/reports/statement-packages/pkg\\1/overview"),
+                Some("pkg\\1"),
+            ),
+            fin_item(
+                123,
+                "Empty id",
+                "finance · statement package",
+                Some("/finance/reports/statement-packages/"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                124,
+                "Extra segment",
+                "finance · statement package",
+                Some("/finance/reports/statement-packages/pkg-1/overview/extra"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                125,
+                "List href",
+                "finance · statement package",
+                Some("/holdings/acme/finance/reports/statement-packages"),
+                Some("pkg-1"),
+            ),
+            fin_item(
+                126,
+                "Misplaced record",
+                "finance · statement package",
+                Some("/finance/@record/reports/statement-packages/pkg-1/overview"),
+                Some("pkg-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::StatementPackage("pkg-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::StatementPackage("pkg-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::StatementPackage("pkg-3".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[3], "acme"),
+            Some(FinanceRecord::StatementPackage("pkg-4".to_owned()))
+        );
+        for row in &rows[4..] {
+            assert_eq!(finance_record(row, "acme"), None);
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_documents_invoice_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                81,
+                "Documents invoice",
+                "finance · invoice",
+                Some("/finance/documents/invoices/inv-1"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                82,
+                "Documents invoice section",
+                "finance · invoice",
+                Some("/finance/documents/invoices/inv-1/overview"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                83,
+                "Documents invoice holdings",
+                "finance · invoice",
+                Some("/holdings/acme/finance/documents/invoices/inv-2/overview?tab=pay"),
+                Some("inv-2"),
+            ),
+            fin_item(
+                84,
+                "Documents invoice record",
+                "finance · invoice",
+                Some("/holdings/acme/@record/finance/documents/invoices/inv-3/overview"),
+                Some("inv-3"),
+            ),
+            fin_item(
+                85,
+                "Documents invoice record bare",
+                "finance · invoice",
+                Some("/holdings/acme/@record/finance/documents/invoices/inv-4"),
+                None,
+            ),
+            fin_item(
+                86,
+                "Foreign invoice",
+                "finance · invoice",
+                Some("/holdings/other/finance/documents/invoices/inv-1/overview"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                87,
+                "Bad section",
+                "finance · invoice",
+                Some("/holdings/acme/finance/documents/invoices/inv-1/history"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                88,
+                "Cased section",
+                "finance · invoice",
+                Some("/holdings/acme/@record/finance/documents/invoices/inv-1/Overview"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                89,
+                "Mismatch",
+                "finance · invoice",
+                Some("/finance/documents/invoices/inv-9/overview"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                90,
+                "Dot id",
+                "finance · invoice",
+                Some("/finance/documents/invoices/../overview"),
+                Some(".."),
+            ),
+            fin_item(
+                91,
+                "Space id",
+                "finance · invoice",
+                Some("/finance/documents/invoices/has space/overview"),
+                Some("has space"),
+            ),
+            fin_item(
+                92,
+                "Padded id",
+                "finance · invoice",
+                Some("/finance/documents/invoices/inv-1 /overview"),
+                Some("inv-1 "),
+            ),
+            fin_item(
+                93,
+                "Backslash id",
+                "finance · invoice",
+                Some("/finance/documents/invoices/inv\\1/overview"),
+                Some("inv\\1"),
+            ),
+            fin_item(
+                94,
+                "Empty id",
+                "finance · invoice",
+                Some("/finance/documents/invoices//overview"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                95,
+                "List href",
+                "finance · invoice",
+                Some("/finance/documents/invoices"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                96,
+                "Extra segment",
+                "finance · invoice",
+                Some("/finance/documents/invoices/inv-1/overview/extra"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                97,
+                "Wrong kind",
+                "finance · invoice",
+                Some("/finance/documents/invoice/inv-1/overview"),
+                Some("inv-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::Invoice("inv-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::InvoiceSection("inv-1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::InvoiceSection("inv-2".to_owned(), "overview"))
+        );
+        assert_eq!(
+            finance_record(&rows[3], "acme"),
+            Some(FinanceRecord::InvoiceSection("inv-3".to_owned(), "overview"))
+        );
+        assert_eq!(
+            finance_record(&rows[4], "acme"),
+            Some(FinanceRecord::Invoice("inv-4".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[5], "acme"), None);
+        assert_eq!(finance_record(&rows[6], "acme"), None);
+        assert_eq!(finance_record(&rows[7], "acme"), None);
+        assert_eq!(finance_record(&rows[8], "acme"), None);
+        assert_eq!(finance_record(&rows[9], "acme"), None);
+        assert_eq!(finance_record(&rows[10], "acme"), None);
+        assert_eq!(finance_record(&rows[11], "acme"), None);
+        assert_eq!(finance_record(&rows[12], "acme"), None);
+        assert_eq!(finance_record(&rows[13], "acme"), None);
+        assert_eq!(finance_record(&rows[14], "acme"), None);
+        assert_eq!(finance_record(&rows[15], "acme"), None);
+        assert_eq!(finance_record(&rows[16], "acme"), None);
+        assert_eq!(finance_record(&rows[3], "other"), None);
+        assert_eq!(finance_record(&rows[3], ""), None);
+    }
+
+    #[test]
+    fn finance_record_reads_books_and_sales_settings_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(201, "Books", "finance · setup", Some("/finance/setup/books"), None),
+            fin_item(
+                202,
+                "Books holdings",
+                "finance · setup",
+                Some("/holdings/acme/finance/setup/books"),
+                None,
+            ),
+            fin_item(
+                203,
+                "Books record",
+                "finance · setup",
+                Some("/holdings/acme/@record/finance/setup/books?step=books"),
+                Some("setup-task-2"),
+            ),
+            fin_item(
+                204,
+                "Books short",
+                "finance · setup",
+                Some("/finance/acme/setup/books"),
+                None,
+            ),
+            fin_item(
+                205,
+                "Sales settings",
+                "finance · sales",
+                Some("/finance/documents/sales/settings"),
+                None,
+            ),
+            fin_item(
+                206,
+                "Sales settings holdings",
+                "finance · sales",
+                Some("/holdings/acme/finance/documents/sales/settings"),
+                None,
+            ),
+            fin_item(
+                207,
+                "Sales settings short",
+                "finance · sales",
+                Some("/finance/acme/sales/settings"),
+                None,
+            ),
+            fin_item(
+                208,
+                "Sales settings short documents",
+                "finance · sales",
+                Some("/finance/acme/documents/sales/settings"),
+                None,
+            ),
+            fin_item(
+                209,
+                "Sales settings record",
+                "finance · sales",
+                Some("/holdings/acme/@record/finance/documents/sales/settings"),
+                Some("sales-task-1"),
+            ),
+            fin_item(
+                210,
+                "Foreign books",
+                "finance · setup",
+                Some("/holdings/other/finance/setup/books"),
+                None,
+            ),
+            fin_item(
+                211,
+                "Foreign sales settings",
+                "finance · sales",
+                Some("/holdings/other/finance/documents/sales/settings"),
+                None,
+            ),
+            fin_item(
+                212,
+                "Other short books",
+                "finance · setup",
+                Some("/finance/other/setup/books"),
+                None,
+            ),
+            fin_item(
+                213,
+                "Other short sales settings",
+                "finance · sales",
+                Some("/finance/other/sales/settings"),
+                None,
+            ),
+            fin_item(
+                214,
+                "Books extra",
+                "finance · setup",
+                Some("/finance/setup/books/extra"),
+                None,
+            ),
+            fin_item(
+                215,
+                "Sales settings extra",
+                "finance · sales",
+                Some("/finance/documents/sales/settings/extra"),
+                None,
+            ),
+            fin_item(
+                216,
+                "Sales bogus",
+                "finance · sales",
+                Some("/finance/documents/sales/bogus"),
+                None,
+            ),
+            fin_item(
+                217,
+                "Sales list",
+                "finance · sales",
+                Some("/finance/documents/sales"),
+                None,
+            ),
+            fin_item(218, "Setup list", "finance · setup", Some("/finance/setup"), None),
+        ]);
+        for index in [0usize, 1, 2, 3] {
+            assert_eq!(
+                finance_record(&rows[index], "acme"),
+                Some(FinanceRecord::Books),
+                "books row {index}"
+            );
+        }
+        for index in [4usize, 5, 6, 7, 8] {
+            assert_eq!(
+                finance_record(&rows[index], "acme"),
+                Some(FinanceRecord::SalesSettings),
+                "sales settings row {index}"
+            );
+        }
+        for index in [9usize, 10, 11, 12, 13, 14, 15, 16, 17] {
+            assert_eq!(finance_record(&rows[index], "acme"), None, "row {index}");
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+        assert_eq!(finance_record(&rows[3], "other"), None);
+        assert_eq!(finance_record(&rows[3], ""), None);
+        assert_eq!(finance_record(&rows[5], "other"), None);
+        assert_eq!(finance_record(&rows[6], ""), None);
+        assert_eq!(finance_record(&rows[7], "other"), None);
+    }
+
+    #[test]
+    fn finance_invoice_record_view_uses_pane() {
+        let source = include_str!("foundation.rs");
+        let view_at = source.find("fn InvoiceRecordView").expect("invoice view");
+        let view = &source[view_at..];
+        let end = view.find("fn JournalListView").expect("next view");
+        assert!(view[..end].contains("InvoiceRecordPane(port.0, slug, id)"));
+        let settings_at = source.find("fn SalesSettingsView").expect("sales settings view");
+        let settings = &source[settings_at..];
+        let settings_end = settings.find("fn FinanceReportsView").expect("next view");
+        assert!(
+            settings[..settings_end].contains("SalesSettings(port.0, slug)")
+        );
     }
 
     #[test]
@@ -35893,7 +37962,7 @@ mod tests {
 
     #[test]
     fn finance_tab_ids_are_unique_for_every_screen() {
-        assert_eq!(FIN_IDS.len(), 29);
+        assert_eq!(FIN_IDS.len(), 31);
         let mut seen = std::collections::HashSet::new();
         for id in FIN_IDS {
             assert!(seen.insert(id), "duplicate finance tab id {id}");
