@@ -1450,7 +1450,7 @@ mod tests {
                 &target_menu(),
                 &forged_delete,
                 &target_record("crew-3"),
-                &[source_record("crew-1")],
+                &[source_record(Some("crew-1"))],
             )
             .unwrap_err();
             assert_eq!(denied_delete.code, "WORKSPACE_RELATION_INVALID");
