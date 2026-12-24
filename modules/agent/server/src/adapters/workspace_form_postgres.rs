@@ -7,14 +7,14 @@ use crate::application::workspace_form::{
 };
 use crate::domain::supplementary_menu::{
     ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuField,
-    ValidatedMenuSubmission, core_reference,
+    MenuFieldKind, MenuSubmissionValue, ValidatedMenuSubmission, core_reference,
 };
 use crate::domain::workspace_document::{DocumentNode, NodePropValue, WorkspaceDocument};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type WorkspaceFormError = PgTransactionError<BusinessError>;
 
@@ -58,9 +58,17 @@ struct ReloadedAuthority {
 
 #[derive(Clone)]
 struct ReplayScope {
+    company_id: String,
     actor_id: String,
     branch_id: Option<String>,
     department_id: Option<String>,
+    collection: String,
+    version: i64,
+    values: Value,
+}
+
+struct LockedSubmission {
+    record: StoredMenuSubmission,
     collection: String,
 }
 
@@ -241,18 +249,51 @@ fn require_placement(
     }
 }
 
-fn derived_approved(menu: &MenuDefinition) -> Result<BTreeSet<String>, BusinessError> {
+fn unapproved_registry() -> BusinessError {
+    BusinessError::invalid(
+        "MENU_DEFINITION_UNAPPROVED_FIELD",
+        "A supplementary menu field is not an approved extension field.",
+    )
+}
+
+fn require_stored_menu_shape(menu: &MenuDefinition) -> Result<(), BusinessError> {
     if menu.fields.len() > MAX_APPROVED_FIELDS {
         return Err(stored_invalid());
     }
-    let mut approved = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for field in &menu.fields {
-        if !approved.insert(field.extension_field.clone()) {
+        if !seen.insert(field.extension_field.clone()) {
             return Err(stored_invalid());
         }
     }
-    if ApprovedFields::new(approved.iter().cloned()).len() != approved.len() {
+    if ApprovedFields::new(seen.iter().cloned()).len() != seen.len() {
         return Err(stored_invalid());
+    }
+    Ok(())
+}
+
+fn resolve_approved_fields(
+    approved_scope: Option<&(String, BTreeSet<String>)>,
+    company_id: &str,
+    menu: &MenuDefinition,
+) -> Result<BTreeSet<String>, BusinessError> {
+    require_stored_menu_shape(menu)?;
+    let Some((registry_company, fields)) = approved_scope else {
+        return Err(unapproved_registry());
+    };
+    if registry_company != company_id
+        || registry_company != &menu.company_id
+        || !bounded(registry_company, 180)
+        || ApprovedFields::new(fields.iter().cloned()).len() != fields.len()
+    {
+        return Err(unapproved_registry());
+    }
+    let mut approved = BTreeSet::new();
+    for field in &menu.fields {
+        if !fields.contains(&field.extension_field) {
+            return Err(unapproved_registry());
+        }
+        approved.insert(field.extension_field.clone());
     }
     Ok(approved)
 }
@@ -305,31 +346,12 @@ fn require_revisions(
     Ok(())
 }
 
-fn same_placement(
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    record: &StoredMenuSubmission,
-) -> bool {
-    matches!(
-        (
-            branch_id,
-            department_id,
-            record.branch_id.as_deref(),
-            record.department_id.as_deref()
-        ),
-        (Some(branch), Some(department), Some(row_branch), Some(row_department))
-            if branch == row_branch && department == row_department
-    )
-}
-
 fn require_record_scope(
     record: Option<&StoredMenuSubmission>,
     submission_id: i64,
     menu_version: i64,
     actor_id: &str,
     write_all_records: bool,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
 ) -> Result<(), BusinessError> {
     let Some(record) = record else {
         return Err(record_not_found());
@@ -337,10 +359,7 @@ fn require_record_scope(
     if record.id != submission_id || record.version != menu_version {
         return Err(record_not_found());
     }
-    let visible = write_all_records
-        || record.actor_id == actor_id
-        || same_placement(branch_id, department_id, record);
-    if !visible {
+    if !write_all_records && record.actor_id != actor_id {
         return Err(record_not_found());
     }
     Ok(())
@@ -354,40 +373,162 @@ fn placement_node(value: Option<&str>) -> Option<String> {
     Some(value.to_owned())
 }
 
+fn require_replay_payload(
+    stored: &Value,
+    submission: &Value,
+    permitted: &[MenuField],
+    menu_fields: &[MenuField],
+) -> Result<(), BusinessError> {
+    let (Some(stored), Some(incoming)) = (stored.as_object(), submission.as_object()) else {
+        return Err(idempotency_conflict());
+    };
+    let mut names = BTreeSet::new();
+    for field in permitted {
+        if !names.insert(field.name.as_str()) {
+            return Err(field_not_permitted());
+        }
+    }
+    for (key, value) in incoming {
+        if !value.is_null() && !names.contains(key.as_str()) {
+            return Err(idempotency_conflict());
+        }
+    }
+    let mut menu: BTreeMap<&str, &MenuField> = BTreeMap::new();
+    for field in menu_fields {
+        menu.entry(field.name.as_str()).or_insert(field);
+    }
+    let mut expected: BTreeMap<String, Value> = BTreeMap::new();
+    let mut actual: BTreeMap<String, Value> = BTreeMap::new();
+    for field in permitted {
+        let source = menu.get(field.name.as_str()).copied();
+        let required = source.map_or(field.required, |source| source.required);
+        let fallback = source
+            .map_or(field.default.as_ref(), |source| source.default.as_ref())
+            .filter(|value| !value.is_null());
+        let submitted = match incoming.get(&field.name) {
+            Some(value) if !value.is_null() => Some(value.clone()),
+            Some(_) => None,
+            None if required => None,
+            None => fallback.cloned(),
+        };
+        if let Some(value) = submitted {
+            actual.insert(field.name.clone(), value);
+        }
+        if let Some(value) = stored.get(&field.name).filter(|value| !value.is_null()) {
+            expected.insert(field.name.clone(), value.clone());
+        }
+    }
+    if actual != expected {
+        return Err(idempotency_conflict());
+    }
+    Ok(())
+}
+
 fn require_replay_scope(
     record: Option<&ReplayScope>,
     request: &WorkspaceFormRequest,
     collection: &str,
+    menu_version: i64,
 ) -> Result<(), BusinessError> {
     let Some(record) = record else {
         return Ok(());
     };
+    let same_tenant = record.company_id == request.company_id;
     let same_actor = record.actor_id == request.actor_id.trim();
     let same_placement = record.branch_id == placement_node(request.branch_id.as_deref())
         && record.department_id == placement_node(request.department_id.as_deref());
-    if !same_actor || !same_placement || record.collection != collection {
+    if !same_tenant
+        || !same_actor
+        || !same_placement
+        || record.collection != collection
+        || record.version != menu_version
+    {
         return Err(idempotency_conflict());
     }
     Ok(())
+}
+
+fn replay_value(field: &MenuField, value: &Value) -> Result<MenuSubmissionValue, BusinessError> {
+    let typed = match field.kind {
+        MenuFieldKind::Text => value
+            .as_str()
+            .map(|text| MenuSubmissionValue::Text(text.to_owned())),
+        MenuFieldKind::Date => value
+            .as_str()
+            .map(|text| MenuSubmissionValue::Date(text.to_owned())),
+        MenuFieldKind::Number => value.as_i64().map(MenuSubmissionValue::Number),
+        MenuFieldKind::Money => value.as_i64().map(MenuSubmissionValue::Money),
+        MenuFieldKind::Boolean => value.as_bool().map(MenuSubmissionValue::Boolean),
+    };
+    typed.ok_or_else(stored_invalid)
+}
+
+fn replay_receipt(
+    replay: &ReplayScope,
+    rechecked: &ReloadedForm,
+    permitted: &[MenuField],
+) -> Result<ValidatedMenuSubmission, BusinessError> {
+    if replay.collection != rechecked.menu.storage.collection
+        || replay.version != rechecked.menu.version
+    {
+        return Err(idempotency_conflict());
+    }
+    let Some(stored) = replay.values.as_object() else {
+        return Err(stored_invalid());
+    };
+    let mut names = BTreeSet::new();
+    let mut extensions = BTreeSet::new();
+    for field in permitted {
+        if !names.insert(field.name.as_str())
+            || !extensions.insert(field.extension_field.as_str())
+        {
+            return Err(field_not_permitted());
+        }
+    }
+    let mut values: BTreeMap<String, MenuSubmissionValue> = BTreeMap::new();
+    let mut extension_values: BTreeMap<String, MenuSubmissionValue> = BTreeMap::new();
+    for field in permitted {
+        let Some(value) = stored.get(&field.name) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        let typed = replay_value(field, value)?;
+        values.insert(field.name.clone(), typed.clone());
+        extension_values.insert(field.extension_field.clone(), typed);
+    }
+    Ok(ValidatedMenuSubmission {
+        menu_id: rechecked.menu.id.clone(),
+        company_id: rechecked.menu.company_id.clone(),
+        version: rechecked.menu.version,
+        collection: rechecked.menu.storage.collection.clone(),
+        values,
+        extension_values,
+    })
 }
 
 fn require_edit_gate(
     request: &WorkspaceFormRequest,
     document: &WorkspaceDocument,
     menu: &MenuDefinition,
-    locked: Option<&StoredMenuSubmission>,
+    locked: Option<&LockedSubmission>,
     submission_id: i64,
     write_all_records: bool,
 ) -> Result<(), BusinessError> {
     require_revisions(request, document, menu)?;
+    let Some(locked) = locked else {
+        return Err(record_not_found());
+    };
+    if locked.collection != menu.storage.collection {
+        return Err(record_not_found());
+    }
     require_record_scope(
-        locked,
+        Some(&locked.record),
         submission_id,
         menu.version,
         &request.actor_id,
         write_all_records,
-        request.branch_id.as_deref(),
-        request.department_id.as_deref(),
     )
 }
 
@@ -432,6 +573,19 @@ fn require_same_form(
 ) -> Result<(), BusinessError> {
     if first != second {
         return Err(ambiguous_form());
+    }
+    Ok(())
+}
+
+fn require_same_revision(
+    first: &ReloadedForm,
+    second: &ReloadedForm,
+) -> Result<(), BusinessError> {
+    if first.menu != second.menu {
+        return Err(menu_version_mismatch());
+    }
+    if first.document != second.document {
+        return Err(document_version_mismatch());
     }
     Ok(())
 }
@@ -531,11 +685,24 @@ fn require_relation_schema(
 
 pub struct PgWorkspaceForm<'c> {
     connection: &'c mut PgConnection,
+    approved_scope: Option<(String, BTreeSet<String>)>,
 }
 
 impl<'c> PgWorkspaceForm<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            approved_scope: None,
+        }
+    }
+
+    pub fn with_approved_fields(
+        mut self,
+        company_id: &str,
+        fields: BTreeSet<String>,
+    ) -> Self {
+        self.approved_scope = Some((company_id.to_owned(), fields));
+        self
     }
 
     async fn db_now(connection: &mut PgConnection) -> Result<i64, WorkspaceFormError> {
@@ -588,10 +755,10 @@ impl<'c> PgWorkspaceForm<'c> {
         menu_id: &str,
         version: i64,
         submission_id: i64,
-    ) -> Result<Option<StoredMenuSubmission>, WorkspaceFormError> {
+    ) -> Result<Option<LockedSubmission>, WorkspaceFormError> {
         Self::require_transaction(&mut *self.connection).await?;
         let row = sqlx::query(
-            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 FOR UPDATE",
+            "SELECT id,menu_version,actor_id,branch_id,department_id,collection,values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 FOR UPDATE",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -606,16 +773,19 @@ impl<'c> PgWorkspaceForm<'c> {
         let Some(object) = value.as_object() else {
             return Err(stored_invalid().into());
         };
-        Ok(Some(StoredMenuSubmission {
-            id: row.try_get("id")?,
-            version: row.try_get("menu_version")?,
-            actor_id: row.try_get("actor_id")?,
-            branch_id: row.try_get("branch_id")?,
-            department_id: row.try_get("department_id")?,
-            values: object
-                .iter()
-                .map(|(name, item)| (name.clone(), item.clone()))
-                .collect(),
+        Ok(Some(LockedSubmission {
+            record: StoredMenuSubmission {
+                id: row.try_get("id")?,
+                version: row.try_get("menu_version")?,
+                actor_id: row.try_get("actor_id")?,
+                branch_id: row.try_get("branch_id")?,
+                department_id: row.try_get("department_id")?,
+                values: object
+                    .iter()
+                    .map(|(name, item)| (name.clone(), item.clone()))
+                    .collect(),
+            },
+            collection: row.try_get("collection")?,
         }))
     }
 
@@ -627,7 +797,7 @@ impl<'c> PgWorkspaceForm<'c> {
     ) -> Result<Option<ReplayScope>, WorkspaceFormError> {
         Self::require_transaction(&mut *self.connection).await?;
         let row = sqlx::query(
-            "SELECT actor_id,branch_id,department_id,collection FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND idempotency_key=$3 FOR UPDATE",
+            "SELECT company_id,actor_id,branch_id,department_id,collection,menu_version,values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND idempotency_key=$3 FOR UPDATE",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -638,10 +808,13 @@ impl<'c> PgWorkspaceForm<'c> {
             return Ok(None);
         };
         Ok(Some(ReplayScope {
+            company_id: row.try_get("company_id")?,
             actor_id: row.try_get("actor_id")?,
             branch_id: row.try_get("branch_id")?,
             department_id: row.try_get("department_id")?,
             collection: row.try_get("collection")?,
+            version: row.try_get("menu_version")?,
+            values: row.try_get("values_json")?,
         }))
     }
 
@@ -823,8 +996,12 @@ impl<'c> PgWorkspaceForm<'c> {
         let Some(menu) = menu else {
             return Err(not_found().into());
         };
-        let approved_extension_fields =
-            derived_approved(&menu).map_err(WorkspaceFormError::from)?;
+        let approved_extension_fields = resolve_approved_fields(
+            self.approved_scope.as_ref(),
+            &request.company_id,
+            &menu,
+        )
+        .map_err(WorkspaceFormError::from)?;
         let now = Self::db_now(&mut *self.connection).await?;
         let authority = Self::reload_authority(
             &mut *self.connection,
@@ -868,7 +1045,7 @@ impl<'c> PgWorkspaceForm<'c> {
     ) -> Result<ValidatedMenuSubmission, WorkspaceFormError> {
         let reloaded = self.reload_form(&request.form).await?;
         require_fields(&reloaded.menu, &request.submission).map_err(WorkspaceFormError::from)?;
-        require_form_scope(
+        let first_form_id = require_form_scope(
             &request.form,
             &reloaded.document,
             &reloaded.menu,
@@ -887,18 +1064,51 @@ impl<'c> PgWorkspaceForm<'c> {
             replay.as_ref(),
             &request.form,
             &reloaded.menu.storage.collection,
+            reloaded.menu.version,
         )
         .map_err(WorkspaceFormError::from)?;
+        let rechecked = self.reload_form(&request.form).await?;
+        require_same_revision(&reloaded, &rechecked).map_err(WorkspaceFormError::from)?;
+        let second_form_id = require_form_scope(
+            &request.form,
+            &rechecked.document,
+            &rechecked.menu,
+            Some(&request.submission),
+        )
+        .map_err(WorkspaceFormError::from)?;
+        require_same_form(&first_form_id, &second_form_id)
+            .map_err(WorkspaceFormError::from)?;
+        if let Some(replay) = &replay {
+            let permitted = workspace_form_fields(
+                &rechecked.document,
+                &rechecked.menu,
+                &trusted_input(
+                    &request.form,
+                    &rechecked.authority,
+                    &rechecked.approved_extension_fields,
+                ),
+            )
+            .map_err(WorkspaceFormError::from)?;
+            require_replay_payload(
+                &replay.values,
+                &request.submission,
+                &permitted,
+                &rechecked.menu.fields,
+            )
+            .map_err(WorkspaceFormError::from)?;
+            return replay_receipt(replay, &rechecked, &permitted)
+                .map_err(WorkspaceFormError::from);
+        }
         let mut ports = PgSupplementaryMenu::new(&mut *self.connection);
         submit_workspace_form(
             &mut ports,
-            &reloaded.document,
-            &reloaded.menu,
+            &rechecked.document,
+            &rechecked.menu,
             &WorkspaceFormSubmitInput {
                 form: trusted_input(
                     &request.form,
-                    &reloaded.authority,
-                    &reloaded.approved_extension_fields,
+                    &rechecked.authority,
+                    &rechecked.approved_extension_fields,
                 ),
                 submission: request.submission.clone(),
                 branch_id: request.form.branch_id.clone(),
@@ -927,8 +1137,8 @@ impl<'c> PgWorkspaceForm<'c> {
                     request.submission_id,
                     Some(&request.form.actor_id),
                     reloaded.authority.write_all_records,
-                    request.form.branch_id.as_deref(),
-                    request.form.department_id.as_deref(),
+                    None,
+                    None,
                 )
                 .await?
         };
@@ -938,8 +1148,6 @@ impl<'c> PgWorkspaceForm<'c> {
             reloaded.menu.version,
             &request.form.actor_id,
             reloaded.authority.write_all_records,
-            request.form.branch_id.as_deref(),
-            request.form.department_id.as_deref(),
         )
         .map_err(WorkspaceFormError::from)?;
         require_fields(&reloaded.menu, &request.submission).map_err(WorkspaceFormError::from)?;
@@ -1107,6 +1315,16 @@ mod tests {
         doc
     }
 
+    fn approved_scope(
+        company_id: &str,
+        fields: &[&str],
+    ) -> Option<(String, BTreeSet<String>)> {
+        Some((
+            company_id.to_owned(),
+            fields.iter().map(|field| field.to_string()).collect(),
+        ))
+    }
+
     fn stored(actor_id: &str) -> StoredMenuSubmission {
         StoredMenuSubmission {
             id: 7,
@@ -1115,6 +1333,34 @@ mod tests {
             branch_id: Some("branch-1".to_owned()),
             department_id: Some("department-1".to_owned()),
             values: BTreeMap::new(),
+        }
+    }
+
+    fn locked(record: StoredMenuSubmission, collection: &str) -> LockedSubmission {
+        LockedSubmission {
+            record,
+            collection: collection.to_owned(),
+        }
+    }
+
+    fn reloaded_form() -> ReloadedForm {
+        ReloadedForm {
+            document: document(),
+            menu: menu(),
+            authority: authority(&["staff"], false, false, true),
+            approved_extension_fields: BTreeSet::new(),
+        }
+    }
+
+    fn replay_scope(values: Value) -> ReplayScope {
+        ReplayScope {
+            company_id: "company".to_owned(),
+            actor_id: "editor-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: Some("department-1".to_owned()),
+            collection: "ext_shift_records".to_owned(),
+            version: 1,
+            values,
         }
     }
 
@@ -1137,21 +1383,100 @@ mod tests {
     }
 
     #[test]
-    fn derived_approved_comes_from_the_menu_and_rejects_overflow() {
-        let mut with_fields = menu();
-        with_fields.fields = vec![field("shift.note"), field("shift.hours")];
-        assert_eq!(
-            derived_approved(&with_fields).unwrap(),
-            BTreeSet::from(["shift.hours".to_owned(), "shift.note".to_owned()])
+    fn narrowed_registry_rejects_unchanged_published_menu() {
+        let mut registered = menu();
+        registered.fields = vec![field("shift.note"), field("shift.hours")];
+        let narrowed = approved_scope("company", &["shift.note"]);
+        let err = resolve_approved_fields(narrowed.as_ref(), "company", &registered)
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
+        assert_eq!(registered.state, MenuDefinitionState::Published);
+        assert_eq!(registered.fields.len(), 2);
+        let full = approved_scope(
+            "company",
+            &["shift.extra", "shift.hours", "shift.note"],
         );
-        assert_eq!(derived_approved(&menu()).unwrap(), BTreeSet::new());
-        let mut overflow = menu();
-        overflow.fields = (0..=MAX_APPROVED_FIELDS)
-            .map(|index| field(&format!("shift.field{index}")))
+        assert_eq!(
+            resolve_approved_fields(full.as_ref(), "company", &registered).unwrap(),
+            BTreeSet::from(["shift.hours".to_owned(), "shift.note".to_owned(),])
+        );
+    }
+
+    #[test]
+    fn cached_approval_for_field_removed_before_write_is_not_forwarded() {
+        let drafted = approved_scope("company", &["shift.hours", "shift.note"]);
+        let mut drafted_menu = menu();
+        drafted_menu.fields = vec![field("shift.note"), field("shift.hours")];
+        assert_eq!(
+            resolve_approved_fields(drafted.as_ref(), "company", &drafted_menu).unwrap(),
+            BTreeSet::from(["shift.hours".to_owned(), "shift.note".to_owned(),])
+        );
+        let mut written_menu = menu();
+        written_menu.fields = vec![field("shift.note")];
+        assert_eq!(
+            resolve_approved_fields(drafted.as_ref(), "company", &written_menu).unwrap(),
+            BTreeSet::from(["shift.note".to_owned(),])
+        );
+        let err = require_fields(&written_menu, &json!({"shift_hours": 1})).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        assert_eq!(
+            resolve_approved_fields(drafted.as_ref(), "company", &menu()).unwrap(),
+            BTreeSet::new()
+        );
+    }
+
+    #[test]
+    fn absent_registry_scope_grants_no_extension_fields() {
+        let mut registered = menu();
+        registered.fields = vec![field("shift.note"), field("shift.hours")];
+        let err = resolve_approved_fields(None, "company", &registered).unwrap_err();
+        assert_eq!(err.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
+        let err = resolve_approved_fields(None, "company", &menu()).unwrap_err();
+        assert_eq!(err.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
+        let empty = approved_scope("company", &[]);
+        assert_eq!(
+            resolve_approved_fields(empty.as_ref(), "company", &menu()).unwrap(),
+            BTreeSet::new()
+        );
+    }
+
+    #[test]
+    fn forged_registry_scope_is_rejected() {
+        let mut registered = menu();
+        registered.fields = vec![field("shift.note"), field("shift.hours")];
+        for scope in [
+            approved_scope("other-company", &["shift.hours", "shift.note"]),
+            approved_scope("company", &["shift.hours", "shift.note", "core.salary"]),
+            approved_scope("company", &["Shift Note!"]),
+            approved_scope("", &["shift.hours", "shift.note"]),
+        ] {
+            let err =
+                resolve_approved_fields(scope.as_ref(), "company", &registered).unwrap_err();
+            assert_eq!(err.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+            assert_eq!(err.kind, FailureKind::InvalidInput);
+        }
+        let oversize: BTreeSet<String> = (0..=MAX_APPROVED_FIELDS)
+            .map(|index| format!("shift.field{index}"))
             .collect();
-        let err = derived_approved(&overflow).unwrap_err();
-        assert_eq!(err.code, "WORKSPACE_FORM_STORED_INVALID");
-        assert_eq!(err.kind, FailureKind::Unavailable);
+        let oversize_scope = Some(("company".to_owned(), oversize));
+        let err = resolve_approved_fields(
+            oversize_scope.as_ref(),
+            "company",
+            &registered,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        let full = approved_scope("company", &["shift.hours", "shift.note"]);
+        let mut foreign_menu = registered.clone();
+        foreign_menu.company_id = "other-company".to_owned();
+        let err =
+            resolve_approved_fields(full.as_ref(), "company", &foreign_menu).unwrap_err();
+        assert_eq!(err.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
     }
 
     #[test]
@@ -1199,50 +1524,30 @@ mod tests {
     }
 
     #[test]
-    fn record_scope_accepts_owner_write_all_and_same_placement() {
+    fn record_scope_accepts_owner_and_write_all_only() {
         let own = stored("editor-1");
-        require_record_scope(Some(&own), 7, 1, "editor-1", false, None, None).unwrap();
+        require_record_scope(Some(&own), 7, 1, "editor-1", false).unwrap();
         let foreign = stored("colleague-1");
-        require_record_scope(Some(&foreign), 7, 1, "editor-1", true, None, None).unwrap();
-        require_record_scope(
-            Some(&foreign),
-            7,
-            1,
-            "editor-1",
-            false,
-            Some("branch-1"),
-            Some("department-1"),
-        )
-        .unwrap();
+        require_record_scope(Some(&foreign), 7, 1, "editor-1", true).unwrap();
+        let err = require_record_scope(Some(&foreign), 7, 1, "editor-1", false).unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+        assert_eq!(err.kind, FailureKind::NotFound);
     }
 
     #[test]
     fn record_scope_denies_foreign_stale_and_missing_records() {
         let foreign = stored("colleague-1");
-        let err =
-            require_record_scope(Some(&foreign), 7, 1, "editor-1", false, None, None).unwrap_err();
+        let err = require_record_scope(Some(&foreign), 7, 1, "editor-1", false).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
         assert_eq!(err.kind, FailureKind::NotFound);
-        let err = require_record_scope(
-            Some(&foreign),
-            7,
-            1,
-            "editor-1",
-            false,
-            Some("branch-1"),
-            Some("department-2"),
-        )
-        .unwrap_err();
-        assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
         let own = stored("editor-1");
-        let err = require_record_scope(Some(&own), 8, 1, "editor-1", true, None, None).unwrap_err();
+        let err = require_record_scope(Some(&own), 8, 1, "editor-1", true).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
         let mut stale = stored("editor-1");
         stale.version = 2;
-        let err =
-            require_record_scope(Some(&stale), 7, 1, "editor-1", true, None, None).unwrap_err();
+        let err = require_record_scope(Some(&stale), 7, 1, "editor-1", true).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
-        let err = require_record_scope(None, 7, 1, "editor-1", true, None, None).unwrap_err();
+        let err = require_record_scope(None, 7, 1, "editor-1", true).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
     }
 
@@ -1272,19 +1577,41 @@ mod tests {
     }
 
     #[test]
-    fn derived_approved_rejects_forged_duplicate_core_and_invalid_bindings() {
+    fn stored_menu_shape_rejects_overflow_duplicate_and_forged_bindings() {
         let mut duplicate = menu();
         duplicate.fields = vec![field("shift.note"), field("shift.note")];
-        let err = derived_approved(&duplicate).unwrap_err();
+        let scope = approved_scope("company", &["shift.note"]);
+        let err =
+            resolve_approved_fields(scope.as_ref(), "company", &duplicate).unwrap_err();
         assert_eq!(err.code, "WORKSPACE_FORM_STORED_INVALID");
         assert_eq!(err.kind, FailureKind::Unavailable);
         for extension in ["core.salary", "Shift Note!", ""] {
             let mut forged = menu();
             forged.fields = vec![field(extension)];
-            let err = derived_approved(&forged).unwrap_err();
+            let scope = approved_scope("company", &[extension]);
+            let err =
+                resolve_approved_fields(scope.as_ref(), "company", &forged).unwrap_err();
             assert_eq!(err.code, "WORKSPACE_FORM_STORED_INVALID");
             assert_eq!(err.kind, FailureKind::Unavailable);
         }
+        let mut overflow = menu();
+        overflow.fields = (0..=MAX_APPROVED_FIELDS)
+            .map(|index| field(&format!("shift.field{index}")))
+            .collect();
+        let full: BTreeSet<String> = overflow
+            .fields
+            .iter()
+            .map(|item| item.extension_field.clone())
+            .collect();
+        let full_scope = Some(("company".to_owned(), full));
+        let err = resolve_approved_fields(
+            full_scope.as_ref(),
+            "company",
+            &overflow,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_STORED_INVALID");
+        assert_eq!(err.kind, FailureKind::Unavailable);
     }
 
     #[test]
@@ -1305,7 +1632,7 @@ mod tests {
 
     #[test]
     fn edit_gate_rejects_stale_revoked_revision_and_transferred_row() {
-        let owned = stored("editor-1");
+        let owned = locked(stored("editor-1"), "ext_shift_records");
         require_edit_gate(&request(), &document(), &menu(), Some(&owned), 7, false).unwrap();
         let mut stale_document = request();
         stale_document.expected_document_version = 2;
@@ -1332,8 +1659,9 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "WORKSPACE_FORM_MENU_NOT_PUBLISHED");
-        let mut transferred = stored("colleague-1");
-        transferred.department_id = Some("department-2".to_owned());
+        let mut transferred_record = stored("colleague-1");
+        transferred_record.department_id = Some("department-2".to_owned());
+        let transferred = locked(transferred_record, "ext_shift_records");
         let err = require_edit_gate(
             &request(),
             &document(),
@@ -1348,6 +1676,38 @@ mod tests {
         let err =
             require_edit_gate(&request(), &document(), &menu(), None, 7, true).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+        require_edit_gate(&request(), &document(), &menu(), Some(&owned), 7, false).unwrap();
+    }
+
+    #[test]
+    fn edit_gate_denies_same_placement_colleague_and_accepts_owner_write_all() {
+        let colleague = locked(stored("colleague-1"), "ext_shift_records");
+        let err = require_edit_gate(&request(), &document(), &menu(), Some(&colleague), 7, false)
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+        assert_eq!(err.kind, FailureKind::NotFound);
+        require_edit_gate(&request(), &document(), &menu(), Some(&colleague), 7, true).unwrap();
+        let owned = locked(stored("editor-1"), "ext_shift_records");
+        require_edit_gate(&request(), &document(), &menu(), Some(&owned), 7, false).unwrap();
+    }
+
+    #[test]
+    fn edit_gate_rejects_row_left_in_another_collection_after_rollback() {
+        let rolled_back = locked(stored("editor-1"), "ext_other_records");
+        for write_all_records in [false, true] {
+            let err = require_edit_gate(
+                &request(),
+                &document(),
+                &menu(),
+                Some(&rolled_back),
+                7,
+                write_all_records,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+            assert_eq!(err.kind, FailureKind::NotFound);
+        }
+        let owned = locked(stored("editor-1"), "ext_shift_records");
         require_edit_gate(&request(), &document(), &menu(), Some(&owned), 7, false).unwrap();
     }
 
@@ -1548,6 +1908,48 @@ mod tests {
     }
 
     #[test]
+    fn submit_revision_guard_rejects_publish_between_reloads() {
+        fn reloaded(
+            document: WorkspaceDocument,
+            menu: MenuDefinition,
+        ) -> ReloadedForm {
+            ReloadedForm {
+                document,
+                menu,
+                authority: authority(&["staff"], false, false, true),
+                approved_extension_fields: BTreeSet::new(),
+            }
+        }
+        let first = reloaded(document(), menu());
+        require_same_revision(&first, &reloaded(document(), menu())).unwrap();
+        let mut published_document = document();
+        published_document.version = 2;
+        let err = require_same_revision(
+            &first,
+            &reloaded(published_document, menu()),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_DOCUMENT_VERSION_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        let mut published_menu = menu();
+        published_menu.version = 2;
+        let err = require_same_revision(&first, &reloaded(document(), published_menu))
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        let mut retitled_menu = menu();
+        retitled_menu.title = "Other record".to_owned();
+        let err = require_same_revision(&first, &reloaded(document(), retitled_menu))
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        let changed_document = form_document(&[("form-a", &["shift_note"])]);
+        let err = require_same_revision(&first, &reloaded(changed_document, menu()))
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_DOCUMENT_VERSION_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+    }
+
+    #[test]
     fn request_validation_bounds_an_explicit_form_id() {
         let mut valid = request();
         valid.form_id = Some("form-a".to_owned());
@@ -1617,12 +2019,15 @@ mod tests {
             None
         );
         let own = ReplayScope {
+            company_id: "company".to_owned(),
             actor_id: "editor-1".to_owned(),
             branch_id: Some("branch-1".to_owned()),
             department_id: Some("department-1".to_owned()),
             collection: "ext_shift_records".to_owned(),
+            version: 1,
+            values: json!({}),
         };
-        require_replay_scope(Some(&own), &request(), "ext_shift_records").unwrap();
+        require_replay_scope(Some(&own), &request(), "ext_shift_records", 1).unwrap();
         let err = require_form_scope(
             &request(),
             &legacy,
@@ -1637,33 +2042,443 @@ mod tests {
     #[test]
     fn submit_replay_rejects_wrong_actor_placement_and_collection() {
         let own = ReplayScope {
+            company_id: "company".to_owned(),
             actor_id: "editor-1".to_owned(),
             branch_id: Some("branch-1".to_owned()),
             department_id: Some("department-1".to_owned()),
             collection: "ext_shift_records".to_owned(),
+            version: 1,
+            values: json!({}),
         };
-        require_replay_scope(None, &request(), "ext_shift_records").unwrap();
-        require_replay_scope(Some(&own), &request(), "ext_shift_records").unwrap();
+        require_replay_scope(None, &request(), "ext_shift_records", 1).unwrap();
+        require_replay_scope(Some(&own), &request(), "ext_shift_records", 1).unwrap();
         let mut foreign = own.clone();
         foreign.actor_id = "colleague-1".to_owned();
-        let err =
-            require_replay_scope(Some(&foreign), &request(), "ext_shift_records").unwrap_err();
+        let err = require_replay_scope(Some(&foreign), &request(), "ext_shift_records", 1)
+            .unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
         assert_eq!(err.kind, FailureKind::Conflict);
         assert_eq!(err.message, "This submission was already recorded with different content.");
         let mut moved = own.clone();
         moved.department_id = Some("department-2".to_owned());
         let err =
-            require_replay_scope(Some(&moved), &request(), "ext_shift_records").unwrap_err();
+            require_replay_scope(Some(&moved), &request(), "ext_shift_records", 1).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
-        let err = require_replay_scope(Some(&own), &request(), "ext_other_records").unwrap_err();
+        let err =
+            require_replay_scope(Some(&own), &request(), "ext_other_records", 1).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
         let mut unplaced = request();
         unplaced.branch_id = None;
         unplaced.department_id = None;
         let err =
-            require_replay_scope(Some(&own), &unplaced, "ext_shift_records").unwrap_err();
+            require_replay_scope(Some(&own), &unplaced, "ext_shift_records", 1).unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+    }
+
+    #[test]
+    fn submit_replay_rejects_key_reused_across_menu_revisions() {
+        let mut stored = ReplayScope {
+            company_id: "company".to_owned(),
+            actor_id: "editor-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: Some("department-1".to_owned()),
+            collection: "ext_shift_records".to_owned(),
+            version: 1,
+            values: json!({"shift_note": "hello"}),
+        };
+        require_replay_scope(Some(&stored), &request(), "ext_shift_records", 1).unwrap();
+        require_replay_scope(None, &request(), "ext_shift_records", 1).unwrap();
+        for version in [2, 0] {
+            stored.version = version;
+            let err = require_replay_scope(Some(&stored), &request(), "ext_shift_records", 1)
+                .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+            assert_eq!(err.kind, FailureKind::Conflict);
+            assert_eq!(
+                err.message,
+                "This submission was already recorded with different content."
+            );
+        }
+        let mut foreign = stored.clone();
+        foreign.actor_id = "colleague-1".to_owned();
+        let err = require_replay_scope(Some(&foreign), &request(), "ext_shift_records", 1)
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+    }
+
+    #[test]
+    fn submit_replay_rejects_conflicting_payload_and_tenant() {
+        let stored = ReplayScope {
+            company_id: "company".to_owned(),
+            actor_id: "editor-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: Some("department-1".to_owned()),
+            collection: "ext_shift_records".to_owned(),
+            version: 1,
+            values: json!({"shift_note": "hello", "shift_hours": 2}),
+        };
+        let fields = [field("shift.note"), field("shift.hours")];
+        require_replay_payload(
+            &stored.values,
+            &json!({"shift_note": "hello", "shift_hours": 2}),
+            &fields,
+            &fields,
+        )
+        .unwrap();
+        for submission in [
+            json!({"shift_note": "hello"}),
+            json!({"shift_note": null, "shift_hours": 2}),
+            json!({}),
+            json!({"shift_note": "other", "shift_hours": 2}),
+            json!({"shift_hours": 3}),
+            json!({"shift_note": "hello", "shift_hours": 3}),
+        ] {
+            let err =
+                require_replay_payload(&stored.values, &submission, &fields, &fields).unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+            assert_eq!(err.kind, FailureKind::Conflict);
+        }
+        let err = require_replay_payload(
+            &json!({"shift_note": "hello"}),
+            &json!(["shift_note"]),
+            &[field("shift.note")],
+            &[field("shift.note")],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        let mut foreign_tenant = request();
+        foreign_tenant.company_id = "other-company".to_owned();
+        let err = require_replay_scope(Some(&stored), &foreign_tenant, "ext_shift_records", 1)
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert_eq!(err.message, "This submission was already recorded with different content.");
+    }
+
+    #[test]
+    fn submit_replay_allows_defaulted_retry_and_rejects_changed_body() {
+        let mut hours = field("shift.hours");
+        hours.default = Some(json!(2));
+        let permitted = [field("shift.note"), hours];
+        let stored = json!({"shift_note": "hello", "shift_hours": 2});
+        require_replay_payload(&stored, &json!({"shift_note": "hello"}), &permitted, &permitted)
+            .unwrap();
+        require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello", "shift_hours": 2}),
+            &permitted,
+            &permitted,
+        )
+        .unwrap();
+        let err = require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello", "shift_hours": null}),
+            &permitted,
+            &permitted,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        for submission in [
+            json!({}),
+            json!({"shift_note": null}),
+            json!({"shift_hours": 2}),
+            json!({"shift_note": "hello", "shift_hours": 3}),
+            json!({"shift_note": "other"}),
+        ] {
+            let err =
+                require_replay_payload(&stored, &submission, &permitted, &permitted).unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+            assert_eq!(err.kind, FailureKind::Conflict);
+            assert_eq!(
+                err.message,
+                "This submission was already recorded with different content."
+            );
+        }
+        let granted = json!({"shift_note": "hi", "shift_salary": "9"});
+        require_replay_payload(
+            &granted,
+            &json!({"shift_note": "hi"}),
+            &[field("shift.note")],
+            &[field("shift.note"), field("shift.salary")],
+        )
+        .unwrap();
+        let both = [field("shift.note"), field("shift.salary")];
+        let err = require_replay_payload(
+            &granted,
+            &json!({"shift_note": "hi", "shift_salary": "10"}),
+            &both,
+            &both,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+    }
+
+    #[test]
+    fn submit_replay_uses_menu_default_for_write_only_field() {
+        let mut menu_hours = field("shift.hours");
+        menu_hours.default = Some(json!(2));
+        let menu_fields = [field("shift.note"), menu_hours];
+        let permitted = [field("shift.note"), field("shift.hours")];
+        let stored = json!({"shift_note": "hello", "shift_hours": 2});
+        require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello"}),
+            &permitted,
+            &menu_fields,
+        )
+        .unwrap();
+        let err = require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello", "shift_hours": null}),
+            &permitted,
+            &menu_fields,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello", "shift_hours": 2}),
+            &permitted,
+            &menu_fields,
+        )
+        .unwrap();
+        let err = require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello", "shift_hours": 3}),
+            &permitted,
+            &menu_fields,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn submit_replay_matches_explicit_null_against_cleared_stored_record() {
+        let mut hours = field("shift.hours");
+        hours.default = Some(json!(8));
+        let permitted = [field("shift.note"), hours];
+        let stored = json!({"shift_note": "hello"});
+        require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello", "shift_hours": null}),
+            &permitted,
+            &permitted,
+        )
+        .unwrap();
+        require_replay_payload(
+            &json!({}),
+            &json!({"shift_hours": null}),
+            &permitted,
+            &permitted,
+        )
+        .unwrap();
+        for submission in [
+            json!({"shift_note": "hello"}),
+            json!({"shift_note": "hello", "shift_hours": 8}),
+        ] {
+            let err =
+                require_replay_payload(&stored, &submission, &permitted, &permitted).unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+            assert_eq!(err.kind, FailureKind::Conflict);
+        }
+        let mut menu_hours = field("shift.hours");
+        menu_hours.default = Some(json!(8));
+        let menu_fields = [field("shift.note"), menu_hours];
+        let write_only = [field("shift.note"), field("shift.hours")];
+        require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello", "shift_hours": null}),
+            &write_only,
+            &menu_fields,
+        )
+        .unwrap();
+        let err = require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hello"}),
+            &write_only,
+            &menu_fields,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn submit_replay_rejects_omitted_required_field_with_default() {
+        let mut note = field("shift.note");
+        note.required = true;
+        note.default = Some(json!("hello"));
+        let fields = [note];
+        let stored = json!({"shift_note": "hello"});
+        require_replay_payload(&stored, &json!({"shift_note": "hello"}), &fields, &fields).unwrap();
+        for submission in [json!({}), json!({"shift_note": null})] {
+            let err = require_replay_payload(&stored, &submission, &fields, &fields).unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+            assert_eq!(err.kind, FailureKind::Conflict);
+        }
+        let err = require_replay_payload(
+            &stored,
+            &json!({"shift_note": "other"}),
+            &fields,
+            &fields,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn submit_replay_rejects_non_permitted_incoming_value() {
+        let permitted = [field("shift.note")];
+        let menu_fields = [field("shift.note"), field("shift.salary")];
+        let stored = json!({"shift_note": "hi", "shift_salary": "9"});
+        require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hi"}),
+            &permitted,
+            &menu_fields,
+        )
+        .unwrap();
+        require_replay_payload(
+            &stored,
+            &json!({"shift_note": "hi", "shift_salary": null}),
+            &permitted,
+            &menu_fields,
+        )
+        .unwrap();
+        for submission in [
+            json!({"shift_note": "hi", "shift_salary": "10"}),
+            json!({"shift_note": "hi", "shift_salary": "9"}),
+            json!({"shift_note": "hi", "shift_unknown": "x"}),
+        ] {
+            let err =
+                require_replay_payload(&stored, &submission, &permitted, &menu_fields).unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+            assert_eq!(err.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[test]
+    fn replay_receipt_returns_only_fields_permitted_after_grant_change() {
+        let stored = replay_scope(json!({
+            "shift_note": "hi",
+            "shift_salary": "9",
+            "shift_amount": 500,
+            "shift_hours": 3,
+        }));
+        let mut amount = field("shift.amount");
+        amount.kind = MenuFieldKind::Money;
+        let mut hours = field("shift.hours");
+        hours.kind = MenuFieldKind::Number;
+        let receipt =
+            replay_receipt(&stored, &reloaded_form(), &[field("shift.note")]).unwrap();
+        assert_eq!(receipt.menu_id, "menu-shift-record");
+        assert_eq!(receipt.company_id, "company");
+        assert_eq!(receipt.version, 1);
+        assert_eq!(receipt.collection, "ext_shift_records");
+        assert_eq!(
+            receipt.values,
+            BTreeMap::from([(
+                "shift_note".to_owned(),
+                MenuSubmissionValue::Text("hi".to_owned()),
+            )])
+        );
+        assert_eq!(
+            receipt.extension_values,
+            BTreeMap::from([(
+                "shift.note".to_owned(),
+                MenuSubmissionValue::Text("hi".to_owned()),
+            )])
+        );
+        let receipt = replay_receipt(
+            &stored,
+            &reloaded_form(),
+            &[field("shift.note"), amount, hours],
+        )
+        .unwrap();
+        assert_eq!(
+            receipt.values.get("shift_amount"),
+            Some(&MenuSubmissionValue::Money(500))
+        );
+        assert_eq!(
+            receipt.values.get("shift_hours"),
+            Some(&MenuSubmissionValue::Number(3))
+        );
+        assert_eq!(
+            receipt.extension_values.get("shift.amount"),
+            Some(&MenuSubmissionValue::Money(500))
+        );
+        assert!(!receipt.values.contains_key("shift_salary"));
+        assert!(!receipt.extension_values.contains_key("shift.salary"));
+    }
+
+    #[test]
+    fn replay_receipt_skips_missing_and_null_stored_fields() {
+        let stored = replay_scope(json!({"shift_note": null}));
+        let receipt = replay_receipt(
+            &stored,
+            &reloaded_form(),
+            &[field("shift.note"), field("shift.hours")],
+        )
+        .unwrap();
+        assert!(receipt.values.is_empty());
+        assert!(receipt.extension_values.is_empty());
+    }
+
+    #[test]
+    fn replay_receipt_rejects_row_from_another_collection_or_version() {
+        let mut other_collection = replay_scope(json!({"shift_note": "hi"}));
+        other_collection.collection = "ext_other_records".to_owned();
+        let err = replay_receipt(
+            &other_collection,
+            &reloaded_form(),
+            &[field("shift.note")],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        let mut other_version = replay_scope(json!({"shift_note": "hi"}));
+        other_version.version = 2;
+        let err =
+            replay_receipt(&other_version, &reloaded_form(), &[field("shift.note")])
+                .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT");
+        assert_eq!(err.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn replay_receipt_rejects_corrupt_stored_values_and_ambiguous_grant() {
+        let corrupt = replay_scope(json!({"shift_note": 42}));
+        let err =
+            replay_receipt(&corrupt, &reloaded_form(), &[field("shift.note")]).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_STORED_INVALID");
+        assert_eq!(err.kind, FailureKind::Unavailable);
+        let non_object = replay_scope(json!(["shift_note"]));
+        let err =
+            replay_receipt(&non_object, &reloaded_form(), &[field("shift.note")]).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_STORED_INVALID");
+        let stored = replay_scope(json!({"shift_note": "hi"}));
+        let err = replay_receipt(
+            &stored,
+            &reloaded_form(),
+            &[field("shift.note"), field("shift.note")],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        let mut rebound = field("shift.hours");
+        rebound.extension_field = "shift.note".to_owned();
+        let err = replay_receipt(
+            &stored,
+            &reloaded_form(),
+            &[field("shift.note"), rebound],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
     }
 
     const PG345_DDL: &str = r#"
@@ -2248,7 +3063,10 @@ END; $$;
                 .await
                 .unwrap();
             let fields = {
-                let mut adapter = PgWorkspaceForm::new(&mut *tx);
+                let mut adapter = PgWorkspaceForm::new(&mut *tx).with_approved_fields(
+                    "company",
+                    BTreeSet::from(["shift.note".to_owned()]),
+                );
                 adapter.fields(&request()).await.unwrap()
             };
             assert!(fields.iter().any(|item| item.name == "shift_note"));
@@ -2263,7 +3081,10 @@ END; $$;
                 .await
                 .unwrap();
             {
-                let mut adapter = PgWorkspaceForm::new(&mut *tx);
+                let mut adapter = PgWorkspaceForm::new(&mut *tx).with_approved_fields(
+                    "company",
+                    BTreeSet::from(["shift.note".to_owned()]),
+                );
                 let validated = adapter
                     .submit(&submit("pg345-submit-1", "night-shift"))
                     .await
@@ -2284,7 +3105,10 @@ END; $$;
                 .await
                 .unwrap();
             {
-                let mut adapter = PgWorkspaceForm::new(&mut *tx);
+                let mut adapter = PgWorkspaceForm::new(&mut *tx).with_approved_fields(
+                    "company",
+                    BTreeSet::from(["shift.note".to_owned()]),
+                );
                 adapter
                     .submit(&submit("pg345-submit-1", "night-shift"))
                     .await
@@ -2303,7 +3127,10 @@ END; $$;
                 .await
                 .unwrap();
             {
-                let mut adapter = PgWorkspaceForm::new(&mut *tx);
+                let mut adapter = PgWorkspaceForm::new(&mut *tx).with_approved_fields(
+                    "company",
+                    BTreeSet::from(["shift.note".to_owned()]),
+                );
                 adapter
                     .edit(&WorkspaceFormEditRequest {
                         form: request(),
@@ -2326,7 +3153,10 @@ END; $$;
                 .await
                 .unwrap();
             {
-                let mut adapter = PgWorkspaceForm::new(&mut *tx);
+                let mut adapter = PgWorkspaceForm::new(&mut *tx).with_approved_fields(
+                    "company",
+                    BTreeSet::from(["shift.note".to_owned()]),
+                );
                 adapter
                     .submit(&submit("pg345-rollback-1", "discarded"))
                     .await

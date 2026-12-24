@@ -114,6 +114,38 @@ const SECRET_VALUE_MARKERS: &[&str] = &[
     "targetmenu",
     "menuid",
     "collection",
+    "approved by",
+    "published by",
+    "reviewed by",
+    "verified by",
+    "api key",
+    "secret key",
+    "access key",
+    "private key",
+    "client secret",
+    "company id",
+    "tenant id",
+    "organization id",
+    "org id",
+    "branch id",
+    "department id",
+    "owner id",
+    "user id",
+    "account id",
+    "customer id",
+    "session id",
+    "document id",
+    "workspace id",
+    "menu id",
+    "page id",
+    "node id",
+    "example",
+    "examples",
+    "sample",
+    "placeholder",
+    "synthetic",
+    "transaction id",
+    "sale id",
 ];
 const FORBIDDEN_KEYS: &[&str] = &[
     "companyid",
@@ -304,8 +336,100 @@ fn jwt_like(value: &str) -> bool {
 
 fn secret_value(value: &str) -> bool {
     let lower = value.to_lowercase();
+    let mut collapsed = String::with_capacity(lower.len());
+    for character in lower.chars() {
+        if character == '-'
+            || character == '_'
+            || character == '.'
+            || character.is_whitespace()
+        {
+            if !collapsed.is_empty() && !collapsed.ends_with(' ') {
+                collapsed.push(' ');
+            }
+        } else {
+            collapsed.push(character);
+        }
+    }
+    if collapsed != lower && secret_value(&collapsed) {
+        return true;
+    }
     if lower.contains("-----begin") || jwt_like(value) {
         return true;
+    }
+    if [
+        "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxr-",
+    ]
+    .iter()
+    .any(|prefix| lower.contains(prefix))
+    {
+        return true;
+    }
+    let mut from = 0;
+    while from < lower.len() {
+        let start = match (
+            lower[from..].find("sk-").map(|at| from + at),
+            lower[from..].find("sk_").map(|at| from + at),
+        ) {
+            (Some(dash), Some(under)) => dash.min(under),
+            (Some(start), None) | (None, Some(start)) => start,
+            (None, None) => break,
+        };
+        let tail = lower[start + 3..]
+            .chars()
+            .take_while(|character| {
+                character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
+            })
+            .filter(|character| character.is_ascii_alphanumeric())
+            .count();
+        if tail >= 16 {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("akia") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|character| character.is_ascii_alphanumeric())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+        from = start + 4;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("aiza") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|character| {
+                character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
+            })
+            .count();
+        if tail >= 20 {
+            return true;
+        }
+        from = start + 4;
+    }
+    for marker in [
+        "approved by",
+        "approvedby",
+        "published by",
+        "publishedby",
+        "reviewed by",
+        "reviewedby",
+        "verified by",
+        "verifiedby",
+    ] {
+        for (start, _) in lower.match_indices(marker) {
+            let after = &lower[start + marker.len()..];
+            if after.starts_with(char::is_whitespace)
+                && after.split_whitespace().next().is_some()
+            {
+                return true;
+            }
+        }
     }
     for marker in SECRET_VALUE_MARKERS {
         for (start, _) in lower.match_indices(marker) {
@@ -347,8 +471,89 @@ fn secret_value(value: &str) -> bool {
     false
 }
 
+fn synthetic_example(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("synthetic-") {
+        let start = from + at + "synthetic-".len();
+        let run = lower[start..]
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if run >= 4 {
+            return true;
+        }
+        from = start;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("synthetic_") {
+        let start = from + at + "synthetic_".len();
+        let run = lower[start..]
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if run >= 4 {
+            return true;
+        }
+        from = start;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("synthetic ") {
+        let start = from + at + "synthetic ".len();
+        let rest = lower[start..].as_bytes();
+        let name = rest
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+            .count();
+        if name > 0
+            && rest.get(name) == Some(&b' ')
+            && rest
+                .get(name + 1)
+                .is_some_and(|byte| byte.is_ascii_digit())
+        {
+            return true;
+        }
+        from = start;
+    }
+    false
+}
+
+fn action_marked(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if ["on_submit", "onsubmit", "on_click", "onclick"]
+        .iter()
+        .any(|token| lower.contains(token))
+    {
+        return true;
+    }
+    for word in [
+        "action",
+        "command",
+        "handler",
+        "endpoint",
+        "trigger",
+        "operation",
+        "method",
+        "callback",
+        "event",
+        "click",
+        "submit",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(word) {
+            let start = from + at + word.len();
+            let rest = lower[start..].trim_start_matches(|character| character == ' ' || character == '\t');
+            if matches!(rest.chars().next(), Some('=' | ':' | '#')) {
+                return true;
+            }
+            from = start;
+        }
+    }
+    false
+}
+
 fn forbidden_string(value: &str) -> bool {
-    executable(value) || secret_value(value)
+    executable(value) || secret_value(value) || action_marked(value) || synthetic_example(value)
 }
 
 fn safe_route(route: &str) -> bool {
@@ -636,6 +841,49 @@ fn distinctive(value: &str) -> bool {
     value.chars().any(|character| !character.is_lowercase())
 }
 
+fn canonical_number(token: &str) -> String {
+    let token = token.trim_end_matches('.');
+    if token.is_empty() {
+        return String::new();
+    }
+    if let Some((whole, fraction)) = token.split_once('.') {
+        if fraction.contains('.') {
+            return token.to_owned();
+        }
+        let whole = whole.trim_start_matches('0');
+        let whole = if whole.is_empty() { "0" } else { whole };
+        let fraction = fraction.trim_end_matches('0');
+        if fraction.is_empty() {
+            return whole.to_owned();
+        }
+        return format!("{whole}.{fraction}");
+    }
+    let trimmed = token.trim_start_matches('0');
+    if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn number_needle(number: &serde_json::Number) -> Option<String> {
+    if let Some(value) = number.as_i64() {
+        return Some(value.unsigned_abs().to_string());
+    }
+    if let Some(value) = number.as_u64() {
+        return Some(value.to_string());
+    }
+    let value = number.as_f64()?;
+    if !value.is_finite() {
+        return None;
+    }
+    if value.fract() == 0.0 {
+        Some(format!("{:.0}", value.abs()))
+    } else {
+        Some(canonical_number(&value.abs().to_string()))
+    }
+}
+
 fn collect_default(
     value: &serde_json::Value,
     texts: &mut BTreeSet<String>,
@@ -651,20 +899,13 @@ fn collect_default(
             }
         }
         serde_json::Value::Number(number) => {
-            let digits = number
-                .as_i64()
-                .map(|value| value.unsigned_abs().to_string())
-                .or_else(|| number.as_u64().map(|value| value.to_string()))
-                .or_else(|| {
-                    number
-                        .as_f64()
-                        .filter(|value| value.is_finite() && value.fract() == 0.0)
-                        .map(|value| format!("{:.0}", value.abs()))
-                });
-            if let Some(digits) = digits {
-                let trimmed = digits.trim_start_matches('0');
-                if trimmed.len() >= 4 {
-                    numbers.insert(trimmed.to_owned());
+            if let Some(needle) = number_needle(number) {
+                let digits: String = needle
+                    .chars()
+                    .filter(|character| character.is_ascii_digit())
+                    .collect();
+                if digits.trim_start_matches('0').len() >= 4 {
+                    numbers.insert(needle);
                 }
             }
         }
@@ -674,7 +915,13 @@ fn collect_default(
             }
         }
         serde_json::Value::Object(map) => {
-            for entry in map.values() {
+            for (key, entry) in map {
+                if distinctive(key) {
+                    let form = identifier_form(key);
+                    if form.len() >= 4 {
+                        texts.insert(form);
+                    }
+                }
                 collect_default(entry, texts, numbers);
             }
         }
@@ -717,21 +964,46 @@ fn trusted_forms(menu: &MenuDefinition, extra: &[&str]) -> BTreeSet<String> {
     trusted
 }
 
+fn number_token_hit(text: &str, numbers: &BTreeSet<String>) -> bool {
+    if numbers.is_empty() {
+        return false;
+    }
+    let mut decoded = text.to_owned();
+    for _ in 0..4 {
+        let next = decode_once(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let mut token = String::new();
+    for character in decoded.chars() {
+        if character.is_ascii_digit() || character == '.' {
+            token.push(character);
+        } else if !token.is_empty() {
+            if numbers.contains(&canonical_number(&token)) {
+                return true;
+            }
+            token.clear();
+        }
+    }
+    !token.is_empty() && numbers.contains(&canonical_number(&token))
+}
+
 fn scan_private_text(
-    form: &str,
+    text: &str,
     texts: &BTreeSet<String>,
     numbers: &BTreeSet<String>,
     trusted: &BTreeSet<String>,
 ) -> Result<(), BusinessError> {
+    let form = identifier_form(text);
     for needle in texts {
         if !trusted.contains(needle) && form.contains(needle.as_str()) {
             return Err(forbidden_content());
         }
     }
-    for needle in numbers {
-        if form.contains(needle.as_str()) {
-            return Err(forbidden_content());
-        }
+    if number_token_hit(text, numbers) {
+        return Err(forbidden_content());
     }
     Ok(())
 }
@@ -745,7 +1017,7 @@ fn scan_private_value(
     match value {
         serde_json::Value::Object(map) => {
             for (key, item) in map {
-                scan_private_text(&identifier_form(key), texts, numbers, trusted)?;
+                scan_private_text(key, texts, numbers, trusted)?;
                 scan_private_value(item, texts, numbers, trusted)?;
             }
             Ok(())
@@ -757,22 +1029,11 @@ fn scan_private_value(
             Ok(())
         }
         serde_json::Value::String(text) => {
-            scan_private_text(&identifier_form(text), texts, numbers, trusted)
+            scan_private_text(text, texts, numbers, trusted)
         }
         serde_json::Value::Number(number) => {
-            let digits = number
-                .as_i64()
-                .map(|value| value.unsigned_abs().to_string())
-                .or_else(|| number.as_u64().map(|value| value.to_string()))
-                .or_else(|| {
-                    number
-                        .as_f64()
-                        .filter(|value| value.is_finite() && value.fract() == 0.0)
-                        .map(|value| format!("{:.0}", value.abs()))
-                });
-            if let Some(digits) = digits {
-                let trimmed = digits.trim_start_matches('0');
-                if !trimmed.is_empty() && numbers.contains(trimmed) {
+            if let Some(needle) = number_needle(number) {
+                if numbers.contains(&needle) {
                     return Err(forbidden_content());
                 }
             }
@@ -911,6 +1172,16 @@ impl WorkspaceTemplate {
                 "Provide a bounded portable workspace template without executable content or unknown fields.",
             ));
         }
+        if let Some(version) = value.get("formatVersion").and_then(serde_json::Value::as_i64)
+            && version != TEMPLATE_FORMAT_VERSION
+        {
+            return Err(unsupported());
+        }
+        if let Some(version) = value.get("registryVersion").and_then(serde_json::Value::as_i64)
+            && version != WIDGET_REGISTRY_VERSION
+        {
+            return Err(unsupported());
+        }
         scan_value(value)?;
         serde_json::from_value(value.clone()).map_err(|_| {
             invalid("Provide a portable workspace template with allowlisted layout only.")
@@ -959,6 +1230,9 @@ impl WorkspaceTemplate {
             if core_forbidden(&page.id) || core_forbidden(&page.route) {
                 return Err(core_ref());
             }
+            if forbidden_string(&page.route) {
+                return Err(forbidden_content());
+            }
             if page.children.is_empty() {
                 return Err(invalid(
                     "Provide at least one layout node for every portable workspace template page.",
@@ -982,6 +1256,76 @@ fn map_field(
     Ok(target.clone())
 }
 
+fn rebound_path(path: &str, binding: &TemplateBinding) -> String {
+    let end = path.find(['?', '#']).unwrap_or(path.len());
+    let (head, tail) = path.split_at(end);
+    let mut best: Option<(&String, &String)> = None;
+    for (old, new) in &binding.routes {
+        if head == old || head.strip_prefix(old.as_str()).is_some_and(|rest| rest.starts_with('/'))
+        {
+            if best.as_ref().is_none_or(|(known, _)| old.len() > known.len()) {
+                best = Some((old, new));
+            }
+        }
+    }
+    match best {
+        Some((old, new)) => format!("{new}{}{tail}", &head[old.len()..]),
+        None => path.to_owned(),
+    }
+}
+
+fn rebound_token(token: &str, binding: &TemplateBinding) -> String {
+    match token.split_once('=') {
+        Some((key, value)) if value.starts_with('/') => {
+            format!("{key}/{}", rebound_path(&value[1..], binding))
+        }
+        _ => token.to_owned(),
+    }
+}
+
+fn rebound_fragment(fragment: &str, binding: &TemplateBinding) -> String {
+    match fragment.strip_prefix('#') {
+        Some(rest) if rest.starts_with('/') => {
+            format!("#/{}", rebound_path(&rest[1..], binding))
+        }
+        _ => fragment.to_owned(),
+    }
+}
+
+fn rebound_url(text: &str, binding: &TemplateBinding) -> String {
+    let Some(rest) = text.strip_prefix('/') else {
+        return text.to_owned();
+    };
+    if binding.routes.is_empty() {
+        return text.to_owned();
+    }
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let mut out = format!("/{}", rebound_path(&rest[..end], binding));
+    let tail = &rest[end..];
+    if let Some(query) = tail.strip_prefix('?') {
+        let (query, fragment) = match query.find('#') {
+            Some(at) => (&query[..at], &query[at..]),
+            None => (query, ""),
+        };
+        out.push('?');
+        let mut token = String::new();
+        for character in query.chars() {
+            if character == '&' || character == ';' {
+                out.push_str(&rebound_token(&token, binding));
+                out.push(character);
+                token.clear();
+            } else {
+                token.push(character);
+            }
+        }
+        out.push_str(&rebound_token(&token, binding));
+        out.push_str(&rebound_fragment(fragment, binding));
+    } else {
+        out.push_str(&rebound_fragment(tail, binding));
+    }
+    out
+}
+
 fn map_node(
     node: &DocumentNode,
     binding: &TemplateBinding,
@@ -999,6 +1343,16 @@ fn map_node(
     if let Some(NodePropValue::Text(text)) = props.get("field").cloned() {
         let mapped = map_field(&text, binding, used_fields)?;
         props.insert("field".to_owned(), NodePropValue::Text(mapped));
+    }
+    if let Some(widget) = approved_widget(&node.component) {
+        for (name, value) in props.iter_mut() {
+            let is_url = widget.properties.iter().any(|spec| {
+                spec.name == name.as_str() && matches!(spec.kind, WidgetPropertyKind::Url)
+            });
+            if is_url && let NodePropValue::Text(text) = value {
+                *text = rebound_url(text, binding);
+            }
+        }
     }
     let mut children = Vec::with_capacity(node.children.len());
     for child in &node.children {
@@ -1072,15 +1426,7 @@ pub fn import_template(
             .map(|field| field.extension_field.as_str()),
     );
     scan_template(template, &identifiers)?;
-    let binding_keys: Vec<&str> = binding
-        .page_ids
-        .keys()
-        .chain(binding.node_ids.keys())
-        .chain(binding.field_names.keys())
-        .chain(binding.routes.keys())
-        .map(String::as_str)
-        .collect();
-    scan_template_private(template, menu, &binding_keys)?;
+    scan_template_private(template, menu, &[])?;
     for target in binding
         .page_ids
         .values()
@@ -1100,6 +1446,25 @@ pub fn import_template(
             return Err(core_ref());
         }
     }
+    let value_identifiers: Vec<&str> = identifiers
+        .iter()
+        .copied()
+        .filter(|item| *item != binding.document_id.as_str())
+        .collect();
+    let (texts, numbers) = private_needles(menu);
+    let trusted = trusted_forms(menu, &[]);
+    scan_identifier_text(&binding.document_id, &value_identifiers)?;
+    scan_private_text(&binding.document_id, &texts, &numbers, &trusted)?;
+    for target in binding
+        .page_ids
+        .values()
+        .chain(binding.node_ids.values())
+        .chain(binding.field_names.values())
+        .chain(binding.routes.values())
+    {
+        scan_identifier_text(target, &identifiers)?;
+        scan_private_text(target, &texts, &numbers, &trusted)?;
+    }
     let mut used_pages: BTreeSet<String> = BTreeSet::new();
     let mut used_nodes: BTreeSet<String> = BTreeSet::new();
     let mut used_fields: BTreeSet<String> = BTreeSet::new();
@@ -1112,6 +1477,9 @@ pub fn import_template(
             return Err(invalid(
                 "Provide a safe bounded extension route for every portable workspace template page.",
             ));
+        }
+        if forbidden_string(route) || decoded_forbidden(route) {
+            return Err(forbidden_content());
         }
         if core_forbidden(route) {
             return Err(core_ref());
@@ -1390,6 +1758,33 @@ mod tests {
                 "WORKSPACE_TEMPLATE_UNSUPPORTED"
             );
         }
+    }
+
+    #[test]
+    fn parse_rejects_future_versions_before_applying_defaults() {
+        let mut future_format = template_value();
+        future_format["formatVersion"] = json!(2);
+        future_format["pages"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("children");
+        assert_eq!(
+            WorkspaceTemplate::parse(&future_format).unwrap_err().code,
+            "WORKSPACE_TEMPLATE_UNSUPPORTED"
+        );
+        let mut future_registry = template_value();
+        future_registry["registryVersion"] = json!(99);
+        assert_eq!(
+            WorkspaceTemplate::parse(&future_registry).unwrap_err().code,
+            "WORKSPACE_TEMPLATE_UNSUPPORTED"
+        );
+        let mut missing_version = template_value();
+        missing_version.as_object_mut().unwrap().remove("formatVersion");
+        assert_eq!(
+            WorkspaceTemplate::parse(&missing_version).unwrap_err().code,
+            "WORKSPACE_TEMPLATE_INVALID"
+        );
+        WorkspaceTemplate::parse(&template_value()).unwrap();
     }
 
     #[test]
@@ -2183,6 +2578,62 @@ mod tests {
                 "{evil}"
             );
         }
+    }
+
+    #[test]
+    fn import_rejects_binding_targets_embedding_live_identifiers_and_private_defaults() {
+        let template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        let mut binding = rebinding();
+        binding.document_id = "company-b".to_owned();
+        assert_eq!(
+            import_template(&template, &binding, &target_menu(), &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut binding = rebinding();
+        binding
+            .page_ids
+            .insert("page-main".to_owned(), "ext_field_records".to_owned());
+        assert_eq!(
+            import_template(&template, &binding, &target_menu(), &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut binding = rebinding();
+        binding
+            .node_ids
+            .insert("node-note".to_owned(), "company-b-notes".to_owned());
+        assert_eq!(
+            import_template(&template, &binding, &target_menu(), &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut binding = rebinding();
+        binding.routes = BTreeMap::from([(
+            "ext/shift-record".to_owned(),
+            "ext/menu-field-record".to_owned(),
+        )]);
+        assert_eq!(
+            import_template(&template, &binding, &target_menu(), &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut private_target = target_menu();
+        private_target.fields[0].default = Some(json!("GlobexFieldMemo"));
+        let mut binding = rebinding();
+        binding
+            .node_ids
+            .insert("node-note".to_owned(), "globexfieldmemo-note".to_owned());
+        assert_eq!(
+            import_template(&template, &binding, &private_target, &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
     }
 
     #[test]
@@ -3060,5 +3511,698 @@ mod tests {
             &source_approved(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn rejects_bare_credential_values_in_content_and_binding_routes() {
+        for evil in [
+            "sk-proj-AbCdEfGhIjKlMnOpQrStUv",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+            "xoxb-123456789012-abcdefghijkl",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(evil);
+            leaf["props"]["label"] = json!(evil);
+            assert_eq!(
+                WorkspaceTemplate::parse(&value).unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let template: WorkspaceTemplate = serde_json::from_value(value).unwrap();
+            assert_eq!(
+                template.validate().unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            assert_eq!(
+                import_template(
+                    &template,
+                    &identity_binding(),
+                    &source_menu(),
+                    &source_approved()
+                )
+                .unwrap_err()
+                .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let mut document = source_document();
+            {
+                let leaf = &mut document.pages[0].children[0].children[0];
+                leaf.label = Some(evil.to_owned());
+                leaf.props
+                    .insert("label".to_owned(), NodePropValue::Text(evil.to_owned()));
+            }
+            assert_eq!(
+                export_template(&document, &source_menu(), &source_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+        }
+        let mut value = template_value();
+        value["pages"][0]["route"] = json!("ext/sk-proj-abcdefghijklmnop");
+        let template: WorkspaceTemplate = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            template.validate().unwrap_err().code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        let mut binding = identity_binding();
+        binding.routes.insert(
+            "ext/shift-record".to_owned(),
+            "ext/sk-proj-abcdefghijklmnop".to_owned(),
+        );
+        assert_eq!(
+            import_template(&template, &binding, &source_menu(), &source_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        for benign in ["ask-notes", "task-overview"] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(benign);
+            leaf["props"]["label"] = json!(benign);
+            let template = WorkspaceTemplate::parse(&value).unwrap();
+            import_template(
+                &template,
+                &identity_binding(),
+                &source_menu(),
+                &source_approved(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn export_and_import_reject_object_key_defaults_google_keys_and_binding_trust_forgery() {
+        let mut keyed_menu = source_menu();
+        keyed_menu.fields[0].default = Some(json!({"PayrollCode": "x"}));
+        let mut document = source_document();
+        document.pages[0].children[0].label = Some("payrollcode".to_owned());
+        assert_eq!(
+            export_template(&document, &keyed_menu, &source_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut value = template_value();
+        {
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!("AIzaSyA1234567890abcdefghijklmnopqrstu");
+            leaf["props"]["label"] = json!("AIzaSyA1234567890abcdefghijklmnopqrstu");
+        }
+        assert_eq!(
+            WorkspaceTemplate::parse(&value).unwrap_err().code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut private_target = target_menu();
+        private_target.fields[0].default = Some(json!("GlobexFieldMemo"));
+        let mut value = template_value();
+        {
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["id"] = json!("globexfieldmemo");
+            leaf["label"] = json!("GlobexFieldMemo");
+            leaf["props"]["label"] = json!("GlobexFieldMemo");
+        }
+        let mut binding = rebinding();
+        binding.node_ids.remove("node-note");
+        binding
+            .node_ids
+            .insert("globexfieldmemo".to_owned(), "node-copy-note".to_owned());
+        let template = WorkspaceTemplate::parse(&value).unwrap();
+        assert_eq!(
+            import_template(&template, &binding, &private_target, &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+    }
+
+    #[test]
+    fn parse_validate_and_import_reject_action_marked_bindings() {
+        for evil in [
+            "action=publish",
+            "Action: delete record",
+            "onclick: delete-row",
+            "handler=run-submit",
+            "command: publish",
+        ] {
+            for position in 0..3 {
+                let mut value = template_value();
+                let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+                match position {
+                    0 => leaf["label"] = json!(evil),
+                    1 => leaf["text"] = json!(evil),
+                    _ => leaf["props"]["label"] = json!(evil),
+                }
+                assert_eq!(
+                    WorkspaceTemplate::parse(&value).unwrap_err().code,
+                    "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                    "{evil} at {position}"
+                );
+            }
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(evil);
+            leaf["props"]["label"] = json!(evil);
+            let template: WorkspaceTemplate = serde_json::from_value(value).unwrap();
+            assert_eq!(
+                template.validate().unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            assert_eq!(
+                import_template(&template, &rebinding(), &target_menu(), &target_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let mut document = source_document();
+            {
+                let leaf = &mut document.pages[0].children[0].children[0];
+                leaf.label = Some(evil.to_owned());
+                leaf.props
+                    .insert("label".to_owned(), NodePropValue::Text(evil.to_owned()));
+            }
+            assert_eq!(
+                export_template(&document, &source_menu(), &source_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+        }
+        for benign in ["Action items", "Command history", "Event log"] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(benign);
+            leaf["props"]["label"] = json!(benign);
+            let template = WorkspaceTemplate::parse(&value).unwrap();
+            import_template(&template, &rebinding(), &target_menu(), &target_approved()).unwrap();
+        }
+    }
+
+    #[test]
+    fn export_and_import_reject_spaced_approval_credential_and_operational_assignments() {
+        for evil in [
+            "approved by alice",
+            "Approved by: alice",
+            "approvedby alice",
+            "published by alice",
+            "reviewed by alice",
+            "verified by alice",
+            "api key: dummy-value",
+            "secret key: dummy-value",
+            "access key: dummy-value",
+            "private key: dummy-value",
+            "client secret: dummy-value",
+            "company id: company-a",
+            "tenant id: tenant-c",
+            "organization id: org-c",
+            "owner id: alice",
+            "session id: session-1",
+            "%61pproved%20by%20alice",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(evil);
+            leaf["props"]["label"] = json!(evil);
+            assert_eq!(
+                WorkspaceTemplate::parse(&value).unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let template: WorkspaceTemplate = serde_json::from_value(value).unwrap();
+            assert_eq!(
+                template.validate().unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            assert_eq!(
+                import_template(
+                    &template,
+                    &identity_binding(),
+                    &source_menu(),
+                    &source_approved()
+                )
+                .unwrap_err()
+                .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let mut document = source_document();
+            {
+                let leaf = &mut document.pages[0].children[0].children[0];
+                leaf.label = Some(evil.to_owned());
+                leaf.props
+                    .insert("label".to_owned(), NodePropValue::Text(evil.to_owned()));
+            }
+            assert_eq!(
+                export_template(&document, &source_menu(), &source_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+        }
+        for benign in [
+            "Approved notes overview",
+            "Published reports overview",
+            "Api key management",
+            "Company id records",
+            "Secret recipes overview",
+            "Approved by",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(benign);
+            leaf["props"]["label"] = json!(benign);
+            let template = WorkspaceTemplate::parse(&value).unwrap();
+            import_template(
+                &template,
+                &identity_binding(),
+                &source_menu(),
+                &source_approved(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn reward_action_field_binding_roundtrips_as_draft_without_source_scope() {
+        let mut source_fields = vec![
+            field("note", MenuFieldKind::Text, "vip.reward_note"),
+            field("reward_action", MenuFieldKind::Text, "vip.reward_action"),
+        ];
+        source_fields[1].default = Some(json!("pos-txn-98765"));
+        let source = menu(
+            "menu-vip-reward",
+            "company-a",
+            "ext_vip_reward_records",
+            source_fields,
+        );
+        let approved_source = ApprovedFields::new(
+            [
+                "vip.reward_note".to_owned(),
+                "vip.reward_action".to_owned(),
+            ]
+            .into_iter(),
+        );
+        let mut leaf = node("node-reward", "menu_field_value");
+        leaf.field = Some("reward_action".to_owned());
+        leaf.label = Some("Reward action".to_owned());
+        leaf.props.insert(
+            "field".to_owned(),
+            NodePropValue::Text("reward_action".to_owned()),
+        );
+        leaf.props.insert(
+            "label".to_owned(),
+            NodePropValue::Text("Reward action".to_owned()),
+        );
+        leaf.props
+            .insert("show_empty".to_owned(), NodePropValue::Boolean(false));
+        let mut section = node("node-main", "section");
+        section.label = Some("Main".to_owned());
+        section.children = vec![leaf];
+        let document = WorkspaceDocument {
+            id: "workspace-vip-rewards".to_owned(),
+            company_id: "company-a".to_owned(),
+            title: "VIP rewards".to_owned(),
+            version: 3,
+            state: State::Published,
+            menu_id: "menu-vip-reward".to_owned(),
+            pages: vec![PageDocument {
+                id: "page-main".to_owned(),
+                title: "Rewards".to_owned(),
+                route: "ext/vip-rewards".to_owned(),
+                children: vec![section],
+            }],
+        };
+        let template = export_template(&document, &source, &approved_source).unwrap();
+        let encoded = serde_json::to_string(&template).unwrap();
+        for carried in [
+            "company-a",
+            "menu-vip-reward",
+            "ext_vip_reward_records",
+            "vip.reward_action",
+            "vip.reward_note",
+            "pos-txn-98765",
+            "workspace-vip-rewards",
+        ] {
+            assert!(!encoded.contains(carried), "{carried}");
+        }
+        let target = menu(
+            "menu-vip-gift",
+            "company-b",
+            "ext_gift_reward_records",
+            vec![
+                field("memo", MenuFieldKind::Text, "gift.memo"),
+                field("reward", MenuFieldKind::Text, "gift.reward_action"),
+            ],
+        );
+        let approved_target = ApprovedFields::new(
+            ["gift.memo".to_owned(), "gift.reward_action".to_owned()].into_iter(),
+        );
+        let binding = TemplateBinding {
+            document_id: "workspace-vip-gift".to_owned(),
+            page_ids: BTreeMap::from([("page-main".to_owned(), "page-gift".to_owned())]),
+            node_ids: BTreeMap::from([
+                ("node-main".to_owned(), "node-gift-main".to_owned()),
+                ("node-reward".to_owned(), "node-gift-reward".to_owned()),
+            ]),
+            field_names: BTreeMap::from([("reward_action".to_owned(), "reward".to_owned())]),
+            routes: BTreeMap::from([(
+                "ext/vip-rewards".to_owned(),
+                "ext/vip-gifts".to_owned(),
+            )]),
+        };
+        let imported = import_template(&template, &binding, &target, &approved_target).unwrap();
+        assert_eq!(imported.state, State::Draft);
+        assert_eq!(imported.version, 1);
+        assert_eq!(imported.company_id, "company-b");
+        assert_eq!(imported.menu_id, "menu-vip-gift");
+        assert_eq!(imported.pages[0].id, "page-gift");
+        assert_eq!(imported.pages[0].route, "ext/vip-gifts");
+        let bound = &imported.pages[0].children[0].children[0];
+        assert_eq!(bound.field.as_deref(), Some("reward"));
+        assert_eq!(
+            bound.props.get("field"),
+            Some(&NodePropValue::Text("reward".to_owned()))
+        );
+        assert_eq!(
+            bound.props.get("label"),
+            Some(&NodePropValue::Text("Reward action".to_owned()))
+        );
+        let mut carried_record = document.clone();
+        {
+            let leaf = &mut carried_record.pages[0].children[0].children[0];
+            leaf.label = Some("pos-txn-98765".to_owned());
+            leaf.props.insert(
+                "label".to_owned(),
+                NodePropValue::Text("pos-txn-98765".to_owned()),
+            );
+        }
+        assert_eq!(
+            export_template(&carried_record, &source, &approved_source)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut value = template_value();
+        value["pages"][0]["children"][0]["children"][0]["props"]["reward_action"] =
+            json!("apply_vip_reward");
+        assert_eq!(
+            WorkspaceTemplate::parse(&value).unwrap_err().code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+    }
+
+    #[test]
+    fn parse_validate_import_and_export_reject_synthetic_examples_and_sale_assignments() {
+        for evil in [
+            "synthetic-0001",
+            "synthetic note 1",
+            "example: apply_vip_reward",
+            "examples=apply_vip_reward",
+            "placeholder=pos-txn-98765",
+            "sample: pos-txn-98765",
+            "synthetic: pos-txn-98765",
+            "transaction id: pos-txn-98765",
+            "sale id: pos-txn-98765",
+            "action =publish_reward",
+            "command : publish_reward",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(evil);
+            leaf["props"]["label"] = json!(evil);
+            assert_eq!(
+                WorkspaceTemplate::parse(&value).unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let template: WorkspaceTemplate = serde_json::from_value(value).unwrap();
+            assert_eq!(
+                template.validate().unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            assert_eq!(
+                import_template(&template, &identity_binding(), &source_menu(), &source_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let mut document = source_document();
+            {
+                let leaf = &mut document.pages[0].children[0].children[0];
+                leaf.label = Some(evil.to_owned());
+                leaf.props
+                    .insert("label".to_owned(), NodePropValue::Text(evil.to_owned()));
+            }
+            assert_eq!(
+                export_template(&document, &source_menu(), &source_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+        }
+        for benign in [
+            "Synthetic materials overview",
+            "Sample reports overview",
+            "Example records overview",
+            "Placeholder overview",
+            "Transaction history overview",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(benign);
+            leaf["props"]["label"] = json!(benign);
+            let template = WorkspaceTemplate::parse(&value).unwrap();
+            import_template(&template, &identity_binding(), &source_menu(), &source_approved())
+                .unwrap();
+        }
+        let template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        let mut binding = identity_binding();
+        binding.document_id = "synthetic-0001".to_owned();
+        assert_eq!(
+            import_template(&template, &binding, &source_menu(), &source_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+    }
+
+    #[test]
+    fn import_rebinds_link_urls_to_target_routes_and_keeps_safe_parts() {
+        for (url, expected) in [
+            (
+                "/ext/shift-record?from=company%2Dreport&next=/ext/shift-record/details#top",
+                "/ext/field-record?from=company%2Dreport&next=/ext/field-record/details#top",
+            ),
+            (
+                "/ext/shift-record-extra?from=company%2Dreport",
+                "/ext/shift-record-extra?from=company%2Dreport",
+            ),
+            (
+                "/ext/other-page?next=/ext/shift-record",
+                "/ext/other-page?next=/ext/field-record",
+            ),
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["component"] = json!("menu_link");
+            leaf.as_object_mut().unwrap().remove("field");
+            leaf.as_object_mut().unwrap().remove("label");
+            leaf["props"] = json!({"label": "Open", "url": url});
+            let template = WorkspaceTemplate::parse(&value).unwrap();
+            let mut binding = rebinding();
+            binding.field_names.clear();
+            let imported =
+                import_template(&template, &binding, &target_menu(), &target_approved()).unwrap();
+            assert_eq!(imported.state, State::Draft);
+            assert_eq!(imported.pages[0].route, "ext/field-record");
+            assert_eq!(
+                imported.pages[0].children[0].children[0].props.get("url"),
+                Some(&NodePropValue::Text(expected.to_owned())),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_validate_import_and_export_reject_separator_variant_trust_assignments() {
+        for evil in [
+            "approved-by: alice",
+            "approved_by alice",
+            "published-by alice",
+            "published_by: alice",
+            "company_id: company-a",
+            "company-id=company-a",
+            "owner_id: alice",
+            "secret-key: dummy-value",
+            "api_key: dummy-value",
+            "approved.by: alice",
+            "company.id: company-a",
+            "approved  by: alice",
+            "approved\tby: alice",
+            "synthetic_0001",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(evil);
+            leaf["props"]["label"] = json!(evil);
+            assert_eq!(
+                WorkspaceTemplate::parse(&value).unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let template: WorkspaceTemplate = serde_json::from_value(value).unwrap();
+            assert_eq!(
+                template.validate().unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            assert_eq!(
+                import_template(
+                    &template,
+                    &identity_binding(),
+                    &source_menu(),
+                    &source_approved()
+                )
+                .unwrap_err()
+                .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let mut document = source_document();
+            {
+                let leaf = &mut document.pages[0].children[0].children[0];
+                leaf.label = Some(evil.to_owned());
+                leaf.props
+                    .insert("label".to_owned(), NodePropValue::Text(evil.to_owned()));
+            }
+            assert_eq!(
+                export_template(&document, &source_menu(), &source_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+        }
+        for benign in [
+            "Company-id records overview",
+            "Company.id records overview",
+            "Owner_id field guide",
+            "Approved notes overview",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(benign);
+            leaf["props"]["label"] = json!(benign);
+            let template = WorkspaceTemplate::parse(&value).unwrap();
+            import_template(
+                &template,
+                &identity_binding(),
+                &source_menu(),
+                &source_approved(),
+            )
+            .unwrap();
+        }
+        let mut money_menu = source_menu();
+        money_menu.fields[1].default = Some(json!(19.99));
+        let mut value = template_value();
+        let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+        leaf["label"] = json!("Total 19.99");
+        leaf["props"]["label"] = json!("Total 19.99");
+        let template = WorkspaceTemplate::parse(&value).unwrap();
+        assert_eq!(
+            import_template(
+                &template,
+                &identity_binding(),
+                &money_menu,
+                &source_approved()
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut document = source_document();
+        {
+            let leaf = &mut document.pages[0].children[0].children[0];
+            leaf.label = Some("Total 19.99".to_owned());
+            leaf.props.insert(
+                "label".to_owned(),
+                NodePropValue::Text("Total 19.99".to_owned()),
+            );
+        }
+        assert_eq!(
+            export_template(&document, &money_menu, &source_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        for (default, benign) in [
+            (json!(20.24), "Release 2024 notes"),
+            (json!(19.99), "Total 1.999"),
+        ] {
+            let mut menu = source_menu();
+            menu.fields[1].default = Some(default);
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(benign);
+            leaf["props"]["label"] = json!(benign);
+            let template = WorkspaceTemplate::parse(&value).unwrap();
+            import_template(
+                &template,
+                &identity_binding(),
+                &menu,
+                &source_approved(),
+            )
+            .unwrap();
+            let mut document = source_document();
+            {
+                let leaf = &mut document.pages[0].children[0].children[0];
+                leaf.label = Some(benign.to_owned());
+                leaf.props.insert(
+                    "label".to_owned(),
+                    NodePropValue::Text(benign.to_owned()),
+                );
+            }
+            export_template(&document, &menu, &source_approved()).unwrap();
+        }
+    }
+
+    #[test]
+    fn import_rejects_real_row_hidden_behind_binding_placeholder() {
+        let mut private_target = target_menu();
+        private_target.fields[0].default = Some(json!("Globex field payroll memo"));
+        let mut value = template_value();
+        let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+        leaf["field"] = json!("Globex field payroll memo");
+        leaf["label"] = json!("Globex field payroll memo");
+        leaf["props"]["label"] = json!("Globex field payroll memo");
+        let template = WorkspaceTemplate::parse(&value).unwrap();
+        let mut binding = rebinding();
+        binding.field_names = BTreeMap::from([(
+            "Globex field payroll memo".to_owned(),
+            "memo".to_owned(),
+        )]);
+        assert_eq!(
+            import_template(&template, &binding, &private_target, &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        import_template(&template, &rebinding(), &private_target, &target_approved()).unwrap();
     }
 }
