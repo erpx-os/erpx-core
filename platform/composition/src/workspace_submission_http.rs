@@ -2,6 +2,7 @@ use crate::http_scope::{BusinessScopeSlugs, selected_company_target};
 use crate::workspace_submission::{FormPort, gated_submit};
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -46,11 +47,151 @@ const MAX_VALUES: usize = 8192;
 const MAX_CONTAINER: usize = 256;
 const MAX_TEXT: usize = 8192;
 const MAX_CHARS: usize = 1_048_576;
+const MAX_JSON_DEPTH: usize = 128;
 
 type Error = PgTransactionError<BusinessError>;
 
 fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("WORKSPACE_SUBMISSION_HTTP_INVALID", message)
+}
+
+fn body_invalid() -> BusinessError {
+    invalid("Use a valid bounded workspace form submission.")
+}
+
+enum Frame {
+    Object {
+        key: bool,
+        seen: BTreeSet<Vec<u16>>,
+    },
+    Array,
+}
+
+fn scan_string(
+    source: &str,
+    start: usize,
+    capture: bool,
+) -> Result<(Option<Vec<u16>>, usize), BusinessError> {
+    let bytes = source.as_bytes();
+    let mut units = if capture { Some(Vec::new()) } else { None };
+    let mut at = start + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => return Ok((units, at + 1)),
+            b'\\' => {
+                let escaped = *bytes.get(at + 1).ok_or_else(body_invalid)?;
+                match escaped {
+                    b'u' => {
+                        let hex = source.get(at + 2..at + 6).ok_or_else(body_invalid)?;
+                        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                            return Err(body_invalid());
+                        }
+                        let unit = u16::from_str_radix(hex, 16).map_err(|_| body_invalid())?;
+                        if let Some(units) = units.as_mut() {
+                            units.push(unit);
+                        }
+                        at += 6;
+                    }
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                        if let Some(units) = units.as_mut() {
+                            units.push(match escaped {
+                                b'b' => 8,
+                                b'f' => 12,
+                                b'n' => 10,
+                                b'r' => 13,
+                                b't' => 9,
+                                other => u16::from(other),
+                            });
+                        }
+                        at += 2;
+                    }
+                    _ => return Err(body_invalid()),
+                }
+            }
+            0..=31 => return Err(body_invalid()),
+            _ => {
+                let character = source[at..].chars().next().ok_or_else(body_invalid)?;
+                if let Some(units) = units.as_mut() {
+                    let mut pair = [0; 2];
+                    units.extend_from_slice(character.encode_utf16(&mut pair));
+                }
+                at += character.len_utf8();
+            }
+        }
+    }
+    Err(body_invalid())
+}
+
+fn reject_duplicate_keys(body: &[u8]) -> Result<(), BusinessError> {
+    let source = std::str::from_utf8(body).map_err(|_| body_invalid())?;
+    let bytes = source.as_bytes();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                let is_key = matches!(stack.last(), Some(Frame::Object { key: true, .. }));
+                let (units, next) = scan_string(source, at, is_key)?;
+                at = next;
+                if is_key {
+                    let units = units.ok_or_else(body_invalid)?;
+                    match stack.last_mut() {
+                        Some(Frame::Object { key: flag, seen }) => {
+                            *flag = false;
+                            if !seen.insert(units) {
+                                return Err(body_invalid());
+                            }
+                        }
+                        _ => return Err(body_invalid()),
+                    }
+                }
+            }
+            b'{' => {
+                if stack.len() >= MAX_JSON_DEPTH {
+                    return Err(body_invalid());
+                }
+                stack.push(Frame::Object {
+                    key: true,
+                    seen: BTreeSet::new(),
+                });
+                at += 1;
+            }
+            b'}' => {
+                if !matches!(stack.pop(), Some(Frame::Object { .. })) {
+                    return Err(body_invalid());
+                }
+                at += 1;
+            }
+            b'[' => {
+                if stack.len() >= MAX_JSON_DEPTH {
+                    return Err(body_invalid());
+                }
+                stack.push(Frame::Array);
+                at += 1;
+            }
+            b']' => {
+                if !matches!(stack.pop(), Some(Frame::Array)) {
+                    return Err(body_invalid());
+                }
+                at += 1;
+            }
+            b',' => {
+                if let Some(Frame::Object { key: flag, .. }) = stack.last_mut() {
+                    *flag = true;
+                }
+                at += 1;
+            }
+            _ => {
+                at += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_body(body: &[u8]) -> Result<WorkspaceSubmissionRequestDto, BusinessError> {
+    reject_duplicate_keys(body)?;
+    serde_json::from_slice(body).map_err(|_| body_invalid())
 }
 
 fn unavailable() -> BusinessError {
@@ -595,12 +736,10 @@ async fn submit_form(
     State(state): State<Arc<SubmissionState>>,
     Path((slug, workspace_id, form_id)): Path<(String, String, String)>,
     headers: HeaderMap,
-    body: Result<Json<WorkspaceSubmissionRequestDto>, axum::extract::rejection::JsonRejection>,
+    body: Bytes,
 ) -> Response {
     let result = async {
-        let dto = body
-            .map(|Json(dto)| dto)
-            .map_err(|_| invalid("Use a valid bounded workspace form submission."))?;
+        let dto = parse_body(&body)?;
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
         let target = selected_company_target(&state.targets, host, &slug, &headers)?;
         let inbound = parse_inbound_account_request(&state.policy, &headers)?;
@@ -698,6 +837,45 @@ mod tests {
         assert_eq!(dto.expected_document_version, 7);
         assert_eq!(dto.values["note"], "ok");
         assert!(bounded_versions(dto.expected_menu_version, dto.expected_document_version).is_ok());
+    }
+
+    #[test]
+    fn parse_body_accepts_canonical_submission() {
+        let dto = parse_body(dto_json("").as_bytes()).unwrap();
+        assert_eq!(dto.expected_menu_version, 3);
+        assert_eq!(dto.expected_document_version, 7);
+        assert_eq!(dto.values["note"], "ok");
+    }
+
+    #[test]
+    fn parse_body_rejects_duplicate_keys_before_decode() {
+        for body in [
+            r#"{"expectedMenuVersion":3,"expectedMenuVersion":4,"expectedDocumentVersion":7,"values":{"note":"ok"}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"ok","note":"forged"}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":{"a":1,"a":2}}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":[{"a":1,"a":2}]}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"ok","note":1}}"#,
+            r#"{"expectedMenuVersion":3,"expectedVersio\u006e":4,"expectedDocumentVersion":7,"values":{"note":"ok"}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"ok","no\u0074e":"forged"}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"😀":1,"\ud83d\ude00":2}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"ok"},"values":{"note":"forged"}}"#,
+        ] {
+            let error = parse_body(body.as_bytes()).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_SUBMISSION_HTTP_INVALID", "{body}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{body}");
+        }
+    }
+
+    #[test]
+    fn parse_body_does_not_flag_string_contents_or_sibling_keys() {
+        for body in [
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"{\"a\":1,\"a\":2}"}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"Note":"a","note":"b"}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"a":{"note":"x"},"b":{"note":"y"}}}"#,
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"a } \" , { \"note\" : 1"}}"#,
+        ] {
+            assert!(parse_body(body.as_bytes()).is_ok(), "{body}");
+        }
     }
 
     #[test]
@@ -1338,6 +1516,27 @@ mod tests {
         assert_eq!(dto.workspace_id, "workspace-1");
         assert_eq!(dto.form_id, "form-1");
     }
+
+    #[test]
+    fn parse_body_preserves_explicit_null_clear_distinct_from_omission() {
+        let cleared = parse_body(
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"done","qty":null}}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(cleared.values.as_object().unwrap().contains_key("qty"));
+        assert!(cleared.values["qty"].is_null());
+        assert!(bounded_values(&cleared.values).is_ok());
+        let omitted = parse_body(
+            r#"{"expectedMenuVersion":3,"expectedDocumentVersion":7,"values":{"note":"done"}}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(!omitted.values.as_object().unwrap().contains_key("qty"));
+        assert!(bounded_values(&omitted.values).is_ok());
+        assert_ne!(cleared.values, omitted.values);
+    }
+
     struct Cap {
         permitted: Vec<MenuField>,
         sent: Vec<Value>,
