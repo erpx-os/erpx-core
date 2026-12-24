@@ -33,6 +33,7 @@ use erpx_inventory_server::public::transit::{
     apply_transit_dispatch, apply_transit_loss_decision, apply_transit_loss_request,
     apply_transit_receive, lock_transit_sources, plan_cancel, plan_dispatch, plan_loss_decision,
     plan_loss_request, plan_receive, read_proposed_loss_lots, read_transit_source,
+    require_independent_finance,
 };
 use erpx_records_server::public::business_evidence::{
     BusinessEvidenceRequest, prepare_business_evidence,
@@ -333,6 +334,73 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
         self.current.require_permission(self.permission)?;
         if &command_actor(self.current)? != actor {
             return Err(changed().into());
+        }
+        if disposition == CommandDisposition::Replay
+            && self.request.operation == "inventory.transit.loss.decide"
+        {
+            if self.current.selection().workspace().branch_id.is_some() {
+                require_independent_finance(self.current.user_id().as_str(), &[], None, "", true)?;
+            }
+            let proposal_id = self
+                .request
+                .input
+                .property("proposalId")
+                .ok()
+                .flatten()
+                .and_then(|value| value.string_utf8_storage().ok().flatten())
+                .or_else(|| {
+                    self.request
+                        .input
+                        .property("proposal_id")
+                        .ok()
+                        .flatten()
+                        .and_then(|value| value.string_utf8_storage().ok().flatten())
+                });
+            match read_transit_source(
+                c,
+                actor.company_id.as_str(),
+                None,
+                self.request.record_id.as_str(),
+            )
+            .await
+            {
+                Ok(source) => {
+                    let proposal = proposal_id.as_deref().and_then(|id| {
+                        source
+                            .events
+                            .iter()
+                            .find(|event| event.id == id && event.kind == "loss_requested")
+                    });
+                    match proposal {
+                        Some(proposal) => {
+                            let aliases: Vec<String> = self
+                                .current
+                                .command_iam_metadata()
+                                .person_user_ids
+                                .iter()
+                                .map(|id| id.as_str().to_owned())
+                                .collect();
+                            require_independent_finance(
+                                self.current.user_id().as_str(),
+                                &aliases,
+                                source.transit.dispatched_by.as_deref(),
+                                &proposal.actor_id,
+                                false,
+                            )?;
+                        }
+                        None if disposition == CommandDisposition::Replay => {
+                            return Err(changed().into());
+                        }
+                        None => {}
+                    }
+                }
+                Err(error) => {
+                    if disposition == CommandDisposition::Replay {
+                        return Err(changed().into());
+                    }
+                    return Err(error);
+                }
+            }
         }
         let now = self.clock.now();
         let purpose = match disposition {
@@ -799,7 +867,21 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
             }
             TransitWrite::Decide(input) => {
                 let lots = read_proposed_loss_lots(c, &input.proposal_id).await?;
-                let plan = plan_loss_decision(&source, input, &lots)?;
+                let person_ids: Vec<String> = self
+                    .current
+                    .command_iam_metadata()
+                    .person_user_ids
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect();
+                let plan = plan_loss_decision(
+                    &source,
+                    input,
+                    &lots,
+                    self.current.user_id().as_str(),
+                    &person_ids,
+                    workspace.branch_id.is_some(),
+                )?;
                 let journal = if plan.approved && plan.journal_value_minor > 0 {
                     let period_id = input.period_id.clone().ok_or_else(|| {
                         BusinessError::invalid(
@@ -972,6 +1054,12 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 .await?;
             }
             Prepared::Decide(plan, journal_id) => {
+                if let Some(journal) = self.journal.take() {
+                    PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
+                        .persist(&journal)
+                        .await
+                        .map_err(journal_error)?;
+                }
                 apply_transit_loss_decision(
                     c,
                     self.id,
@@ -1002,12 +1090,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
             if updated.rows_affected() != 1 {
                 return Err(changed().into());
             }
-        }
-        if let Some(journal) = self.journal.take() {
-            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
-                .persist(&journal)
-                .await
-                .map_err(journal_error)?;
         }
         Ok(())
     }

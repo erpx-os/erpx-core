@@ -1440,11 +1440,18 @@ async fn transit_do_loss(
 
 async fn transit_do_loss_reject(
     pool: &DatabasePool,
+    actor: &str,
+    aliases: &[&str],
+    has_branch: bool,
     expected: i64,
 ) -> Result<TransitLossDecisionPlan, BusinessError> {
+    let actor = actor.to_owned();
+    let aliases: Vec<String> = aliases.iter().map(|alias| alias.to_string()).collect();
     transit_business(
         PgUnitOfWork::new(pool.clone())
-            .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                let aliases = aliases.clone();
                 Box::pin(async move {
                     lock_transit_sources(c).await?;
                     let source =
@@ -1458,7 +1465,8 @@ async fn transit_do_loss_reject(
                         period_id: None,
                         evidence: "Seal intact; recount required".into(),
                     };
-                    let plan = plan_loss_decision(&source, &input, &[])?;
+                    let plan =
+                        plan_loss_decision(&source, &input, &[], &actor, &aliases, has_branch)?;
                     apply_transit_loss_decision(
                         c,
                         "transit-1",
@@ -1666,11 +1674,30 @@ async fn transit_dispatch_read_conflict_denied_actor_and_loss() {
         assert_eq!(source.events[1].actor_id, "receiver");
         assert_eq!(source.events[1].resolved, false);
 
-        let stale = transit_do_loss_reject(&pool, 99).await.unwrap_err();
+        for (actor, aliases, has_branch) in [
+            ("dispatcher", vec![], false),
+            ("receiver", vec![], false),
+            ("reviewer", vec!["dispatcher"], false),
+            ("reviewer", vec!["receiver"], false),
+            ("reviewer", vec![], true),
+        ] {
+            let denied = transit_do_loss_reject(&pool, actor, &aliases, has_branch, 3)
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code, "INDEPENDENT_FINANCE_REQUIRED", "{actor}");
+            assert_eq!(denied.kind, FailureKind::Forbidden, "{actor}");
+        }
+        assert_eq!(transit_counts(&pool).await, (1, 1, 0, 0, 2));
+
+        let stale = transit_do_loss_reject(&pool, "reviewer", &[], false, 99)
+            .await
+            .unwrap_err();
         assert_eq!(stale.code, "TRANSIT_SOURCE_CHANGED");
         assert_eq!(transit_counts(&pool).await, (1, 1, 0, 0, 2));
 
-        let decision = transit_do_loss_reject(&pool, 3).await.unwrap();
+        let decision = transit_do_loss_reject(&pool, "reviewer", &[], false, 3)
+            .await
+            .unwrap();
         assert_eq!(decision.version, 4);
         assert_eq!(decision.proposal_id, "loss-supply-transit-loss-1");
         assert_eq!(decision.line_id, "line-1");
@@ -1690,7 +1717,9 @@ async fn transit_dispatch_read_conflict_denied_actor_and_loss() {
         assert_eq!(source.events[2].actor_id, "reviewer");
         assert_eq!(source.events[2].proposal_id.as_deref(), Some("loss-supply-transit-loss-1"));
 
-        let replay = transit_do_loss_reject(&pool, 3).await.unwrap_err();
+        let replay = transit_do_loss_reject(&pool, "reviewer", &[], false, 3)
+            .await
+            .unwrap_err();
         assert_eq!(replay.code, "TRANSIT_SOURCE_CHANGED");
         assert_eq!(transit_counts(&pool).await, (1, 1, 1, 0, 2));
 
