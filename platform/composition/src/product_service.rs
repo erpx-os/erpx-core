@@ -677,7 +677,49 @@ fn check_scope(scope: &Scope, args: &InstallArgs, manifest: &Manifest) -> Result
     Ok(())
 }
 
+fn registry_lock(registry: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = registry
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut lock = registry.as_os_str().to_owned();
+    lock.push(".lock");
+    let lock = PathBuf::from(lock);
+    match std::fs::symlink_metadata(&lock) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "registry lock path is not a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&lock)?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn write_scope(registry: &Path, args: &InstallArgs, manifest: &Manifest) -> Result<(), String> {
+    let _lock = registry_lock(registry).map_err(|_| SCOPE_UNAVAILABLE.to_owned())?;
+    write_scope_locked(registry, args, manifest)
+}
+
+fn write_scope_locked(
+    registry: &Path,
+    args: &InstallArgs,
+    manifest: &Manifest,
+) -> Result<(), String> {
     let path = scope_path(registry);
     let mut scope = read_scope(&path)?;
     check_scope(&scope, args, manifest)?;
@@ -1644,6 +1686,41 @@ mod tests {
             write_scope(&registry, &upgrade, &signed_manifest(Version::new(1, 2, 0)))
                 .expect_err("command reuse"),
             SCOPE_CONFLICT
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_scope_writers_lose_no_entries() {
+        let dir = temp_dir("scope-concurrent");
+        let registry = dir.join("registry.json");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let barrier = barrier.clone();
+                let registry = registry.clone();
+                scope.spawn(move || {
+                    let product = format!("prod-{index}");
+                    let manifest = manifest_roots(&product, "p", "o", &[]);
+                    let mut args = pending_args(registry.clone(), "company-1");
+                    args.command_id = format!("install-{index}");
+                    barrier.wait();
+                    write_scope(&registry, &args, &manifest).unwrap();
+                });
+            }
+        });
+        let stored = read_scope(&scope_path(&registry)).unwrap();
+        let mut products: Vec<&str> = stored
+            .entries
+            .iter()
+            .map(|entry| entry.product.as_str())
+            .collect();
+        products.sort_unstable();
+        assert_eq!(
+            products,
+            [
+                "prod-0", "prod-1", "prod-2", "prod-3", "prod-4", "prod-5", "prod-6", "prod-7"
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
