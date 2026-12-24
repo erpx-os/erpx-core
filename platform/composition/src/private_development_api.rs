@@ -32141,6 +32141,9 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 && path.ends_with("/collaboration/notification-statement-by-holding")
             || path.starts_with("/api/v1/holdings/")
                 && path.ends_with("/legal/wave3-command-by-holding")
+            || *request.method() == axum::http::Method::POST
+                && path.starts_with("/api/v1/holdings/")
+                && path.ends_with("/workflow/wave3-command-by-holding")
             || path.starts_with("/api/v1/holdings/") && path.ends_with("/workflow/wave3-execute")
             || path.starts_with("/api/v1/holdings/") && path.ends_with("/commercial/owner-write")
             || path.starts_with("/api/v1/holdings/")
@@ -47771,6 +47774,39 @@ mod local_schema_gate_tests {
         let (status, _) = post_host(&router, "unknown.example.test").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(probes.load(Ordering::SeqCst), 0);
+    #[test]
+    fn loopback_admits_exact_workflow_wave3_holding_command_only() {
+        let state = test_boundary(4, Duration::from_secs(5));
+        let path = "/api/v1/holdings/h001/workflow/wave3-command-by-holding";
+        let request = |method: &str, host: &str, uri: &str| {
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(axum::http::header::HOST, host)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        assert!(validate_request(&state, &request("POST", "127.0.0.1:3100", path)).is_ok());
+        assert!(matches!(
+            validate_request(&state, &request("GET", "127.0.0.1:3100", path)),
+            Err(BoundaryDenial::NotFound)
+        ));
+        assert!(matches!(
+            validate_request(&state, &request("POST", "unknown.example.test", path)),
+            Err(BoundaryDenial::NotFound)
+        ));
+        assert!(matches!(
+            validate_request(
+                &state,
+                &request(
+                    "POST",
+                    "127.0.0.1:3100",
+                    "/api/v1/holdings/h001/workflow/wave3-command-by-holdingx"
+                )
+            ),
+            Err(BoundaryDenial::NotFound)
+        ));
+    }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
