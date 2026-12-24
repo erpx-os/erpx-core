@@ -96,6 +96,13 @@ use crate::graph_publication_http::{
     graph_publication_router,
 };
 #[cfg(feature = "existing-business")]
+use crate::graph_webhook::{
+    GraphWebhookConfig, GraphWebhookSecret, GraphWebhookSink, PgGraphWebhookSink,
+    graph_webhook_router,
+};
+#[cfg(feature = "existing-business")]
+use erpx_workflow_server::public::graph_run::PgGraphRunStore;
+#[cfg(feature = "existing-business")]
 use erpx_workflow_server::public::{
     action_eligibility::InstalledActions, graph_action::owner_catalogue,
 };
@@ -387,6 +394,98 @@ struct AccountSecurityKeysDocument {
 struct DirectoryProvenanceKeyDocument {
     id: String,
     key_hex: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    not(feature = "existing-business"),
+    allow(
+        dead_code,
+        reason = "Decoded only to reject unavailable graph webhook wiring in this build"
+    )
+)]
+struct GraphWebhookDocument {
+    holding_id: String,
+    company_id: String,
+    secret_env: String,
+    subscriptions: Vec<GraphWebhookSubscriptionDocument>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    not(feature = "existing-business"),
+    allow(
+        dead_code,
+        reason = "Decoded only to reject unavailable graph webhook wiring in this build"
+    )
+)]
+struct GraphWebhookSubscriptionDocument {
+    id: String,
+    event_type: String,
+    company_id: String,
+    product: String,
+    workflow: String,
+    start_node: String,
+}
+#[cfg(feature = "existing-business")]
+struct GraphWebhookConfiguration {
+    holding: HoldingId,
+    secret: String,
+    subscriptions: Vec<crate::graph_event::EventSubscription>,
+}
+#[cfg(feature = "existing-business")]
+fn graph_webhook_configuration(
+    input: GraphWebhookDocument,
+    ids: &BTreeSet<String>,
+    secret: Option<String>,
+) -> Result<GraphWebhookConfiguration, &'static str> {
+    const INVALID: &str = "PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID";
+    let holding = HoldingId::new(&input.holding_id).map_err(|_| INVALID)?;
+    let company = CompanyId::new(&input.company_id).map_err(|_| INVALID)?;
+    if !ids.contains(&input.holding_id)
+        || input.subscriptions.is_empty()
+        || input.subscriptions.len() > 64
+    {
+        return Err(INVALID);
+    }
+    let secret_env_valid = input.secret_env.len() <= 128
+        && input
+            .secret_env
+            .strip_prefix("ERPX_GRAPH_WEBHOOK_")
+            .is_some_and(|suffix| {
+                !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            });
+    if !secret_env_valid {
+        return Err(INVALID);
+    }
+    let secret = secret.ok_or(INVALID)?;
+    crate::graph_webhook::GraphWebhookSecret::new(secret.clone()).map_err(|_| INVALID)?;
+    let mut subscriptions = Vec::new();
+    for subscription in input.subscriptions {
+        let subscription = crate::graph_event::EventSubscription {
+            id: subscription.id,
+            event_type: subscription.event_type,
+            company: CompanyId::new(&subscription.company_id).map_err(|_| INVALID)?,
+            product: subscription.product,
+            workflow: subscription.workflow,
+            start_node: subscription.start_node,
+        };
+        if subscription.company != company {
+            return Err(INVALID);
+        }
+        subscription.validate().map_err(|_| INVALID)?;
+        subscriptions.push(subscription);
+    }
+    crate::graph_event::EventSubscriptions::new(subscriptions.clone())
+        .map_err(|_| INVALID)?;
+    Ok(GraphWebhookConfiguration {
+        holding,
+        secret,
+        subscriptions,
+    })
 }
 /// Opt-in native Directory sign-in. Both members are supplied together or not
 /// at all; the composition mounts the Directory router only for an explicit
@@ -1183,6 +1282,8 @@ struct ConfigurationDocument {
     #[serde(default)]
     graph_publication_companies: Vec<FinanceReadDocument>,
     #[serde(default)]
+    graph_webhook: Option<GraphWebhookDocument>,
+    #[serde(default)]
     finance_field_service_invoice_reads: Vec<String>,
     #[serde(default)]
     finance_field_service_invoice_posts: Vec<String>,
@@ -1334,6 +1435,8 @@ pub struct DevelopmentApiConfiguration {
     maintenance_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     #[cfg(feature = "existing-business")]
     graph_publication_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+    #[cfg(feature = "existing-business")]
+    graph_webhook: Option<GraphWebhookConfiguration>,
     finance_field_service_invoice_reads: BTreeSet<HoldingId>,
     finance_field_service_invoice_posts: BTreeSet<HoldingId>,
     finance_field_service_receipt_writes: BTreeSet<HoldingId>,
@@ -2088,6 +2191,11 @@ impl DevelopmentApiConfiguration {
         {
             return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
         }
+        if doc.graph_webhook.is_some()
+            && (profile != Profile::Development || !cfg!(feature = "existing-business"))
+        {
+            return Err("PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID");
+        }
         let web_bundle_dir = match &doc.web_bundle_dir {
             Some(raw) => {
                 if profile != Profile::Development {
@@ -2805,6 +2913,14 @@ impl DevelopmentApiConfiguration {
                 return Err("PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID");
             }
         }
+        #[cfg(feature = "existing-business")]
+        let graph_webhook = match doc.graph_webhook {
+            None => None,
+            Some(input) => {
+                let secret = std::env::var(&input.secret_env).ok();
+                Some(graph_webhook_configuration(input, &ids, secret)?)
+            }
+        };
         let mut finance_field_service_invoice_reads = BTreeSet::new();
         for id in doc.finance_field_service_invoice_reads {
             let holding =
@@ -3713,6 +3829,8 @@ impl DevelopmentApiConfiguration {
             maintenance_companies,
             #[cfg(feature = "existing-business")]
             graph_publication_companies,
+            #[cfg(feature = "existing-business")]
+            graph_webhook,
             finance_field_service_invoice_reads,
             finance_field_service_invoice_posts,
             finance_field_service_receipt_writes,
@@ -5312,6 +5430,8 @@ impl LocalApiConfiguration {
             )]),
             #[cfg(feature = "existing-business")]
             graph_publication_companies: BTreeMap::new(),
+            #[cfg(feature = "existing-business")]
+            graph_webhook: None,
             finance_field_service_invoice_reads: BTreeSet::new(),
             finance_field_service_invoice_posts: BTreeSet::new(),
             finance_field_service_receipt_writes: BTreeSet::new(),
@@ -21729,6 +21849,30 @@ finance_payment_export_stub_targets.push(
                     .map_err(|_| "PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID")?,
                 );
             }
+        }
+        #[cfg(feature = "existing-business")]
+        if let Some(webhook_configuration) = &config.graph_webhook {
+            let index = config
+                .holdings
+                .iter()
+                .position(|holding| {
+                    holding.registration.holding_id == webhook_configuration.holding
+                })
+                .ok_or("PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID")?;
+            let webhook = GraphWebhookConfig::new(
+                GraphWebhookSecret::new(webhook_configuration.secret.clone())
+                    .map_err(|_| "PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID")?,
+                webhook_configuration.subscriptions.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID")?
+            .into_webhook()
+            .map_err(|_| "PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID")?;
+            let sink: Arc<dyn GraphWebhookSink> = Arc::new(PgGraphWebhookSink::new(
+                PgUnitOfWork::new(pools[index + 1].clone()),
+                webhook.clone(),
+                PgGraphRunStore::new(),
+            ));
+            router = router.merge(graph_webhook_router(webhook, sink, clock.clone()));
         }
         #[cfg(feature = "finance-field-write")]
         if !invoice_post_targets.is_empty() {
@@ -44467,6 +44611,148 @@ mod graph_publication_assembly_tests {
                 DevelopmentApiConfiguration::parse(&document.to_string()).err(),
                 Some("PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID"),
                 "{companies}"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_publication_installed_covers_owner_catalogue_and_fails_closed() {
+        use erpx_workflow_server::public::action_eligibility::InstalledActions as Installed;
+        use erpx_workflow_server::public::graph_action::owner_catalogue_for;
+        use erpx_workflow_server::public::routing_attention::FlowKind;
+        let installed = graph_publication_installed().expect("owner actions available");
+        for (kind, action) in [
+            (FlowKind::Journal, "post"),
+            (FlowKind::Invoice, "post"),
+            (FlowKind::Invoice, "settle"),
+        ] {
+            assert!(installed.contains(kind, action), "{action}");
+        }
+        assert!(!installed.contains(FlowKind::Journal, "reverse"));
+        assert!(!installed.contains(FlowKind::Invoice, "reverse"));
+        let catalogue = owner_catalogue_for(&installed).unwrap();
+        assert!(catalogue.get(FlowKind::Journal, "post").is_some());
+        assert!(catalogue.get(FlowKind::Invoice, "post").is_some());
+        assert!(catalogue.get(FlowKind::Invoice, "settle").is_some());
+        assert!(owner_catalogue_for(&Installed::default())
+            .unwrap()
+            .get(FlowKind::Journal, "post")
+            .is_none());
+    }
+}
+#[cfg(all(test, feature = "existing-business"))]
+mod graph_webhook_assembly_tests {
+    use super::*;
+
+    fn document() -> serde_json::Value {
+        let database = |name: &str| serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true});
+        serde_json::json!({
+            "version":1,"mode":"development","transport":"direct-loopback",
+            "listen":"127.0.0.1:43117","accountHost":"account.example.test",
+            "requireEmailVerification":true,"passwordWorkers":1,
+            "maximumRequests":8,"requestTimeoutMs":5000,
+            "control":database("erpx_dev_control"),
+            "holdings":[
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}
+            ]
+        })
+    }
+
+    fn webhook(secret_env: &str) -> serde_json::Value {
+        serde_json::json!({
+            "holdingId": "h001",
+            "companyId": "acme-co",
+            "secretEnv": secret_env,
+            "subscriptions": [
+                {"id": "invoice-paid", "eventType": "finance.invoice.paid", "companyId": "acme-co", "product": "finance", "workflow": "approve", "startNode": "s"}
+            ]
+        })
+    }
+
+    fn input(value: serde_json::Value) -> GraphWebhookDocument {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn ids() -> BTreeSet<String> {
+        BTreeSet::from(["h001".to_owned(), "h002".to_owned()])
+    }
+
+    #[test]
+    fn absent_graph_webhook_leaves_endpoint_unmounted() {
+        let parsed = DevelopmentApiConfiguration::parse(&document().to_string()).unwrap();
+        assert!(parsed.graph_webhook.is_none());
+    }
+
+    #[test]
+    fn valid_graph_webhook_configuration_pins_single_holding_company() {
+        let configuration =
+            graph_webhook_configuration(input(webhook("ERPX_GRAPH_WEBHOOK_H001")), &ids(), Some("whsec_test".into()))
+                .unwrap();
+        assert_eq!(configuration.holding, HoldingId::new("h001").unwrap());
+        assert_eq!(configuration.secret, "whsec_test");
+        assert_eq!(configuration.subscriptions.len(), 1);
+        assert_eq!(
+            configuration.subscriptions[0].company,
+            CompanyId::new("acme-co").unwrap()
+        );
+    }
+
+    #[test]
+    fn malformed_graph_webhook_configurations_are_rejected() {
+        let mut unknown_holding = webhook("ERPX_GRAPH_WEBHOOK_H001");
+        unknown_holding["holdingId"] = serde_json::json!("h003");
+        let mut cross_company = webhook("ERPX_GRAPH_WEBHOOK_H001");
+        cross_company["subscriptions"][0]["companyId"] = serde_json::json!("other-co");
+        let mut empty_subscriptions = webhook("ERPX_GRAPH_WEBHOOK_H001");
+        empty_subscriptions["subscriptions"] = serde_json::json!([]);
+        let mut duplicate_subscription = webhook("ERPX_GRAPH_WEBHOOK_H001");
+        duplicate_subscription["subscriptions"] = serde_json::json!([
+            {"id": "dup", "eventType": "finance.invoice.paid", "companyId": "acme-co", "product": "finance", "workflow": "approve", "startNode": "s"},
+            {"id": "dup", "eventType": "finance.invoice.paid", "companyId": "acme-co", "product": "finance", "workflow": "approve", "startNode": "s"}
+        ]);
+        for (value, secret) in [
+            (unknown_holding, Some("whsec_test".to_owned())),
+            (cross_company, Some("whsec_test".to_owned())),
+            (empty_subscriptions, Some("whsec_test".to_owned())),
+            (duplicate_subscription, Some("whsec_test".to_owned())),
+            (webhook("BETTER_AUTH_SECRET"), Some("whsec_test".to_owned())),
+            (webhook("ERPX_GRAPH_WEBHOOK_"), Some("whsec_test".to_owned())),
+            (webhook("erpx_graph_webhook_h001"), Some("whsec_test".to_owned())),
+            (webhook("ERPX_GRAPH_WEBHOOK_H001"), None),
+            (webhook("ERPX_GRAPH_WEBHOOK_H001"), Some(" ".to_owned())),
+        ] {
+            assert_eq!(
+                graph_webhook_configuration(input(value.clone()), &ids(), secret).err(),
+                Some("PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID"),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_graph_webhook_secret_reference_is_rejected_at_parse() {
+        let mut document = document();
+        document["graphWebhook"] = webhook("BETTER_AUTH_SECRET");
+        assert_eq!(
+            DevelopmentApiConfiguration::parse(&document.to_string()).err(),
+            Some("PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID")
+        );
+    }
+
+    #[test]
+    fn graph_webhook_is_development_only() {
+        let mut document = document();
+        document["graphWebhook"] = webhook("ERPX_GRAPH_WEBHOOK_H001");
+        for profile in [Profile::Production, Profile::OasisDemoStaging, Profile::Test] {
+            assert_eq!(
+                DevelopmentApiConfiguration::parse_profile_with_browser_run(
+                    &document.to_string(),
+                    profile,
+                    None
+                )
+                .err(),
+                Some("PRIVATE_API_GRAPH_WEBHOOK_CONFIGURATION_INVALID")
             );
         }
     }
