@@ -3,7 +3,7 @@ use crate::application::workspace_generation::{
     WORKSPACE_GENERATION_FEATURE, WorkspaceDraftRecord, WorkspaceGenerationStore,
 };
 use crate::domain::supplementary_menu::{
-    ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState,
+    ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuFieldKind,
 };
 use crate::domain::workspace_document::{DocumentNode, NodePropValue, WorkspaceDocument};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 pub type WorkspaceGenerationError = PgTransactionError<BusinessError>;
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const MONEY_READ_PERMISSION: &str = "agent.menu.money.read";
 
 fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("WORKSPACE_GENERATION_INVALID", message)
@@ -44,6 +45,16 @@ fn require_active_actor(member: bool, assigned: bool) -> Result<(), BusinessErro
     }
 }
 
+fn require_role_evidence(roles: &BTreeSet<String>) -> Result<(), BusinessError> {
+    if roles.iter().any(|role| !bounded(role, 64)) {
+        return Err(stored_invalid());
+    }
+    if roles.is_empty() || roles.len() > 64 {
+        return Err(actor_denied());
+    }
+    Ok(())
+}
+
 fn stored_invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -56,8 +67,142 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
+fn hex_at(chars: &[char], start: usize, len: usize) -> Option<u32> {
+    if start + len > chars.len() {
+        return None;
+    }
+    let mut value = 0u32;
+    for &c in &chars[start..start + len] {
+        value = value.checked_mul(16)?.checked_add(c.to_digit(16)?)?;
+    }
+    Some(value)
+}
+
+fn unescape_once(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            let n = chars[i + 1];
+            if n == 'u' || n == 'U' {
+                if let Some(ch) = hex_at(&chars, i + 2, 4).and_then(char::from_u32) {
+                    out.push(ch);
+                    i += 6;
+                    continue;
+                }
+            }
+            if n == 'x' {
+                if let Some(ch) = hex_at(&chars, i + 2, 2).and_then(char::from_u32) {
+                    out.push(ch);
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push(match n {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                other => other,
+            });
+            i += 2;
+            continue;
+        }
+        if c == '%' && i + 2 < chars.len() {
+            if let Some(code) = hex_at(&chars, i + 1, 2)
+                .and_then(char::from_u32)
+                .filter(|ch| ch.is_ascii_graphic() || *ch == ' ')
+            {
+                out.push(code);
+                i += 3;
+                continue;
+            }
+        }
+        if c == '&' {
+            let span = 11.min(chars.len() - i);
+            if let Some(end) = chars[i..i + span].iter().position(|&ch| ch == ';') {
+                let body: String = chars[i + 1..i + end].iter().collect();
+                let parsed = body
+                    .strip_prefix("#x")
+                    .or_else(|| body.strip_prefix("#X"))
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .or_else(|| body.strip_prefix('#').and_then(|d| d.parse::<u32>().ok()));
+                if let Some(ch) = parsed.and_then(char::from_u32) {
+                    out.push(ch);
+                    i += end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn decoded(text: &str) -> String {
+    let mut cur = text.to_owned();
+    for _ in 0..4 {
+        let next = unescape_once(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur.chars()
+        .filter(|c| {
+            !matches!(*c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{00ad}' | '\u{feff}')
+        })
+        .map(|c| if c.is_whitespace() && !c.is_ascii() { ' ' } else { c })
+        .collect()
+}
+
 fn credential_shaped(value: &str) -> bool {
     let lower = value.to_lowercase();
+    let decoded_lower = decoded(value).to_lowercase();
+    credential_raw(&lower)
+        || credential_raw(&decoded_lower)
+        || row_example_raw(&lower)
+        || row_example_raw(&decoded_lower)
+}
+
+fn row_example_raw(lower: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("synthetic-") {
+        let start = from + at + "synthetic-".len();
+        let run = lower[start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if run >= 4 {
+            return true;
+        }
+        from = start;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("synthetic ") {
+        let start = from + at + "synthetic ".len();
+        let rest = lower[start..].as_bytes();
+        let name = rest
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+            .count();
+        if name > 0
+            && rest.get(name) == Some(&b' ')
+            && rest[name + 1..]
+                .iter()
+                .next()
+                .is_some_and(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+        from = start;
+    }
+    false
+}
+
+fn credential_raw(lower: &str) -> bool {
     if lower.contains("bearer ")
         || lower.contains("bearer\t")
         || lower.contains("bearer\n")
@@ -110,6 +255,39 @@ fn credential_shaped(value: &str) -> bool {
             return true;
         }
         from = start + 3;
+    }
+    fn segment(text: &str) -> usize {
+        text.bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+            .count()
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("eyj") {
+        let start = from + at;
+        let first = segment(&lower[start..]);
+        let mut pos = start + first;
+        let mut shaped = first >= 8;
+        for _ in 0..2 {
+            if !shaped || lower.as_bytes().get(pos) != Some(&b'.') {
+                shaped = false;
+                break;
+            }
+            let len = segment(&lower[pos + 1..]);
+            shaped = len >= 8;
+            pos += 1 + len;
+        }
+        if shaped {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("aiza") {
+        let start = from + at + 4;
+        if segment(&lower[start..]) >= 35 {
+            return true;
+        }
+        from = start;
     }
     const KEYS: [&str; 20] = [
         "password",
@@ -174,9 +352,90 @@ fn safe_text(document: &WorkspaceDocument) -> bool {
         })
 }
 
+fn scoped_names(
+    snapshot: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    money_read: bool,
+) -> BTreeSet<String> {
+    let mut snapshot = snapshot.clone();
+    snapshot.materialize_audiences();
+    snapshot
+        .fields
+        .iter()
+        .filter(|field| {
+            field.read_permitted(roles)
+                && (field.kind != MenuFieldKind::Money || money_read)
+        })
+        .map(|field| field.name.clone())
+        .collect()
+}
+
+fn bound_fields(nodes: &[DocumentNode], bound: &mut BTreeSet<String>) {
+    for node in nodes {
+        if let Some(field) = &node.field {
+            bound.insert(field.clone());
+        }
+        if let Some(NodePropValue::Text(field)) = node.props.get("field") {
+            bound.insert(field.clone());
+        }
+        bound_fields(&node.children, bound);
+    }
+}
+
+fn replay_ok(
+    existing: &WorkspaceRevisionRecord,
+    document: &WorkspaceDocument,
+    actor: &str,
+) -> bool {
+    existing.document == *document && existing.created_by == actor
+}
+
+fn require_not_superseded(active: Option<i64>, version: i64) -> Result<(), BusinessError> {
+    if active.is_some_and(|active| active > version) {
+        return Err(conflict(
+            "WORKSPACE_GENERATION_VERSION_MISMATCH",
+            "The generated draft does not match the current active workspace revision.",
+        ));
+    }
+    Ok(())
+}
+
+fn replay_after_insert_error(
+    existing: Option<&WorkspaceRevisionRecord>,
+    draft: &WorkspaceDraftRecord,
+    snapshot: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    money_read: bool,
+    actor: &str,
+    active: Option<i64>,
+) -> Result<bool, BusinessError> {
+    existing.map_or(Ok(false), |existing| {
+        replay_accepted(existing, draft, snapshot, roles, money_read, actor, active)
+    })
+}
+
+fn replay_accepted(
+    existing: &WorkspaceRevisionRecord,
+    draft: &WorkspaceDraftRecord,
+    snapshot: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    money_read: bool,
+    actor: &str,
+    active: Option<i64>,
+) -> Result<bool, BusinessError> {
+    if !replay_ok(existing, &draft.definition, actor) {
+        return Ok(false);
+    }
+    require_not_superseded(active, draft.definition.version)?;
+    checked(draft, snapshot, roles, money_read)?;
+    Ok(true)
+}
+
 fn checked(
     draft: &WorkspaceDraftRecord,
     snapshot: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    money_read: bool,
 ) -> Result<BTreeSet<String>, BusinessError> {
     let document = &draft.definition;
     let provenance = &draft.provenance;
@@ -186,7 +445,27 @@ fn checked(
             "A generated supplementary workspace draft must remain in draft state.",
         ));
     }
+    if snapshot.state == MenuDefinitionState::Disabled {
+        return Err(conflict(
+            "WORKSPACE_GENERATION_MENU_DISABLED",
+            "Generate workspace drafts only for an active supplementary menu.",
+        ));
+    }
+    let snapshot_ok = match &provenance.connection_id {
+        Some(connection) => {
+            provenance.snapshot_id
+                == format!(
+                    "conn:{connection}:r{}:s{}",
+                    provenance.revision, provenance.settings_version
+                )
+        }
+        None => provenance
+            .snapshot_id
+            .strip_prefix("deployment:")
+            .is_some_and(|digest| !digest.trim().is_empty()),
+    };
     if provenance.feature != WORKSPACE_GENERATION_FEATURE
+        || !snapshot_ok
         || !bounded(&provenance.snapshot_id, 180)
         || !bounded(&provenance.provider, 180)
         || !bounded(&provenance.model, 180)
@@ -236,19 +515,33 @@ fn checked(
         &ApprovedFields::new(approved.iter().cloned()),
         document.version,
     )?;
+    let scoped = scoped_names(snapshot, roles, money_read);
+    let mut bound = BTreeSet::new();
+    for page in &document.pages {
+        bound_fields(&page.children, &mut bound);
+    }
+    if !bound.is_subset(&scoped) {
+        return Err(invalid("Provide a valid workspace generation draft."));
+    }
     Ok(approved)
 }
 
 pub struct PgWorkspaceGeneration<'c> {
     connection: &'c mut PgConnection,
     actor_id: String,
+    money_read: bool,
 }
 
 impl<'c> PgWorkspaceGeneration<'c> {
-    pub fn new(connection: &'c mut PgConnection, actor_id: impl Into<String>) -> Self {
+    pub fn new(
+        connection: &'c mut PgConnection,
+        actor_id: impl Into<String>,
+        money_read: bool,
+    ) -> Self {
         Self {
             connection,
             actor_id: actor_id.into(),
+            money_read,
         }
     }
 
@@ -263,12 +556,13 @@ impl<'c> PgWorkspaceGeneration<'c> {
         Ok(now)
     }
 
-    async fn reload_actor(
+    async fn reload_authority(
         connection: &mut PgConnection,
         company_id: &str,
         actor_id: &str,
         now: i64,
-    ) -> Result<(), WorkspaceGenerationError> {
+        claimed_money_read: bool,
+    ) -> Result<(BTreeSet<String>, bool), WorkspaceGenerationError> {
         let member: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM public.iam_members m WHERE m.company_id=$1 AND m.user_id=$2 AND m.status='active')",
         )
@@ -285,7 +579,34 @@ impl<'c> PgWorkspaceGeneration<'c> {
         .bind(now)
         .fetch_one(&mut *connection)
         .await?;
-        require_active_actor(member, assigned).map_err(WorkspaceGenerationError::from)
+        require_active_actor(member, assigned).map_err(WorkspaceGenerationError::from)?;
+        let rows = sqlx::query(
+            "SELECT DISTINCT a.role FROM public.assignments a WHERE a.company_id=$1 AND a.user_id=$2 \
+             AND public.iam_assignment_active(a.id,$3) AND public.iam_principal_active($2,$1,$3)",
+        )
+        .bind(company_id)
+        .bind(actor_id)
+        .bind(now)
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut roles = BTreeSet::new();
+        for row in rows {
+            let role: String = row.try_get(0)?;
+            roles.insert(role);
+        }
+        require_role_evidence(&roles).map_err(WorkspaceGenerationError::from)?;
+        let granted_money_read: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM public.assignments a WHERE a.company_id=$1 AND a.user_id=$2 \
+             AND public.iam_assignment_active(a.id,$3) AND public.iam_principal_active($2,$1,$3) \
+             AND public.iam_role_allows(a.role,$1,$4))",
+        )
+        .bind(company_id)
+        .bind(actor_id)
+        .bind(now)
+        .bind(MONEY_READ_PERMISSION)
+        .fetch_one(&mut *connection)
+        .await?;
+        Ok((roles, claimed_money_read && granted_money_read))
     }
 
     async fn lock_workspace(
@@ -408,11 +729,12 @@ impl WorkspaceGenerationStore for PgWorkspaceGeneration<'_> {
             return Err(invalid("Provide a valid workspace generation draft.").into());
         }
         let now = Self::db_now(&mut *self.connection).await?;
-        Self::reload_actor(
+        let (roles, money_read) = Self::reload_authority(
             &mut *self.connection,
             &document.company_id,
             &self.actor_id,
             now,
+            self.money_read,
         )
         .await?;
         Self::lock_workspace(&mut *self.connection, &document.company_id, &document.id).await?;
@@ -422,8 +744,38 @@ impl WorkspaceGenerationStore for PgWorkspaceGeneration<'_> {
             &document.menu_id,
         )
         .await?;
-        let approved = checked(draft, &snapshot)?;
-        PgWorkspaceRevision::new(&mut *self.connection)
+        let active = PgWorkspaceRevision::new(&mut *self.connection)
+            .active(&document.company_id, &document.id)
+            .await?
+            .map(|pointer| pointer.version);
+        {
+            let existing =
+                PgWorkspaceRevision::new(&mut *self.connection).revision(
+                    &document.company_id,
+                    &document.id,
+                    document.version,
+                ).await?;
+            if let Some(existing) = existing {
+                if replay_accepted(
+                    &existing,
+                    draft,
+                    &snapshot,
+                    &roles,
+                    money_read,
+                    &self.actor_id,
+                    active,
+                )? {
+                    return Ok(());
+                }
+                return Err(conflict(
+                    "WORKSPACE_REVISION_CONFLICT",
+                    "A different workspace document revision already exists at this version.",
+                ).into());
+            }
+        }
+        let approved = checked(draft, &snapshot, &roles, money_read)?;
+        require_not_superseded(active, document.version)?;
+        if let Err(error) = PgWorkspaceRevision::new(&mut *self.connection)
             .insert_revision(
                 &WorkspaceRevisionRecord {
                     document: document.clone(),
@@ -432,7 +784,26 @@ impl WorkspaceGenerationStore for PgWorkspaceGeneration<'_> {
                 },
                 &approved,
             )
-            .await?;
+            .await
+        {
+            let existing = PgWorkspaceRevision::new(&mut *self.connection)
+                .revision(&document.company_id, &document.id, document.version)
+                .await
+                .ok()
+                .flatten();
+            if replay_after_insert_error(
+                existing.as_ref(),
+                draft,
+                &snapshot,
+                &roles,
+                money_read,
+                &self.actor_id,
+                active,
+            )? {
+                return Ok(());
+            }
+            return Err(error);
+        }
         Ok(())
     }
 }
@@ -536,9 +907,13 @@ mod tests {
         draft(document("note", "Note", MenuDefinitionState::Draft))
     }
 
+    fn roles(tags: &[&str]) -> BTreeSet<String> {
+        tags.iter().map(|tag| (*tag).to_owned()).collect()
+    }
+
     #[test]
     fn valid_draft_derives_approved_fields_from_the_snapshot() {
-        let approved = checked(&valid(), &menu()).unwrap();
+        let approved = checked(&valid(), &menu(), &roles(&[]), false).unwrap();
         assert_eq!(
             approved,
             BTreeSet::from(["shift.hours".to_owned(), "shift.note".to_owned()])
@@ -551,7 +926,7 @@ mod tests {
             MenuDefinitionState::Published,
             MenuDefinitionState::Disabled,
         ] {
-            let error = checked(&draft(document("note", "Note", state)), &menu()).unwrap_err();
+            let error = checked(&draft(document("note", "Note", state)), &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_NOT_DRAFT");
         }
     }
@@ -565,7 +940,7 @@ mod tests {
         let mut negative_revision = valid();
         negative_revision.provenance.revision = -1;
         for record in [wrong_feature, empty_snapshot, negative_revision] {
-            let error = checked(&record, &menu()).unwrap_err();
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
             assert!(!error.message.contains("shift.note"));
         }
@@ -575,15 +950,15 @@ mod tests {
     fn snapshot_identity_and_version_mismatches_are_rejected() {
         let mut other_company = menu();
         other_company.company_id = "other-company".to_owned();
-        let error = checked(&valid(), &other_company).unwrap_err();
+        let error = checked(&valid(), &other_company, &roles(&[]), false).unwrap_err();
         assert_eq!(error.code, "WORKSPACE_GENERATION_IDENTITY_MISMATCH");
         let mut stale_source = valid();
         stale_source.provenance.source_version = 1;
-        let error = checked(&stale_source, &menu()).unwrap_err();
+        let error = checked(&stale_source, &menu(), &roles(&[]), false).unwrap_err();
         assert_eq!(error.code, "WORKSPACE_GENERATION_VERSION_MISMATCH");
         let mut moved_menu = menu();
         moved_menu.version = 2;
-        let error = checked(&valid(), &moved_menu).unwrap_err();
+        let error = checked(&valid(), &moved_menu, &roles(&[]), false).unwrap_err();
         assert_eq!(error.code, "WORKSPACE_GENERATION_VERSION_MISMATCH");
     }
 
@@ -598,13 +973,30 @@ mod tests {
     }
 
     #[test]
+    fn missing_role_evidence_is_denied_without_widening_fields() {
+        require_role_evidence(&roles(&["managers"])).unwrap();
+        let error = require_role_evidence(&roles(&[])).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_ACTOR_DENIED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let mut many = BTreeSet::new();
+        for index in 0..65 {
+            many.insert(format!("role-{index}"));
+        }
+        let error = require_role_evidence(&many).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_ACTOR_DENIED");
+        let long_role = "r".repeat(65);
+        let error = require_role_evidence(&roles(&[long_role.as_str()])).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_STORED_INVALID");
+    }
+
+    #[test]
     fn field_outside_the_snapshot_is_rejected_without_naming_it() {
         let record = draft(document(
             "locked_note",
             "Locked Secret Label",
             MenuDefinitionState::Draft,
         ));
-        let error = checked(&record, &menu()).unwrap_err();
+        let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
         assert!(!error.message.contains("locked_note"));
         assert!(!format!("{error:?}").contains("Locked Secret Label"));
     }
@@ -626,7 +1018,7 @@ mod tests {
                 NodePropValue::Text("password: hunter2value918273".to_owned()),
             );
         for record in [labelled, titled, prop] {
-            let error = checked(&record, &menu()).unwrap_err();
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
             assert!(!error.message.contains("918273"));
             assert!(!format!("{error:?}").contains("hunter2value918273"));
@@ -643,7 +1035,7 @@ mod tests {
         let mut connection = valid();
         connection.provenance.connection_id = Some("ghp_918273645abcdef".to_owned());
         for record in [provider, model, connection] {
-            let error = checked(&record, &menu()).unwrap_err();
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
             assert!(!format!("{error:?}").contains("918273"));
         }
@@ -670,7 +1062,7 @@ mod tests {
         token_title.definition.title =
             "{\"token\":\"hunter2value918273\"}".to_owned();
         for record in [json_label, quoted_text, single_quoted_prop, token_title] {
-            let error = checked(&record, &menu()).unwrap_err();
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
             assert!(!error.message.contains("918273"));
             assert!(!format!("{error:?}").contains("hunter2value918273"));
@@ -680,7 +1072,7 @@ mod tests {
             "\"Password\" reset help",
             MenuDefinitionState::Draft,
         ));
-        checked(&clean, &menu()).unwrap();
+        checked(&clean, &menu(), &roles(&[]), false).unwrap();
     }
 
     #[test]
@@ -711,7 +1103,7 @@ mod tests {
             NodePropValue::Text("Note".to_owned()),
         );
         for record in [later_sk, later_akia, later_url, prop_key, prop_key_sk] {
-            let error = checked(&record, &menu()).unwrap_err();
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
             assert!(!format!("{error:?}").contains("918273"));
             assert!(!format!("{error:?}").contains("AAAAAAAAAAAAAAAA"));
@@ -724,7 +1116,7 @@ mod tests {
             "sk-short akiaXY example.com/path Password reset help",
             MenuDefinitionState::Draft,
         ));
-        checked(&clean, &menu()).unwrap();
+        checked(&clean, &menu(), &roles(&[]), false).unwrap();
     }
 
     #[test]
@@ -745,7 +1137,7 @@ mod tests {
         field.definition.pages[0].children[0].children[0].field =
             Some("api_key=token918273".to_owned());
         for record in [document_id, page_id, route, node_id, component, field] {
-            let error = checked(&record, &menu()).unwrap_err();
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
             assert!(!format!("{error:?}").contains("918273"));
         }
@@ -780,7 +1172,7 @@ mod tests {
             private_key_text,
             tab_bearer,
         ] {
-            let error = checked(&record, &menu()).unwrap_err();
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
             assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
             assert!(!format!("{error:?}").contains("918273"));
         }
@@ -795,6 +1187,499 @@ mod tests {
             "Password reset help",
             MenuDefinitionState::Draft,
         ));
-        checked(&record, &menu()).unwrap();
+        checked(&record, &menu(), &roles(&[]), false).unwrap();
+    }
+
+    #[test]
+    fn denied_and_money_fields_are_not_persisted() {
+        let mut restricted = menu();
+        restricted.fields[0].read_audience = vec!["managers".to_owned()];
+        let record = draft(document(
+            "note",
+            "Locked Secret Label",
+            MenuDefinitionState::Draft,
+        ));
+        let error = checked(&record, &restricted, &roles(&[]), false).unwrap_err();
+        assert!(!error.message.contains("Locked Secret Label"));
+        assert!(!format!("{error:?}").contains("Locked Secret Label"));
+        let error = checked(&record, &restricted, &roles(&["staff"]), false).unwrap_err();
+        assert!(!format!("{error:?}").contains("Locked Secret Label"));
+        checked(&record, &restricted, &roles(&["managers"]), false).unwrap();
+        let mut legacy = menu();
+        legacy.fields[0].audience = vec!["managers".to_owned()];
+        assert!(checked(&record, &legacy, &roles(&[]), false).is_err());
+        assert!(checked(&record, &legacy, &roles(&["staff"]), false).is_err());
+        checked(&record, &legacy, &roles(&["managers"]), false).unwrap();
+        let mut money = menu();
+        money.fields.push(MenuField {
+            name: "amount".to_owned(),
+            label: "Amount Label".to_owned(),
+            kind: MenuFieldKind::Money,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.amount".to_owned(),
+        });
+        let record = draft(document(
+            "amount",
+            "Amount Label",
+            MenuDefinitionState::Draft,
+        ));
+        let error = checked(&record, &money, &roles(&["managers"]), false).unwrap_err();
+        assert!(!format!("{error:?}").contains("Amount Label"));
+        checked(&record, &money, &roles(&["managers"]), true).unwrap();
+    }
+
+    #[test]
+    fn export_audience_does_not_restrict_read_permitted_binding() {
+        let mut restricted = menu();
+        restricted.fields[0].read_audience = vec!["managers".to_owned()];
+        restricted.fields[0].export_audience = vec!["auditors".to_owned()];
+        let record = draft(document(
+            "note",
+            "Locked Secret Label",
+            MenuDefinitionState::Draft,
+        ));
+        for result in [
+            checked(&record, &restricted, &roles(&[]), false),
+            checked(&record, &restricted, &roles(&["staff"]), false),
+            checked(&record, &restricted, &roles(&["auditors"]), false),
+            checked(&record, &restricted, &roles(&["auditors"]), true),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+            assert!(!error.message.contains("Locked Secret Label"));
+            assert!(!format!("{error:?}").contains("Locked Secret Label"));
+        }
+        checked(&record, &restricted, &roles(&["managers"]), false).unwrap();
+        checked(&record, &restricted, &roles(&["managers"]), true).unwrap();
+        restricted.fields[0].read_audience = Vec::new();
+        checked(&record, &restricted, &roles(&[]), false).unwrap();
+        checked(&record, &restricted, &roles(&["staff"]), false).unwrap();
+        checked(&record, &restricted, &roles(&["auditors"]), false).unwrap();
+    }
+
+    #[test]
+    fn unrestricted_binding_persists_when_menu_has_money_and_restricted_fields() {
+        let mut snapshot = menu();
+        snapshot.fields[0].read_audience = vec!["managers".to_owned()];
+        snapshot.fields.push(MenuField {
+            name: "amount".to_owned(),
+            label: "Amount Label".to_owned(),
+            kind: MenuFieldKind::Money,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.amount".to_owned(),
+        });
+        let record = draft(document("hours", "Hours", MenuDefinitionState::Draft));
+        let approved = checked(&record, &snapshot, &roles(&[]), false).unwrap();
+        assert_eq!(
+            approved,
+            BTreeSet::from([
+                "shift.amount".to_owned(),
+                "shift.hours".to_owned(),
+                "shift.note".to_owned()
+            ])
+        );
+    }
+
+    #[test]
+    fn disabled_snapshot_is_rejected() {
+        let mut snapshot = menu();
+        snapshot.state = MenuDefinitionState::Disabled;
+        let error = checked(&valid(), &snapshot, &roles(&[]), false).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_MENU_DISABLED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn replay_requires_same_document_and_actor() {
+        let stored = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Draft),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let same = document("note", "Note", MenuDefinitionState::Draft);
+        assert!(replay_ok(&stored, &same, "actor-1"));
+        assert!(!replay_ok(&stored, &same, "actor-2"));
+        let other = document("hours", "Hours", MenuDefinitionState::Draft);
+        assert!(!replay_ok(&stored, &other, "actor-1"));
+    }
+
+    #[test]
+    fn insert_race_replay_ignores_created_at_but_requires_same_document_and_actor() {
+        let stored = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Draft),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let same = valid();
+        assert!(
+            replay_after_insert_error(Some(&stored), &same, &menu(), &roles(&[]), false, "actor-1", None).unwrap()
+        );
+        assert!(
+            !replay_after_insert_error(Some(&stored), &same, &menu(), &roles(&[]), false, "actor-2", None).unwrap()
+        );
+        let other = draft(document("hours", "Hours", MenuDefinitionState::Draft));
+        assert!(
+            !replay_after_insert_error(Some(&stored), &other, &menu(), &roles(&[]), false, "actor-1", None).unwrap()
+        );
+        assert!(
+            !replay_after_insert_error(None, &same, &menu(), &roles(&[]), false, "actor-1", None).unwrap()
+        );
+    }
+
+    #[test]
+    fn insert_race_replay_rejects_private_fields_and_stale_provenance() {
+        let stored = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Draft),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let replay = valid();
+        let mut read_restricted = menu();
+        read_restricted.fields[0].read_audience = vec!["managers".to_owned()];
+        let error = replay_after_insert_error(
+            Some(&stored),
+            &replay,
+            &read_restricted,
+            &roles(&[]),
+            false,
+            "actor-1",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+        assert!(!error.message.contains("Note"));
+        let mut export_restricted = menu();
+        export_restricted.fields[0].export_audience = vec!["auditors".to_owned()];
+        assert!(
+            replay_after_insert_error(
+                Some(&stored),
+                &replay,
+                &export_restricted,
+                &roles(&[]),
+                false,
+                "actor-1",
+                None,
+            )
+            .unwrap()
+        );
+        let mut stale = valid();
+        stale.provenance.menu_version = 9;
+        let error = replay_after_insert_error(Some(&stored), &stale, &menu(), &roles(&[]), false, "actor-1", None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_VERSION_MISMATCH");
+        let mut disabled = menu();
+        disabled.state = MenuDefinitionState::Disabled;
+        let error =
+            replay_after_insert_error(Some(&stored), &replay, &disabled, &roles(&[]), false, "actor-1", None)
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_MENU_DISABLED");
+    }
+
+    #[test]
+    fn replay_reuse_requires_current_snapshot_validation() {
+        let stored = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Draft),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let valid_replay = valid();
+        assert!(
+            replay_accepted(&stored, &valid_replay, &menu(), &roles(&[]), false, "actor-1", None).unwrap()
+        );
+        assert!(
+            !replay_accepted(&stored, &valid_replay, &menu(), &roles(&[]), false, "actor-2", None).unwrap()
+        );
+        let mut foreign_provenance = valid();
+        foreign_provenance.provenance.provider =
+            "https://user:hunter2value918273@example.com".to_owned();
+        let error = replay_accepted(&stored, &foreign_provenance, &menu(), &roles(&[]), false, "actor-1", None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+        assert!(!format!("{error:?}").contains("918273"));
+        let mut stale_menu_version = valid();
+        stale_menu_version.provenance.menu_version = 9;
+        let error = replay_accepted(&stored, &stale_menu_version, &menu(), &roles(&[]), false, "actor-1", None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_VERSION_MISMATCH");
+        let mut other_company = menu();
+        other_company.company_id = "other-company".to_owned();
+        let error = replay_accepted(&stored, &valid_replay, &other_company, &roles(&[]), false, "actor-1", None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_IDENTITY_MISMATCH");
+        let mut disabled = menu();
+        disabled.state = MenuDefinitionState::Disabled;
+        let error = replay_accepted(&stored, &valid_replay, &disabled, &roles(&[]), false, "actor-1", None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_MENU_DISABLED");
+        let other_document = draft(document("hours", "Hours", MenuDefinitionState::Draft));
+        assert!(
+            !replay_accepted(&stored, &other_document, &menu(), &roles(&[]), false, "actor-1", None).unwrap()
+        );
+    }
+
+    #[test]
+    fn encoded_credentials_are_rejected_before_persistence_without_leaking_them() {
+        let mut percent_title = valid();
+        percent_title.definition.title = "%61pi_key%3dhunter2value918273".to_owned();
+        let double_encoded_label = draft(document(
+            "note",
+            "%2561pi_key%3dhunter2value918273",
+            MenuDefinitionState::Draft,
+        ));
+        let mut entity_text = valid();
+        entity_text.definition.pages[0].children[0].children[0].text =
+            Some("api&#95;key=latevalue918273".to_owned());
+        let escaped_label = draft(document(
+            "note",
+            r"sk\u005flive\u005f51H7examplevalue918273",
+            MenuDefinitionState::Draft,
+        ));
+        let mut zero_width_prop = valid();
+        zero_width_prop.definition.pages[0].children[0].children[0]
+            .props
+            .insert(
+                "label".to_owned(),
+                NodePropValue::Text("api\u{200b}_key=latevalue918273".to_owned()),
+            );
+        let mut encoded_provider = valid();
+        encoded_provider.provenance.provider =
+            "%73k_live_51H7examplevalue918273".to_owned();
+        for record in [
+            percent_title,
+            double_encoded_label,
+            entity_text,
+            escaped_label,
+            zero_width_prop,
+            encoded_provider,
+        ] {
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+            assert!(!error.message.contains("918273"));
+            assert!(!format!("{error:?}").contains("918273"));
+        }
+        assert!(!credential_shaped("50%_complete hours"));
+        assert!(!credential_shaped("doc\u{200b}ument help"));
+    }
+
+    #[test]
+    fn synthetic_row_examples_and_bare_provider_credentials_are_rejected_without_leaking_them() {
+        let synthetic_id = draft(document(
+            "note",
+            "synthetic-9182",
+            MenuDefinitionState::Draft,
+        ));
+        let mut synthetic_text = valid();
+        synthetic_text.definition.pages[0].children[0].children[0].text =
+            Some("synthetic note 918273".to_owned());
+        let mut synthetic_title = valid();
+        synthetic_title.definition.title = "Shift synthetic-9182".to_owned();
+        let jwt_label = draft(document(
+            "note",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3AbCDE",
+            MenuDefinitionState::Draft,
+        ));
+        let mut google_title = valid();
+        google_title.definition.title =
+            format!("AIza{}", "a1B2c3D4e5".repeat(4));
+        let mut nbsp_bearer = valid();
+        nbsp_bearer.definition.pages[0].children[0].children[0].text =
+            Some("Bearer\u{00a0}latevalue918273".to_owned());
+        let mut soft_hyphen_prop = valid();
+        soft_hyphen_prop.definition.pages[0].children[0].children[0]
+            .props
+            .insert(
+                "label".to_owned(),
+                NodePropValue::Text("api\u{00ad}_key=latevalue918273".to_owned()),
+            );
+        for record in [
+            synthetic_id,
+            synthetic_text,
+            synthetic_title,
+            jwt_label,
+            google_title,
+            nbsp_bearer,
+            soft_hyphen_prop,
+        ] {
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+            assert!(!error.message.contains("918273"));
+            assert!(!format!("{error:?}").contains("918273"));
+            assert!(!format!("{error:?}").contains("eyJhbGci"));
+            assert!(!format!("{error:?}").contains("synthetic-9182"));
+        }
+        assert!(!credential_shaped("Synthetic materials overview"));
+        assert!(!credential_shaped("synthetic note taking guide"));
+        assert!(!credential_shaped("eyJ short"));
+        let clean = draft(document(
+            "note",
+            "Synthetic materials overview",
+            MenuDefinitionState::Draft,
+        ));
+        checked(&clean, &menu(), &roles(&[]), false).unwrap();
+    }
+
+    #[test]
+    fn snapshot_id_must_match_connection_revision_and_settings() {
+        let mut wrong_revision = valid();
+        wrong_revision.provenance.snapshot_id = "conn:conn-1:r9:s5".to_owned();
+        let mut wrong_connection = valid();
+        wrong_connection.provenance.snapshot_id = "conn:conn-2:r3:s5".to_owned();
+        let mut wrong_settings = valid();
+        wrong_settings.provenance.snapshot_id = "conn:conn-1:r3:s9".to_owned();
+        let mut deployment_with_connection = valid();
+        deployment_with_connection.provenance.snapshot_id = "deployment:digest-1".to_owned();
+        for record in [
+            wrong_revision,
+            wrong_connection,
+            wrong_settings,
+            deployment_with_connection,
+        ] {
+            let error = checked(&record, &menu(), &roles(&[]), false).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+            assert!(!format!("{error:?}").contains("conn:conn-"));
+            assert!(!format!("{error:?}").contains("digest-1"));
+        }
+        let mut deployment = valid();
+        deployment.provenance.connection_id = None;
+        deployment.provenance.snapshot_id = "deployment:digest-1".to_owned();
+        checked(&deployment, &menu(), &roles(&[]), false).unwrap();
+        let mut empty_deployment = valid();
+        empty_deployment.provenance.connection_id = None;
+        empty_deployment.provenance.snapshot_id = "deployment:".to_owned();
+        let error = checked(&empty_deployment, &menu(), &roles(&[]), false).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+        let mut connection_form_without_connection = valid();
+        connection_form_without_connection.provenance.connection_id = None;
+        let error = checked(&connection_form_without_connection, &menu(), &roles(&[]), false).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+    }
+
+    #[test]
+    fn replay_rejects_previous_snapshot_provenance() {
+        let stored = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Draft),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let mut stale_snapshot = valid();
+        stale_snapshot.provenance.snapshot_id = "conn:conn-9:r1:s1".to_owned();
+        let error = replay_accepted(&stored, &stale_snapshot, &menu(), &roles(&[]), false, "actor-1", None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+        assert!(!format!("{error:?}").contains("conn-9"));
+        let error = replay_after_insert_error(
+            Some(&stored),
+            &stale_snapshot,
+            &menu(),
+            &roles(&[]),
+            false,
+            "actor-1",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+        assert!(!format!("{error:?}").contains("conn-9"));
+    }
+
+    #[test]
+    fn draft_retry_cannot_publish_or_attach_another_actors_record() {
+        let stored_draft = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Draft),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let published_retry =
+            draft(document("note", "Note", MenuDefinitionState::Published));
+        assert!(
+            !replay_accepted(&stored_draft, &published_retry, &menu(), &roles(&[]), false, "actor-1", None)
+                .unwrap()
+        );
+        let stored_published = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Published),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let error =
+            replay_accepted(&stored_published, &published_retry, &menu(), &roles(&[]), false, "actor-1", None)
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_NOT_DRAFT");
+        let error = replay_after_insert_error(
+            Some(&stored_published),
+            &published_retry,
+            &menu(),
+            &roles(&[]),
+            false,
+            "actor-1",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_NOT_DRAFT");
+        assert!(!replay_accepted(&stored_draft, &valid(), &menu(), &roles(&[]), false, "actor-2", None).unwrap());
+        assert!(
+            !replay_after_insert_error(
+                Some(&stored_draft),
+                &published_retry,
+                &menu(),
+                &roles(&[]),
+                false,
+                "actor-2",
+                None
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn replay_rejects_draft_superseded_by_new_active_revision() {
+        let stored = WorkspaceRevisionRecord {
+            document: document("note", "Note", MenuDefinitionState::Draft),
+            created_by: "actor-1".to_owned(),
+            created_at: 111,
+        };
+        let replay = valid();
+        assert!(
+            replay_accepted(&stored, &replay, &menu(), &roles(&[]), false, "actor-1", None).unwrap()
+        );
+        assert!(
+            replay_accepted(&stored, &replay, &menu(), &roles(&[]), false, "actor-1", Some(1)).unwrap()
+        );
+        assert!(
+            replay_accepted(&stored, &replay, &menu(), &roles(&[]), false, "actor-1", Some(2)).unwrap()
+        );
+        assert!(
+            !replay_accepted(&stored, &replay, &menu(), &roles(&[]), false, "actor-2", Some(3)).unwrap()
+        );
+        let error =
+            replay_accepted(&stored, &replay, &menu(), &roles(&[]), false, "actor-1", Some(3)).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_VERSION_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let error = replay_after_insert_error(
+            Some(&stored),
+            &replay,
+            &menu(),
+            &roles(&[]),
+            false,
+            "actor-1",
+            Some(3),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_VERSION_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        require_not_superseded(None, 2).unwrap();
+        require_not_superseded(Some(1), 2).unwrap();
+        require_not_superseded(Some(2), 2).unwrap();
+        require_not_superseded(Some(3), 4).unwrap();
+        let error = require_not_superseded(Some(3), 2).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_VERSION_MISMATCH");
     }
 }

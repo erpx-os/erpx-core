@@ -9,10 +9,9 @@
 //! exact configuration and the Agent owner owns policy/statement/cost
 //! decisions. The ERPX internal Holding is never a customer target.
 //!
-//! Mutations deliberately re-use the read Commercial operation plus
-//! `can_manage` rather than the package-review `Apply` operation: the retained
-//! AI-gateway control did not require a fresh MFA ceremony, and adding one
-//! would break the incident kill switch this route exists for.
+//! Mutations verify with `Apply` (`platform.commercial.manage` plus fresh
+//! MFA), except typed `SetEnabled(false)` incident disable, which reuses
+//! the read operation plus `can_manage`; all re-verify via `require_current`.
 use erpx_agent_server::public::gateway::{
     AiGatewayCostInput, AiGatewayHttpBackend, AiGatewayHttpCommand, AiGatewayHttpCommandRequest,
     AiGatewayHttpFuture, AiGatewayHttpReadRequest, AiGatewayHttpTarget, AiGatewayRow,
@@ -169,6 +168,56 @@ enum OwnerCommand {
     Reconcile(String),
 }
 
+
+#[derive(PartialEq, Eq)]
+struct UsageFacts {
+    holding_id: String,
+    company_id: String,
+    branch_id: Option<String>,
+    connection_id: Option<String>,
+    funding_source: String,
+    provider: String,
+    model: String,
+    feature: String,
+    status: String,
+    input_tokens: i64,
+    output_tokens: i64,
+    units_json: String,
+    provider_statement_id: Option<String>,
+    currency: Option<String>,
+    amount_minor: Option<i64>,
+    thb_satang: Option<i64>,
+}
+
+fn usage_facts(row: &AiGatewayRow) -> UsageFacts {
+    UsageFacts {
+        holding_id: row.holding_id.clone(),
+        company_id: row.company_id.clone(),
+        branch_id: row.branch_id.clone(),
+        connection_id: row.connection_id.clone(),
+        funding_source: row.funding_source.clone(),
+        provider: row.provider.clone(),
+        model: row.model.clone(),
+        feature: row.feature.clone(),
+        status: row.status.clone(),
+        input_tokens: row.input_tokens,
+        output_tokens: row.output_tokens,
+        units_json: row.units_json.clone(),
+        provider_statement_id: row.provider_statement_id.clone(),
+        currency: row.currency.clone(),
+        amount_minor: row.amount_minor,
+        thb_satang: row.thb_satang,
+    }
+}
+
+fn duplicate_charge() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "AI_COST_PLUS_DUPLICATE_REQUEST",
+        "The provider statement repeats an AI request.",
+    )
+}
+
 fn rate_statement_rows(
     rows: &[AiGatewayRow],
     statement_id: &str,
@@ -178,23 +227,45 @@ fn rate_statement_rows(
     let mut verified_total = 0i128;
     let mut rated_total = 0i128;
     let mut seen = BTreeSet::new();
+    let mut seen_usage: BTreeMap<String, UsageFacts> = BTreeMap::new();
+    let mut statements_by_usage: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in rows {
+        if let Some(owner) = &row.provider_statement_id {
+            if !row.usage_id.trim().is_empty() {
+                statements_by_usage
+                    .entry(row.usage_id.clone())
+                    .or_default()
+                    .insert(owner.clone());
+            }
+        }
+    }
     for row in rows
         .iter()
         .filter(|row| row.provider_statement_id.as_deref() == Some(statement_id))
     {
-        if !seen.insert(row.id.clone()) {
-            return Err(BusinessError::new(
-                FailureKind::Conflict,
-                "AI_COST_PLUS_DUPLICATE_REQUEST",
-                "The provider statement repeats an AI request.",
-            ));
-        }
         if row.usage_id.trim().is_empty() || row.input_tokens < 0 || row.output_tokens < 0 {
             return Err(BusinessError::invalid(
                 "AI_COST_PLUS_USAGE_INVALID",
                 "Provider AI usage facts are malformed.",
             ));
         }
+        if statements_by_usage
+            .get(&row.usage_id)
+            .is_some_and(|owners| owners.len() > 1)
+        {
+            return Err(duplicate_charge());
+        }
+        if !seen.insert(row.id.clone()) {
+            return Err(duplicate_charge());
+        }
+        let facts = usage_facts(row);
+        if let Some(previous) = seen_usage.get(&row.usage_id) {
+            if *previous == facts {
+                continue;
+            }
+            return Err(duplicate_charge());
+        }
+        seen_usage.insert(row.usage_id.clone(), facts);
         let Some(verified) = row.thb_satang else {
             return Err(BusinessError::new(
                 FailureKind::Conflict,
@@ -478,7 +549,9 @@ impl AiGatewayHttpBackend for AiGatewayBackend {
                         let mut unit = target.raw().begin().await?;
                         let outcome = async {
                             let mut ports = PgAiGateway::new(&mut unit);
-                            read_ai_gateway_policy(&mut ports, now).await
+                            let view = read_ai_gateway_policy(&mut ports, now).await?;
+                            authority.require_current(control_connection, now).await?;
+                            Ok(view)
                         }
                         .await;
                         match outcome {
@@ -527,7 +600,7 @@ impl AiGatewayHttpBackend for AiGatewayBackend {
                                 control_connection,
                                 proof,
                                 hint.as_deref(),
-                                PlatformCommercialOperation::Read,
+        CurrentPlatformCommercialAuthority, PlatformCommercialOperation,
                                 now,
                             )
                             .await?;
@@ -597,7 +670,7 @@ mod tests {
     ) -> AiGatewayRow {
         AiGatewayRow {
             id: id.to_owned(),
-            usage_id: "usage-1".to_owned(),
+            usage_id: format!("usage-{id}"),
             holding_id: "holding-1".to_owned(),
             company_id: "company-1".to_owned(),
             branch_id: None,
@@ -717,6 +790,108 @@ mod tests {
                 .code,
             "AI_COST_PLUS_DUPLICATE_REQUEST"
         );
+    }
+
+    #[test]
+    fn statement_rows_replay_identical_usage_from_timed_out_attempt_once() {
+        let mut timed_out = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        timed_out.usage_id = "usage-1".to_owned();
+        let mut repeated = row(
+            "request-2",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        repeated.usage_id = "usage-1".to_owned();
+        repeated.created_at = 1_500;
+        repeated.completed_at = Some(2_500);
+        repeated.verified_at = Some(3_500);
+        repeated.reconciled_at = Some(4_500);
+        let rows = vec![timed_out, repeated];
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", Some(&price())).unwrap(),
+            (1, 1_000, Some(1_100))
+        );
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", None).unwrap(),
+            (1, 1_000, None)
+        );
+    }
+
+    #[test]
+    fn statement_rows_with_conflicting_repeated_usage_fail_closed() {
+        let mut first = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        first.usage_id = "usage-1".to_owned();
+        let mut conflicting = row(
+            "request-2",
+            "erpx",
+            "succeeded",
+            Some(999),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        conflicting.usage_id = "usage-1".to_owned();
+        conflicting.amount_minor = Some(999);
+        let rows = vec![first, conflicting];
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", Some(&price()))
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_DUPLICATE_REQUEST"
+        );
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", None)
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_DUPLICATE_REQUEST"
+        );
+    }
+
+    #[test]
+    fn statement_rows_with_usage_under_two_statements_fail_closed() {
+        let mut first = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        first.usage_id = "usage-1".to_owned();
+        let mut second = row(
+            "request-2",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-2"),
+        );
+        second.usage_id = "usage-1".to_owned();
+        let rows = vec![first, second];
+        for statement_id in ["statement-1", "statement-2"] {
+            assert_eq!(
+                rate_statement_rows(&rows, statement_id, Some(&price()))
+                    .unwrap_err()
+                    .code,
+                "AI_COST_PLUS_DUPLICATE_REQUEST"
+            );
+        }
     }
 
     #[test]
@@ -842,6 +1017,7 @@ mod tests {
             );
         }
     }
+
 
     #[test]
     fn fx_evidence_ref_is_canonicalized_for_replay_equality() {

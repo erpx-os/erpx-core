@@ -162,11 +162,27 @@ fn not_draft() -> BusinessError {
     )
 }
 
+fn menu_disabled() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORKSPACE_GENERATION_MENU_DISABLED",
+        "Generate workspace drafts only for an active supplementary menu.",
+    )
+}
+
 fn unprojected_field() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
         "WORKSPACE_GENERATION_UNPROJECTED_FIELD",
         "The generated draft references a field outside the permitted projected schema.",
+    )
+}
+
+fn source_unprojected_field() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_GENERATION_UNPROJECTED_FIELD",
+        "The source workspace references a field outside the permitted projected schema.",
     )
 }
 
@@ -281,8 +297,41 @@ fn unescape_once(text: &str) -> String {
                     .or_else(|| {
                         body.strip_prefix('#')
                             .and_then(|d| d.parse::<u32>().ok())
+                    })
+                    .and_then(char::from_u32)
+                    .or_else(|| match body.as_str() {
+                        "Tab" => Some('\t'),
+                        "NewLine" => Some('\n'),
+                        "amp" => Some('&'),
+                        "apos" => Some('\''),
+                        "ast" => Some('*'),
+                        "bsol" => Some('\\'),
+                        "colon" => Some(':'),
+                        "comma" => Some(','),
+                        "dollar" => Some('$'),
+                        "equals" => Some('='),
+                        "grave" => Some('`'),
+                        "gt" => Some('>'),
+                        "lcub" => Some('{'),
+                        "lpar" => Some('('),
+                        "lowbar" => Some('_'),
+                        "lsqb" => Some('['),
+                        "lt" => Some('<'),
+                        "minus" | "hyphen" | "dash" | "ndash" | "mdash" => Some('-'),
+                        "nbsp" => Some(' '),
+                        "num" => Some('#'),
+                        "percnt" => Some('%'),
+                        "period" => Some('.'),
+                        "plus" => Some('+'),
+                        "quot" => Some('"'),
+                        "rcub" => Some('}'),
+                        "rpar" => Some(')'),
+                        "rsqb" => Some(']'),
+                        "semi" => Some(';'),
+                        "sol" => Some('/'),
+                        _ => None,
                     });
-                if let Some(ch) = parsed.and_then(char::from_u32) {
+                if let Some(ch) = parsed {
                     out.push(ch);
                     i += end + 1;
                     continue;
@@ -305,8 +354,32 @@ fn canonical(text: &str) -> String {
         cur = next;
     }
     cur.chars()
-        .filter(|c| !matches!(*c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
-        .flat_map(char::to_lowercase)
+        .filter(|c| {
+            !matches!(
+                *c,
+                '\u{00ad}'
+                    | '\u{061c}'
+                    | '\u{180e}'
+                    | '\u{200b}'
+                    | '\u{200c}'
+                    | '\u{200d}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}'
+            )
+        })
+        .flat_map(|c| {
+            let c = match c {
+                '\u{3000}' => ' ',
+                '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+                other => other,
+            };
+            c.to_lowercase()
+        })
         .collect()
 }
 
@@ -415,53 +488,155 @@ fn distinctive(text: &str) -> bool {
     text.chars().any(|c| !c.is_lowercase())
 }
 
-fn normalize_plain(mantissa: &str) -> String {
-    let (int, frac) = match mantissa.split_once('.') {
-        Some((i, f)) => (i, f.trim_end_matches('0')),
-        None => (mantissa, ""),
-    };
-    let int = int.trim_start_matches('0');
-    let int = if int.is_empty() { "0" } else { int };
-    if frac.is_empty() {
-        int.to_owned()
-    } else {
-        format!("{int}.{frac}")
+fn cmp_mag(a: &str, b: &str) -> std::cmp::Ordering {
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Equal => a.cmp(b),
+        other => other,
     }
 }
 
-fn shift_decimal(mantissa: &str, exp: i32) -> String {
-    let (int, frac) = match mantissa.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (mantissa, ""),
+fn add_mag(a: &str, b: &str) -> String {
+    let mut out = Vec::new();
+    let (mut i, mut j, mut carry) = (a.len(), b.len(), 0u8);
+    while i > 0 || j > 0 || carry > 0 {
+        let da = if i > 0 {
+            i -= 1;
+            a.as_bytes()[i] - b'0'
+        } else {
+            0
+        };
+        let db = if j > 0 {
+            j -= 1;
+            b.as_bytes()[j] - b'0'
+        } else {
+            0
+        };
+        let sum = da + db + carry;
+        out.push(b'0' + sum % 10);
+        carry = sum / 10;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn sub_mag(a: &str, b: &str) -> String {
+    let mut out = Vec::new();
+    let (mut i, mut j, mut borrow) = (a.len(), b.len(), 0i16);
+    while i > 0 {
+        i -= 1;
+        let db = if j > 0 {
+            j -= 1;
+            i16::from(b.as_bytes()[j] - b'0')
+        } else {
+            0
+        };
+        let mut diff = i16::from(a.as_bytes()[i] - b'0') - db - borrow;
+        if diff < 0 {
+            diff += 10;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        out.push(b'0' + diff as u8);
+    }
+    while out.len() > 1 && out.last() == Some(&b'0') {
+        out.pop();
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn add_delta(exp: &str, delta: i64) -> String {
+    use std::cmp::Ordering;
+    let (exp_neg, exp_digits) = match exp.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, exp.strip_prefix('+').unwrap_or(exp)),
     };
-    let digits = format!("{int}{frac}");
-    let point = int.len() as i32 + exp;
-    let shifted = if point <= 0 {
-        format!("0.{}{digits}", "0".repeat((-point) as usize))
-    } else if (point as usize) >= digits.len() {
-        format!("{digits}{}", "0".repeat(point as usize - digits.len()))
+    let trimmed = exp_digits.trim_start_matches('0');
+    let (neg, mag) = if trimmed.is_empty() {
+        (false, "0")
     } else {
-        format!(
-            "{}.{}",
-            &digits[..point as usize],
-            &digits[point as usize..]
-        )
+        (exp_neg, trimmed)
     };
-    normalize_plain(&shifted)
+    let d_neg = delta < 0;
+    let d_mag = delta.unsigned_abs().to_string();
+    if mag == "0" {
+        return if d_neg && d_mag != "0" {
+            format!("-{d_mag}")
+        } else {
+            d_mag
+        };
+    }
+    if neg == d_neg {
+        let sum = add_mag(mag, &d_mag);
+        return if neg && sum != "0" {
+            format!("-{sum}")
+        } else {
+            sum
+        };
+    }
+    match cmp_mag(mag, &d_mag) {
+        Ordering::Greater => {
+            let diff = sub_mag(mag, &d_mag);
+            if neg && diff != "0" {
+                format!("-{diff}")
+            } else {
+                diff
+            }
+        }
+        Ordering::Less => {
+            let diff = sub_mag(&d_mag, mag);
+            if d_neg && diff != "0" {
+                format!("-{diff}")
+            } else {
+                diff
+            }
+        }
+        Ordering::Equal => "0".to_owned(),
+    }
 }
 
 fn normalize_decimal(raw: &str) -> String {
     let stripped: String = raw.chars().filter(|c| *c != ',').collect();
     let cleaned = stripped.strip_prefix('-').unwrap_or(&stripped);
-    if let Some(at) = cleaned.find(['e', 'E']) {
-        let (mantissa, exp_part) = cleaned.split_at(at);
-        if mantissa.chars().any(|c| c.is_ascii_digit()) {
-            if let Ok(exp) = exp_part[1..].parse::<i32>() {
-                return shift_decimal(mantissa, exp);
+    let (mantissa, exp_str) = match cleaned.find(['e', 'E']) {
+        Some(at) => {
+            let exp_part = &cleaned[at + 1..];
+            let exp_digits = exp_part
+                .strip_prefix('+')
+                .or_else(|| exp_part.strip_prefix('-'))
+                .unwrap_or(exp_part);
+            if exp_digits.is_empty()
+                || !exp_digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return cleaned.to_lowercase();
             }
+            (&cleaned[..at], exp_part)
         }
+        None => (cleaned, "0"),
+    };
+    if mantissa.matches('.').count() > 1
+        || !mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || !mantissa.bytes().any(|b| b.is_ascii_digit())
+    {
+        return cleaned.to_lowercase();
     }
-    normalize_plain(cleaned)
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    let digits = format!("{int}{frac}");
+    let Some(first) = digits.bytes().position(|b| b != b'0') else {
+        return "0e0".to_owned();
+    };
+    let sig = digits[first..].trim_end_matches('0');
+    let delta = int.len() as i64 - first as i64 - 1;
+    let exp = add_delta(exp_str, delta);
+    if sig.len() == 1 {
+        format!("{sig}e{exp}")
+    } else {
+        format!("{}.{}e{exp}", &sig[..1], &sig[1..])
+    }
 }
 
 fn decimal_of_number(number: &serde_json::Number) -> Option<String> {
@@ -492,10 +667,57 @@ fn parse_decimal_str(text: &str) -> Option<String> {
 }
 
 fn significant_digits(dec: &str) -> usize {
-    dec.chars()
+    let Some(at) = dec.find(['e', 'E']) else {
+        return dec
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .skip_while(|c| *c == '0')
+            .count();
+    };
+    let mantissa_digits: String = dec[..at]
+        .chars()
         .filter(|c| c.is_ascii_digit())
-        .skip_while(|c| *c == '0')
-        .count()
+        .collect();
+    let sig_len = mantissa_digits.trim_start_matches('0').len();
+    let exp_part = &dec[at + 1..];
+    let (neg, exp_digits) = match exp_part.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, exp_part.strip_prefix('+').unwrap_or(exp_part)),
+    };
+    let mut exp: i128 = 0;
+    for b in exp_digits.bytes().filter(|b| b.is_ascii_digit()) {
+        exp = (exp * 10 + i128::from(b - b'0')).min(1_000_000);
+    }
+    if neg && exp > 0 {
+        return sig_len;
+    }
+    i128::try_from(sig_len).unwrap_or(0).max(exp + 1) as usize
+}
+
+fn integer_token(dec: &str) -> Option<String> {
+    let at = dec.find(['e', 'E'])?;
+    let exp: i64 = dec[at + 1..].parse().ok()?;
+    if exp < 0 {
+        return Some("0e0".to_owned());
+    }
+    let sig: String = dec[..at]
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    let e = usize::try_from(exp).ok()?;
+    if e + 1 >= sig.len() {
+        return None;
+    }
+    let prefix = sig[..e + 1].trim_end_matches('0');
+    if prefix.is_empty() {
+        return Some("0e0".to_owned());
+    }
+    let mant = if prefix.len() == 1 {
+        prefix.to_owned()
+    } else {
+        format!("{}.{}", &prefix[..1], &prefix[1..])
+    };
+    Some(format!("{mant}e{e}"))
 }
 
 fn scan_decimals(text: &str, source: bool) -> Vec<(String, usize, usize)> {
@@ -554,8 +776,8 @@ fn decimal_span(text: &str, target: &str) -> Option<(usize, usize)> {
 
 fn numeric_tokens(text: &str, set: &mut BTreeSet<String>) {
     for (dec, _, _) in scan_decimals(text, false) {
-        if let Some(int) = dec.split('.').next() {
-            set.insert(int.to_owned());
+        if let Some(int) = integer_token(&dec) {
+            set.insert(int);
         }
         set.insert(dec);
     }
@@ -804,8 +1026,10 @@ fn document_texts(nodes: &[DocumentNode], out: &mut Vec<String>) {
             out.push(label.clone());
         }
         for value in node.props.values() {
-            if let NodePropValue::Text(text) = value {
-                out.push(text.clone());
+            match value {
+                NodePropValue::Text(text) => out.push(text.clone()),
+                NodePropValue::Number(number) => out.push(number.to_string()),
+                NodePropValue::Boolean(_) => {}
             }
         }
         document_texts(&node.children, out);
@@ -818,7 +1042,12 @@ fn validate_outbound(
     rows: &[SyntheticRow],
     endpoint: &AiEndpoint,
 ) -> Result<(), BusinessError> {
-    let request = workspace_generation_request(input, projected, rows);
+    let request = workspace_generation_request_with_key(
+        input,
+        projected,
+        rows,
+        endpoint.api_key.as_deref().filter(|key| !key.is_empty()),
+    );
     let object = request.as_object().ok_or_else(outbound_rejected)?;
     if object.len() != OUTBOUND_KEYS.len()
         || OUTBOUND_KEYS.iter().any(|key| !object.contains_key(*key))
@@ -842,313 +1071,15 @@ fn validate_outbound(
     if rows != expected_rows.as_slice() {
         return Err(outbound_rejected());
     }
-    let projected_names: BTreeSet<&str> = projected
-        .fields
-        .iter()
-        .map(|field| field.name.as_str())
-        .collect();
-    let mut trusted: BTreeSet<String> = BTreeSet::new();
-    for field in &projected.fields {
-        trusted.insert(canonical(&field.name));
-        trusted.insert(canonical(&field.label));
-        trusted.insert(canonical(&field.extension_field));
-    }
-    for row in rows {
-        trusted.insert(canonical(&row.id));
-        for value in row.values.values() {
-            if let Some(text) = value.as_str() {
-                trusted.insert(canonical(text));
-            }
-        }
-    }
-    trusted.insert(canonical(&input.source_document.id));
-    trusted.insert(canonical(&input.company_id));
-    trusted.insert(canonical(&input.source_menu.id));
-    let mut trusted_nums: BTreeSet<String> = BTreeSet::new();
-    numeric_tokens(
-        &serde_json::to_string(projected).unwrap_or_default(),
-        &mut trusted_nums,
-    );
-    numeric_tokens(
-        &serde_json::to_string(rows).unwrap_or_default(),
-        &mut trusted_nums,
-    );
-    numeric_tokens(
-        &input.source_document.version.to_string(),
-        &mut trusted_nums,
-    );
-    numeric_tokens(&input.source_menu.version.to_string(), &mut trusted_nums);
-    let hay = canonical(&input.instruction);
-    if credential_shaped(&hay) {
-        return Err(outbound_rejected());
-    }
-    if let Some(key) = endpoint.api_key.as_deref().filter(|k| !k.is_empty()) {
-        if token_hit(&hay, &canonical(key)) {
-            return Err(outbound_rejected());
-        }
-    }
-    fn collect(
-        value: &Value,
-        force_hard: bool,
-        ctx: &[String],
-        texts: &mut Vec<String>,
-        hard_nums: &mut Vec<String>,
-        soft_texts: &mut Vec<(String, Vec<String>)>,
-        soft_nums: &mut Vec<(String, Vec<String>)>,
+    if instruction_leaks(
+        input,
+        projected,
+        rows,
+        endpoint.api_key.as_deref().filter(|key| !key.is_empty()),
     ) {
-        match value {
-            Value::String(s) => {
-                let c = canonical(s);
-                for (dec, _, _) in scan_decimals(&c, true) {
-                    if force_hard || significant_digits(&dec) >= 4 {
-                        hard_nums.push(dec);
-                    } else {
-                        soft_nums.push((dec, ctx.to_vec()));
-                    }
-                }
-                if !c.is_empty() {
-                    if force_hard || distinctive(s) {
-                        texts.push(c);
-                    } else if c.chars().count() >= 2 {
-                        soft_texts.push((c, ctx.to_vec()));
-                    }
-                }
-                if let Some(dec) = parse_decimal_str(s) {
-                    if force_hard || significant_digits(&dec) >= 4 {
-                        hard_nums.push(dec);
-                    } else {
-                        soft_nums.push((dec, ctx.to_vec()));
-                    }
-                }
-            }
-            Value::Number(n) => {
-                if let Some(dec) = decimal_of_number(n) {
-                    if force_hard || significant_digits(&dec) >= 4 {
-                        hard_nums.push(dec);
-                    } else {
-                        soft_nums.push((dec, ctx.to_vec()));
-                    }
-                }
-            }
-            Value::Bool(b) => {
-                let t = if *b { "true" } else { "false" }.to_owned();
-                if force_hard {
-                    texts.push(t);
-                } else {
-                    soft_texts.push((t, ctx.to_vec()));
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    collect(item, force_hard, ctx, texts, hard_nums, soft_texts, soft_nums);
-                }
-            }
-            Value::Object(entries) => {
-                for (key, entry) in entries {
-                    let alias = sensitive_alias(key);
-                    let kc = canonical(key);
-                    if !alias && distinctive(key) && kc.chars().count() >= 4 {
-                        texts.push(kc.clone());
-                    }
-                    let mut child_ctx = ctx.to_vec();
-                    child_ctx.push(kc);
-                    collect(
-                        entry,
-                        force_hard || alias,
-                        &child_ctx,
-                        texts,
-                        hard_nums,
-                        soft_texts,
-                        soft_nums,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut hard: Vec<String> = Vec::new();
-    let mut defaults: Vec<String> = Vec::new();
-    let mut hard_nums: Vec<String> = Vec::new();
-    let mut soft_texts: Vec<(String, Vec<String>)> = Vec::new();
-    let mut soft_nums: Vec<(String, Vec<String>)> = Vec::new();
-    for field in &input.source_menu.fields {
-        for tag in field
-            .audience
-            .iter()
-            .chain(field.read_audience.iter())
-            .chain(field.export_audience.iter())
-        {
-            let t = canonical(tag);
-            if t.chars().count() >= 4 {
-                hard.push(t);
-            }
-        }
-        if let Some(default) = field.default.as_ref() {
-            let mut ctx: Vec<String> = Vec::new();
-            let sensitive_field = !projected_names.contains(field.name.as_str())
-                || field.kind == MenuFieldKind::Money
-                || sensitive_alias(&field.name)
-                || sensitive_alias(&field.label)
-                || sensitive_alias(&field.extension_field);
-            if sensitive_field {
-                for part in [&field.name, &field.label, &field.extension_field] {
-                    ctx.extend(
-                        words_with_spans(&canonical(part))
-                            .into_iter()
-                            .map(|(w, _, _)| w),
-                    );
-                }
-                ctx.extend(
-                    [
-                        "amount",
-                        "money",
-                        "salary",
-                        "wage",
-                        "pay",
-                        "payroll",
-                        "charge",
-                        "price",
-                        "cost",
-                        "secret",
-                        "token",
-                        "password",
-                        "credential",
-                        "bank",
-                        "account",
-                        "private",
-                        "key",
-                    ]
-                    .iter()
-                    .map(|w| w.to_string()),
-                );
-            }
-            collect(
-                default,
-                false,
-                &ctx,
-                &mut defaults,
-                &mut hard_nums,
-                &mut soft_texts,
-                &mut soft_nums,
-            );
-        }
-        if !projected_names.contains(field.name.as_str()) {
-            for cand in [field.label.as_str(), field.extension_field.as_str()] {
-                let t = canonical(cand);
-                if t.chars().count() >= 4
-                    || (t.chars().count() >= 2 && sensitive_alias(cand))
-                {
-                    hard.push(t);
-                }
-            }
-            let t = canonical(&field.name);
-            if t.chars().count() >= 2 {
-                hard.push(t);
-            }
-            if let Some(rule) = &field.validation {
-                for bound in [
-                    rule.min_length,
-                    rule.max_length,
-                    rule.min_value,
-                    rule.max_value,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    let dec = normalize_decimal(&bound.to_string());
-                    if significant_digits(&dec) >= 4 {
-                        hard_nums.push(dec);
-                    }
-                }
-            }
-        }
-    }
-    let mut doc_texts_all: Vec<String> = vec![
-        input.source_document.title.clone(),
-        input.source_menu.title.clone(),
-        input.source_menu.storage.collection.clone(),
-    ];
-    for page in &input.source_document.pages {
-        doc_texts_all.push(page.title.clone());
-        document_texts(&page.children, &mut doc_texts_all);
-    }
-    let mut doc_nums: BTreeSet<String> = BTreeSet::new();
-    for text in &doc_texts_all {
-        numeric_tokens(text, &mut doc_nums);
-        let t = canonical(text);
-        if t.chars().count() >= 8 && distinctive(text) && !trusted.contains(&t) {
-            hard.push(t);
-        }
-    }
-    if hard
-        .iter()
-        .chain(defaults.iter())
-        .any(|n| !trusted.contains(n) && token_hit(&hay, n))
-    {
         return Err(outbound_rejected());
-    }
-    if hard_nums
-        .iter()
-        .any(|d| !trusted_nums.contains(d) && decimal_span(&hay, d).is_some())
-    {
-        return Err(outbound_rejected());
-    }
-    if doc_nums
-        .iter()
-        .any(|d| {
-            !trusted_nums.contains(d)
-                && significant_digits(d) >= 4
-                && decimal_span(&hay, d).is_some()
-        })
-    {
-        return Err(outbound_rejected());
-    }
-    let words = words_with_spans(&hay);
-    for (text, ctx) in &soft_texts {
-        if trusted.contains(text) {
-            continue;
-        }
-        if let Some(span) = token_span(&hay, text) {
-            if copy_context(&words, span) || near_context(&words, span, ctx) {
-                return Err(outbound_rejected());
-            }
-        }
-    }
-    for (dec, ctx) in &soft_nums {
-        if trusted_nums.contains(dec) {
-            continue;
-        }
-        if let Some(span) = decimal_span(&hay, dec) {
-            if copy_context(&words, span) || near_context(&words, span, ctx) {
-                return Err(outbound_rejected());
-            }
-        }
     }
     Ok(())
-}
-
-fn funding_source(funding: MenuGenerationFunding) -> Option<FundingSource> {
-    match funding {
-        MenuGenerationFunding::Erpx => Some(FundingSource::Erpx),
-        MenuGenerationFunding::Byok => Some(FundingSource::Byok),
-        MenuGenerationFunding::Local => Some(FundingSource::Local),
-        MenuGenerationFunding::Simulation => None,
-    }
-}
-
-fn cost_attribution(
-    funding: MenuGenerationFunding,
-    request_id: &str,
-) -> WorkspaceCostAttribution {
-    match funding_source(funding) {
-        Some(FundingSource::Erpx) => WorkspaceCostAttribution::PendingEvidence {
-            funding_source: FundingSource::Erpx,
-            request_id: request_id.to_owned(),
-        },
-        other => WorkspaceCostAttribution::NotChargeable {
-            funding_source: other,
-        },
-    }
 }
 
 fn instruction_leaks(
@@ -1532,74 +1463,42 @@ fn rows_suppressed(input: &WorkspaceGenerationInput, projected: &ProjectedSchema
     })
 }
 
+fn funding_source(funding: MenuGenerationFunding) -> Option<FundingSource> {
+    match funding {
+        MenuGenerationFunding::Erpx => Some(FundingSource::Erpx),
+        MenuGenerationFunding::Byok => Some(FundingSource::Byok),
+        MenuGenerationFunding::Local => Some(FundingSource::Local),
+        MenuGenerationFunding::Simulation => None,
+    }
+}
+
+fn cost_attribution(
+    funding: MenuGenerationFunding,
+    request_id: &str,
+) -> WorkspaceCostAttribution {
+    match funding_source(funding) {
+        Some(FundingSource::Erpx) => WorkspaceCostAttribution::PendingEvidence {
+            funding_source: FundingSource::Erpx,
+            request_id: request_id.to_owned(),
+        },
+        other => WorkspaceCostAttribution::NotChargeable {
+            funding_source: other,
+        },
+    }
+}
+
 const WORKSPACE_GENERATION_SYSTEM_PROMPT: &str = "You are ERPX's supplementary-workspace designer. Return only a valid JSON object, without Markdown fences, describing one declarative supplementary workspace document with id, companyId, title, version, state, menuId, and pages[].id, pages[].title, pages[].route, and pages[].children nodes using only approved section, text, menu_field_value, menu_field_list, menu_link, menu_status, and menu_form version 1 components bound only to fields present in the projected schema. A menu_form may carry only an optional label, must not bind a field directly, and must contain between 1 and 32 direct menu_field_value leaf children, each bound to a distinct field present in the projected schema and with no nested children. A menu_form must never carry URLs, actions, scripts, executable content, live records, or field names outside the projected schema. Use only extension routes and field bindings present in the projected schema. Never reference a Core screen, command, route, or table, and never include executable content. Base the draft only on the supplied projected schema and synthetic example rows, which contain no production data.";
 
 const WORKSPACE_FALLBACK_INSTRUCTION: &str =
     "Design a workspace from the projected schema and synthetic rows only.";
 
-pub fn workspace_generation_request(
+#[cfg(test)]
+fn workspace_generation_request(
     input: &WorkspaceGenerationInput,
     projected: &ProjectedSchema,
     rows: &[SyntheticRow],
 ) -> Value {
-    let keep: BTreeSet<&str> = projected.fields.iter().map(|field| field.name.as_str()).collect();
-    let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
-    let mut projected = match project_schema(
-        &input.source_menu,
-        &approved,
-        &input.field_access,
-        input.money_read,
-    ) {
-        Ok(expected) => {
-            let fields = expected
-                .fields
-                .into_iter()
-                .filter(|field| keep.contains(field.name.as_str()))
-                .collect();
-            ProjectedSchema {
-                fields,
-                field_types: expected.field_types,
-            }
-        }
-        Err(_) => ProjectedSchema {
-            fields: Vec::new(),
-            field_types: Vec::new(),
-        },
-    };
-    for field in &mut projected.fields {
-        field.default = None;
-        field.audience.clear();
-        field.read_audience.clear();
-        field.export_audience.clear();
-    }
-    projected
-        .field_types
-        .retain(|descriptor| projected.fields.iter().any(|field| field.kind == descriptor.kind));
-    let rows: Vec<SyntheticRow> = match synthetic_rows(&projected.fields, rows.len()) {
-        Ok(expected) if expected.as_slice() == rows => expected,
-        _ => Vec::new(),
-    };
-    json!({
-        "instruction": input.instruction,
-        "workspaceId": input.source_document.id,
-        "companyId": input.company_id,
-        "menuId": input.source_menu.id,
-        "sourceVersion": input.source_document.version,
-        "menuVersion": input.source_menu.version,
-        "projectedSchema": projected,
-        "syntheticRows": rows,
-    })
-}
-
-pub fn workspace_generation_messages(
-    input: &WorkspaceGenerationInput,
-    projected: &ProjectedSchema,
-    rows: &[SyntheticRow],
-) -> Vec<AiMessage> {
-    vec![
-        AiMessage::system(WORKSPACE_GENERATION_SYSTEM_PROMPT),
-        AiMessage::user(workspace_generation_request(input, projected, rows).to_string()),
-    ]
+    workspace_generation_request_with_key(input, projected, rows, None)
 }
 
 pub fn workspace_generation_request_with_key(
@@ -1676,6 +1575,15 @@ pub fn workspace_generation_request_with_key(
     })
 }
 
+#[cfg(test)]
+fn workspace_generation_messages(
+    input: &WorkspaceGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+) -> Vec<AiMessage> {
+    workspace_generation_messages_with_key(input, projected, rows, None)
+}
+
 pub fn workspace_generation_messages_with_key(
     input: &WorkspaceGenerationInput,
     projected: &ProjectedSchema,
@@ -1699,10 +1607,11 @@ fn workspace_generation_schema_only_prompt() -> String {
 fn workspace_generation_schema_only_messages(
     input: &WorkspaceGenerationInput,
     projected: &ProjectedSchema,
+    api_key: Option<&str>,
 ) -> Vec<AiMessage> {
     vec![
         AiMessage::system(workspace_generation_schema_only_prompt()),
-        AiMessage::user(workspace_generation_request(input, projected, &[]).to_string()),
+        AiMessage::user(workspace_generation_request_with_key(input, projected, &[], api_key).to_string()),
     ]
 }
 
@@ -1825,6 +1734,9 @@ pub fn validate_workspace_draft(
     if draft.state != MenuDefinitionState::Draft {
         return Err(not_draft());
     }
+    if source_menu.state == MenuDefinitionState::Disabled {
+        return Err(menu_disabled());
+    }
     if !draft_clean(draft) {
         return Err(generation_invalid("Provide a valid workspace generation draft."));
     }
@@ -1875,6 +1787,9 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
         )
         .into());
     }
+    if input.source_menu.state == MenuDefinitionState::Disabled {
+        return Err(menu_disabled().into());
+    }
     let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
     input
         .source_document
@@ -1893,7 +1808,27 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
         )
         .into());
     }
-    let rows = synthetic_rows(&projected.fields, input.synthetic_row_count)?;
+    let permitted: BTreeSet<&str> = projected
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    let mut bound = BTreeSet::new();
+    for page in &input.source_document.pages {
+        bound_fields(&page.children, &mut bound);
+    }
+    if bound
+        .iter()
+        .any(|field| !permitted.contains(field.as_str()))
+    {
+        return Err(source_unprojected_field().into());
+    }
+    let suppressed = rows_suppressed(input, &projected);
+    let rows = if suppressed {
+        Vec::new()
+    } else {
+        synthetic_rows(&projected.fields, input.synthetic_row_count)?
+    };
     let resolved = generation.resolve().await?;
     if resolved.snapshot.company_id != input.company_id {
         return Err(BusinessError::new(
@@ -1946,7 +1881,20 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
         });
     }
     validate_outbound(input, &projected, &rows, &endpoint)?;
-    let messages = workspace_generation_messages(input, &projected, &rows);
+    let messages = if suppressed {
+        workspace_generation_schema_only_messages(
+            input,
+            &projected,
+            endpoint.api_key.as_deref().filter(|key| !key.is_empty()),
+        )
+    } else {
+        workspace_generation_messages_with_key(
+            input,
+            &projected,
+            &rows,
+            endpoint.api_key.as_deref().filter(|key| !key.is_empty()),
+        )
+    };
     let generated = match generation.generate(&endpoint, &messages).await {
         Ok(generated) => generated,
         Err(error) if error.kind == FailureKind::Unavailable => {
@@ -1954,7 +1902,11 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
                 return Err(snapshot_changed().into());
             }
             validate_outbound(input, &projected, &[], &endpoint)?;
-            let retry_messages = workspace_generation_schema_only_messages(input, &projected);
+            let retry_messages = workspace_generation_schema_only_messages(
+                input,
+                &projected,
+                endpoint.api_key.as_deref().filter(|key| !key.is_empty()),
+            );
             generation.generate(&endpoint, &retry_messages).await?
         }
         Err(error) => return Err(error.into()),
@@ -2354,12 +2306,8 @@ mod tests {
             .map(|field| field["name"].as_str().unwrap())
             .collect();
         assert_eq!(projected, ["note", "hours"]);
-        let rows = payload["syntheticRows"].as_array().unwrap();
-        assert_eq!(rows.len(), 2);
-        for (index, row) in rows.iter().enumerate() {
-            assert_eq!(row["synthetic"], json!(true));
-            assert_eq!(row["id"], json!(format!("synthetic-{:04}", index + 1)));
-        }
+        assert_eq!(payload["syntheticRows"], json!([]));
+        assert!(text(&messages[0]).contains("schema-only"));
         let outbound = format!("{} {}", text(&messages[0]), text(&messages[1]));
         for forbidden in [
             "PRODUCTION-SECRET-918273",
@@ -2603,6 +2551,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_source_field_references_fail_before_resolve() {
+        for (field, label) in [
+            ("secret_note", "Locked Secret Label"),
+            ("amount", "Amount Label"),
+        ] {
+            let mut generation = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.source_document =
+                WorkspaceDocument::parse(&draft_value(field, label)).unwrap();
+            let error = generate_workspace_draft(&mut generation, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_UNPROJECTED_FIELD", "{field}");
+            assert_eq!(error.kind, FailureKind::Forbidden, "{field}");
+            assert_eq!(generation.resolve_calls, 0, "{field}");
+            assert!(generation.messages.is_empty(), "{field}");
+            assert!(store.saved.is_empty(), "{field}");
+        }
+        let mut generation = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("note", "Note"),
+        );
+        let mut store = MockStore::default();
+        let mut crafted = input();
+        crafted.source_document =
+            WorkspaceDocument::parse(&menu_form_value(None, &["hours"])).unwrap();
+        crafted.field_access.insert(
+            "hours".to_owned(),
+            FieldAccess {
+                locked: false,
+                readable: false,
+            },
+        );
+        let error = generate_workspace_draft(&mut generation, &mut store, &crafted)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_UNPROJECTED_FIELD");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(generation.resolve_calls, 0);
+        assert!(generation.messages.is_empty());
+        assert!(store.saved.is_empty());
+    }
+
+    #[tokio::test]
     async fn no_permitted_fields_and_invalid_instruction_fail_before_resolve() {
         let mut mock = generation(
             MenuGenerationFunding::Erpx,
@@ -2632,6 +2630,45 @@ mod tests {
         assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
         assert_eq!(mock.resolve_calls, 0);
         assert!(store.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn disabled_menu_fails_before_resolve() {
+        let mut mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("note", "Note"),
+        );
+        let mut store = MockStore::default();
+        let mut disabled = input();
+        disabled.source_menu.state = MenuDefinitionState::Disabled;
+        let error = generate_workspace_draft(&mut mock, &mut store, &disabled)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_MENU_DISABLED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(mock.resolve_calls, 0);
+        assert!(mock.messages.is_empty());
+        assert!(store.saved.is_empty());
+        let approved =
+            ApprovedFields::new(disabled.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &disabled.source_menu,
+            &approved,
+            &disabled.field_access,
+            disabled.money_read,
+        )
+        .unwrap();
+        let draft = WorkspaceDocument::parse(&draft_value("note", "Note")).unwrap();
+        let error = validate_workspace_draft(
+            &draft,
+            &disabled.source_document,
+            &disabled.source_menu,
+            &approved,
+            &projected,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_MENU_DISABLED");
     }
 
     #[tokio::test]
@@ -2816,6 +2853,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn glued_and_entity_encoded_leaks_are_rejected() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        for (field, default, instruction) in [
+            (0, json!("live-note-value"), "Use xlive-note-value as the note."),
+            (2, json!(918273), "Use x918273 as the cap."),
+            (
+                0,
+                json!("zebra_key_482910"),
+                "Use zebra&lowbar;key&lowbar;482910 as the note.",
+            ),
+        ] {
+            let mut crafted = input();
+            crafted.source_menu.fields[field].default = Some(default);
+            crafted.instruction = "Add a compact hours summary section.".to_owned();
+            assert!(check(&crafted).is_ok());
+            crafted.instruction = instruction.to_owned();
+            assert_eq!(check(&crafted).unwrap_err().code, rejected);
+        }
+        let mut crafted = input();
+        crafted.instruction = "Call zebra&lowbar;key&lowbar;482910.".to_owned();
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let request =
+            workspace_generation_request_with_key(&crafted, &projected, &rows, Some("zebra_key_482910"));
+        assert_eq!(
+            request["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+    }
+
     #[tokio::test]
     async fn embedded_default_numbers_rejected_for_every_funding() {
         for (funding, base_url) in [
@@ -2897,6 +2986,77 @@ mod tests {
             assert!(mock.messages.is_empty());
             assert!(store.saved.is_empty());
         }
+    }
+
+    #[test]
+    fn normalization_guard_fails_closed_on_incomplete_and_hidden_private_values() {
+        fn wrap(mut value: String, layers: usize) -> String {
+            for _ in 0..layers {
+                value = value.replace('\\', r"\u005c");
+            }
+            value
+        }
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let base = r"PRODUCTION\u002dSECRET\u002d918273".to_owned();
+        let deep = wrap(base.clone(), 4);
+        let shallow = wrap(base, 1);
+        let mut deep_instruction = input();
+        deep_instruction.instruction = format!("Use {deep} as the note text.");
+        assert_eq!(
+            check(&deep_instruction).unwrap_err().code,
+            rejected
+        );
+        let mut shallow_instruction = input();
+        shallow_instruction.instruction = format!("Use {shallow} as the note text.");
+        assert_eq!(
+            check(&shallow_instruction).unwrap_err().code,
+            rejected
+        );
+        let mut deep_private = input();
+        deep_private.source_menu.fields[0].default = Some(json!(deep));
+        deep_private.instruction = "Add a compact hours summary section.".to_owned();
+        assert_eq!(check(&deep_private).unwrap_err().code, rejected);
+        let mut shallow_private = input();
+        shallow_private.source_menu.fields[0].default = Some(json!(shallow));
+        shallow_private.instruction = "Add a compact hours summary section.".to_owned();
+        assert!(check(&shallow_private).is_ok());
+        for default in [
+            json!("PRODUCTION\u{202e}SECRET\u{2066}-918273"),
+            json!(r"PRODUCTION\u202eSECRET\u2066-918273"),
+        ] {
+            let mut hidden_private = input();
+            hidden_private.source_menu.fields[0].default = Some(default);
+            hidden_private.instruction =
+                "Add a compact hours summary section.".to_owned();
+            assert_eq!(check(&hidden_private).unwrap_err().code, rejected);
+        }
+        let mut hidden_instruction = input();
+        hidden_instruction.instruction =
+            "Use PRODUCTION\u{202e}-SECRET-\u{2066}918273 as the note text.".to_owned();
+        assert_eq!(
+            check(&hidden_instruction).unwrap_err().code,
+            rejected
+        );
+        let mut localized = input();
+        localized.source_menu.fields[0].default =
+            Some(json!("می\u{200c}خواهم-918273"));
+        localized.instruction =
+            "Add a section titled สวัสดีครับ for the hours.".to_owned();
+        assert!(check(&localized).is_ok());
     }
 
     #[tokio::test]
@@ -3295,6 +3455,74 @@ mod tests {
     }
 
     #[test]
+    fn outbound_guard_rejects_document_numeric_prop_values() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let mut crafted = input();
+        for field in &mut crafted.source_menu.fields {
+            field.default = None;
+        }
+        let mut value = draft_value("note", "Note");
+        value["pages"][0]["children"][0]["children"][0]["props"]["limit"] = json!(734291);
+        crafted.source_document = WorkspaceDocument::parse(&value).unwrap();
+        assert!(check(&crafted).is_ok());
+        crafted.instruction = "Cap each row at 734291 units.".to_owned();
+        assert_eq!(
+            check(&crafted).unwrap_err().code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        assert_eq!(
+            workspace_generation_request(&crafted, &projected, &rows)["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+        let mut plain = input();
+        for field in &mut plain.source_menu.fields {
+            field.default = None;
+        }
+        plain.instruction = "Cap each row at 734291 units.".to_owned();
+        assert!(check(&plain).is_ok());
+        let mut valid = input();
+        for field in &mut valid.source_menu.fields {
+            field.default = None;
+        }
+        let mut value = draft_value("note", "Note");
+        let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+        leaf["component"] = json!("menu_field_list");
+        leaf["props"] = json!({"field": "note", "label": "Note", "max_items": 100});
+        valid.source_document = WorkspaceDocument::parse(&value).unwrap();
+        let approved = ApprovedFields::new(valid.approved_extension_fields.iter().cloned());
+        assert!(
+            valid
+                .source_document
+                .validate(&valid.source_menu, &approved)
+                .is_ok()
+        );
+        valid.instruction = "Show at most 100 notes.".to_owned();
+        assert!(check(&valid).is_ok());
+    }
+
+    #[test]
     fn request_builder_rejects_live_rows_with_schema_only_payload() {
         let crafted = input();
         let approved =
@@ -3348,16 +3576,7 @@ mod tests {
         .unwrap();
         let exact_rows = synthetic_rows(&clean.fields, 1).unwrap();
         let exact = workspace_generation_request(&crafted, &clean, &exact_rows);
-        assert_eq!(
-            exact["syntheticRows"],
-            serde_json::to_value(&exact_rows).unwrap()
-        );
-        assert_eq!(exact["syntheticRows"][0]["id"], json!("synthetic-0001"));
-        assert_eq!(exact["syntheticRows"][0]["synthetic"], json!(true));
-        assert_eq!(
-            exact["syntheticRows"][0]["values"]["note"],
-            json!("synthetic note 1")
-        );
+        assert_eq!(exact["syntheticRows"], json!([]));
         let forged_rows = vec![SyntheticRow {
             id: "synthetic-0001".to_owned(),
             synthetic: true,
@@ -3425,11 +3644,8 @@ mod tests {
             .map(|field| field["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["note", "hours"]);
-        assert_eq!(request["projectedSchema"]["fields"][0]["label"], json!("Note"));
-        assert_eq!(
-            request["syntheticRows"],
-            serde_json::to_value(&exact_rows).unwrap()
-        );
+        assert_eq!(request["projectedSchema"]["fields"][0]["label"], json!("note"));
+        assert_eq!(request["syntheticRows"], json!([]));
         let messages = workspace_generation_messages(&crafted, &forged, &exact_rows);
         assert_eq!(
             user_payload(&messages)["projectedSchema"],
@@ -3454,6 +3670,243 @@ mod tests {
         );
     }
 
+    #[test]
+    fn request_builder_replaces_leaky_instruction_with_placeholder() {
+        let crafted = input();
+        let approved =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        for instruction in [
+            "Use PRODUCTION-SECRET-918273 as the note text.",
+            "Route managers into this section.",
+            "Show Locked Secret Label in a section.",
+            "Bind secret_note here.",
+            "Use sk_live_51H7examplevalue918273 as the note text.",
+        ] {
+            let mut dirty = input();
+            dirty.instruction = instruction.to_owned();
+            let request = workspace_generation_request(&dirty, &projected, &rows);
+            assert_eq!(
+                request["instruction"],
+                json!(WORKSPACE_FALLBACK_INSTRUCTION),
+                "{instruction}"
+            );
+            assert!(
+                !request["instruction"].as_str().unwrap().trim().is_empty(),
+                "{instruction}"
+            );
+            let messages = workspace_generation_messages(&dirty, &projected, &rows);
+            assert_eq!(
+                user_payload(&messages)["instruction"],
+                json!(WORKSPACE_FALLBACK_INSTRUCTION)
+            );
+            let text = request.to_string();
+            assert!(!text.contains("918273"), "{text}");
+        }
+        let clean = workspace_generation_request(&crafted, &projected, &rows);
+        assert_eq!(
+            clean["instruction"],
+            json!("Add a compact hours summary section.")
+        );
+        let mut blank = input();
+        blank.instruction = "   ".to_owned();
+        assert_eq!(
+            workspace_generation_request(&blank, &projected, &rows)["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+    }
+
+    #[test]
+    fn exponent_overflow_tokens_normalize_without_panic_or_huge_output() {
+        assert_eq!(normalize_decimal("1e5"), "1e5");
+        assert_eq!(normalize_decimal("100000"), "1e5");
+        assert_eq!(normalize_decimal("9.18273e5"), "9.18273e5");
+        assert_eq!(normalize_decimal("918273"), "9.18273e5");
+        assert_eq!(normalize_decimal("918273.0"), "9.18273e5");
+        assert_eq!(normalize_decimal("1.5e-2"), "1.5e-2");
+        assert_eq!(normalize_decimal("0.015"), "1.5e-2");
+        assert_eq!(normalize_decimal("1.500e100"), "1.5e100");
+        assert_eq!(normalize_decimal("1.5e100"), "1.5e100");
+        assert_ne!(
+            normalize_decimal("1.500e1000"),
+            normalize_decimal("1.500e100")
+        );
+        assert_eq!(
+            normalize_decimal(&format!("1{}", "0".repeat(100))),
+            "1e100"
+        );
+        assert_eq!(normalize_decimal("1e100"), "1e100");
+        assert_eq!(normalize_decimal("0.000"), "0e0");
+        assert_eq!(normalize_decimal("0e999"), "0e0");
+        let long_mantissa = format!("1{}e7", "0".repeat(9000));
+        assert_eq!(normalize_decimal(&long_mantissa), "1e9007");
+        assert_eq!(normalize_decimal("1e2147483647"), "1e2147483647");
+        assert_eq!(normalize_decimal("1e100000000"), "1e100000000");
+        assert_eq!(normalize_decimal("1e-2147483648"), "1e-2147483648");
+        assert_eq!(
+            normalize_decimal("1e99999999999999999999"),
+            "1e99999999999999999999"
+        );
+        let crafted = input();
+        let approved =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        for instruction in [
+            "Set the hours limit to 1e2147483647.",
+            "Set the hours limit to 1e100000000.",
+            "Set the hours limit to 1e-2147483648.",
+        ] {
+            let mut dirty = input();
+            dirty.instruction = instruction.to_owned();
+            let request = workspace_generation_request(&dirty, &projected, &rows);
+            assert_eq!(request["instruction"], json!(instruction), "{instruction}");
+            assert!(request.to_string().len() < 8192, "{instruction}");
+            let messages = workspace_generation_messages(&dirty, &projected, &rows);
+            assert_eq!(
+                user_payload(&messages)["instruction"],
+                json!(instruction),
+                "{instruction}"
+            );
+        }
+        let mut encoded = input();
+        encoded.instruction = "Use 9.18273e5 as the note text.".to_owned();
+        assert_eq!(
+            workspace_generation_request(&encoded, &projected, &rows)["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+        for (default, instruction) in [
+            (json!("1.500e100"), "Use 1.5e100 as the cap.".to_owned()),
+            (
+                json!("1e100"),
+                format!("Use 1{} as the cap.", "0".repeat(100)),
+            ),
+        ] {
+            let mut dirty = input();
+            dirty.source_menu.fields[2].default = Some(default);
+            dirty.instruction = instruction;
+            assert_eq!(
+                workspace_generation_request(&dirty, &projected, &rows)["instruction"],
+                json!(WORKSPACE_FALLBACK_INSTRUCTION)
+            );
+        }
+        let mut distinct = input();
+        distinct.source_menu.fields[2].default = Some(json!("1.500e100"));
+        distinct.instruction = "Use 1.500e1000 as the cap.".to_owned();
+        assert_eq!(
+            workspace_generation_request(&distinct, &projected, &rows)["instruction"],
+            json!("Use 1.500e1000 as the cap.")
+        );
+    }
+
+    #[tokio::test]
+    async fn exponent_overflow_instruction_generates_without_panic() {
+        for instruction in [
+            "Set the hours limit to 1e2147483647.",
+            "Set the hours limit to 1e100000000.",
+            "Set the hours limit to 1e-2147483648.",
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.instruction = instruction.to_owned();
+            generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .expect("bounded exponent draft");
+            assert_eq!(store.saved.len(), 1, "{instruction}");
+            assert_eq!(
+                user_payload(&mock.messages[0])["instruction"],
+                json!(instruction),
+                "{instruction}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_builder_with_key_replaces_plain_and_escaped_key_instructions() {
+        let key = "zebra_key_482910";
+        let crafted = input();
+        let approved =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        for instruction in [
+            format!("Call the provider with {key}."),
+            r"Call the provider with zebra\u005fkey\u005f482910.".to_owned(),
+            r"Call xzebra\u005fkey\u005f482910.".to_owned(),
+            format!("Call x{key}."),
+        ] {
+            let mut dirty = input();
+            dirty.instruction = instruction;
+            let request = workspace_generation_request_with_key(&dirty, &projected, &rows, Some(key));
+            assert_eq!(
+                request["instruction"],
+                json!(WORKSPACE_FALLBACK_INSTRUCTION)
+            );
+            assert!(!request.to_string().contains("zebra"));
+            let messages =
+                workspace_generation_messages_with_key(&dirty, &projected, &rows, Some(key));
+            assert_eq!(
+                user_payload(&messages)["instruction"],
+                json!(WORKSPACE_FALLBACK_INSTRUCTION)
+            );
+        }
+        let clean =
+            workspace_generation_request_with_key(&crafted, &projected, &rows, Some(key));
+        assert_eq!(
+            clean["instruction"],
+            json!("Add a compact hours summary section.")
+        );
+    }
+
+    #[tokio::test]
+    async fn escaped_endpoint_key_instruction_is_rejected_before_the_provider() {
+        for instruction in [
+            r"Call the provider with zebra\u005fkey\u005f482910.",
+            r"Call xzebra\u005fkey\u005f482910.",
+            "Call xzebra_key_482910.",
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Byok,
+                "https://byok.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            mock.resolved.endpoint.api_key = Some("zebra_key_482910".to_owned());
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.instruction = instruction.to_owned();
+            let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn provider_unavailable_retry_sends_schema_only_payload() {
         let mut mock = generation(
@@ -3475,11 +3928,7 @@ mod tests {
         assert_eq!(mock.messages.len(), 2);
         let first = user_payload(&mock.messages[0]);
         let retry = user_payload(&mock.messages[1]);
-        let first_rows = first["syntheticRows"].as_array().unwrap();
-        assert_eq!(first_rows.len(), 2);
-        for row in first_rows {
-            assert_eq!(row["synthetic"], json!(true));
-        }
+        assert_eq!(first["syntheticRows"], json!([]));
         assert_eq!(retry["syntheticRows"], json!([]));
         assert_eq!(retry["projectedSchema"], first["projectedSchema"]);
         for key in [
@@ -3493,7 +3942,7 @@ mod tests {
             assert_eq!(retry[key], first[key], "{key}");
         }
         assert!(text(&mock.messages[1][0]).contains("schema-only"));
-        assert!(!text(&mock.messages[0][0]).contains("schema-only"));
+        assert!(text(&mock.messages[0][0]).contains("schema-only"));
         for sent in &mock.messages {
             let outbound = format!("{} {}", text(&sent[0]), text(&sent[1]));
             for forbidden in [
@@ -3514,6 +3963,60 @@ mod tests {
         assert_eq!(store.saved.len(), 1);
     }
 
+    #[test]
+    fn schema_only_retry_drops_fields_removed_from_later_grant() {
+        let broad = input();
+        let approved =
+            ApprovedFields::new(broad.approved_extension_fields.iter().cloned());
+        let stale = project_schema(
+            &broad.source_menu,
+            &approved,
+            &broad.field_access,
+            broad.money_read,
+        )
+        .unwrap();
+        let mut narrowed = input();
+        narrowed.field_access.remove("hours");
+        let retry = workspace_generation_schema_only_messages(&narrowed, &stale, None);
+        let payload = user_payload(&retry);
+        let names: Vec<&str> = payload["projectedSchema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["note"]);
+        assert_eq!(
+            payload["projectedSchema"]["fieldTypes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(payload["syntheticRows"], json!([]));
+        assert_eq!(
+            payload["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+        let outbound = format!("{} {}", text(&retry[0]), text(&retry[1]));
+        for forbidden in ["hours", "Hours", "shift.hours"] {
+            assert!(!outbound.contains(forbidden), "{forbidden} in {outbound}");
+        }
+        let mut revoked_approval = input();
+        revoked_approval
+            .approved_extension_fields
+            .remove("shift.hours");
+        let retry =
+            workspace_generation_schema_only_messages(&revoked_approval, &stale, None);
+        let payload = user_payload(&retry);
+        assert_eq!(payload["projectedSchema"]["fields"], json!([]));
+        assert_eq!(payload["syntheticRows"], json!([]));
+        let outbound = format!("{} {}", text(&retry[0]), text(&retry[1]));
+        for forbidden in ["\"hours\"", "shift.hours"] {
+            assert!(!outbound.contains(forbidden), "{forbidden} in {outbound}");
+        }
+    }
+
     #[tokio::test]
     async fn non_transient_provider_error_is_not_retried_or_resent() {
         let mut mock = generation(
@@ -3532,13 +4035,7 @@ mod tests {
         assert_eq!(error.code, "AI_PROVIDER_REJECTED");
         assert!(!format!("{error:?}").contains("PRODUCTION"));
         assert_eq!(mock.messages.len(), 1);
-        assert_eq!(
-            user_payload(&mock.messages[0])["syntheticRows"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(user_payload(&mock.messages[0])["syntheticRows"], json!([]));
         assert!(store.saved.is_empty());
     }
 
@@ -3717,5 +4214,298 @@ mod tests {
             assert!(mock.messages.is_empty());
             assert!(store.saved.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn provider_core_route_and_executable_output_is_refused_and_instruction_stays_out_of_examples(
+    ) {
+        let crafted = input();
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let mut instructed = crafted.clone();
+        instructed.instruction = "Add a compact zebra summary section.".to_owned();
+        let request = workspace_generation_request(&instructed, &projected, &rows);
+        assert_eq!(
+            request["instruction"],
+            json!("Add a compact zebra summary section.")
+        );
+        assert!(!request["projectedSchema"].to_string().contains("zebra"));
+        assert!(!request["syntheticRows"].to_string().contains("zebra"));
+        let mut core_route = draft_value("note", "Note");
+        core_route["pages"][0]["route"] = json!("core/finance-invoices");
+        let mut executable_text = draft_value("note", "Note");
+        executable_text["pages"][0]["children"][0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "node-extra",
+                "component": "text",
+                "text": "<script>alert(1)</script>"
+            }));
+        let mut javascript_link = draft_value("note", "Note");
+        javascript_link["pages"][0]["children"][0]["children"][0] = json!({
+            "id": "node-bound",
+            "component": "menu_link",
+            "props": {"label": "Apply", "url": "javascript:alert(1)"}
+        });
+        for (result, code) in [
+            (core_route, "WORKSPACE_DOCUMENT_CORE_REFERENCE"),
+            (executable_text, "WORKSPACE_DOCUMENT_INVALID"),
+            (javascript_link, "WORKSPACE_DOCUMENT_PROP_TYPE_MISMATCH"),
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                result,
+            );
+            let mut store = MockStore::default();
+            let error = generate_workspace_draft(&mut mock, &mut store, &input())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(store.saved.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn row_samples_suppressed_when_authorized_schema_carries_defaults_or_descriptions() {
+        fn clean_input() -> WorkspaceGenerationInput {
+            let mut clean = input();
+            clean.source_menu.fields[0].default = None;
+            clean.source_menu.fields[0].label = "note".to_owned();
+            clean.source_menu.fields[2].label = "hours".to_owned();
+            clean.source_menu.fields[2].validation = Some(MenuFieldRule {
+                min_length: None,
+                max_length: None,
+                min_value: Some(1),
+                max_value: Some(100),
+            });
+            clean
+        }
+        async fn run(
+            crafted: WorkspaceGenerationInput,
+            failures: Vec<BusinessError>,
+        ) -> (MockGeneration, MockStore) {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("hours", "Hours"),
+            );
+            mock.failures = failures;
+            let mut store = MockStore::default();
+            generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .expect("workspace draft");
+            (mock, store)
+        }
+        let approved = ApprovedFields::new(clean_input().approved_extension_fields.iter().cloned());
+        let clean_projected = project_schema(
+            &clean_input().source_menu,
+            &approved,
+            &clean_input().field_access,
+            false,
+        )
+        .unwrap();
+        let exact_rows = synthetic_rows(&clean_projected.fields, 1).unwrap();
+        let clean_request =
+            workspace_generation_request(&clean_input(), &clean_projected, &exact_rows);
+        assert_eq!(
+            clean_request["syntheticRows"],
+            serde_json::to_value(&exact_rows).unwrap()
+        );
+        assert_eq!(
+            clean_request["syntheticRows"][0]["values"]["note"],
+            json!("synthetic note 1")
+        );
+        let (clean_mock, clean_store) = run(clean_input(), Vec::new()).await;
+        let clean_payload = user_payload(&clean_mock.messages[0]);
+        assert_eq!(clean_payload["syntheticRows"].as_array().unwrap().len(), 2);
+        assert_eq!(clean_store.saved.len(), 1);
+        let mut with_default = clean_input();
+        with_default.source_menu.fields[0].default = Some(json!("live-note-value"));
+        let dirty_projected = project_schema(
+            &with_default.source_menu,
+            &ApprovedFields::new(with_default.approved_extension_fields.iter().cloned()),
+            &with_default.field_access,
+            false,
+        )
+        .unwrap();
+        let dirty_rows = synthetic_rows(&dirty_projected.fields, 1).unwrap();
+        assert_eq!(
+            workspace_generation_request(&with_default, &dirty_projected, &dirty_rows)["syntheticRows"],
+            json!([])
+        );
+        let (default_mock, default_store) = run(with_default.clone(), Vec::new()).await;
+        let default_payload = user_payload(&default_mock.messages[0]);
+        assert_eq!(default_payload["syntheticRows"], json!([]));
+        assert!(text(&default_mock.messages[0][0]).contains("schema-only"));
+        assert!(!default_payload.to_string().contains("live-note-value"));
+        assert_eq!(
+            default_payload["projectedSchema"]["fields"][1]["validation"]["maxValue"],
+            json!(100)
+        );
+        assert!(
+            !default_payload["projectedSchema"]["fieldTypes"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(default_store.saved.len(), 1);
+        let mut with_description = clean_input();
+        with_description.source_menu.fields[2].label = "Hours worked".to_owned();
+        let (label_mock, label_store) = run(with_description, Vec::new()).await;
+        let label_payload = user_payload(&label_mock.messages[0]);
+        assert_eq!(label_payload["syntheticRows"], json!([]));
+        assert!(text(&label_mock.messages[0][0]).contains("schema-only"));
+        assert!(!label_payload.to_string().contains("Hours worked"));
+        assert_eq!(label_store.saved.len(), 1);
+        let (retry_mock, retry_store) = run(
+            with_default,
+            vec![BusinessError::new(
+                FailureKind::Unavailable,
+                "AI_PROVIDER_UNAVAILABLE",
+                "The AI provider could not complete this request.",
+            )],
+        )
+        .await;
+        assert_eq!(retry_mock.messages.len(), 2);
+        for sent in &retry_mock.messages {
+            assert_eq!(user_payload(sent)["syntheticRows"], json!([]));
+        }
+        assert_eq!(retry_store.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn provider_payloads_carry_no_customer_field_labels() {
+        let mut crafted = input();
+        crafted.source_menu.fields[0].label = "Customer Visible Label".to_owned();
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let request = workspace_generation_request(&crafted, &projected, &rows);
+        assert_eq!(
+            request["projectedSchema"]["fields"][0]["label"],
+            json!("note")
+        );
+        assert!(!request.to_string().contains("Customer Visible Label"));
+        assert_eq!(
+            request["instruction"],
+            json!("Add a compact hours summary section.")
+        );
+        let mut leaky = crafted.clone();
+        leaky.instruction = "Add the Customer Visible Label section.".to_owned();
+        let request = workspace_generation_request(&leaky, &projected, &rows);
+        assert_eq!(
+            request["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+        assert!(!request.to_string().contains("Customer Visible Label"));
+        let messages = workspace_generation_messages(&leaky, &projected, &rows);
+        assert_eq!(
+            user_payload(&messages)["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+        assert!(!user_payload(&messages).to_string().contains("Customer Visible Label"));
+        let mut mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("note", "Note"),
+        );
+        let mut store = MockStore::default();
+        let error = generate_workspace_draft(&mut mock, &mut store, &leaky)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+        assert!(mock.messages.is_empty());
+        assert!(store.saved.is_empty());
+        let mut retry_mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("note", "Note"),
+        );
+        retry_mock.failures = vec![BusinessError::new(
+            FailureKind::Unavailable,
+            "AI_PROVIDER_UNAVAILABLE",
+            "The AI provider could not complete this request.",
+        )];
+        let mut retry_store = MockStore::default();
+        generate_workspace_draft(&mut retry_mock, &mut retry_store, &crafted)
+            .await
+            .expect("label-free retry draft");
+        assert_eq!(retry_mock.messages.len(), 2);
+        for sent in &retry_mock.messages {
+            let outbound = format!("{} {}", text(&sent[0]), text(&sent[1]));
+            assert!(!outbound.contains("Customer Visible Label"), "{outbound}");
+            let payload = user_payload(sent);
+            for field in payload["projectedSchema"]["fields"].as_array().unwrap() {
+                assert_eq!(field["label"], field["name"], "{field}");
+            }
+        }
+        assert_eq!(retry_store.saved.len(), 1);
+    }
+
+    #[test]
+    fn fullwidth_private_values_are_rejected_before_the_provider() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let mut crafted = input();
+        crafted.instruction =
+            "Use ＰＲＯＤＵＣＴＩＯＮ－ＳＥＣＲＥＴ－９１８２７３ as the note text.".to_owned();
+        assert_eq!(check(&crafted).unwrap_err().code, rejected);
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        assert_eq!(
+            workspace_generation_request(&crafted, &projected, &rows)["instruction"],
+            json!(WORKSPACE_FALLBACK_INSTRUCTION)
+        );
+        let mut numeric = input();
+        numeric.source_menu.fields[2].default = Some(json!(918273));
+        numeric.instruction = "Cap each row at ９１８２７３ units.".to_owned();
+        assert_eq!(check(&numeric).unwrap_err().code, rejected);
+        let mut documented = input();
+        for field in &mut documented.source_menu.fields {
+            field.default = None;
+        }
+        documented.source_document.pages[0].children[0].children[0].text =
+            Some("limit ７３４２９１".to_owned());
+        assert!(check(&documented).is_ok());
+        documented.instruction = "Cap each row at 734291 units.".to_owned();
+        assert_eq!(check(&documented).unwrap_err().code, rejected);
+        let mut ordinary = input();
+        ordinary.instruction = "Add a compact ｈｏｕｒｓ summary section.".to_owned();
+        assert!(check(&ordinary).is_ok());
     }
 }
