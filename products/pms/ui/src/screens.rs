@@ -347,6 +347,10 @@ pub fn can_view_housekeeping(page: &HousekeepingPage) -> bool {
     can_housekeeping(&page.permissions) || can_inspect(&page.permissions)
 }
 
+pub fn can_view_housekeeping_task_detail(page: &HousekeepingPage) -> bool {
+    can_view_housekeeping(page) || has_perm(&page.permissions, "pms.read")
+}
+
 pub fn night_row(night: &Night) -> Row {
     Row {
         id: night.id.clone(),
@@ -6735,8 +6739,17 @@ fn TaskRecordBody(
     } else {
         match view(fresh_list) {
             View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+            View::Fail(error) if *error == PmsError::Forbidden => match view(fresh) {
+                View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+                View::Fail(record_error) => fail_block(record_error, retry),
+                View::Ready(Some(task)) => rsx! {
+                    {task_detail(task, &[], &[])}
+                    {TaskActions(port.clone(), task.clone(), Vec::new(), String::new(), Vec::new(), refresh)}
+                },
+                View::Ready(None) => not_found("Task not found"),
+            },
             View::Fail(error) => fail_block(error, retry),
-            View::Ready(page) if !can_view_housekeeping(page) => {
+            View::Ready(page) if !can_view_housekeeping_task_detail(page) => {
                 fail_block(&PmsError::Forbidden, retry)
             }
             View::Ready(page) => {
@@ -18373,6 +18386,24 @@ mod pms_record_section_tests {
     }
 
     #[test]
+    fn housekeeping_task_detail_allows_pms_read_without_board() {
+        assert!(can_view_housekeeping_task_detail(&housekeeping_page(&[
+            "pms.read"
+        ])));
+        assert!(can_view_housekeeping_task_detail(&housekeeping_page(&[
+            "pms.housekeeping"
+        ])));
+        assert!(can_view_housekeeping_task_detail(&housekeeping_page(&[
+            "pms.inspect"
+        ])));
+        assert!(!can_view_housekeeping_task_detail(&housekeeping_page(&[])));
+        assert!(!can_view_housekeeping_task_detail(&housekeeping_page(&[
+            "pms.frontdesk"
+        ])));
+        assert!(!can_view_housekeeping(&housekeeping_page(&["pms.read"])));
+    }
+
+    #[test]
     fn pinned_task_rejects_foreign_reply() {
         let kept = pinned_task("t1", task("t1")).expect("pinned");
         assert_eq!(kept.id, "t1");
@@ -18523,6 +18554,7 @@ mod housekeeping_render_tests {
 
     struct StubPort {
         permissions: Vec<String>,
+        board_forbidden: bool,
     }
 
     impl PmsPort for StubPort {
@@ -18596,7 +18628,11 @@ mod housekeeping_render_tests {
             _cursor: Option<&'a str>,
         ) -> Fut<'a, HousekeepingPage> {
             let permissions = self.permissions.clone();
+            let board_forbidden = self.board_forbidden;
             Box::pin(async move {
+                if board_forbidden {
+                    return Err(PmsError::Forbidden);
+                }
                 Ok(HousekeepingPage {
                     items: vec![Task {
                         id: "t1".to_owned(),
@@ -18698,6 +18734,7 @@ mod housekeeping_render_tests {
     fn housekeeping_text(permissions: &[&str]) -> String {
         let port: Arc<dyn PmsPort> = Arc::new(StubPort {
             permissions: permissions.iter().map(|perm| perm.to_string()).collect(),
+            board_forbidden: false,
         });
         render_text(VirtualDom::new_with_props(
             root,
@@ -18746,6 +18783,7 @@ mod housekeeping_render_tests {
     fn stay_text(permissions: &[&str]) -> String {
         let port: Arc<dyn PmsPort> = Arc::new(StubPort {
             permissions: permissions.iter().map(|perm| perm.to_string()).collect(),
+            board_forbidden: false,
         });
         render_text(VirtualDom::new_with_props(
             stay_root,
@@ -18759,6 +18797,7 @@ mod housekeeping_render_tests {
     fn guest_accounts_text(permissions: &[&str]) -> String {
         let port: Arc<dyn PmsPort> = Arc::new(StubPort {
             permissions: permissions.iter().map(|perm| perm.to_string()).collect(),
+            board_forbidden: false,
         });
         render_text(VirtualDom::new_with_props(
             accounts_root,
@@ -18820,6 +18859,7 @@ mod housekeeping_render_tests {
     fn record_text(permissions: &[&str], id: &str, kind: &str, section: &str) -> String {
         let port: Arc<dyn PmsPort> = Arc::new(StubPort {
             permissions: permissions.iter().map(|perm| perm.to_string()).collect(),
+            board_forbidden: false,
         });
         render_text(VirtualDom::new_with_props(
             record_root,
@@ -18843,9 +18883,64 @@ mod housekeeping_render_tests {
         assert!(!text.contains("Task not found"), "{text}");
     }
 
+    fn record_text_board_forbidden(permissions: &[&str], id: &str) -> String {
+        let port: Arc<dyn PmsPort> = Arc::new(StubPort {
+            permissions: permissions.iter().map(|perm| perm.to_string()).collect(),
+            board_forbidden: true,
+        });
+        render_text(VirtualDom::new_with_props(
+            record_root,
+            RecordRootProps {
+                port,
+                slug: "acme".to_owned(),
+                id: id.to_owned(),
+                kind: "pms_record".to_owned(),
+                section: "overview".to_owned(),
+            },
+        ))
+    }
+
     #[test]
-    fn rendered_housekeeping_task_record_denied_hides_detail_without_retry() {
+    fn rendered_housekeeping_task_record_readonly_shows_detail_without_actions() {
         let text = record_text(&["pms.read"], "t1", "pms_record", "overview");
+        assert!(text.contains("Bathroom"), "{text}");
+        assert!(text.contains("After check-out"), "{text}");
+        assert!(text.contains("Housekeeping actions"), "{text}");
+        assert!(
+            text.contains("No housekeeping action is available for this task state and role."),
+            "{text}"
+        );
+        assert!(!text.contains("Access denied"), "{text}");
+        assert!(!text.contains("Task not found"), "{text}");
+        assert!(!text.contains("Start task"), "{text}");
+        assert!(!text.contains("Mark task complete"), "{text}");
+        assert!(!text.contains("Inspect task"), "{text}");
+        assert!(!text.contains("Assign task"), "{text}");
+        assert!(!text.contains("Find housekeeping work"), "{text}");
+    }
+
+    #[test]
+    fn rendered_housekeeping_task_record_readonly_shows_detail_when_board_list_forbidden() {
+        let text = record_text_board_forbidden(&["pms.read"], "t1");
+        assert!(text.contains("Bathroom"), "{text}");
+        assert!(text.contains("After check-out"), "{text}");
+        assert!(text.contains("Housekeeping actions"), "{text}");
+        assert!(
+            text.contains("No housekeeping action is available for this task state and role."),
+            "{text}"
+        );
+        assert!(!text.contains("Access denied"), "{text}");
+        assert!(!text.contains("Task not found"), "{text}");
+        assert!(!text.contains("Start task"), "{text}");
+        assert!(!text.contains("Mark task complete"), "{text}");
+        assert!(!text.contains("Inspect task"), "{text}");
+        assert!(!text.contains("Assign task"), "{text}");
+        assert!(!text.contains("Find housekeeping work"), "{text}");
+    }
+
+    #[test]
+    fn rendered_housekeeping_task_record_without_read_denied_hides_detail_without_retry() {
+        let text = record_text(&[], "t1", "pms_record", "overview");
         assert!(text.contains("Access denied"), "{text}");
         assert!(!text.contains("Bathroom"), "{text}");
         assert!(!text.contains("After check-out"), "{text}");
