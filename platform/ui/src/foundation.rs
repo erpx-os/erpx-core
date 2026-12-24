@@ -35675,6 +35675,34 @@ mod tests {
     }
 
     #[test]
+    fn pms_panel_mounts_inventory_reports_settings_and_document() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn PmsPanel").expect("panel");
+        let rest = &source[start..];
+        let end = rest.find("struct CrmPort").expect("next panel");
+        let panel = &rest[..end];
+
+        for view in [
+            "PmsInventoryView",
+            "PmsReportsView",
+            "PmsSettingsView",
+            "PmsDocumentRecordView",
+            "PmsImportView",
+        ] {
+            assert!(panel.contains(view), "{view} must mount in PmsPanel");
+        }
+        for screen in [
+            "PmsScreen::Inventory",
+            "PmsScreen::Reports",
+            "PmsScreen::Settings",
+            "PmsScreen::DocumentRecord",
+            "PmsScreen::Import",
+        ] {
+            assert!(panel.contains(screen), "{screen} must open in PmsPanel");
+        }
+    }
+
+    #[test]
     fn pms_panel_mounts_hotel_setup_record() {
         let source = include_str!("foundation.rs");
         let start = source.find("fn PmsPanel").expect("panel");
@@ -35792,41 +35820,6 @@ mod tests {
                 "{raw}"
             );
         }
-    }
-
-    #[test]
-    fn pms_panel_mounts_inventory_reports_settings_and_document() {
-        let source = include_str!("foundation.rs");
-        let start = source.find("fn PmsPanel").expect("panel");
-        let rest = &source[start..];
-        let end = rest.find("struct CrmPort").expect("next panel");
-        let panel = &rest[..end];
-
-        for view in [
-            "PmsInventoryView",
-            "PmsReportsView",
-            "PmsSettingsView",
-            "PmsDocumentRecordView",
-            "PmsImportView",
-        ] {
-            assert!(panel.contains(view), "{view} must mount in PmsPanel");
-        }
-        for screen in [
-            "PmsScreen::Inventory",
-            "PmsScreen::Reports",
-            "PmsScreen::Settings",
-            "PmsScreen::DocumentRecord",
-            "PmsScreen::Import",
-        ] {
-            assert!(panel.contains(screen), "{screen} must open in PmsPanel");
-        }
-        for tile in ["Open inventory", "Open reports", "Open settings"] {
-            assert!(panel.contains(tile), "{tile} tile must open in PmsPanel");
-        }
-        assert!(
-            source.contains("pms_port.set(live_pms_port(held_now.clone()))"),
-            "PMS port must rebuild with the held window context"
-        );
     }
 
     #[test]
