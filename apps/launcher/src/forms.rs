@@ -1,7 +1,12 @@
 use dioxus::prelude::*;
 use erpx_forms_product_ui::{
-    FormsEntry, PublicFormRoute, PublicFormRouteProps, route_config, usable_campaign, usable_source, valid_id, valid_slug,
+    FormsEntry, PublicFormRoute, PublicFormRouteProps, route_config, route_config_from_query,
+    valid_id, valid_slug,
 };
+#[cfg(any(not(target_arch = "wasm32"), test))]
+use erpx_forms_product_ui::{usable_campaign, usable_source};
+#[cfg(any(target_arch = "wasm32", test))]
+use erpx_forms_product_ui::tracking_from_query;
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -23,6 +28,7 @@ fn entry_from_path(path: &str) -> (String, String) {
     let path = strip_base(path);
     match path.split('/').collect::<Vec<_>>().as_slice() {
         ["", "forms", holding, form] => (holding.to_string(), form.to_string()),
+        ["", "forms", form] => (String::new(), form.to_string()),
         _ => (String::new(), String::new()),
     }
 }
@@ -181,60 +187,8 @@ fn entry_origin(_base: &str) -> Option<String> {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
-fn decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            b'%' if index + 2 < bytes.len() => {
-                let hex = |byte: u8| -> Option<u8> {
-                    match byte {
-                        b'0'..=b'9' => Some(byte - b'0'),
-                        b'a'..=b'f' => Some(byte - b'a' + 10),
-                        b'A'..=b'F' => Some(byte - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                match (hex(bytes[index + 1]), hex(bytes[index + 2])) {
-                    (Some(high), Some(low)) => {
-                        out.push((high << 4) | low);
-                        index += 3;
-                    }
-                    _ => {
-                        out.push(b'%');
-                        index += 1;
-                    }
-                }
-            }
-            byte => {
-                out.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
 fn tracking_from_search(search: &str) -> (Option<String>, Option<String>) {
-    let query = search.trim_start_matches('?');
-    let query = query.split('#').next().unwrap_or_default();
-    let value_of = |name: &str| {
-        query.split('&').find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            (key == name).then(|| decode(value))
-        })
-    };
-    let source = value_of("utm_source").and_then(|value| usable_source(&value));
-    let campaign = value_of("campaignId")
-        .and_then(|value| usable_campaign(&value))
-        .or_else(|| value_of("campaign_id").and_then(|value| usable_campaign(&value)));
-    (source, campaign)
+    tracking_from_query(search)
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -264,6 +218,17 @@ fn entry_tracking() -> (Option<String>, Option<String>) {
     tracking_from_search(&search)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn entry_query() -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.location().search().ok())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn entry_query() -> Option<String> {
+    None
+}
+
 fn loopback_http(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("http://") else {
         return false;
@@ -285,6 +250,33 @@ fn host_authority(value: &str) -> Option<&str> {
     (!authority.is_empty()).then_some(authority)
 }
 
+fn host_of(authority: &str) -> &str {
+    if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    }
+}
+
+fn holding_for_origin(origin: Option<&str>) -> Option<String> {
+    let authority = origin.and_then(host_authority)?;
+    erpx_client::slug_for_host(host_of(authority)).map(str::to_owned)
+}
+
+fn slug_admits(authority: &str, holding: &str) -> bool {
+    match erpx_client::slug_for_host(host_of(authority)) {
+        Some("local") | None => true,
+        Some(want) => want == holding,
+    }
+}
+
+fn resolve_holding(holding: String, form: &str, origin: Option<&str>) -> String {
+    if !holding.is_empty() || form.is_empty() {
+        return holding;
+    }
+    holding_for_origin(origin).unwrap_or_default()
+}
+
 fn scoped(base: &str, holding: &str, origin: Option<&str>) -> bool {
     let base = base.trim_end_matches('/');
     match origin.and_then(host_authority) {
@@ -295,11 +287,10 @@ fn scoped(base: &str, holding: &str, origin: Option<&str>) -> bool {
             {
                 return false;
             }
-            erpx_client::slug_for_host(authority).is_none_or(|want| want == holding)
+            slug_admits(authority, holding)
         }
         None if origin.is_none() => host_authority(base)
-            .and_then(erpx_client::slug_for_host)
-            .is_none_or(|want| want == holding),
+            .is_none_or(|authority| slug_admits(authority, holding)),
         None => true,
     }
 }
@@ -307,6 +298,16 @@ fn scoped(base: &str, holding: &str, origin: Option<&str>) -> bool {
 fn admitted(base: &str, holding: &str, form: &str, origin: Option<&str>) -> bool {
     route_config(base, Some("forms"), holding, form, origin, None, None).is_some()
         && scoped(base, holding, origin)
+}
+
+fn query_admitted(
+    base: &str,
+    holding: &str,
+    form: &str,
+    origin: Option<&str>,
+    query: Option<&str>,
+) -> bool {
+    route_config_from_query(base, Some("forms"), holding, form, origin, query).is_some()
 }
 
 fn mount_key(
@@ -330,11 +331,22 @@ pub fn FormsStandalone() -> Element {
     let stand = crate::select::stand("FORMS");
     let (holding_slug, form_id) = entry();
     let path = entry_path();
+    let origin = entry_origin(&stand.base);
+    let holding_slug = resolve_holding(holding_slug, &form_id, origin.as_deref());
     let view = kind(&path, &holding_slug, &form_id);
     let (utm_source, campaign_id) = entry_tracking();
-    let origin = entry_origin(&stand.base);
+    let query = entry_query();
     let view = match view {
-        Kind::Form if !admitted(&stand.base, &holding_slug, &form_id, origin.as_deref()) => {
+        Kind::Form
+            if !admitted(&stand.base, &holding_slug, &form_id, origin.as_deref())
+                || !query_admitted(
+                    &stand.base,
+                    &holding_slug,
+                    &form_id,
+                    origin.as_deref(),
+                    query.as_deref(),
+                ) =>
+        {
             Kind::Missing
         }
         other => other,
@@ -386,10 +398,17 @@ mod tests {
             super::entry_from_path("/forms/acme/form-1"),
             ("acme".to_owned(), "form-1".to_owned())
         );
+        assert_eq!(
+            super::entry_from_path("/forms/contact"),
+            (String::new(), "contact".to_owned())
+        );
+        assert_eq!(
+            super::entry_from_path("/dom/forms/contact"),
+            (String::new(), "contact".to_owned())
+        );
         for path in [
             "",
             "/forms",
-            "/forms/acme",
             "/forms/acme/form-1/extra",
             "/other/acme/form-1",
             "forms/acme/form-1",
@@ -400,6 +419,64 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn short_form_resolves_the_holding_from_the_registered_origin_host() {
+        let acme = Some("https://acme.jesadakorn.com");
+        assert_eq!(
+            super::resolve_holding(String::new(), "contact", acme),
+            "acme"
+        );
+        assert_eq!(
+            super::resolve_holding(
+                String::new(),
+                "contact",
+                Some("https://northstar.jesadakorn.com"),
+            ),
+            "northstar"
+        );
+        assert_eq!(
+            super::resolve_holding("northstar".to_owned(), "contact", acme),
+            "northstar"
+        );
+        assert_eq!(super::resolve_holding(String::new(), "", acme), "");
+        assert_eq!(
+            super::resolve_holding(
+                String::new(),
+                "contact",
+                Some("https://unknown.example.test"),
+            ),
+            ""
+        );
+        assert_eq!(
+            super::resolve_holding(
+                String::new(),
+                "contact",
+                Some("https://acme.jesadakorn.com:443"),
+            ),
+            "acme"
+        );
+        assert_eq!(
+            super::resolve_holding(String::new(), "contact", Some("http://127.0.0.1:3100")),
+            "local"
+        );
+        assert_eq!(super::resolve_holding(String::new(), "contact", None), "");
+        let (holding, form) = super::entry_from_path("/forms/contact");
+        let resolved = super::resolve_holding(holding, &form, acme);
+        assert_eq!(
+            super::kind("/forms/contact", &resolved, &form),
+            super::Kind::Form
+        );
+        let (holding, form) = super::entry_from_path("/blitz/forms/contact");
+        assert_eq!(
+            super::kind("/blitz/forms/contact", &holding, &form),
+            super::Kind::Missing
+        );
+        let (holding, form) = super::entry_from_path("/forms/..");
+        let resolved = super::resolve_holding(holding, &form, acme);
+        assert_eq!(super::kind("/forms/..", &resolved, &form), super::Kind::Missing);
+        assert!(!super::admitted("", &resolved, &form, acme));
     }
 
     #[test]
@@ -500,7 +577,7 @@ mod tests {
         );
         assert_eq!(
             super::tracking_from_search("?campaignId=a%00b&campaignId=camp-2&campaign_id=snake"),
-            (None, Some("snake".to_owned()))
+            (None, Some("camp-2".to_owned()))
         );
         assert_eq!(
             super::tracking_from_search("?UTM_SOURCE=spring&CampaignId=camp-1"),
@@ -517,18 +594,80 @@ mod tests {
         );
         assert_eq!(
             super::tracking_from_search("?utm_source=a%00b&utm_source=valid"),
-            (None, None)
+            (Some("valid".to_owned()), None)
         );
         assert_eq!(
             super::tracking_from_search(
                 "?utm_source=first&utm_source=second&campaignId=one&campaignId=two"
             ),
-            (Some("first".to_owned()), Some("one".to_owned()))
+            (None, None)
+        );
+        assert_eq!(
+            super::tracking_from_search("?utm_source=spring&utm_source=spring&campaignId=camp-1&campaignId=camp-1"),
+            (Some("spring".to_owned()), Some("camp-1".to_owned()))
+        );
+        assert_eq!(
+            super::tracking_from_search("?utm%5Fsource=spring&campaign%49d=camp-1"),
+            (Some("spring".to_owned()), Some("camp-1".to_owned()))
         );
         assert_eq!(
             super::tracking_from_search("?utm_source=caf%C3%A9#campaignId=camp-1"),
             (Some("café".to_owned()), None)
         );
+    }
+
+    #[test]
+    fn conflicting_tracking_duplicates_deny_the_standalone_route() {
+        let base = "https://acme.example.test";
+        let origin = Some("https://acme.example.test");
+        assert!(super::query_admitted(base, "acme", "form-1", origin, None));
+        assert!(super::query_admitted(
+            base,
+            "acme",
+            "form-1",
+            origin,
+            Some("?utm_source=spring&campaignId=camp-1"),
+        ));
+        assert!(super::query_admitted(
+            base,
+            "acme",
+            "form-1",
+            origin,
+            Some("?utm_source=spring&utm_source=spring"),
+        ));
+        assert!(!super::query_admitted(
+            base,
+            "acme",
+            "form-1",
+            origin,
+            Some("?utm_source=spring&utm_source=fall"),
+        ));
+        assert!(!super::query_admitted(
+            base,
+            "acme",
+            "form-1",
+            origin,
+            Some("?campaignId=one&campaignId=two"),
+        ));
+        assert!(!super::query_admitted(
+            base,
+            "acme",
+            "form-1",
+            origin,
+            Some("?campaign_id=one&campaign_id=two"),
+        ));
+        let source = include_str!("forms.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("route_config_from_query"));
+        assert!(production.contains("tracking_from_query(search)"));
+        assert!(!production.contains("fn decode("));
+        let start = source.find("pub fn FormsStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let query_at = mount.find("entry_query()").expect("query");
+        let gate_at = mount.find("query_admitted(").expect("gate");
+        let view_at = mount.find("PublicFormRoute").expect("view");
+        assert!(query_at < gate_at && gate_at < view_at);
     }
 
     #[test]
@@ -785,6 +924,22 @@ mod tests {
     }
 
     #[test]
+    fn standalone_mounts_the_form_through_the_props_contract() {
+        let source = include_str!("forms.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("PublicFormRouteProps {"));
+        assert!(production.contains("host_key: Some(\"forms\".to_owned())"));
+        assert!(production.contains("base_url: stand.base"));
+        assert!(production.contains("holding_slug"));
+        assert!(production.contains("form_id"));
+        assert!(production.contains("utm_source"));
+        assert!(production.contains("campaign_id"));
+        let helper_at = source.find("fn second_window_root").expect("helper");
+        assert!(source[helper_at..].contains("PublicFormRouteProps {"));
+    }
+
+    #[test]
     fn root_paths_classify_as_entry_forms_as_form_and_unknown_as_missing() {
         for path in ["", "/", "/dom", "/dom/", "/blitz", "/blitz/"] {
             assert_eq!(super::kind(path, "", ""), super::Kind::Entry, "{path}");
@@ -940,6 +1095,116 @@ mod tests {
         let view_at = mount.find("PublicFormRoute").expect("view");
         assert!(admitted_at < view_at);
         assert!(mount.contains("Kind::Missing"));
+    }
+
+    #[test]
+    fn non_default_port_keeps_registered_holding_scope() {
+        let origin = Some("https://acme.jesadakorn.com:8443");
+        assert!(super::admitted(
+            "https://acme.jesadakorn.com:8443",
+            "acme",
+            "form-1",
+            origin,
+        ));
+        assert!(!super::admitted(
+            "https://acme.jesadakorn.com:8443",
+            "northstar",
+            "form-1",
+            origin,
+        ));
+        assert!(super::admitted(
+            "https://acme.jesadakorn.com:8443",
+            "acme",
+            "form-1",
+            None,
+        ));
+        assert!(!super::admitted(
+            "https://acme.jesadakorn.com:8443",
+            "northstar",
+            "form-1",
+            None,
+        ));
+        assert!(super::admitted(
+            "http://127.0.0.1:3100",
+            "acme",
+            "form-1",
+            Some("http://127.0.0.1:3100"),
+        ));
+        assert!(super::admitted(
+            "http://[::1]:3100",
+            "acme",
+            "form-1",
+            Some("http://[::1]:3100"),
+        ));
+    }
+
+    #[test]
+    fn deep_link_preserves_mixed_case_colon_dot_ids_on_the_registered_host() {
+        let base = "https://acme.jesadakorn.com";
+        let origin = Some(base);
+        let form = "MixedCase:Form.1_x";
+        assert!(super::valid_id(form));
+        let (holding, parsed) = super::entry_from_path(&format!("/forms/acme/{form}"));
+        assert_eq!((holding.as_str(), parsed.as_str()), ("acme", form));
+        assert_eq!(
+            super::kind(&format!("/forms/acme/{form}"), &holding, &parsed),
+            super::Kind::Form
+        );
+        assert!(super::admitted(base, &holding, &parsed, origin));
+        let config = super::route_config(base, Some("forms"), &holding, &parsed, origin, None, None)
+            .expect("config");
+        assert_eq!(config.holding_slug, "acme");
+        assert_eq!(config.form_id, form);
+        assert_ne!(config.form_id, form.to_ascii_lowercase());
+        assert_ne!(
+            super::mount_key(base, "acme", form, origin, None),
+            super::mount_key(base, "acme", &form.to_ascii_lowercase(), origin, None)
+        );
+        let (holding, parsed) = super::entry_from_path(&format!("/forms/{form}"));
+        let resolved = super::resolve_holding(holding, &parsed, origin);
+        assert_eq!(resolved, "acme");
+        assert_eq!(parsed, form);
+        assert_eq!(
+            super::kind(&format!("/forms/{form}"), &resolved, &parsed),
+            super::Kind::Form
+        );
+        assert!(super::admitted(base, &resolved, &parsed, origin));
+        assert!(!super::admitted(base, "northstar", form, origin));
+        assert!(!super::admitted(
+            "https://northstar.jesadakorn.com",
+            "acme",
+            form,
+            Some("https://northstar.jesadakorn.com"),
+        ));
+        assert!(!super::admitted("", "acme", form, Some("https://northstar.jesadakorn.com")));
+    }
+
+    #[test]
+    fn prefixed_short_link_on_non_default_port_keeps_holding_and_form() {
+        let origin = "https://acme.jesadakorn.com:8443";
+        let (holding, form) = super::entry_from_path("/dom/forms/contact");
+        assert_eq!(holding, "");
+        assert_eq!(form, "contact");
+        let resolved = super::resolve_holding(holding, &form, Some(origin));
+        assert_eq!(resolved, "acme");
+        assert_eq!(
+            super::kind("/dom/forms/contact", &resolved, &form),
+            super::Kind::Form
+        );
+        assert!(super::admitted(origin, &resolved, &form, Some(origin)));
+        let config = super::route_config(
+            origin,
+            Some("forms"),
+            &resolved,
+            &form,
+            Some(origin),
+            None,
+            None,
+        )
+        .expect("config");
+        assert_eq!(config.holding_slug, "acme");
+        assert_eq!(config.form_id, "contact");
+        assert!(!super::admitted(origin, "northstar", &form, Some(origin)));
     }
 
     #[test]
