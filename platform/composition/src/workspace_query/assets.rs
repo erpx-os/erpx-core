@@ -1,17 +1,23 @@
 use super::*;
+use crate::assets_read::AssetsActorResolver;
+use crate::business_http::BusinessScopeSlugs;
 use crate::workspace_query_http::WorkspaceQuerySources;
 use erpx_assets_server::public::asset_register::{Asset, AssetActor, AssetRegisterFilter};
 use erpx_assets_server::public::native_asset_read::{asset_read_for_pool, AssetRead};
+use erpx_assets_server::public::native_read_http::{NativeReadActorFuture, ValidatedActor};
 use erpx_identity_access_server::public::{
-    DeviceProof,
+    AccountPolicy, DeviceProof, RequestAudience,
+    account_inbound_http::parse_inbound_account_request,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, WorkAuthorizationRequest,
         WorkPermissionRequirement,
     },
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, header};
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
-use erpx_platform_shared_server::public::{CompanyId, HoldingId, RecordId, UserId};
+use erpx_platform_shared_server::public::{CompanyId, FailureKind, HoldingId, RecordId, UserId};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub trait AssetsActorPort: Send + Sync {
     fn actor<'a>(&'a self, admitted: &'a Admitted) -> Fut<'a, AssetActor>;
@@ -460,6 +466,201 @@ impl OwnerQuery for AssetsOwnerQuery {
                 rows.push(row);
             }
             Ok(OwnerReply::Rows(rows))
+        })
+    }
+}
+
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis().try_into().unwrap_or(i64::MAX))
+        .unwrap_or(i64::MAX)
+}
+
+fn assets_unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in to continue.",
+    )
+}
+
+pub fn validated_actor_from_context(
+    current: &AuthorizedWorkContext,
+) -> Result<ValidatedActor, BusinessError> {
+    current.require_permission(READ)?;
+    if current.expires_at() <= now_ms() {
+        return Err(expired());
+    }
+    let trusted = TrustedActor::from_context(current)?;
+    let selection = current.selection();
+    let assignment = selection.assignment();
+    Ok(ValidatedActor {
+        company_id: trusted.company_id.clone(),
+        assignment_id: Some(assignment.id.as_str().to_owned()),
+        user_id: Some(current.user_id().as_str().to_owned()),
+        role: Some(assignment.role.clone()),
+        branch_id: trusted.branch_id.clone(),
+        department_id: trusted.department_id.clone(),
+        assignment_version: Some(assignment.version),
+        role_revision: Some(selection.role_revision()),
+        session_id: Some(current.session_id().as_str().to_owned()),
+        identity_version: Some(current.identity_version()),
+        emergency_until: current.emergency_until(),
+        revision: Some(selection.revision()),
+        hr_appointment_version: current.hr_appointment_version(),
+    })
+}
+
+fn company_signal(headers: &HeaderMap, holding_id: &str) -> Option<CompanyId> {
+    let cookie_name = format!("erpx_company_{holding_id}=");
+    let mut found: Option<String> = None;
+    for pair in headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .map(str::trim)
+    {
+        if let Some(value) = pair.strip_prefix(cookie_name.as_str()) {
+            if !value.is_empty() {
+                match &found {
+                    None => found = Some(value.to_owned()),
+                    Some(existing) if *existing == value => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+    }
+    let value = match found {
+        Some(value) => value,
+        None => {
+            let mut requested: Vec<String> = headers
+                .get_all("x-erpx-requested-company")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if requested.len() != 1 {
+                return None;
+            }
+            requested.pop()?
+        }
+    };
+    CompanyId::new(value).ok()
+}
+
+pub struct PgAssetsReadActorEntry {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding: HoldingId,
+    host: String,
+    holding_slug: String,
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+}
+
+impl PgAssetsReadActorEntry {
+    pub fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        holding: HoldingId,
+        host: String,
+        holding_slug: String,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+    ) -> Result<Self, BusinessError> {
+        if host.trim().is_empty() || holding_slug.trim().is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            authorizer,
+            holding,
+            host,
+            holding_slug,
+            policy,
+            scopes,
+        })
+    }
+}
+
+pub struct PgAssetsReadActorResolver {
+    entries: BTreeMap<(String, String), PgAssetsReadActorEntry>,
+}
+
+impl PgAssetsReadActorResolver {
+    pub fn new(entries: Vec<PgAssetsReadActorEntry>) -> Result<Self, BusinessError> {
+        if entries.is_empty() {
+            return Err(invalid());
+        }
+        let mut configured = BTreeMap::new();
+        for entry in entries {
+            if configured
+                .insert((entry.host.clone(), entry.holding_slug.clone()), entry)
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(Self { entries: configured })
+    }
+}
+
+impl AssetsActorResolver for PgAssetsReadActorResolver {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> NativeReadActorFuture<'a> {
+        let entry = self.entries.get(&(host.to_owned(), holding_slug.to_owned()));
+        Box::pin(async move {
+            let entry = entry.ok_or_else(assets_unauthenticated)?;
+            let inbound = parse_inbound_account_request(&entry.policy, headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(assets_unauthenticated());
+            }
+            let proof = inbound.into_proof();
+            if proof.active.is_none() {
+                return Err(assets_unauthenticated());
+            }
+            let company_id =
+                company_signal(headers, entry.holding.as_str()).ok_or_else(assets_unauthenticated)?;
+            let (branch_slug, department_slug) = entry.scopes.slugs(headers)?;
+            let workspace = HoldingWorkspaceRequest {
+                company_id,
+                branch_slug,
+                department_slug,
+                expected: None,
+                mutation: false,
+            };
+            let authorizer = entry.authorizer.clone();
+            let host = entry.host.clone();
+            let fresh = authorizer
+                .execute_with_sources_deferred(
+                    &host,
+                    proof,
+                    move || Ok(workspace),
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::Exact(READ.to_owned()),
+                        module: Some("assets".to_owned()),
+                        destination: "assets".to_owned(),
+                        api: true,
+                    },
+                    WorkspaceQuerySources,
+                    move |_connection, current| {
+                        Box::pin(async move {
+                            validated_actor_from_context(current)
+                                .map_err(PgTransactionError::Business)
+                        })
+                    },
+                )
+                .await;
+            match fresh {
+                Ok(actor) => Ok(actor),
+                Err(PgTransactionError::Business(error)) => Err(error),
+                Err(PgTransactionError::Persistence(_)) => Err(owner_down()),
+            }
         })
     }
 }
@@ -1046,5 +1247,130 @@ mod tests {
             );
             assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
         }
+    }
+
+    fn resolver_policy() -> Arc<AccountPolicy> {
+        Arc::new(AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![erpx_identity_access_server::public::HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: Vec::new(),
+        })
+    }
+
+    struct NoSlugs;
+
+    impl BusinessScopeSlugs for NoSlugs {
+        fn slugs(
+            &self,
+            _headers: &HeaderMap,
+        ) -> Result<(Option<String>, Option<String>), BusinessError> {
+            Ok((None, None))
+        }
+    }
+
+    fn resolver_entry() -> PgAssetsReadActorEntry {
+        use erpx_identity_access_server::public::SystemAccountClock;
+        use erpx_identity_access_server::public::account_holding_bindings::{
+            ConfiguredAccountHolding, ConfiguredHoldingRegistry,
+        };
+        let pool = connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap();
+        let registry = Arc::new(
+            ConfiguredHoldingRegistry::new(
+                &resolver_policy(),
+                vec![ConfiguredAccountHolding {
+                    holding_id: HoldingId::new("h001").unwrap(),
+                    slug: "acme".into(),
+                    write_binding: "HOLDING_H001_DB".into(),
+                    read_binding: "HOLDING_H001_READ_DB".into(),
+                    files_binding: "HOLDING_H001_FILES".into(),
+                }],
+            )
+            .unwrap(),
+        );
+        PgAssetsReadActorEntry::new(
+            Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pool.clone(),
+                    pool,
+                    HoldingId::new("h001").unwrap(),
+                    (*resolver_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    registry,
+                )
+                .unwrap(),
+            ),
+            HoldingId::new("h001").unwrap(),
+            "acme.example.test".into(),
+            "acme".into(),
+            resolver_policy(),
+            Arc::new(NoSlugs),
+        )
+        .unwrap()
+    }
+
+    fn forged_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "acme.example.test".parse().unwrap());
+        headers.insert("x-erpx-context-company", "company-b".parse().unwrap());
+        headers.insert("x-erpx-context-user", "attacker".parse().unwrap());
+        headers.insert("x-erpx-context-assignment", "forged".parse().unwrap());
+        headers.insert("x-erpx-context-role", "owner".parse().unwrap());
+        headers.insert("x-erpx-context-session", "forged".parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn read_actor_resolver_rejects_empty_and_duplicate_entries() {
+        assert!(PgAssetsReadActorResolver::new(Vec::new()).is_err());
+        let duplicate = resolver_entry();
+        let host = duplicate.host.clone();
+        let slug = duplicate.holding_slug.clone();
+        assert!(PgAssetsReadActorResolver::new(vec![resolver_entry(), resolver_entry()]).is_err());
+        assert!(PgAssetsReadActorResolver::new(vec![resolver_entry()]).is_ok());
+        assert_eq!((host, slug), ("acme.example.test".to_owned(), "acme".to_owned()));
+    }
+
+    #[test]
+    fn read_actor_resolver_denies_unknown_target() {
+        let resolver = PgAssetsReadActorResolver::new(vec![resolver_entry()]).unwrap();
+        let error = block_on(resolver.resolve("unknown.example.test", "acme", &forged_headers()))
+            .unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+    }
+
+    #[test]
+    fn read_actor_resolver_denies_forged_headers_without_session_proof() {
+        let resolver = PgAssetsReadActorResolver::new(vec![resolver_entry()]).unwrap();
+        let error = block_on(
+            resolver.resolve("acme.example.test", "acme", &forged_headers()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+    }
+
+    #[test]
+    fn read_actor_resolver_denies_proof_without_company_signal() {
+        let resolver = PgAssetsReadActorResolver::new(vec![resolver_entry()]).unwrap();
+        let mut headers = forged_headers();
+        headers.insert(
+            "cookie",
+            format!("__Host-erpx-product={}", "a".repeat(64)).parse().unwrap(),
+        );
+        let error = block_on(resolver.resolve("acme.example.test", "acme", &headers)).unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
     }
 }

@@ -14936,6 +14936,9 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut assets_read_targets: Vec<(String, String, String, DatabasePool)> = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut assets_read_actor_entries: Vec<crate::workspace_query::assets::PgAssetsReadActorEntry> =
+            Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut legal_read_targets: Vec<(String, String, String)> = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut marketing_targets = Vec::new();
@@ -16648,6 +16651,28 @@ async fn assemble_checked(
                     format!("https://{}", holding.host),
                     pools[i + 1].clone(),
                 ));
+                assets_read_actor_entries.push(
+                    crate::workspace_query::assets::PgAssetsReadActorEntry::new(
+                        Arc::new(
+                            HoldingWorkAuthorizer::new(
+                                pools[0].clone(),
+                                pools[i + 1].clone(),
+                                holding.registration.holding_id.clone(),
+                                (*config.policy).clone(),
+                                clock.clone(),
+                                config.holdings_registry.clone(),
+                            )
+                            .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
+                        ),
+                        holding.registration.holding_id.clone(),
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders)
+                            as Arc<dyn crate::business_http::BusinessScopeSlugs>,
+                    )
+                    .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
+                );
                 let pms_pool = selected_product_pool(
                     config,
                     holding_product_pools,
@@ -26936,7 +26961,15 @@ if !finance_payment_export_stub_targets.is_empty() {
         #[cfg(feature = "existing-business")]
         if !assets_read_targets.is_empty() {
             router = router.merge(
-                crate::assets_read::assets_read_execute_all_composed_router(assets_read_targets)
+                crate::assets_read::assets_read_execute_all_composed_router(
+                    assets_read_targets,
+                    Arc::new(
+                        crate::workspace_query::assets::PgAssetsReadActorResolver::new(
+                            assets_read_actor_entries,
+                        )
+                        .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
+                    ),
+                )
                     .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
             );
         }
@@ -43828,10 +43861,13 @@ mod restore_barrier_tests {
 
 #[cfg(all(test, feature = "existing-business"))]
 mod assets_read_execute_mount_tests {
-    use crate::assets_read::assets_read_execute_all_composed_router;
+    use crate::assets_read::{AssetsActorResolver, assets_read_execute_all_composed_router};
+    use erpx_assets_server::public::native_read_http::{NativeReadActorFuture, ValidatedActor};
+    use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+    use std::sync::Arc;
     use erpx_assets_server::public::native_read::{LK_ASSIGNMENT, plan as registry_plan};
     use erpx_platform_runtime_server::public::http_support::{
-        Body, Request, StatusCode, body::to_bytes,
+        Body, HeaderMap, Request, StatusCode, body::to_bytes,
     };
     use erpx_platform_runtime_server::public::postgres::{
         DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
@@ -43857,26 +43893,96 @@ mod assets_read_execute_mount_tests {
         )
     }
 
+    struct StubReadResolver(Option<ValidatedActor>);
+
+    impl AssetsActorResolver for StubReadResolver {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> NativeReadActorFuture<'a> {
+            Box::pin(async move {
+                self.0.clone().ok_or_else(|| {
+                    BusinessError::new(
+                        FailureKind::Unauthenticated,
+                        "UNAUTHENTICATED",
+                        "Sign in to continue.",
+                    )
+                })
+            })
+        }
+    }
+
+    fn allow_read_resolver() -> Arc<dyn AssetsActorResolver> {
+        Arc::new(StubReadResolver(Some(ValidatedActor {
+            company_id: "company-1".into(),
+            assignment_id: Some("assignment-1".into()),
+            user_id: Some("user-1".into()),
+            role: Some("owner".into()),
+            branch_id: None,
+            department_id: Some("department-1".into()),
+            assignment_version: Some(7),
+            role_revision: Some(3),
+            session_id: Some("session-1".into()),
+            identity_version: Some(2),
+            emergency_until: Some(9_999_999_999_999),
+            revision: Some(5),
+            hr_appointment_version: Some(11),
+        })))
+    }
+
+    fn deny_read_resolver() -> Arc<dyn AssetsActorResolver> {
+        Arc::new(StubReadResolver(None))
+    }
+
+    #[tokio::test]
+    async fn execute_mount_denies_forged_headers_with_deny_resolver() {
+        let router =
+            assets_read_execute_all_composed_router(vec![target()], deny_read_resolver())
+                .unwrap();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/assets/lock-plan")
+            .header("host", "acme.example.test")
+            .header("origin", "https://acme.example.test")
+            .header("content-type", "application/json")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-user", "user-1")
+            .header("x-erpx-context-assignment", "assignment-1")
+            .header("x-erpx-context-role", "owner")
+            .body(Body::from(
+                r#"{"kind":"asset-lock-assignment","scope":{}}"#.to_owned(),
+            ))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["error"]["code"], "UNAUTHENTICATED");
+        assert!(payload.get("data").is_none());
+    }
+
     #[tokio::test]
     async fn execute_mount_rejects_empty_and_duplicate_targets() {
         assert_eq!(
-            assets_read_execute_all_composed_router(vec![])
+            assets_read_execute_all_composed_router(vec![], allow_read_resolver())
                 .unwrap_err()
                 .code,
             "ASSETS_READ_ROUTE_CONFIG_INVALID"
         );
         let duplicate = target();
         assert_eq!(
-            assets_read_execute_all_composed_router(vec![duplicate.clone(), duplicate])
+            assets_read_execute_all_composed_router(vec![duplicate.clone(), duplicate], allow_read_resolver())
                 .unwrap_err()
                 .code,
             "ASSETS_READ_ROUTE_CONFIG_INVALID"
         );
-        assert!(assets_read_execute_all_composed_router(vec![target()]).is_ok());
+        assert!(assets_read_execute_all_composed_router(vec![target()], allow_read_resolver()).is_ok());
     }
 
     async fn post(path: &str, origin: &str, body: &str) -> (StatusCode, Value) {
-        let router = assets_read_execute_all_composed_router(vec![target()]).unwrap();
+        let router = assets_read_execute_all_composed_router(vec![target()], allow_read_resolver()).unwrap();
         let request = Request::builder()
             .method("POST")
             .uri(path)

@@ -7,7 +7,7 @@ use erpx_assets_server::public::native_read_http::{
     native_assets_read_router, plan,
 };
 use erpx_assets_server::public::{ReadScope, bind};
-use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, Router};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -37,18 +37,35 @@ impl AssetsReadExecuteBackend {
     }
 }
 
-pub struct HeaderAssetsReadActor;
+pub trait AssetsActorResolver: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> NativeReadActorFuture<'a>;
+}
 
-const BRANCH_HEADERS: &[&'static str] = &[
-    "x-erpx-workspace-branch",
-    "x-erpx-context-branch",
-    "x-erpx-context-branch-id",
-];
-const DEPARTMENT_HEADERS: &[&'static str] = &[
-    "x-erpx-workspace-department",
-    "x-erpx-context-department",
-    "x-erpx-context-department-id",
-];
+pub struct TrustedAssetsReadActor {
+    resolver: Arc<dyn AssetsActorResolver>,
+}
+
+impl TrustedAssetsReadActor {
+    pub fn new(resolver: Arc<dyn AssetsActorResolver>) -> Self {
+        Self { resolver }
+    }
+}
+
+impl NativeReadActorPort for TrustedAssetsReadActor {
+    fn actor<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> NativeReadActorFuture<'a> {
+        self.resolver.resolve(host, holding_slug, headers)
+    }
+}
 
 fn unauthenticated() -> BusinessError {
     BusinessError::new(
@@ -57,127 +74,6 @@ fn unauthenticated() -> BusinessError {
         "Sign in to continue.",
     )
 }
-
-fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
-    let mut values = headers.get_all(name).iter();
-    let first = values.next();
-    if values.next().is_some() {
-        return Err(unauthenticated());
-    }
-    match first {
-        None => Ok(None),
-        Some(value) => value
-            .to_str()
-            .map(str::to_owned)
-            .map(Some)
-            .map_err(|_| unauthenticated()),
-    }
-}
-
-fn valid_value(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= 200
-        && !value.bytes().any(|b| b <= b' ' || b == 0x7f)
-}
-
-fn required_header(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
-    unique_header(headers, name)?
-        .filter(|value| valid_value(value))
-        .ok_or_else(unauthenticated)
-}
-
-fn optional_header(
-    headers: &HeaderMap,
-    name: HeaderName,
-) -> Result<Option<String>, BusinessError> {
-    match unique_header(headers, name)? {
-        None => Ok(None),
-        Some(value) if valid_value(&value) => Ok(Some(value)),
-        Some(_) => Err(unauthenticated()),
-    }
-}
-
-fn optional_node(
-    headers: &HeaderMap,
-    names: &[&'static str],
-) -> Result<Option<String>, BusinessError> {
-    let mut found: Option<String> = None;
-    for &name in names {
-        if let Some(value) = optional_header(headers, HeaderName::from_static(name))? {
-            match &found {
-                None => found = Some(value),
-                Some(existing) if *existing == value => {}
-                Some(_) => return Err(unauthenticated()),
-            }
-        }
-    }
-    Ok(found)
-}
-
-fn optional_number(headers: &HeaderMap, name: HeaderName) -> Result<Option<i64>, BusinessError> {
-    match unique_header(headers, name)? {
-        None => Ok(None),
-        Some(value) => value
-            .parse::<i64>()
-            .map(Some)
-            .map_err(|_| unauthenticated()),
-    }
-}
-
-impl NativeReadActorPort for HeaderAssetsReadActor {
-    fn actor<'a>(
-        &'a self,
-        _host: &'a str,
-        _holding_slug: &'a str,
-        headers: &'a HeaderMap,
-    ) -> NativeReadActorFuture<'a> {
-        Box::pin(async move {
-            let company_id = required_header(
-                headers,
-                HeaderName::from_static("x-erpx-context-company"),
-            )?;
-            let user_id = optional_header(headers, HeaderName::from_static("x-erpx-context-user"))?;
-            let assignment_id = optional_header(
-                headers,
-                HeaderName::from_static("x-erpx-context-assignment"),
-            )?;
-            let role = optional_header(headers, HeaderName::from_static("x-erpx-context-role"))?;
-            let trio = [
-                user_id.is_some(),
-                assignment_id.is_some(),
-                role.is_some(),
-            ];
-            if trio.iter().any(|present| *present) && !trio.iter().all(|present| *present) {
-                return Err(unauthenticated());
-            }
-            Ok(ValidatedActor {
-                company_id,
-                assignment_id,
-                user_id,
-                role,
-                branch_id: optional_node(headers, BRANCH_HEADERS)?,
-                department_id: optional_node(headers, DEPARTMENT_HEADERS)?,
-                assignment_version: optional_number(
-                    headers,
-                    HeaderName::from_static("x-erpx-context-assignment-version"),
-                )?,
-                role_revision: None,
-                session_id: optional_header(
-                    headers,
-                    HeaderName::from_static("x-erpx-context-session"),
-                )?,
-                identity_version: None,
-                emergency_until: None,
-                revision: optional_number(
-                    headers,
-                    HeaderName::from_static("x-erpx-context-revision"),
-                )?,
-                hr_appointment_version: None,
-            })
-        })
-    }
-}
-
 fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -406,18 +302,20 @@ pub fn assets_read_composed_router(
     host: impl Into<String>,
     holding_slug: impl Into<String>,
     origin: impl Into<String>,
+    resolver: Arc<dyn AssetsActorResolver>,
 ) -> Result<Router, BusinessError> {
     native_assets_read_router(vec![NativeReadPlanTarget {
         host: host.into(),
         holding_slug: holding_slug.into(),
         origin: origin.into(),
         backend: Arc::new(AssetsReadPlanBackend),
-        actor: Some(Arc::new(HeaderAssetsReadActor)),
+        actor: Some(Arc::new(TrustedAssetsReadActor::new(resolver.clone()))),
     }])
 }
 
 pub fn assets_read_all_composed_router(
     targets: Vec<(String, String, String)>,
+    resolver: Arc<dyn AssetsActorResolver>,
 ) -> Result<Router, BusinessError> {
     native_assets_read_router(
         targets
@@ -427,7 +325,7 @@ pub fn assets_read_all_composed_router(
                 holding_slug,
                 origin,
                 backend: Arc::new(AssetsReadPlanBackend),
-                actor: Some(Arc::new(HeaderAssetsReadActor)),
+                actor: Some(Arc::new(TrustedAssetsReadActor::new(resolver.clone()))),
             })
             .collect(),
     )
@@ -438,18 +336,20 @@ pub fn assets_read_execute_composed_router(
     holding_slug: impl Into<String>,
     origin: impl Into<String>,
     pool: DatabasePool,
+    resolver: Arc<dyn AssetsActorResolver>,
 ) -> Result<Router, BusinessError> {
     native_assets_read_router(vec![NativeReadPlanTarget {
         host: host.into(),
         holding_slug: holding_slug.into(),
         origin: origin.into(),
         backend: Arc::new(AssetsReadExecuteBackend::new(pool)),
-        actor: Some(Arc::new(HeaderAssetsReadActor)),
+        actor: Some(Arc::new(TrustedAssetsReadActor::new(resolver.clone()))),
     }])
 }
 
 pub fn assets_read_execute_all_composed_router(
     targets: Vec<(String, String, String, DatabasePool)>,
+    resolver: Arc<dyn AssetsActorResolver>,
 ) -> Result<Router, BusinessError> {
     native_assets_read_router(
         targets
@@ -459,7 +359,7 @@ pub fn assets_read_execute_all_composed_router(
                 holding_slug,
                 origin,
                 backend: Arc::new(AssetsReadExecuteBackend::new(pool)),
-                actor: Some(Arc::new(HeaderAssetsReadActor)),
+                actor: Some(Arc::new(TrustedAssetsReadActor::new(resolver.clone()))),
             })
             .collect(),
     )
@@ -504,6 +404,27 @@ mod tests {
             revision: Some(5),
             hr_appointment_version: Some(11),
         }
+    }
+
+    struct StubResolver(Option<ValidatedActor>);
+
+    impl AssetsActorResolver for StubResolver {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> NativeReadActorFuture<'a> {
+            Box::pin(async move { self.0.clone().ok_or_else(unauthenticated) })
+        }
+    }
+
+    fn ok_resolver() -> Arc<dyn AssetsActorResolver> {
+        Arc::new(StubResolver(Some(actor())))
+    }
+
+    fn deny_resolver() -> Arc<dyn AssetsActorResolver> {
+        Arc::new(StubResolver(None))
     }
 
     #[test]
@@ -636,25 +557,41 @@ mod tests {
             "https://acme.example.test".to_owned(),
         );
         assert_eq!(
-            assets_read_all_composed_router(vec![duplicate.clone(), duplicate])
+            assets_read_all_composed_router(vec![duplicate.clone(), duplicate], ok_resolver())
                 .unwrap_err()
                 .code,
             "ASSETS_READ_ROUTE_CONFIG_INVALID"
         );
         assert!(
-            assets_read_all_composed_router(vec![(
-                "acme.example.test".into(),
-                "acme".into(),
-                "https://acme.example.test".into(),
-            )])
+            assets_read_all_composed_router(
+                vec![(
+                    "acme.example.test".into(),
+                    "acme".into(),
+                    "https://acme.example.test".into(),
+                )],
+                ok_resolver(),
+            )
             .is_ok()
         );
     }
 
     async fn post(path: &str, origin: &str, body: &str) -> (StatusCode, Value) {
-        let router =
-            assets_read_composed_router("acme.example.test", "acme", "https://acme.example.test")
-                .unwrap();
+        post_with(ok_resolver(), path, origin, body).await
+    }
+
+    async fn post_with(
+        resolver: Arc<dyn AssetsActorResolver>,
+        path: &str,
+        origin: &str,
+        body: &str,
+    ) -> (StatusCode, Value) {
+        let router = assets_read_composed_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            resolver,
+        )
+        .unwrap();
         let request = Request::builder()
             .method("POST")
             .uri(path)
@@ -722,5 +659,59 @@ mod tests {
                 .binds,
             vec![Some("target-1".to_owned()), Some("company-1".to_owned())]
         );
+    }
+
+    #[tokio::test]
+    async fn trusted_actor_missing_denied_despite_forged_headers() {
+        let body = r#"{"kind":"asset-attachment-descriptor","scope":{"targetId":"target-1"}}"#;
+        let (status, payload) = post_with(
+            deny_resolver(),
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(payload["error"]["code"], "UNAUTHENTICATED");
+        assert!(payload.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn trusted_actor_incomplete_trio_denied_without_data() {
+        let mut partial = actor();
+        partial.user_id = None;
+        let resolver: Arc<dyn AssetsActorResolver> = Arc::new(StubResolver(Some(partial)));
+        let body = r#"{"kind":"asset-attachment-descriptor","scope":{"targetId":"target-1"}}"#;
+        let (status, payload) = post_with(
+            resolver,
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(payload["error"]["code"], "UNAUTHENTICATED");
+        assert!(payload.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn trusted_actor_fields_come_from_resolver_not_headers() {
+        let port = TrustedAssetsReadActor::new(ok_resolver());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-erpx-context-company", "company-999".parse().unwrap());
+        headers.insert("x-erpx-context-user", "attacker".parse().unwrap());
+        headers.insert("x-erpx-context-role", "owner".parse().unwrap());
+        headers.insert("x-erpx-context-session", "forged".parse().unwrap());
+        let resolved = port
+            .actor("acme.example.test", "acme", &headers)
+            .await
+            .unwrap();
+        assert_eq!(resolved.company_id, "company-1");
+        assert_eq!(resolved.user_id.as_deref(), Some("user-1"));
+        assert_eq!(resolved.role.as_deref(), Some("owner"));
+        assert_eq!(resolved.session_id.as_deref(), Some("session-1"));
+        assert_eq!(resolved.role_revision, Some(3));
+        assert_eq!(resolved.identity_version, Some(2));
+        assert_eq!(resolved.assignment_version, Some(7));
     }
 }
