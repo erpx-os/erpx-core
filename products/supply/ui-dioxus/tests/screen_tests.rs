@@ -8491,3 +8491,292 @@ fn http_cancel_quality_hold_forbidden_for_request_approve_and_reject() {
         assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
     }
 }
+
+fn matrix_denied_body() -> &'static str {
+    r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#
+}
+
+fn matrix_unauth_body() -> &'static str {
+    r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in required."}}"#
+}
+
+// ===== GATE A: bill capture =====
+// Gate: modules/procurement/server/src/domain/supplier_bill_command.rs:72-75
+//   require_permissions(&["finance.write", "commerce.read"])
+// Dioxus: products/supply/ui-dioxus/src/screens.rs:7463 BillCaptureJourney,
+//   submit screens.rs:7483 p.capture_bill(&input, &key)
+#[test]
+fn matrix_a1_bill_capture_allow_both_permissions() {
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-a1";
+    let input = sample_capture_input();
+    let rec = Rec::new(200, &format!(r#"{{"data":{{"id":"bill-match-{key}","version":1,"receiptCount":2,"status":null,"matchingMode":null}}}}"#));
+    let port = http(rec.clone());
+    let receipt = run(port.capture_bill(&input, key)).expect("A1 allow: finance.write+commerce.read");
+    assert_eq!(receipt.id, format!("bill-match-{key}"));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(header(&rec.calls()[0].2, "idempotency-key"), Some(key));
+}
+
+#[test]
+fn matrix_a2_bill_capture_deny_missing_finance_write() {
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-a2";
+    let input = sample_capture_input();
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    let err = run(port.capture_bill(&input, key)).expect_err("A2 deny missing finance.write");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(capture_replay_held(true, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(header(&rec.calls()[0].2, "idempotency-key"), Some(key));
+}
+
+#[test]
+fn matrix_a3_bill_capture_deny_missing_commerce_read() {
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-a3";
+    let input = sample_capture_input();
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    let err = run(port.capture_bill(&input, key)).expect_err("A3 deny missing commerce.read");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(capture_replay_held(true, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_a4_bill_capture_deny_signed_out() {
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-a4";
+    let input = sample_capture_input();
+    let rec = Rec::new(401, matrix_unauth_body());
+    let port = http(rec.clone());
+    let err = run(port.capture_bill(&input, key)).expect_err("A4 deny signed-out visitor");
+    assert_eq!(err, SupplyError::Unauthorized);
+    assert!(capture_replay_held(true, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_a5_bill_capture_deny_other_holding() {
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-a5";
+    let input = sample_capture_input();
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    let err = run(port.capture_bill(&input, key)).expect_err("A5 deny other-holding member");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert_eq!(rec.calls().len(), 1);
+    assert!(rec.calls()[0].1.contains("/holdings/acme/supplier-bills/capture"));
+}
+
+// ===== GATE B: posting setup =====
+// Gate: modules/commerce/server/src/adapters/posting-setup.ts:48
+//   !hasPermission(actor,'finance.write') -> unavailable(...,'authority-required')
+//   (also finance.read, holding scope, no branch/department)
+// Dioxus: products/supply/ui-dioxus/src/screens.rs:21361 PostingSetupJourney,
+//   submit screens.rs:21386 p.initialize_posting_setup(&input, &key)
+fn matrix_posting_input(context_key: &str) -> PostingSetupInput {
+    PostingSetupInput {
+        context_key: context_key.to_owned(),
+        chart_id: "chart-1".to_owned(),
+        currency: "THB".to_owned(),
+        reason: "Initial company setup".to_owned(),
+        receivable_account_id: "a1".to_owned(),
+        payable_account_id: "a2".to_owned(),
+        revenue_account_id: "a3".to_owned(),
+        inventory_account_id: "a4".to_owned(),
+        clearing_account_id: "a5".to_owned(),
+        cogs_account_id: "a6".to_owned(),
+        input_tax_account_id: "a7".to_owned(),
+        output_tax_account_id: "a8".to_owned(),
+        cash_account_id: "a9".to_owned(),
+    }
+}
+
+fn matrix_posting_view_body(company: &str, seen_key: &str) -> String {
+    serde_json::json!({"data": {"id": company, "status": "configured", "companyId": company, "available": true, "configured": false, "version": 0, "canConfigure": true, "contextKey": seen_key, "configuration": null, "charts": [{"id": "chart-1", "name": "Main", "baseCurrency": "THB"}], "accounts": [{"id": "a1", "chartId": "chart-1", "code": "1100", "name": "Cash", "category": "asset", "currency": "THB", "controlKind": "bank"}], "unavailableReason": null}}).to_string()
+}
+
+#[test]
+fn matrix_b1_posting_setup_allow_read_and_write() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-b1";
+    let context_key = "a".repeat(64);
+    let input = matrix_posting_input(&context_key);
+    let receipt_body = serde_json::json!({"data": {"id": "co1", "status": "configured", "version": 1}}).to_string();
+    let rec = SeqRec::new(vec![(200, matrix_posting_view_body("co1", &context_key)), (200, receipt_body)]);
+    let port = seq_http(rec.clone());
+    let receipt = run(port.initialize_posting_setup(&input, key)).expect("B1 allow finance.read+finance.write");
+    assert_eq!(receipt.id, "co1");
+    assert_eq!(rec.calls().len(), 2);
+    assert_eq!(rec.calls()[0].0, "GET");
+    assert_eq!(header(&rec.calls()[1].2, "idempotency-key"), Some(key));
+}
+
+#[test]
+fn matrix_b2_posting_setup_deny_missing_finance_write_on_read() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-b2";
+    let input = matrix_posting_input(&"a".repeat(64));
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.initialize_posting_setup(&input, key)), Err(SupplyError::Forbidden));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(rec.calls()[0].0, "GET");
+}
+
+#[test]
+fn matrix_b3_posting_setup_deny_missing_finance_write_on_write() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-b3";
+    let context_key = "a".repeat(64);
+    let input = matrix_posting_input(&context_key);
+    let rec = SeqRec::new(vec![(200, matrix_posting_view_body("co1", &context_key)), (403, matrix_denied_body().to_owned())]);
+    let port = seq_http(rec.clone());
+    assert_eq!(run(port.initialize_posting_setup(&input, key)), Err(SupplyError::Forbidden));
+    assert_eq!(rec.calls().len(), 2);
+    assert_eq!(header(&rec.calls()[1].2, "idempotency-key"), Some(key));
+}
+
+#[test]
+fn matrix_b4_posting_setup_deny_missing_finance_read() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-b4";
+    let input = matrix_posting_input(&"a".repeat(64));
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.initialize_posting_setup(&input, key)), Err(SupplyError::Forbidden));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_b5_posting_setup_deny_signed_out() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-b5";
+    let input = matrix_posting_input(&"a".repeat(64));
+    let rec = Rec::new(401, matrix_unauth_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.initialize_posting_setup(&input, key)), Err(SupplyError::Unauthorized));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_b6_posting_setup_deny_other_holding_foreign_company() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-b6";
+    let context_key = "a".repeat(64);
+    let input = matrix_posting_input(&context_key);
+    let rec = Rec::new(200, &matrix_posting_view_body("co-other", &context_key));
+    let port = http(rec.clone());
+    assert_eq!(run(port.initialize_posting_setup(&input, key)), Err(SupplyError::Unavailable("malformed posting setup".to_owned())));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(rec.calls()[0].0, "GET");
+}
+
+// ===== GATE C: quality cancellation REQUEST =====
+// Gate: modules/quality/server/src/domain/quality.rs:135
+//   Self::Request => "quality.hold"
+// Actor facts: modules/quality/server/src/application/quality.rs:513
+//   can_hold = actor.can("quality.hold")
+// Negative clause: quality.rs:133-137 maps ONLY hold/release; no finance.write.
+// Dioxus: products/supply/ui-dioxus/src/screens.rs:17485 QualityJourney,
+//   submit screens.rs:18252 p.cancel_quality_hold(&hold_id, &input, &key) [§2.2]
+fn matrix_quality_input(action: &str) -> QualityCancelInput {
+    QualityCancelInput {
+        expected_version: 2,
+        action: action.to_owned(),
+        reason: "Incorrect hold created in error.".to_owned(),
+    }
+}
+
+#[test]
+fn matrix_c2_quality_request_deny_missing_quality_hold() {
+    let key = "supply-quality-cancel-0123456789abcdef0123456789abcdef-c2";
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.cancel_quality_hold("hold-1", &matrix_quality_input("request"), key)), Err(SupplyError::Forbidden));
+    assert_eq!(rec.calls().len(), 1);
+    assert!(rec.calls()[0].1.ends_with("/quality/hold-1/cancel"));
+    assert_eq!(header(&rec.calls()[0].2, "idempotency-key"), Some(key));
+}
+
+#[test]
+fn matrix_c3_quality_request_deny_signed_out() {
+    let key = "supply-quality-cancel-0123456789abcdef0123456789abcdef-c3";
+    let rec = Rec::new(401, matrix_unauth_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.cancel_quality_hold("hold-1", &matrix_quality_input("request"), key)), Err(SupplyError::Unauthorized));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_c4_quality_request_deny_other_holding() {
+    let key = "supply-quality-cancel-0123456789abcdef0123456789abcdef-c4";
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.cancel_quality_hold("hold-1", &matrix_quality_input("request"), key)), Err(SupplyError::Forbidden));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+// C1 POSITIVE CONTROL (no transport stub here): quality.hold WITHOUT
+// finance.write must NOT be finance-denied (quality.rs:133-137).
+// Transport allow body VERIFY-ON-GRANT (see header). Rendered allow:
+// Section R case r_c1_ walks the same clause through Fake (act_error=None).
+
+// ===== GATE D: quality cancellation APPROVE / REJECT =====
+// Gate: modules/quality/server/src/domain/quality.rs:136
+//   Self::Approve | Self::Reject => "quality.release"
+// Actor facts: modules/quality/server/src/application/quality.rs:514,519
+//   can_manage_specs/can_release = actor.can("quality.release")
+// Same-person: quality_decision_with_same_person (application quality.rs:526);
+//   requester==approver and inspector==approver must refuse server-side.
+//   Transport records all as 403; PG/server drive OWED to distinguish.
+#[test]
+fn matrix_d3_quality_approve_deny_missing_quality_release() {
+    let key = "supply-quality-cancel-0123456789abcdef0123456789abcdef-d3";
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.cancel_quality_hold("hold-1", &matrix_quality_input("approve"), key)), Err(SupplyError::Forbidden));
+    assert_eq!(rec.calls().len(), 1);
+    assert!(rec.calls()[0].1.ends_with("/quality/hold-1/cancel"));
+}
+
+#[test]
+fn matrix_d4_quality_reject_deny_missing_quality_release() {
+    let key = "supply-quality-cancel-0123456789abcdef0123456789abcdef-d4";
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.cancel_quality_hold("hold-1", &matrix_quality_input("reject"), key)), Err(SupplyError::Forbidden));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_d5_quality_approve_deny_requester_equals_approver() {
+    let key = "supply-quality-cancel-0123456789abcdef0123456789abcdef-d5";
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.cancel_quality_hold("hold-1", &matrix_quality_input("approve"), key)), Err(SupplyError::Forbidden), "D5 same-person requester==approver (PG drive owed)");
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_d6_quality_approve_deny_inspector_equals_approver() {
+    let key = "supply-quality-cancel-0123456789abcdef0123456789abcdef-d6";
+    let rec = Rec::new(403, matrix_denied_body());
+    let port = http(rec.clone());
+    assert_eq!(run(port.cancel_quality_hold("hold-1", &matrix_quality_input("approve"), key)), Err(SupplyError::Forbidden), "D6 same-person inspector==approver (PG drive owed)");
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn matrix_d7_quality_approve_deny_signed_out_and_other_holding() {
+    let key1 = "supply-quality-cancel-0123456789abcdef0123456789abcdef-d7a";
+    let rec1 = Rec::new(401, matrix_unauth_body());
+    let port1 = http(rec1.clone());
+    assert_eq!(run(port1.cancel_quality_hold("hold-1", &matrix_quality_input("approve"), key1)), Err(SupplyError::Unauthorized));
+    let key2 = "supply-quality-cancel-0123456789abcdef0123456789abcdef-d7b";
+    let rec2 = Rec::new(403, matrix_denied_body());
+    let port2 = http(rec2.clone());
+    assert_eq!(run(port2.cancel_quality_hold("hold-1", &matrix_quality_input("reject"), key2)), Err(SupplyError::Forbidden));
+    assert_eq!(rec1.calls().len(), 1);
+    assert_eq!(rec2.calls().len(), 1);
+}
+
+// ===== GATE E (SEPARATE — does NOT close .02): held-count dual rule =====
+// Rule: docs/status/foundation/delivery/p05-supply.md:96 — Post/Reject need
+// BOTH inventory.approve AND quality.release, same company, actor distinct
+// from requester/creator/inspector/count-creator/preparer. Server 19/19 at
+// 72357a924c recorded (sdoc540:23); settling-candidate proof OWED (§6.5).
+// Cases below are transport surfacing ONLY; same-person/wrong-company need
+// a server/PG drive. Never tick .02 from this block.

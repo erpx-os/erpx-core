@@ -5051,3 +5051,105 @@ fn quality_cancel_rendered_approve_and_reject_forbidden_show_no_permission_and_n
         );
     }
 }
+
+// ===== SECTION R: rendered (paste into rendered_tests.rs ONLY) =====
+// Pattern: Fake::sample() + fake.act_error + RootLive::start(root, fake)
+// + live.click/fill + AtomicUsize call counters + showing("No permission").
+// Requires in rendered_tests.rs scope: Fake, RootLive, bill_list_root,
+// posting_setup_root, quality_hold_list_root, sample_quality_detail,
+// SupplyError, Ordering. Mirrors :4890/:4931/:4968/:5006 verbatim shape.
+
+#[test]
+fn matrix_r_a6_bill_capture_rendered_forbidden_no_permission_no_success() {
+    let mut fake = Fake::sample();
+    fake.act_error = Some(SupplyError::Forbidden);
+    let calls = fake.capture_calls.clone();
+    let mut live = RootLive::start(bill_list_root, fake);
+    live.click("New bill");
+    live.fill("sup-capture-reference", "input", "INV-900");
+    live.fill("sup-capture-invoice-date", "input", "2027-01-20");
+    live.fill("sup-capture-due-date", "input", "2027-02-19");
+    live.fill("sup-capture-evidence", "input", "Verified against the goods receipts.");
+    live.fill_labelled("Goods receipt", "ful1");
+    live.fill_labelled("Goods receipt version", "2");
+    live.fill_labelled("Receipt line", "fline1");
+    live.fill_labelled("Quantity", "12.5");
+    live.fill_labelled("Price", "100.00");
+    live.fill_labelled("Tax basis points", "700");
+    live.click("Capture bill");
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "{}", live.tree.text_of(0));
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Supplier bill captured —"), "{}", live.tree.text_of(0));
+}
+
+#[test]
+fn matrix_r_b7_posting_setup_rendered_forbidden_no_permission_no_success() {
+    let mut fake = Fake::sample();
+    fake.act_error = Some(SupplyError::Forbidden);
+    let init_calls = fake.posting_init_calls.clone();
+    let mut live = RootLive::start(posting_setup_root, fake);
+    live.fill("sup-posting-chart", "change", "chart-1");
+    live.fill("sup-posting-receivable", "change", "recv");
+    live.fill("sup-posting-payable", "change", "pay");
+    live.fill("sup-posting-revenue", "change", "rev");
+    live.fill("sup-posting-inventory", "change", "inv");
+    live.fill("sup-posting-clearing", "change", "clear");
+    live.fill("sup-posting-cogs", "change", "cogs");
+    live.fill("sup-posting-inputTax", "change", "vat-in");
+    live.fill("sup-posting-outputTax", "change", "vat-out");
+    live.fill("sup-posting-cash", "change", "cash");
+    live.fill("sup-posting-reason", "input", "Initial company setup");
+    live.click("Configure posting accounts");
+    assert_eq!(init_calls.load(Ordering::Relaxed), 1, "{}", live.tree.text_of(0));
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Posting accounts configured —"), "{}", live.tree.text_of(0));
+}
+
+#[test]
+fn matrix_r_c5_quality_request_rendered_forbidden_no_permission_no_success() {
+    let mut fake = Fake::sample();
+    fake.act_error = Some(SupplyError::Forbidden);
+    let calls = fake.quality_cancel_calls.clone();
+    let mut live = RootLive::start(quality_hold_list_root, fake);
+    live.click("Quality widget");
+    live.fill("sup-quality-cancel-reason", "input", "Incorrect hold created in error.");
+    live.click("Record cancellation");
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "{}", live.tree.text_of(0));
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Cancellation recorded —"), "{}", live.tree.text_of(0));
+}
+
+#[test]
+fn matrix_r_c1_quality_request_rendered_allow_without_finance_write() {
+    let fake = Fake::sample();
+    let calls = fake.quality_cancel_calls.clone();
+    let mut live = RootLive::start(quality_hold_list_root, fake);
+    live.click("Quality widget");
+    live.fill("sup-quality-cancel-reason", "input", "Incorrect hold created in error.");
+    live.click("Record cancellation");
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "{}", live.tree.text_of(0));
+    assert!(!live.showing("No permission"), "{}", live.tree.text_of(0));
+}
+
+#[test]
+fn matrix_r_d8_quality_approve_reject_rendered_forbidden_no_permission() {
+    for action in ["approve", "reject"] {
+        let mut fake = Fake::sample();
+        fake.act_error = Some(SupplyError::Forbidden);
+        let mut detail = sample_quality_detail();
+        detail.hold.decision.can_cancel = false;
+        detail.hold.decision.can_review_cancellation = true;
+        fake.quality_detail = Some(detail);
+        let calls = fake.quality_cancel_calls.clone();
+        let mut live = RootLive::start(quality_hold_list_root, fake);
+        live.click("Quality widget");
+        if action == "reject" {
+            live.fill("sup-quality-cancel-action", "change", "reject");
+        }
+        live.fill("sup-quality-cancel-reason", "input", "Incorrect hold created in error.");
+        live.click("Record cancellation");
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "{action} {}", live.tree.text_of(0));
+        assert!(live.showing("No permission"), "{action} {}", live.tree.text_of(0));
+        assert!(!live.showing("Cancellation recorded —"), "{action} {}", live.tree.text_of(0));
+    }
+}
