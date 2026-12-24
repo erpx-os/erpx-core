@@ -2807,3 +2807,109 @@ async fn pos_pair_historical_legacy_id_restart_lost_ack_no_second_send_postgres(
     })
     .await;
 }
+
+#[tokio::test]
+async fn pos_pair_different_user_cannot_resume_queued_command_postgres() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pms(&pms).await;
+            seed_stays(&pms).await;
+            let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            )
+            .with_charge_verifier(seal_key().verifying_key());
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let drops: Drops = Arc::new(std::sync::Mutex::new(DropNext::default()));
+            let app = pair_command_router(destination)
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record))
+                .layer(axum::middleware::from_fn_with_state(drops.clone(), drop_reply));
+            let addr = serve(app).await;
+            let port = addr.port();
+            let queued_id = "user-enqueue-0001";
+            let fresh_id = "user-enqueue-0002";
+            let intents = "SELECT count(*) FROM installation_pair_commands WHERE command_id=$1";
+            let receipts =
+                "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1";
+            let entries =
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
+            let granted_binding = "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1 AND user_id='user-1'";
+            let foreign_binding = "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1 AND user_id='user-2'";
+            let post = "POST /internal/installation-pairs/pair-1/commands".to_owned();
+
+            arm_drops(&drops, true, true);
+            let mut lost_transport = sealed_transport(port);
+            let queued = run_submit(
+                &pos,
+                &mut lost_transport,
+                submit_request(queued_id, 1500),
+            )
+            .await
+            .unwrap();
+            assert_eq!(queued.status, CommandStatus::AwaitingOutcome, "{queued:?}");
+            assert!(queued.receipt.is_none());
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+            assert_eq!(count(&pos, intents, queued_id).await, 1);
+            assert_eq!(count(&pos, receipts, queued_id).await, 0);
+            assert_eq!(count(&pms, entries, queued_id).await, 1);
+            assert_eq!(count(&pos, granted_binding, queued_id).await, 1);
+            assert_eq!(count(&pos, foreign_binding, queued_id).await, 0);
+            assert_eq!(due(&pms).await, 1500);
+
+            let mut other_authority = submit_authority();
+            other_authority.user_id = UserId::new("user-2").unwrap();
+            let mut other_transport = sealed_transport(port);
+            let denied = submit_pos_room_charge(
+                &pos,
+                &mut other_transport,
+                &other_authority,
+                &submit_request(queued_id, 1500),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied.code, "INSTALLATION_PAIR_NOT_FOUND");
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+            assert_eq!(count(&pos, intents, queued_id).await, 1);
+            assert_eq!(count(&pos, receipts, queued_id).await, 0);
+            assert_eq!(count(&pms, entries, queued_id).await, 1);
+            assert_eq!(count(&pos, granted_binding, queued_id).await, 1);
+            assert_eq!(count(&pos, foreign_binding, queued_id).await, 0);
+            assert_eq!(due(&pms).await, 1500);
+
+            let mut transport = sealed_transport(port);
+            let admitted = run_submit(
+                &pos,
+                &mut transport,
+                submit_request(fresh_id, 1500),
+            )
+            .await
+            .unwrap();
+            assert_eq!(admitted.status, CommandStatus::Confirmed, "{admitted:?}");
+            assert_eq!(
+                admitted.receipt.as_ref().unwrap().command_id,
+                fresh_id
+            );
+            assert_eq!(admitted.receipt.as_ref().unwrap().kind, "charge_to_room");
+            assert_eq!(
+                admitted.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(seen_log(&seen), vec![post.clone(), post]);
+            assert_eq!(count(&pos, intents, fresh_id).await, 1);
+            assert_eq!(count(&pos, receipts, fresh_id).await, 1);
+            assert_eq!(count(&pms, entries, fresh_id).await, 1);
+            assert_eq!(count(&pos, granted_binding, fresh_id).await, 1);
+            assert_eq!(count(&pos, foreign_binding, fresh_id).await, 0);
+            assert_eq!(due(&pms).await, 3000);
+        })
+        .await
+    })
+    .await;
+}
