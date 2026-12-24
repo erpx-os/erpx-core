@@ -9,7 +9,10 @@ use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
     effective_authority::AuthorizedWorkContext,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::{
+        HoldingWorkspaceRequest, WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact,
+        assignment_applies,
+    },
 };
 use erpx_organization_server::public::organization_access::{
     OrganizationAccessActor, OrganizationAccessData, OrganizationAccessHttpBackend,
@@ -37,6 +40,16 @@ fn scope() -> BusinessError {
         "ORGANIZATION_SCOPE_REQUIRED",
         "Choose the current authorized Company workspace.",
     )
+}
+
+fn require_applies(
+    assignment: &WorkAssignmentFact,
+    workspace: &WorkspaceLineageFact,
+) -> Result<(), BusinessError> {
+    if !assignment_applies(assignment, workspace) {
+        return Err(scope());
+    }
+    Ok(())
 }
 
 fn unavailable() -> BusinessError {
@@ -157,6 +170,7 @@ fn access_actor(current: &AuthorizedWorkContext) -> Result<OrganizationAccessAct
     let selected = current.selection();
     let workspace = selected.workspace();
     let assignment = selected.assignment();
+    require_applies(assignment, workspace)?;
     let scope = match assignment.scope_kind {
         WorkScopeKind::Holding => OrganizationScopeKind::Holding,
         WorkScopeKind::Branch => OrganizationScopeKind::Branch,
@@ -321,6 +335,10 @@ impl<C: Clock + Send + Sync + 'static> PositionMoveService<C> {
                         {
                             return Err(scope().into());
                         }
+                        require_applies(
+                            current.selection().assignment(),
+                            current.selection().workspace(),
+                        )?;
                         let mut ports = PgPositionMoves::new(connection);
                         action(&mut ports, current, clock.as_ref()).await
                     })
@@ -519,5 +537,60 @@ pub fn position_target(
         holding_slug,
         origin,
         backend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, RecordId, UserId};
+
+    fn assignment(
+        company_id: &str,
+        scope_kind: WorkScopeKind,
+        node: Option<&str>,
+    ) -> WorkAssignmentFact {
+        WorkAssignmentFact {
+            id: AssignmentId::new("grant").unwrap(),
+            user_id: UserId::new("user").unwrap(),
+            company_id: CompanyId::new(company_id).unwrap(),
+            role: "people_manager".into(),
+            modules: vec![],
+            scope_kind,
+            scope_node_id: node.map(|id| RecordId::new(id).unwrap()),
+            version: 1,
+            valid_from: 0,
+            valid_until: 2_000,
+            revoked: false,
+        }
+    }
+
+    fn workspace(company_id: &str, branch: Option<&str>) -> WorkspaceLineageFact {
+        WorkspaceLineageFact {
+            company_id: CompanyId::new(company_id).unwrap(),
+            branch_id: branch.map(|id| RecordId::new(id).unwrap()),
+            department_id: None,
+            branch_slug: None,
+            department_slug: None,
+        }
+    }
+
+    #[test]
+    fn applies_gate_denies_foreign_company_and_branch() {
+        let selected = workspace("company", Some("branch"));
+        let foreign = assignment("foreign", WorkScopeKind::Holding, None);
+        assert_eq!(
+            require_applies(&foreign, &selected).unwrap_err().code,
+            "ORGANIZATION_SCOPE_REQUIRED"
+        );
+        let other_branch = assignment("company", WorkScopeKind::Branch, Some("other"));
+        assert_eq!(
+            require_applies(&other_branch, &selected).unwrap_err().code,
+            "ORGANIZATION_SCOPE_REQUIRED"
+        );
+        let own_branch = assignment("company", WorkScopeKind::Branch, Some("branch"));
+        assert!(require_applies(&own_branch, &selected).is_ok());
+        let holding_scope = assignment("company", WorkScopeKind::Holding, None);
+        assert!(require_applies(&holding_scope, &selected).is_ok());
     }
 }
