@@ -9,9 +9,6 @@
 //! exact configuration and the Agent owner owns policy/statement/cost
 //! decisions. The ERPX internal Holding is never a customer target.
 //!
-//! Mutations verify with `Apply` (`platform.commercial.manage` plus fresh
-//! MFA), except typed `SetEnabled(false)` incident disable, which reuses
-//! the read operation plus `can_manage`; all re-verify via `require_current`.
 use erpx_agent_server::public::gateway::{
     AiGatewayCostInput, AiGatewayHttpBackend, AiGatewayHttpCommand, AiGatewayHttpCommandRequest,
     AiGatewayHttpFuture, AiGatewayHttpReadRequest, AiGatewayHttpTarget, AiGatewayRow,
@@ -600,7 +597,7 @@ impl AiGatewayHttpBackend for AiGatewayBackend {
                                 control_connection,
                                 proof,
                                 hint.as_deref(),
-        CurrentPlatformCommercialAuthority, PlatformCommercialOperation,
+                                PlatformCommercialOperation::Apply,
                                 now,
                             )
                             .await?;
