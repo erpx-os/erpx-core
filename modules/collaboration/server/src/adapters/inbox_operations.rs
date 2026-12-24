@@ -1448,7 +1448,7 @@ mod tests {
             "SOURCE_RECORD_CHANGED",
             "Source record changed.",
         );
-        assert_eq!(task_visible(Err(conflict)), Err(conflict));
+        assert_eq!(task_visible(Err(conflict.clone())), Err(conflict));
         assert_eq!(task_visible(Err(storage())), Err(storage()));
     }
 }
