@@ -7409,11 +7409,11 @@ fn people_access_error(error: BusinessError) -> Response {
 }
 
 #[cfg(feature = "existing-business")]
-struct ProjectWorkerStartupBackend {
-    policy: Arc<AccountPolicy>,
-    authorizer: Arc<HoldingWorkAuthorizer>,
-    holding_id: HoldingId,
-    company: CompanyId,
+pub(crate) struct ProjectWorkerStartupBackend {
+    pub(crate) policy: Arc<AccountPolicy>,
+    pub(crate) authorizer: Arc<HoldingWorkAuthorizer>,
+    pub(crate) holding_id: HoldingId,
+    pub(crate) company: CompanyId,
 }
 
 #[cfg(feature = "existing-business")]

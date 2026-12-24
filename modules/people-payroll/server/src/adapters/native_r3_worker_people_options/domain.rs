@@ -44,6 +44,22 @@ pub fn unavailable() -> BusinessError {
     )
 }
 
+pub fn hr_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "HR_SETTINGS_FORBIDDEN",
+        "Your role cannot access this HR setting.",
+    )
+}
+
+pub fn scope_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PROJECT_WORKER_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
 /// Bounded Company identity validation. The value travels only as a bind
 /// parameter; this check rejects anything that could be mistaken for SQL.
 pub fn valid_id(value: &str) -> bool {

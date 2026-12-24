@@ -3804,16 +3804,62 @@ pub fn mount(
     );
 
     // People & Payroll: project worker-startup people options.
+    let mut worker_people_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let Some(company) = config.holding_company(&holding.registration.holding_id) else {
+            continue;
+        };
+        let company = CompanyId::new(&company)
+            .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_WORKER_PEOPLE_INVALID")?;
+        #[cfg(feature = "existing-business")]
+        let authority: Arc<
+            dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupAuthority,
+        > = Arc::new(crate::private_development_api::ProjectWorkerStartupBackend {
+            policy: config.account_policy(),
+            authorizer: Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_WORKER_PEOPLE_INVALID")?,
+            ),
+            holding_id: holding.registration.holding_id.clone(),
+            company,
+        });
+        #[cfg(not(feature = "existing-business"))]
+        {
+            let _ = &company;
+        }
+        #[cfg(not(feature = "existing-business"))]
+        let authority: Arc<
+            dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupAuthority,
+        > = Arc::new(
+            erpx_people_payroll_server::public::native_r3_project_worker_startup::UnconfiguredWorkerStartupAuthority,
+        );
+        worker_people_targets.push((
+            erpx_people_payroll_server::public::native_r3_worker_people_options::WorkerPeopleOptionsTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+            },
+            Arc::new(
+                erpx_people_payroll_server::public::native_r3_worker_people_options::PgWorkerPeopleOptionsRead::new(
+                    pools[i + 1].clone(),
+                ),
+            ) as Arc<
+                dyn erpx_people_payroll_server::public::native_r3_worker_people_options::WorkerPeopleOptionsRead,
+            >,
+            authority,
+        ));
+    }
     router = router.merge(
-        erpx_people_payroll_server::public::native_r3_worker_people_options::router(
-            config.holdings.iter().enumerate().map(|(i, holding)| (
-                erpx_people_payroll_server::public::native_r3_worker_people_options::WorkerPeopleOptionsTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                },
-                pools[i + 1].clone(),
-            )).collect(),
-        ).map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_WORKER_PEOPLE_INVALID")?,
+        erpx_people_payroll_server::public::native_r3_worker_people_options::router_with_authority(
+            worker_people_targets,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_WORKER_PEOPLE_INVALID")?,
     );
 
     {

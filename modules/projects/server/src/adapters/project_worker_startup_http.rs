@@ -105,10 +105,16 @@ pub fn project_worker_startup_router_with_authority(
             .collect(),
     )?;
     let people =
-        erpx_people_payroll_server::public::native_r3_worker_people_options::router_with_reader(
+        erpx_people_payroll_server::public::native_r3_worker_people_options::router_with_authority(
             targets
                 .iter()
-                .map(|(target, _authority)| (people_target(target), target.people.clone()))
+                .map(|(target, authority)| {
+                    (
+                        people_target(target),
+                        target.people.clone(),
+                        authority.clone(),
+                    )
+                })
                 .collect(),
         )?;
     Ok(startup.merge(people))
@@ -391,6 +397,66 @@ mod tests {
         }
     }
 
+    struct FixedAuthority(WorkerStartupActor);
+
+    impl WorkerStartupAuthority for FixedAuthority {
+        fn authorize<'a>(
+            &'a self,
+            _request: &'a WorkerStartupAuthorityRequest,
+        ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+            let actor = self.0.clone();
+            Box::pin(async move { Ok(actor) })
+        }
+    }
+
+    struct RecordingPeople(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl WorkerPeopleOptionsRead for RecordingPeople {
+        fn people<'a>(
+            &'a self,
+            company: &'a str,
+            _: &'a str,
+        ) -> PeopleFuture<'a, Vec<WorkerPersonOption>> {
+            self.0.lock().unwrap().push(company.to_owned());
+            Box::pin(async move {
+                Ok(vec![WorkerPersonOption {
+                    id: "p-1".into(),
+                    legal_name: "Ada".into(),
+                    version: 3,
+                    engagement_id: "e-1".into(),
+                    engagement_version: 2,
+                }])
+            })
+        }
+    }
+
+    fn actor(permissions: Vec<String>) -> WorkerStartupActor {
+        WorkerStartupActor {
+            company_id: "acme-co".into(),
+            user_id: "u-1".into(),
+            assignment_id: "a-1".into(),
+            iam: json!({}),
+            permissions,
+            role: String::new(),
+            branch_id: None,
+            department_id: None,
+            authority: None,
+            assignment_scope_kind: String::new(),
+            assignment_scope_node_id: None,
+        }
+    }
+
+    fn target_with_people(people: Arc<dyn WorkerPeopleOptionsRead>) -> ProjectWorkerStartupTarget {
+        ProjectWorkerStartupTarget { people, ..target() }
+    }
+
+    fn full_router_with(
+        target: ProjectWorkerStartupTarget,
+        authority: Arc<dyn WorkerStartupAuthority>,
+    ) -> Router {
+        super::project_worker_startup_router_with_authority(vec![(target, authority)]).unwrap()
+    }
+
     fn full_router() -> Router {
         super::project_worker_startup_router_with_authority(vec![(
             target(),
@@ -443,13 +509,13 @@ mod tests {
 
     fn get(path: &str, extra: &str) -> String {
         format!(
-            "GET {path} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nConnection: close\r\n{extra}\r\n"
+            "GET {path} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nx-erpx-context-permissions: people.manage,organization.manage\r\nConnection: close\r\n{extra}\r\n"
         )
     }
 
     fn post(path: &str, body: &str, extra: &str) -> String {
         format!(
-            "POST {path} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nx-erpx-context-permissions: people.manage,organization.manage\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
             body.len()
         )
     }
@@ -545,6 +611,49 @@ mod tests {
         .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"], json!({"id": "case-1", "status": "cancelled"}));
+    }
+
+    #[tokio::test]
+    async fn people_leg_denies_org_only_and_zero_perm_actors() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        for permissions in [vec!["organization.manage".to_owned()], Vec::new()] {
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let router = full_router_with(
+                target_with_people(Arc::new(RecordingPeople(seen.clone()))),
+                Arc::new(FixedAuthority(actor(permissions))),
+            );
+            let (code, body) = serve(router, get(&format!("{base}/people?query=Ada"), "")).await;
+            assert_eq!(code, 403);
+            assert_eq!(body["error"]["code"], "HR_SETTINGS_FORBIDDEN");
+            assert!(seen.lock().unwrap().is_empty());
+        }
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = full_router_with(
+            target_with_people(Arc::new(RecordingPeople(seen.clone()))),
+            Arc::new(FixedAuthority(actor(vec![
+                "people.manage".into(),
+                "organization.manage".into(),
+            ]))),
+        );
+        let (code, body) = serve(router, get(&format!("{base}/people?query=Ada"), "")).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["people"][0]["legalName"], "Ada");
+        assert_eq!(seen.lock().unwrap().as_slice(), ["acme-co"]);
+    }
+
+    #[tokio::test]
+    async fn unconfigured_router_denies_people_leg() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            get(&format!("{base}/people?query=Ada"), ""),
+        )
+        .await;
+        assert_eq!(code, 503);
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_WORKER_STARTUP_UNAVAILABLE"
+        );
     }
 
     #[tokio::test]
