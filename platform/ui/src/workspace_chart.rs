@@ -254,6 +254,44 @@ pub struct ChartGrant {
     permissions: Vec<String>,
     valid: bool,
     expires_at: Option<i64>,
+    user_id: Option<String>,
+    company_id: Option<String>,
+    role: Option<String>,
+    branch_slug: Option<String>,
+    department_slug: Option<String>,
+    scope_key: Option<String>,
+}
+
+fn work_company(work: &erpx_client::WorkContext) -> Option<&str> {
+    work.company_id().or_else(|| work.company_slug())
+}
+
+fn scope_of(parts: [Option<&str>; 5]) -> Option<String> {
+    let mut scope = String::new();
+    for part in parts.into_iter().flatten() {
+        if part.trim().is_empty() {
+            return None;
+        }
+        scope.push_str(&part.len().to_string());
+        scope.push(':');
+        scope.push_str(part);
+        scope.push(':');
+    }
+    if scope.is_empty() {
+        None
+    } else {
+        Some(scope)
+    }
+}
+
+fn work_scope(work: &erpx_client::WorkContext) -> Option<String> {
+    scope_of([
+        work.user_id(),
+        work_company(work),
+        work.role(),
+        work.branch_slug(),
+        work.department_slug(),
+    ])
 }
 
 impl ChartGrant {
@@ -262,7 +300,18 @@ impl ChartGrant {
             permissions,
             valid,
             expires_at,
+            user_id: None,
+            company_id: None,
+            role: None,
+            branch_slug: None,
+            department_slug: None,
+            scope_key: None,
         }
+    }
+
+    pub fn scope_key(mut self, scope_key: impl Into<String>) -> Self {
+        self.scope_key = Some(scope_key.into());
+        self
     }
 
     pub fn live(permissions: Vec<String>) -> Self {
@@ -278,11 +327,82 @@ impl ChartGrant {
         if !work.valid() || expires_at <= now_ms {
             return None;
         }
-        Some(Self::new(
-            work.permissions().to_vec(),
-            true,
-            Some(expires_at),
-        ))
+        let company = work_company(work);
+        Some(Self {
+            permissions: work.permissions().to_vec(),
+            valid: true,
+            expires_at: Some(expires_at),
+            user_id: work.user_id().map(str::to_owned),
+            company_id: company.map(str::to_owned),
+            role: work.role().map(str::to_owned),
+            branch_slug: work.branch_slug().map(str::to_owned),
+            department_slug: work.department_slug().map(str::to_owned),
+            scope_key: company.map(str::to_owned),
+        })
+    }
+
+    pub fn matches_work(&self, work: &erpx_client::WorkContext, now_ms: i64) -> bool {
+        if !self.is_live(now_ms)
+            || !work.valid()
+            || self.expires_at != work.expires_at()
+            || !work.expires_at().is_some_and(|expires| expires > now_ms)
+            || self.permissions.as_slice() != work.permissions()
+        {
+            return false;
+        }
+        let company = work_company(work);
+        let exact = self.user_id.as_deref() == work.user_id()
+            && self.company_id.as_deref() == company
+            && self.role.as_deref() == work.role()
+            && self.branch_slug.as_deref() == work.branch_slug()
+            && self.department_slug.as_deref() == work.department_slug();
+        if exact && self.scope_key.as_deref() == company {
+            return true;
+        }
+        let consistent = (self.user_id.is_none() || self.user_id.as_deref() == work.user_id())
+            && (self.company_id.is_none() || self.company_id.as_deref() == company)
+            && (self.role.is_none() || self.role.as_deref() == work.role())
+            && (self.branch_slug.is_none()
+                || self.branch_slug.as_deref() == work.branch_slug())
+            && (self.department_slug.is_none()
+                || self.department_slug.as_deref() == work.department_slug());
+        let populated = work.user_id().is_some_and(|value| !value.trim().is_empty())
+            && company.is_some_and(|value| !value.trim().is_empty())
+            && work.role().is_some_and(|value| !value.trim().is_empty())
+            && work.branch_slug().is_some_and(|value| !value.trim().is_empty())
+            && work
+                .department_slug()
+                .is_some_and(|value| !value.trim().is_empty());
+        (exact || (consistent && populated))
+            && work_scope(work)
+                .is_some_and(|scope| self.scope_key.as_deref() == Some(scope.as_str()))
+    }
+
+    pub fn is_bound(&self) -> bool {
+        let Some(scope) = self.scope_key.as_deref() else {
+            return false;
+        };
+        if scope.trim().is_empty()
+            || scope.trim() != scope
+            || scope.chars().count() > MAX_LABEL_CHARS
+            || scope.chars().any(char::is_control)
+        {
+            return false;
+        }
+        if self.company_id.as_deref() == Some(scope) {
+            return true;
+        }
+        let identity = [
+            self.user_id.as_deref(),
+            self.company_id.as_deref(),
+            self.role.as_deref(),
+            self.branch_slug.as_deref(),
+            self.department_slug.as_deref(),
+        ];
+        if identity.iter().all(Option::is_none) {
+            return true;
+        }
+        scope_of(identity).is_some_and(|own| own == scope)
     }
 
     pub fn permissions(&self) -> &[String] {
@@ -319,9 +439,11 @@ fn failure_text(message: &str, grant: Option<&ChartGrant>, now_ms: Option<i64>) 
 }
 
 fn grant_usable(grant: Option<&ChartGrant>, now_ms: Option<i64>) -> Option<ChartGrant> {
-    let grant = grant
-        .cloned()
-        .unwrap_or_else(|| ChartGrant::live(Vec::new()));
+    let grant = match grant {
+        Some(grant) if grant.is_bound() => grant.clone(),
+        Some(_) => return None,
+        None => ChartGrant::live(Vec::new()),
+    };
     let live = match now_ms {
         Some(now) => grant.is_live(now),
         None => grant.valid && grant.expires_at.is_none(),
@@ -356,12 +478,38 @@ pub fn authorized_chart(
     Some(allowed)
 }
 
+pub fn authorized_chart_for_work(
+    chart: &Chart,
+    grant: Option<&ChartGrant>,
+    work: &erpx_client::WorkContext,
+    now_ms: i64,
+) -> Option<Chart> {
+    let grant = grant?;
+    if !grant.matches_work(work, now_ms) {
+        return None;
+    }
+    authorized_chart(chart, Some(grant), Some(now_ms))
+}
+
 fn visible_chart(
     chart: &Chart,
     grant: Option<&ChartGrant>,
     now_ms: Option<i64>,
 ) -> Result<Option<Chart>, ChartError> {
     let Some(allowed) = authorized_chart(chart, grant, now_ms) else {
+        return Ok(None);
+    };
+    validate(&allowed)?;
+    Ok(Some(allowed))
+}
+
+fn visible_chart_for_work(
+    chart: &Chart,
+    grant: Option<&ChartGrant>,
+    work: &erpx_client::WorkContext,
+    now_ms: i64,
+) -> Result<Option<Chart>, ChartError> {
+    let Some(allowed) = authorized_chart_for_work(chart, grant, work, now_ms) else {
         return Ok(None);
     };
     validate(&allowed)?;
@@ -390,6 +538,7 @@ pub fn series_from_values(
                 if !label_ok(point_label) {
                     return Err(ChartError::EmptyLabel(id.clone()));
                 }
+                return Err(ChartError::NotAggregate(point_label.clone()));
             }
             _ => return Err(ChartError::NotAggregate(point_label.clone())),
         }
@@ -413,20 +562,25 @@ pub fn bounds(chart: &Chart) -> Option<(i64, i64)> {
 }
 
 pub fn summary(chart: &Chart) -> String {
-    let points: usize = chart.series.iter().map(|series| series.points.len()).sum();
+    let shown: Vec<&Series> = chart
+        .series
+        .iter()
+        .filter(|series| !series.points.is_empty())
+        .collect();
+    let points: usize = shown.iter().map(|series| series.points.len()).sum();
     let noun = if points == 1 { "point" } else { "points" };
     match chart.unit.as_deref() {
         Some(unit) => format!(
             "{}: {} series, {} {} ({unit})",
             chart.title,
-            chart.series.len(),
+            shown.len(),
             points,
             noun
         ),
         None => format!(
             "{}: {} series, {} {}",
             chart.title,
-            chart.series.len(),
+            shown.len(),
             points,
             noun
         ),
@@ -444,13 +598,29 @@ pub fn summary_for(
         .map(|shown| summary(&shown))
 }
 
+pub fn summary_for_work(
+    chart: &Chart,
+    grant: Option<&ChartGrant>,
+    work: &erpx_client::WorkContext,
+    now_ms: i64,
+) -> Option<String> {
+    visible_chart_for_work(chart, grant, work, now_ms)
+        .ok()
+        .flatten()
+        .map(|shown| summary(&shown))
+}
+
 pub fn accessible_text(chart: &Chart) -> String {
     let unit_suffix = match chart.unit.as_deref() {
         Some(unit) => format!(" {unit}"),
         None => String::new(),
     };
     let mut text = summary(chart);
-    for series in &chart.series {
+    for series in chart
+        .series
+        .iter()
+        .filter(|series| !series.points.is_empty())
+    {
         let points: Vec<String> = series
             .points
             .iter()
@@ -467,6 +637,18 @@ pub fn accessible_text_for(
     now_ms: Option<i64>,
 ) -> Option<String> {
     visible_chart(chart, grant, now_ms)
+        .ok()
+        .flatten()
+        .map(|shown| accessible_text(&shown))
+}
+
+pub fn accessible_text_for_work(
+    chart: &Chart,
+    grant: Option<&ChartGrant>,
+    work: &erpx_client::WorkContext,
+    now_ms: i64,
+) -> Option<String> {
+    visible_chart_for_work(chart, grant, work, now_ms)
         .ok()
         .flatten()
         .map(|shown| accessible_text(&shown))
@@ -499,6 +681,18 @@ pub fn table_rows_for(
     now_ms: Option<i64>,
 ) -> Option<Vec<ChartRow>> {
     visible_chart(chart, grant, now_ms)
+        .ok()
+        .flatten()
+        .map(|shown| table_rows(&shown))
+}
+
+pub fn table_rows_for_work(
+    chart: &Chart,
+    grant: Option<&ChartGrant>,
+    work: &erpx_client::WorkContext,
+    now_ms: i64,
+) -> Option<Vec<ChartRow>> {
+    visible_chart_for_work(chart, grant, work, now_ms)
         .ok()
         .flatten()
         .map(|shown| table_rows(&shown))
@@ -801,9 +995,9 @@ fn chart_section(chart: &Chart, grant: Option<&ChartGrant>, now_ms: Option<i64>)
                         }
                     }
                     tbody {
-                        for row in &rows {
+                        for (index, row) in rows.iter().enumerate() {
                             {
-                                let rkey = format!("{}:{}", row.series, row.point);
+                                let rkey = format!("row-{index}");
                                 rsx! {
                                     tr { key: "{rkey}",
                                         td { "{row.series}" }
@@ -827,27 +1021,36 @@ pub fn WorkspaceChartView(
     grant: Option<ChartGrant>,
     now_ms: Option<i64>,
 ) -> Element {
-    let retry = if retry_allowed(grant.as_ref(), now_ms) {
-        on_retry.clone()
-    } else {
-        None
-    };
+    let usable = retry_allowed(grant.as_ref(), now_ms);
+    let retry = if usable { on_retry.clone() } else { None };
     match state {
-        ChartState::Loading => rsx! {
-            div {
-                class: "fx-empty",
-                role: "status",
-                aria_live: "polite",
-                aria_busy: "true",
-                p { class: "fx-empty-title", "Loading chart" }
-                p { class: "fx-muted", "Loading chart data." }
+        ChartState::Loading => {
+            if usable {
+                rsx! {
+                    div {
+                        class: "fx-empty",
+                        role: "status",
+                        aria_live: "polite",
+                        aria_busy: "true",
+                        p { class: "fx-empty-title", "Loading chart" }
+                        p { class: "fx-muted", "Loading chart data." }
+                    }
+                }
+            } else {
+                denied_view()
             }
-        },
-        ChartState::Empty => rsx! {
-            div { class: "fx-empty",
-                p { class: "fx-empty-title", "No data to show" }
+        }
+        ChartState::Empty => {
+            if usable {
+                rsx! {
+                    div { class: "fx-empty",
+                        p { class: "fx-empty-title", "No data to show" }
+                    }
+                }
+            } else {
+                denied_view()
             }
-        },
+        }
         ChartState::Failed(message) => match failure_text(&message, grant.as_ref(), now_ms) {
             Some(text) => failed_view(&text, &retry),
             None => denied_view(),
@@ -1012,6 +1215,10 @@ mod tests {
         .unwrap()
     }
 
+    fn bound(permissions: Vec<String>) -> ChartGrant {
+        ChartGrant::live(permissions).scope_key("co-acme")
+    }
+
     fn f(text: &str) -> f64 {
         text.parse::<f64>().unwrap()
     }
@@ -1134,38 +1341,39 @@ mod tests {
     }
 
     #[test]
-    fn missing_values_are_omitted_not_zeroed() {
+    fn missing_values_are_rejected_not_omitted() {
         let values = vec![
             ("Jan".to_owned(), Some(FieldValueView::Number(3))),
             ("Feb".to_owned(), None),
             ("Mar".to_owned(), Some(FieldValueView::Number(0))),
         ];
-        let series = series_from_values("a", "Income", &values).unwrap();
-        assert_eq!(series.points, vec![pt("Jan", 3), pt("Mar", 0)]);
+        assert_eq!(
+            series_from_values("a", "Income", &values),
+            Err(ChartError::NotAggregate("Feb".to_owned()))
+        );
         assert_eq!(
             series_from_values("a", "Income", &[("Jan".to_owned(), None)]),
-            Err(ChartError::NoPoints("a".to_owned()))
+            Err(ChartError::NotAggregate("Jan".to_owned()))
         );
-        let shown = series_from_values("b", "Refunds", &values).unwrap();
+        let stale = vec![
+            ("Jan".to_owned(), Some(FieldValueView::Number(1))),
+            ("Feb".to_owned(), None),
+            ("Mar".to_owned(), Some(FieldValueView::Number(3))),
+        ];
         assert_eq!(
-            Chart::new("c", "T", None, vec![series, shown]).map(|chart| chart.series[0].points.len()),
-            Ok(2)
+            series_from_values("b", "Refunds", &stale),
+            Err(ChartError::NotAggregate("Feb".to_owned()))
         );
-        let full = series_from_values(
-            "b",
-            "Refunds",
+        let sparse = series_from_values(
+            "a",
+            "Income",
             &[
-                ("Jan".to_owned(), Some(FieldValueView::Number(1))),
-                ("Feb".to_owned(), Some(FieldValueView::Number(2))),
-                ("Mar".to_owned(), Some(FieldValueView::Number(3))),
+                ("Jan".to_owned(), Some(FieldValueView::Number(3))),
+                ("Mar".to_owned(), Some(FieldValueView::Number(0))),
             ],
         )
         .unwrap();
-        let gapped = series_from_values("a", "Income", &values).unwrap();
-        assert_eq!(
-            Chart::new("c", "T", None, vec![gapped, full]),
-            Err(ChartError::Misaligned("b".to_owned()))
-        );
+        assert_eq!(sparse.points, vec![pt("Jan", 3), pt("Mar", 0)]);
     }
 
     #[test]
@@ -1275,6 +1483,50 @@ mod tests {
     }
 
     #[test]
+    fn empty_series_do_not_leak_into_accessible_labels() {
+        let chart = Chart {
+            id: "c".to_owned(),
+            title: "T".to_owned(),
+            unit: None,
+            permission: None,
+            series: vec![
+                sr("a", "Income", vec![pt("Jan", 3)]),
+                sr("g", "GhostLabel", vec![]),
+            ],
+        };
+        assert_eq!(
+            accessible_text(&chart),
+            "T: 1 series, 1 point; Income: Jan 3"
+        );
+        assert_eq!(summary(&chart), "T: 1 series, 1 point");
+        assert!(!accessible_text(&chart).contains("GhostLabel"));
+        let masked = Chart {
+            series: vec![
+                sr("a", "Income", vec![pt("Jan", 3)]),
+                sr("b", "Secret", vec![]).permission("refunds.read"),
+            ],
+            ..chart.clone()
+        };
+        let grant = bound(vec![]);
+        assert_eq!(
+            accessible_text_for(&masked, Some(&grant), Some(0)).as_deref(),
+            Some("T: 1 series, 1 point; Income: Jan 3")
+        );
+        assert_eq!(
+            summary_for(&masked, Some(&grant), Some(0)).as_deref(),
+            Some("T: 1 series, 1 point")
+        );
+        assert_eq!(
+            table_rows_for(&masked, Some(&grant), Some(0)),
+            Some(vec![ChartRow {
+                series: "Income".to_owned(),
+                point: "Jan".to_owned(),
+                value: 3,
+            }])
+        );
+    }
+
+    #[test]
     fn accessible_text_omits_forbidden_series_values() {
         let chart = Chart::new(
             "c",
@@ -1286,8 +1538,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let allowed =
-            authorized_chart(&chart, Some(&ChartGrant::live(vec![])), Some(0)).unwrap();
+        let allowed = authorized_chart(&chart, Some(&bound(vec![])), Some(0)).unwrap();
         let text = accessible_text(&allowed);
         assert!(text.contains("Income: Jan 3"), "{text}");
         assert!(!text.contains("987654"), "{text}");
@@ -1295,7 +1546,7 @@ mod tests {
         assert!(!table_rows(&allowed).iter().any(|row| row.value == 987_654));
         let sealed = chart.clone().permission("sales.read");
         assert_eq!(
-            visible_chart(&sealed, Some(&ChartGrant::live(vec![])), Some(0)),
+            visible_chart(&sealed, Some(&bound(vec![])), Some(0)),
             Ok(None)
         );
     }
@@ -1495,12 +1746,43 @@ mod tests {
     }
 
     #[test]
+    fn grant_binds_tenant_scope_after_scope_reduction() {
+        fn work(company: &str, permissions: Vec<String>) -> erpx_client::WorkContext {
+            erpx_client::WorkContext::new(
+                true,
+                permissions,
+                Vec::new(),
+                Some("sales_approver".to_owned()),
+                Some("bangkok".to_owned()),
+                Some("sales".to_owned()),
+                Some(60_000),
+            )
+            .with_user_id(Some("us-1".to_owned()))
+            .with_company(Some(company.to_owned()), None, None)
+        }
+        let acme = work("co-acme", vec!["sales.read".to_owned()]);
+        let other = work("co-other", vec!["sales.read".to_owned()]);
+        let bound = ChartGrant::from_work(&acme, 0).unwrap();
+        assert!(bound.matches_work(&acme, 0));
+        assert!(!bound.matches_work(&other, 0));
+        assert_ne!(bound, ChartGrant::from_work(&other, 0).unwrap());
+        let reduced = work("co-acme", vec![]);
+        assert!(!bound.matches_work(&reduced, 0));
+        let scoped = ChartGrant::new(vec!["sales.read".to_owned()], true, Some(60_000))
+            .scope_key(work_scope(&acme).unwrap());
+        assert!(scoped.matches_work(&acme, 0));
+        assert!(!scoped.matches_work(&other, 0));
+        let miskeyed = scoped.clone().scope_key(work_scope(&other).unwrap());
+        assert!(!miskeyed.matches_work(&acme, 0));
+    }
+
+    #[test]
     fn unauthorized_charts_fail_closed_without_values() {
         let guarded = sample().permission("sales.read");
-        let empty = ChartGrant::live(vec![]);
+        let empty = bound(vec![]);
         assert_eq!(authorized_chart(&guarded, Some(&empty), Some(0)), None);
         assert_eq!(authorized_chart(&guarded, None, None), None);
-        let allowed = ChartGrant::live(vec!["sales.read".to_owned()]);
+        let allowed = bound(vec!["sales.read".to_owned()]);
         assert_eq!(
             authorized_chart(&guarded, Some(&allowed), Some(0)).map(|chart| chart.id),
             Some("sales".to_owned())
@@ -1531,7 +1813,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let grant = ChartGrant::live(vec![]);
+        let grant = bound(vec![]);
         let allowed = authorized_chart(&chart, Some(&grant), Some(0)).unwrap();
         assert_eq!(allowed.series.len(), 1);
         assert_eq!(allowed.series[0].id, "a");
@@ -1544,7 +1826,7 @@ mod tests {
             }]
         );
         assert!(!summary(&allowed).contains("Refunds"));
-        let refunds = ChartGrant::live(vec!["refunds.read".to_owned()]);
+        let refunds = bound(vec!["refunds.read".to_owned()]);
         let both = authorized_chart(&chart, Some(&refunds), Some(0)).unwrap();
         assert_eq!(both.series.len(), 2);
         let sealed = chart.permission("sales.read");
@@ -1570,7 +1852,7 @@ mod tests {
             title: " ".to_owned(),
             ..sample()
         };
-        let empty = ChartGrant::live(vec![]);
+        let empty = bound(vec![]);
         assert_eq!(visible_chart(&denied, Some(&empty), Some(0)), Ok(None));
         let misaligned = Chart {
             id: "c".to_owned(),
@@ -1620,9 +1902,9 @@ mod tests {
     #[test]
     fn retry_is_suppressed_for_dead_or_expired_grants() {
         assert!(retry_allowed(None, None));
-        assert!(retry_allowed(Some(&ChartGrant::live(vec![])), Some(0)));
+        assert!(retry_allowed(Some(&bound(vec![])), Some(0)));
         assert!(!retry_allowed(Some(&ChartGrant::dead()), Some(0)));
-        let expired = ChartGrant::new(vec![], true, Some(100));
+        let expired = ChartGrant::new(vec![], true, Some(100)).scope_key("co-acme");
         assert!(!retry_allowed(Some(&expired), Some(100)));
         assert!(retry_allowed(Some(&expired), Some(99)));
         let sink = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1646,7 +1928,7 @@ mod tests {
         let expired = ChartGrant::new(vec!["sales.read".to_owned()], true, Some(100));
         assert_eq!(failure_text(message, Some(&expired), Some(100)), None);
         assert_eq!(failure_text(message, Some(&expired), None), None);
-        let live = ChartGrant::live(vec![]);
+        let live = bound(vec![]);
         assert_eq!(
             failure_text(message, Some(&live), Some(0)),
             Some(message.to_owned())
@@ -1700,7 +1982,7 @@ mod tests {
                 .permission("refunds.read"),
             ],
         };
-        let narrow = ChartGrant::live(vec![]);
+        let narrow = bound(vec![]);
         let legends = legends_for(&raw, Some(&narrow), Some(0));
         let labels: Vec<&str> = legends.iter().map(|legend| legend.label.as_str()).collect();
         assert_eq!(labels, vec!["Income"]);
@@ -1741,7 +2023,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let wide = ChartGrant::live(vec!["refunds.read".to_owned()]);
+        let wide = bound(vec!["refunds.read".to_owned()]);
         assert!(
             accessible_text_for(&aligned, Some(&wide), Some(0))
                 .unwrap()
@@ -1764,6 +2046,59 @@ mod tests {
     }
 
     #[test]
+    fn rendered_chart_redacts_forbidden_series_from_every_surface() {
+        #[derive(Clone, PartialEq)]
+        struct ChartProps {
+            chart: Chart,
+            grant: ChartGrant,
+        }
+
+        fn chart_root(props: ChartProps) -> Element {
+            let ChartProps { chart, grant } = props;
+            rsx! {
+                WorkspaceChartView {
+                    state: ChartState::Ready(chart),
+                    on_retry: Option::<EventHandler<()>>::None,
+                    grant: Some(grant),
+                    now_ms: Some(0),
+                }
+            }
+        }
+
+        let raw = Chart {
+            id: "c".to_owned(),
+            title: "T".to_owned(),
+            unit: None,
+            permission: None,
+            series: vec![
+                sr("a", "Income", vec![pt("Jan", 3), pt("Feb", 5)]),
+                sr(
+                    "b",
+                    "Secret",
+                    vec![pt("Jan", 987_654), pt("HiddenCat", 888_777)],
+                )
+                .permission("refunds.read"),
+            ],
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            chart_root,
+            ChartProps {
+                chart: raw,
+                grant: bound(vec![]),
+            },
+        );
+        let text = format!("{:?}", dom.rebuild_to_vec());
+        assert!(text.contains("Income"), "{text}");
+        assert!(text.contains("1 series, 2 points"), "{text}");
+        assert!(text.contains("Shown range: 3 to 5"), "{text}");
+        assert!(!text.contains("Secret"), "{text}");
+        assert!(!text.contains("HiddenCat"), "{text}");
+        assert!(!text.contains("987654"), "{text}");
+        assert!(!text.contains("888777"), "{text}");
+        assert!(!text.contains("2 series, 4 points"), "{text}");
+    }
+
+    #[test]
     fn aggregate_input_over_limit_and_oversized_raw_output_fail_closed() {
         let many_values: Vec<(String, Option<FieldValueView>)> = (0..=MAX_CHART_POINTS)
             .map(|index| (format!("P{index}"), Some(FieldValueView::Number(1))))
@@ -1782,7 +2117,7 @@ mod tests {
             permission: None,
             series: vec![sr("a", "Only", many_points)],
         };
-        let grant = ChartGrant::live(vec![]);
+        let grant = bound(vec![]);
         assert_eq!(accessible_text_for(&oversized, Some(&grant), Some(0)), None);
         assert_eq!(summary_for(&oversized, Some(&grant), Some(0)), None);
         assert_eq!(table_rows_for(&oversized, Some(&grant), Some(0)), None);
@@ -1819,5 +2154,422 @@ mod tests {
             series_from_values("a", "Income", &values),
             Err(ChartError::EmptyLabel("a".to_owned()))
         );
+    }
+
+    #[test]
+    fn duplicate_series_labels_render_each_fallback_row() {
+        #[derive(Clone, PartialEq)]
+        struct Props {
+            chart: Chart,
+        }
+
+        fn root(props: Props) -> Element {
+            rsx! {
+                WorkspaceChartView {
+                    state: ChartState::Ready(props.chart),
+                    on_retry: Option::<EventHandler<()>>::None,
+                    grant: Some(bound(vec![])),
+                    now_ms: Some(0),
+                }
+            }
+        }
+
+        let chart = Chart::new(
+            "c",
+            "T",
+            None,
+            vec![
+                sr("a", "Income", vec![pt("Jan", 111)]),
+                sr("b", "Income", vec![pt("Jan", 222)]),
+            ],
+        )
+        .unwrap();
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, Props { chart });
+        let text = format!("{:?}", dom.rebuild_to_vec());
+        assert!(text.contains("2 series, 2 points"), "{text}");
+        assert!(text.contains("111"), "{text}");
+        assert!(text.contains("222"), "{text}");
+    }
+
+    #[test]
+    fn rendered_chart_suppresses_tooltip_when_unauthorized_or_empty() {
+        #[derive(Clone, PartialEq)]
+        struct Props {
+            state: ChartState,
+            grant: ChartGrant,
+        }
+
+        fn root(props: Props) -> Element {
+            rsx! {
+                WorkspaceChartView {
+                    state: props.state,
+                    on_retry: Option::<EventHandler<()>>::None,
+                    grant: Some(props.grant),
+                    now_ms: Some(0),
+                }
+            }
+        }
+
+        let guarded = sample().permission("sales.read");
+        let sealed = Chart::new(
+            "c",
+            "T",
+            None,
+            vec![sr("b", "Secret", vec![pt("Jan", 987_654)]).permission("refunds.read")],
+        )
+        .unwrap();
+        let cases: Vec<(ChartState, ChartGrant, bool, &str)> = vec![
+            (
+                ChartState::Ready(guarded.clone()),
+                bound(vec!["sales.read".to_owned()]),
+                true,
+                "2 series, 4 points",
+            ),
+            (
+                ChartState::Ready(guarded),
+                bound(vec![]),
+                false,
+                "not available for your role",
+            ),
+            (
+                ChartState::Ready(sealed),
+                bound(vec![]),
+                false,
+                "not available for your role",
+            ),
+            (
+                ChartState::Empty,
+                bound(vec![]),
+                false,
+                "No data to show",
+            ),
+        ];
+        for (state, grant, shown, marker) in cases {
+            let mut dom =
+                dioxus::dioxus_vdom::VirtualDom::new_with_props(root, Props { state, grant });
+            let text = format!("{:?}", dom.rebuild_to_vec());
+            assert!(text.contains(marker), "{text}");
+            if shown {
+                assert!(text.contains("Sales: 2 series, 4 points (THB)"), "{text}");
+            } else {
+                assert!(!text.contains("2 series, 4 points"), "{text}");
+                assert!(!text.contains("1 series, 1 point"), "{text}");
+                assert!(!text.contains("987654"), "{text}");
+                assert!(!text.contains("Secret"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn rendered_chart_drops_previous_tooltip_after_grant_narrows() {
+        use crate::graph_editor::render_harness::{held, Live};
+
+        #[derive(Clone, PartialEq)]
+        struct Props {
+            held: std::rc::Rc<std::cell::RefCell<Option<Signal<(ChartState, ChartGrant)>>>>,
+            initial: (ChartState, ChartGrant),
+        }
+
+        fn root(props: Props) -> Element {
+            let live = use_signal(|| props.initial.clone());
+            *props.held.borrow_mut() = Some(live);
+            let (state, grant) = live.read().clone();
+            rsx! {
+                WorkspaceChartView {
+                    state,
+                    on_retry: Option::<EventHandler<()>>::None,
+                    grant: Some(grant),
+                    now_ms: Some(0),
+                }
+            }
+        }
+
+        let chart = Chart {
+            id: "c".to_owned(),
+            title: "T".to_owned(),
+            unit: None,
+            permission: None,
+            series: vec![
+                sr("a", "Income", vec![pt("Jan", 3), pt("Feb", 5)]),
+                sr(
+                    "b",
+                    "Secret",
+                    vec![pt("Jan", 987_654), pt("Feb", 888_777)],
+                )
+                .permission("refunds.read"),
+            ],
+        };
+        let cell = held();
+        let mut live = Live::start(
+            root,
+            Props {
+                held: cell.clone(),
+                initial: (
+                    ChartState::Ready(chart.clone()),
+                    bound(vec!["refunds.read".to_owned()]),
+                ),
+            },
+            cell,
+        );
+        let wide = live.text();
+        assert!(wide.contains("Secret"), "{wide}");
+        assert!(wide.contains("987654"), "{wide}");
+        assert!(wide.contains("2 series, 4 points"), "{wide}");
+        live.set((ChartState::Ready(chart.clone()), bound(vec![])));
+        let narrowed = live.text();
+        assert!(narrowed.contains("Income"), "{narrowed}");
+        assert!(narrowed.contains("1 series, 2 points"), "{narrowed}");
+        assert!(!narrowed.contains("2 series, 4 points"), "{narrowed}");
+        assert!(!narrowed.contains("Secret"), "{narrowed}");
+        assert!(!narrowed.contains("987654"), "{narrowed}");
+        assert!(!narrowed.contains("888777"), "{narrowed}");
+        live.set((ChartState::Empty, bound(vec![])));
+        let empty = live.text();
+        assert!(empty.contains("No data to show"), "{empty}");
+        assert!(!empty.contains("1 series, 2 points"), "{empty}");
+        assert!(!empty.contains("Secret"), "{empty}");
+        assert!(!empty.contains("987654"), "{empty}");
+        let mut wide_dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            root,
+            Props {
+                held: held(),
+                initial: (
+                    ChartState::Ready(chart.clone()),
+                    bound(vec!["refunds.read".to_owned()]),
+                ),
+            },
+        );
+        let wide_render = format!("{:?}", wide_dom.rebuild_to_vec());
+        assert!(wide_render.contains("Secret: Jan 987654"), "{wide_render}");
+        let mut narrowed_dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            root,
+            Props {
+                held: held(),
+                initial: (ChartState::Ready(chart), bound(vec![])),
+            },
+        );
+        let narrowed_render = format!("{:?}", narrowed_dom.rebuild_to_vec());
+        assert!(narrowed_render.contains("Income: Jan 3"), "{narrowed_render}");
+        assert!(
+            !narrowed_render.contains("Secret: Jan 987654"),
+            "{narrowed_render}"
+        );
+    }
+
+    #[test]
+    fn denied_refresh_renders_denied_not_empty_or_loading() {
+        #[derive(Clone, PartialEq)]
+        struct Props {
+            state: ChartState,
+            grant: ChartGrant,
+            now_ms: i64,
+        }
+
+        fn root(props: Props) -> Element {
+            rsx! {
+                WorkspaceChartView {
+                    state: props.state,
+                    on_retry: Option::<EventHandler<()>>::None,
+                    grant: Some(props.grant),
+                    now_ms: Some(props.now_ms),
+                }
+            }
+        }
+
+        let expired = ChartGrant::new(vec![], true, Some(100)).scope_key("co-acme");
+        let cases: Vec<(ChartState, ChartGrant, i64, &str, &[&str])> = vec![
+            (
+                ChartState::Empty,
+                ChartGrant::dead(),
+                0,
+                "not available for your role",
+                &["No data to show"],
+            ),
+            (
+                ChartState::Loading,
+                expired,
+                100,
+                "not available for your role",
+                &["Loading chart data."],
+            ),
+            (
+                ChartState::Failed("tenant total 987".to_owned()),
+                ChartGrant::dead(),
+                0,
+                "not available for your role",
+                &["987"],
+            ),
+            (
+                ChartState::Empty,
+                bound(vec![]),
+                0,
+                "No data to show",
+                &["not available for your role"],
+            ),
+            (
+                ChartState::Loading,
+                bound(vec![]),
+                0,
+                "Loading chart data.",
+                &["not available for your role"],
+            ),
+        ];
+        for (state, grant, now_ms, marker, hidden) in cases {
+            let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+                root,
+                Props {
+                    state,
+                    grant,
+                    now_ms,
+                },
+            );
+            let text = format!("{:?}", dom.rebuild_to_vec());
+            assert!(text.contains(marker), "{text}");
+            for stale in hidden {
+                assert!(!text.contains(stale), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn unbound_grants_fail_closed_on_all_chart_paths() {
+        let chart = sample().permission("sales.read");
+        let unbound = ChartGrant::live(vec!["sales.read".to_owned()]);
+        assert!(!unbound.is_bound());
+        assert_eq!(authorized_chart(&chart, Some(&unbound), Some(0)), None);
+        assert_eq!(accessible_text_for(&sample(), Some(&unbound), Some(0)), None);
+        assert_eq!(summary_for(&sample(), Some(&unbound), Some(0)), None);
+        assert_eq!(table_rows_for(&sample(), Some(&unbound), Some(0)), None);
+        assert!(legends_for(&sample(), Some(&unbound), Some(0)).is_empty());
+        let scoped = bound(vec!["sales.read".to_owned()]);
+        assert!(scoped.is_bound());
+        assert!(authorized_chart(&chart, Some(&scoped), Some(0)).is_some());
+        let misbound = ChartGrant::live(vec!["sales.read".to_owned()]).scope_key(" padded");
+        assert!(!misbound.is_bound());
+        assert_eq!(authorized_chart(&chart, Some(&misbound), Some(0)), None);
+    }
+
+    #[test]
+    fn tenant_change_same_permissions_cannot_reuse_chart_text() {
+        fn work(company: &str) -> erpx_client::WorkContext {
+            erpx_client::WorkContext::new(
+                true,
+                vec!["refunds.read".to_owned()],
+                Vec::new(),
+                Some("sales_approver".to_owned()),
+                Some("bangkok".to_owned()),
+                Some("sales".to_owned()),
+                Some(60_000),
+            )
+            .with_user_id(Some("us-1".to_owned()))
+            .with_company(Some(company.to_owned()), None, None)
+        }
+        let chart = Chart::new(
+            "c",
+            "T",
+            None,
+            vec![
+                sr("a", "Income", vec![pt("Jan", 3), pt("Feb", 5)]),
+                sr("b", "Secret", vec![pt("Jan", 987_654), pt("Feb", 777)])
+                    .permission("refunds.read"),
+            ],
+        )
+        .unwrap();
+        let acme = work("co-acme");
+        let other = work("co-other");
+        let grant = ChartGrant::from_work(&acme, 0).unwrap();
+        assert!(grant.is_bound());
+        let shown = accessible_text_for_work(&chart, Some(&grant), &acme, 0).unwrap();
+        assert!(shown.contains("Secret"), "{shown}");
+        assert_eq!(
+            accessible_text_for_work(&chart, Some(&grant), &other, 0),
+            None
+        );
+        assert_eq!(summary_for_work(&chart, Some(&grant), &other, 0), None);
+        assert_eq!(table_rows_for_work(&chart, Some(&grant), &other, 0), None);
+        assert_eq!(
+            authorized_chart_for_work(&chart, Some(&grant), &other, 0),
+            None
+        );
+        assert!(table_rows_for_work(&chart, Some(&grant), &acme, 0).is_some());
+    }
+
+    #[test]
+    fn empty_aggregation_and_true_zero_never_show_previous_scope_data() {
+        assert_eq!(
+            series_from_values("a", "Income", &[]),
+            Err(ChartError::NoPoints("a".to_owned()))
+        );
+        let zero = series_from_values(
+            "a",
+            "Income",
+            &[("Jan".to_owned(), Some(FieldValueView::Number(0)))],
+        )
+        .unwrap();
+        assert_eq!(zero.points, vec![pt("Jan", 0)]);
+        #[derive(Clone, PartialEq)]
+        struct Props {
+            state: ChartState,
+            grant: ChartGrant,
+        }
+
+        fn root(props: Props) -> Element {
+            rsx! {
+                WorkspaceChartView {
+                    state: props.state,
+                    on_retry: Option::<EventHandler<()>>::None,
+                    grant: Some(props.grant),
+                    now_ms: Some(0),
+                }
+            }
+        }
+
+        let chart = Chart::new(
+            "c",
+            "T",
+            None,
+            vec![
+                sr("a", "Income", vec![pt("Jan", 0)]),
+                sr("b", "Secret", vec![pt("Jan", 987_654)]).permission("refunds.read"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            accessible_text_for(&chart, Some(&bound(vec![])), Some(0)).as_deref(),
+            Some("T: 1 series, 1 point; Income: Jan 0")
+        );
+        assert_eq!(
+            accessible_text_for(&chart, Some(&ChartGrant::dead()), Some(0)),
+            None
+        );
+        let cases: Vec<(ChartState, ChartGrant, &str, &[&str])> = vec![
+            (
+                ChartState::Ready(chart.clone()),
+                bound(vec![]),
+                "Income: Jan 0",
+                &["Secret", "987654"],
+            ),
+            (
+                ChartState::Ready(chart),
+                ChartGrant::dead(),
+                "not available for your role",
+                &["Jan 0", "Secret", "987654"],
+            ),
+            (
+                ChartState::Empty,
+                bound(vec![]),
+                "No data to show",
+                &["Jan 0", "Secret", "987654"],
+            ),
+        ];
+        for (state, grant, marker, hidden) in cases {
+            let mut dom =
+                dioxus::dioxus_vdom::VirtualDom::new_with_props(root, Props { state, grant });
+            let text = format!("{:?}", dom.rebuild_to_vec());
+            assert!(text.contains(marker), "{text}");
+            for stale in hidden {
+                assert!(!text.contains(stale), "{text}");
+            }
+        }
     }
 }

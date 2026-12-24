@@ -210,7 +210,7 @@ mod tests {
         let mut hidden = input();
         hidden.authorized_fields.remove("hours");
         let error = project_approved_chart(&menu(), &hidden, &["hours".to_owned()]).unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         assert!(!error.message.contains("987"));
     }
 

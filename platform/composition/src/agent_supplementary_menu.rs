@@ -351,6 +351,21 @@ async fn run_permission_impact<P: SupplementaryMenuPorts>(
     input: &MenuPermissionImpactHttpInput,
 ) -> Result<PermissionImpact, P::Error> {
     let draft = parse_menu_definition(&input.definition, &context.approved_extension_fields)?;
+    if draft.id == menu_id && draft.company_id == context.company_id {
+        if let Some(current) = ports.published(menu_id, &context.company_id).await? {
+            if current.id == menu_id
+                && current.company_id == context.company_id
+                && current.state != MenuDefinitionState::Published
+            {
+                return Err(BusinessError::new(
+                    erpx_platform_shared_server::public::FailureKind::NotFound,
+                    "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION",
+                    "Preview permission impact only after a published version exists to compare against.",
+                )
+                .into());
+            }
+        }
+    }
     permission_impact_http(ports, context, menu_id, &draft).await
 }
 
@@ -449,9 +464,10 @@ fn require_approved(
 }
 
 fn stored_author(actor_id: Option<&str>) -> Option<String> {
-    actor_id
-        .filter(|actor| !actor.trim().is_empty())
-        .map(str::to_owned)
+    actor_id.and_then(|actor| {
+        let actor = actor.trim();
+        (!actor.is_empty()).then(|| actor.to_owned())
+    })
 }
 
 fn pending_hidden(context: &MenuPublishContext) -> bool {
@@ -477,9 +493,10 @@ fn visible_for_read(
     roles: &BTreeSet<String>,
     visible_menu_ids: &BTreeSet<String>,
 ) -> bool {
-    visible_menu_ids.contains("*")
-        || visible_menu_ids.contains(&definition.id)
-        || !read_fields(definition, roles, false).is_empty()
+    definition.state == MenuDefinitionState::Published
+        && (visible_menu_ids.contains("*")
+            || visible_menu_ids.contains(&definition.id)
+            || !read_fields(definition, roles, false).is_empty())
 }
 
 fn redact_published(
@@ -1294,13 +1311,12 @@ mod submission_context_tests {
         collect_published_page, definition_qualifies, derive_write_authorized, parse_permissions,
         parse_roles, pending_hidden, permitted_fields, placements, read_context, redact_published,
         require_approved, run_permission_impact, run_published_workspace, run_submission_read,
-        sanitize, stored_author,
-        valid_extension_field, visible_grants,
+        sanitize, stored_author, valid_extension_field, visible_grants,
     };
     use erpx_agent_server::public::supplementary_menu::{
         MenuDefinition, MenuDefinitionState, MenuDraftRecord, MenuField, MenuFieldKind,
-        MenuPublishGate, MenuStorageBinding, StoredMenuSubmission, SupplementaryMenuPorts,
-        decode_menu_cursor,
+        MenuPublishGate, MenuStorageBinding,
+        StoredMenuSubmission, SupplementaryMenuPorts, decode_menu_cursor,
     };
     use erpx_agent_server::public::supplementary_menu_http::MenuPermissionImpactHttpInput;
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
@@ -1490,6 +1506,10 @@ mod submission_context_tests {
     #[test]
     fn stored_author_keeps_only_nonblank_actor() {
         assert_eq!(stored_author(Some("editor-1")), Some("editor-1".to_owned()));
+        assert_eq!(
+            stored_author(Some("  editor-1  ")),
+            Some("editor-1".to_owned())
+        );
         assert_eq!(stored_author(Some("")), None);
         assert_eq!(stored_author(Some("  ")), None);
         assert_eq!(stored_author(None), None);
@@ -1787,6 +1807,50 @@ mod submission_context_tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn redact_published_denies_unpublished_for_stale_role_and_grant() {
+        for state in [MenuDefinitionState::Disabled, MenuDefinitionState::Draft] {
+            let mut unpublished = definition();
+            unpublished.state = state;
+            assert!(
+                redact_published(
+                    unpublished.clone(),
+                    "menu-1",
+                    "co-1",
+                    &set(&["managers"]),
+                    &BTreeSet::new(),
+                    false,
+                )
+                .is_none(),
+                "{state:?}"
+            );
+            assert!(
+                redact_published(
+                    unpublished.clone(),
+                    "menu-1",
+                    "co-1",
+                    &set(&["auditors"]),
+                    &set(&["menu-1"]),
+                    false,
+                )
+                .is_none(),
+                "{state:?}"
+            );
+            assert!(
+                redact_published(
+                    unpublished,
+                    "menu-1",
+                    "co-1",
+                    &set(&["auditors"]),
+                    &set(&["*"]),
+                    false,
+                )
+                .is_none(),
+                "{state:?}"
+            );
+        }
     }
 
     #[test]
@@ -2297,6 +2361,36 @@ mod submission_context_tests {
         assert!(closed.items.is_empty());
     }
 
+    #[tokio::test]
+    async fn list_and_direct_link_deny_rolled_back_menu_for_latest_role() {
+        let mut rolled_back = named_definition("menu-1", "Rolled back", true);
+        rolled_back.state = MenuDefinitionState::Disabled;
+        let mut draft = named_definition("menu-3", "Draft", true);
+        draft.state = MenuDefinitionState::Draft;
+        let live = named_definition("menu-2", "Live", true);
+        let mut fake = ListFake {
+            published: vec![rolled_back.clone(), live.clone(), draft.clone()],
+        };
+        let mut context = list_context();
+        context.visible_menu_ids = set(&["*"]);
+        let roles = set(&["managers"]);
+        let page = collect_published_page(&mut fake, &context, &roles, None, false)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["menu-2"]);
+        assert!(
+            redact_published(rolled_back, "menu-1", "co-1", &roles, &set(&["*"]), false)
+                .is_none()
+        );
+        assert!(
+            redact_published(draft, "menu-3", "co-1", &roles, &set(&["*"]), false).is_none()
+        );
+        assert!(
+            redact_published(live, "menu-2", "co-1", &roles, &set(&["*"]), false).is_some()
+        );
+    }
+
     #[test]
     fn read_context_derives_visible_records_and_money_from_permissions() {
         let base = list_context();
@@ -2784,6 +2878,34 @@ mod submission_context_tests {
         );
     }
 
+    #[tokio::test]
+    async fn permission_impact_denies_newly_unpublished_current() {
+        let backend = impact_backend();
+        let context = backend
+            .context(
+                &impact_headers("agent.menu.publish,agent.menu.visible:menu-1"),
+                "acme",
+            )
+            .unwrap();
+        let mut unpublished = definition();
+        unpublished.state = MenuDefinitionState::Disabled;
+        let mut fake = ImpactFake {
+            published: vec![unpublished],
+            stored: vec![stored(1, "note")],
+        };
+        let input = MenuPermissionImpactHttpInput {
+            definition: narrowed_draft(),
+        };
+        let error = run_permission_impact(&mut fake, &context, "menu-1", &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION");
+        assert_eq!(
+            error.kind,
+            erpx_platform_shared_server::public::FailureKind::NotFound
+        );
+    }
+
     fn workspace_document(
         field_name: &str,
     ) -> erpx_agent_server::public::workspace_revision::WorkspaceDocument {
@@ -2918,6 +3040,38 @@ mod submission_context_tests {
             .unwrap()
             .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn published_workspace_hides_rolled_back_menu_for_stale_grant_and_role() {
+        let backend = impact_backend();
+        let context = backend
+            .context(&context_headers(Some("agent.menu.visible:*")), "acme")
+            .unwrap();
+        for state in [MenuDefinitionState::Disabled, MenuDefinitionState::Draft] {
+            let mut rolled_back = definition();
+            rolled_back.state = state;
+            let mut fake = ImpactFake {
+                published: vec![rolled_back],
+                stored: vec![stored(1, "note")],
+            };
+            assert!(
+                run_published_workspace(
+                    &mut fake,
+                    &context,
+                    &BTreeSet::new(),
+                    &set(&["managers"]),
+                    "menu-1",
+                    Some(workspace_document("note")),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "{state:?}"
+            );
+        }
     }
 
     struct NoLookupFake;
@@ -3326,6 +3480,34 @@ mod submission_context_tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "MENU_NOT_VISIBLE");
+    }
+
+    #[tokio::test]
+    async fn submission_export_fails_closed_for_rolled_back_definition() {
+        for state in [MenuDefinitionState::Disabled, MenuDefinitionState::Draft] {
+            let mut rolled_back = definition();
+            rolled_back.state = state;
+            let mut fake = ImpactFake {
+                published: vec![rolled_back],
+                stored: vec![stored_record()],
+            };
+            let mut base = list_context();
+            base.visible_menu_ids = set(&["menu-1"]);
+            let error = run_submission_read(
+                &mut fake,
+                &base,
+                &BTreeSet::new(),
+                &set(&["managers"]),
+                "menu-1",
+                1,
+                true,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "MENU_NOT_VISIBLE", "{state:?}");
+        }
     }
 
     #[tokio::test]

@@ -58,28 +58,10 @@ pub struct ApprovedChart {
     pub series: Vec<ApprovedChartSeries>,
 }
 
-fn chart_invalid(message: &'static str) -> BusinessError {
-    BusinessError::invalid("WORKSPACE_CHART_INVALID", message)
-}
-
-fn chart_hidden() -> BusinessError {
+fn chart_rejected() -> BusinessError {
     BusinessError::invalid(
-        "WORKSPACE_CHART_HIDDEN_FIELD",
-        "Aggregate only over supplementary menu fields readable in this scope.",
-    )
-}
-
-fn chart_not_aggregate() -> BusinessError {
-    BusinessError::invalid(
-        "WORKSPACE_CHART_NOT_AGGREGATE",
-        "Aggregate only over numeric supplementary menu fields.",
-    )
-}
-
-fn chart_unapproved() -> BusinessError {
-    BusinessError::invalid(
-        "WORKSPACE_CHART_UNAPPROVED_FIELD",
-        "Aggregate only over approved extension field bindings.",
+        "WORKSPACE_CHART_INVALID",
+        "Aggregate only over approved supplementary menu fields readable in this scope.",
     )
 }
 
@@ -189,6 +171,12 @@ fn effective_field(node: &DocumentNode) -> Option<String> {
 
 fn effective_label(node: &DocumentNode) -> Option<String> {
     node.label.clone().or_else(|| prop_text(node, "label"))
+}
+
+fn field_readable(field: &MenuField, input: &WorkspaceProjectionInput) -> bool {
+    input.authorized_fields.contains(&field.name)
+        && field.read_permitted(&input.actor_roles)
+        && (field.kind != MenuFieldKind::Money || input.money_allowed)
 }
 
 fn field_permitted(field: &MenuField, input: &WorkspaceProjectionInput) -> bool {
@@ -535,49 +523,47 @@ pub fn project_approved_chart(
     if menu.state != MenuDefinitionState::Published {
         return Err(menu_not_published());
     }
+    if input.expected_menu_version != menu.version {
+        return Err(menu_version_mismatch());
+    }
     if requested.is_empty() || requested.len() > MAX_CHART_SERIES {
-        return Err(chart_invalid("Provide between 1 and 8 approved chart fields."));
+        return Err(chart_rejected());
     }
     let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
-    menu.validate_approved(&approved)?;
     let mut owned = menu.clone();
     owned.materialize_audiences();
+    let mut seen = BTreeSet::new();
+    let mut fields = Vec::with_capacity(requested.len());
+    for name in requested {
+        if !identifier(name) || !seen.insert(name.as_str()) {
+            return Err(chart_rejected());
+        }
+        let Some(field) = owned.fields.iter().find(|field| &field.name == name) else {
+            return Err(chart_rejected());
+        };
+        if !field_readable(field, input) {
+            return Err(chart_rejected());
+        }
+        if !matches!(field.kind, MenuFieldKind::Number | MenuFieldKind::Money) {
+            return Err(chart_rejected());
+        }
+        fields.push(field);
+    }
+    menu.validate_approved(&approved)?;
     let visible = owned.visible_values(
-        &input.approved_extension_fields,
+        approved.fields(),
         &input.actor_roles,
         &input.authorized_fields,
         input.money_allowed,
         false,
         &input.stored_values,
     )?;
-    let mut seen = BTreeSet::new();
-    let mut series = Vec::new();
-    for name in requested {
-        if !identifier(name) || !seen.insert(name.as_str()) {
-            return Err(chart_invalid(
-                "Provide unique snake_case approved chart field names.",
-            ));
-        }
-        let Some(field) = owned.fields.iter().find(|field| &field.name == name) else {
-            return Err(chart_invalid(
-                "Provide approved chart fields from the supplementary menu.",
-            ));
-        };
-        if !approved.contains(&field.extension_field) {
-            return Err(chart_unapproved());
-        }
-        if !field_permitted(field, input) {
-            return Err(chart_hidden());
-        }
-        if !matches!(field.kind, MenuFieldKind::Number | MenuFieldKind::Money) {
-            return Err(chart_not_aggregate());
-        }
+    let mut series = Vec::with_capacity(fields.len());
+    for field in fields {
         let Some(MenuSubmissionValue::Number(value) | MenuSubmissionValue::Money(value)) =
-            visible.get(name)
+            visible.get(&field.name)
         else {
-            return Err(chart_invalid(
-                "Provide an approved aggregate value for every chart field.",
-            ));
+            return Err(chart_rejected());
         };
         series.push(ApprovedChartSeries {
             id: field.name.clone(),
@@ -880,7 +866,7 @@ mod tests {
         changed.materialize_audiences();
         let error = project_approved_chart(&changed, &base_input(), &["hours".to_owned()])
             .unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         assert!(!error.message.contains("987"), "{}", error.message);
         let chart = project_approved_chart(&changed, &input, &["hours".to_owned()]).unwrap();
         assert_eq!(chart.series[0].points[0].value, 987);
@@ -1304,20 +1290,20 @@ mod tests {
             &["hours".to_owned(), "amount".to_owned()],
         )
         .unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         assert!(!error.message.contains("500"), "{}", error.message);
         let mut input = base_input();
         input.money_allowed = false;
         let error =
             project_approved_chart(&menu(), &input, &["amount".to_owned()]).unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         let mut staff_menu = menu();
         staff_menu.fields[1].read_audience = vec!["managers".to_owned()];
         let mut input = base_input();
         input.actor_roles = ["staff".to_owned()].into_iter().collect();
         let error =
             project_approved_chart(&staff_menu, &input, &["hours".to_owned()]).unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         assert!(!error.message.contains("987"), "{}", error.message);
     }
 
@@ -1325,7 +1311,7 @@ mod tests {
     fn chart_rejects_non_numeric_unknown_unapproved_and_duplicate_fields() {
         let error =
             project_approved_chart(&menu(), &base_input(), &["note".to_owned()]).unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_NOT_AGGREGATE");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         let error =
             project_approved_chart(&menu(), &base_input(), &["salary".to_owned()]).unwrap_err();
         assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
@@ -1367,15 +1353,54 @@ mod tests {
             &["hours".to_owned(), "amount".to_owned()],
         )
         .unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         assert!(!error.message.contains("SecretAmountLabel"), "{}", error.message);
         assert!(!error.message.contains("500"), "{}", error.message);
         let mut input = base_input();
         input.authorized_fields.remove("note");
         let error =
             project_approved_chart(&menu(), &input, &["note".to_owned()]).unwrap_err();
-        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
         assert!(!error.message.contains("hello-note"), "{}", error.message);
+    }
+
+    #[test]
+    fn chart_failures_are_indistinguishable_and_leak_no_metadata() {
+        let mut secret_menu = menu();
+        secret_menu.fields[2].label = "SecretAmountLabel".to_owned();
+        let mut hidden = base_input();
+        hidden.authorized_fields.remove("amount");
+        let hidden_mixed = project_approved_chart(
+            &secret_menu,
+            &hidden,
+            &["hours".to_owned(), "amount".to_owned()],
+        )
+        .unwrap_err();
+        let hidden_first = project_approved_chart(
+            &secret_menu,
+            &hidden,
+            &["amount".to_owned(), "hours".to_owned()],
+        )
+        .unwrap_err();
+        let unknown =
+            project_approved_chart(&secret_menu, &hidden, &["salary".to_owned()]).unwrap_err();
+        let non_numeric =
+            project_approved_chart(&secret_menu, &hidden, &["note".to_owned()]).unwrap_err();
+        let mut missing = base_input();
+        missing.stored_values.remove("hours");
+        let missing_value =
+            project_approved_chart(&secret_menu, &missing, &["hours".to_owned()]).unwrap_err();
+        for error in [&hidden_first, &unknown, &non_numeric, &missing_value] {
+            assert_eq!(error.code, hidden_mixed.code);
+            assert_eq!(error.message, hidden_mixed.message);
+        }
+        for leaked in ["amount", "SecretAmountLabel", "500", "987", "hello-note"] {
+            assert!(
+                !hidden_mixed.message.contains(leaked),
+                "{leaked} in {}",
+                hidden_mixed.message
+            );
+        }
     }
 
     #[test]
@@ -1576,6 +1601,27 @@ mod tests {
             .stored_values
             .insert("amount".to_owned(), json!(999999));
         let chart = project_approved_chart(&menu(), &input, &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, 987);
+    }
+
+    #[test]
+    fn chart_rejects_menu_version_pin_mismatch_without_leaking_row() {
+        let mut stale = base_input();
+        stale.expected_menu_version = 9;
+        let error =
+            project_approved_chart(&menu(), &stale, &["hours".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PROJECTION_MENU_VERSION_MISMATCH");
+        assert!(!error.message.contains("987"), "{}", error.message);
+        let mut denied = stale;
+        denied.actor_id = Some("other-1".to_owned());
+        assert_eq!(
+            project_approved_chart(&menu(), &denied, &["hours".to_owned()])
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let chart =
+            project_approved_chart(&menu(), &base_input(), &["hours".to_owned()]).unwrap();
         assert_eq!(chart.series[0].points[0].value, 987);
     }
 
