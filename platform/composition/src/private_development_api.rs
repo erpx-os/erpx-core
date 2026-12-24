@@ -14635,6 +14635,14 @@ async fn assemble_checked(
                 onboarding_enabled,
                 clock.clone(),
             ));
+        let manage_erpx_account_backend =
+            Arc::new(crate::manage_erpx::ManageErpxAccountBackend::new(
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                pools[0].clone(),
+                onboarding_enabled,
+                clock.clone(),
+            ));
         let mut agent_evidence_targets = Vec::new();
         let mut records_context_targets = Vec::new();
         let mut records_details_targets = Vec::new();
@@ -19505,7 +19513,8 @@ async fn assemble_checked(
                                 ),
                                 Arc::new(SharedClock(clock.clone())),
                             )),
-                        )),
+                        )
+                        .with_verified_account(manage_erpx_account_backend.clone())),
                     },
                 );
                 manage_erpx_command_targets.push(
