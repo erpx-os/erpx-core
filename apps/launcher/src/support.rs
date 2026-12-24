@@ -2,13 +2,18 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_support_product_ui::{
-    CaseList, CaseRecord, CustomerPortalList, CustomerPortalRecord, DeskList, DeskNew,
-    DeskNewGuard, DeskRecord, HttpSupportPort, IncidentList, IncidentRecord, PortalList,
-    PortalRecord, ServiceTeamList, ServiceTeamRecord, SessionList, SessionRecord, SlaList,
-    SlaRecord, SupportHome, SupportPort, TicketList, TicketNewFromSource, TicketRecord,
-    desk_request_kind,
+    CaseList, CaseRecord, CaseRecordSection, CustomerPortalList, CustomerPortalRecord, DeskList,
+    DeskNew, DeskNewGuard, DeskRecord, DeskRecordSection, HttpSupportPort, IncidentList,
+    IncidentRecord, IncidentRecordSection, PortalList, PortalRecord, ServiceTeamList,
+    ServiceTeamRecord, ServiceTeamRecordSection, SessionList, SessionRecord,
+    SessionRecordSection, SlaList, SlaRecord, SlaRecordSection, SupportHome, SupportPort,
+    TicketList, TicketNewFromSource, TicketRecord, TicketRecordSection, desk_request_kind,
 };
 
+use crate::role_choice::{
+    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleOption, RolePort, RoleWrap, go,
+    launch_path, pick_still_valid, role_query, roles_revoked, visible_options,
+};
 use crate::select::{Gate, gate, record_section_query_ok};
 
 #[derive(Clone)]
@@ -43,6 +48,7 @@ enum Screen {
     ServiceTeamRecord,
     CustomerPortal,
     CustomerPortalRecord,
+    RoleChoice,
 }
 
 impl Screen {
@@ -91,6 +97,7 @@ impl Screen {
             Screen::ServiceTeamRecord => "sup-service-team-record",
             Screen::CustomerPortal => "sup-customer-portal",
             Screen::CustomerPortalRecord => "sup-customer-portal-record",
+            Screen::RoleChoice => "sup-role-choice",
         }
     }
 
@@ -117,6 +124,7 @@ impl Screen {
             Screen::ServiceTeamRecord => "Service team record",
             Screen::CustomerPortal => "Customer portal",
             Screen::CustomerPortalRecord => "Customer portal record",
+            Screen::RoleChoice => "Work role",
         }
     }
 
@@ -175,12 +183,83 @@ fn case_query_ok(raw: &str) -> bool {
     record_section_query_ok(raw, &["overview"])
 }
 
+fn incident_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+fn incident_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
 fn session_section_ok(section: &str) -> bool {
     section == "overview"
 }
 
 fn session_query_ok(raw: &str) -> bool {
     record_section_query_ok(raw, &["overview"])
+}
+
+fn desk_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+fn desk_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn ticket_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+fn ticket_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn sla_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+fn sla_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn service_team_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+fn service_team_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn portal_ticket_id(raw: &str) -> Option<Option<String>> {
+    let Some(query) = raw
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, query)| query)
+    else {
+        return Some(None);
+    };
+    let mut seen: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if decode_key(key) != "ticketId" {
+            continue;
+        }
+        if seen.is_some() {
+            return None;
+        }
+        seen = Some(clean_id(&decode_key(value))?);
+    }
+    Some(seen)
+}
+
+fn portal_query_ok(raw: &str) -> bool {
+    portal_ticket_id(raw).is_some()
 }
 
 fn stamp(key: &mut String, value: &str) {
@@ -228,28 +307,30 @@ fn port_scope(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
-    Ticket(String),
+    Ticket(String, Option<String>),
     DeskList,
     CaseList,
     IncidentList,
     SessionList,
     SlaList,
-    PortalList,
-    Desk(String),
+    PortalList(Option<String>),
+    Desk(String, Option<String>),
     DeskNew { kind: String, from: String },
     SourceNew {
         kind: String,
         id: String,
         version: String,
     },
-    Case(String),
-    Incident(String),
-    Session(String),
-    Sla(String),
-    ServiceTeam(String),
+    Case(String, Option<String>),
+    Incident(String, Option<String>),
+    Session(String, Option<String>),
+    Sla(String, Option<String>),
+    ServiceTeam(String, Option<String>),
     PortalRecord(String),
     CustomerPortalList,
     CustomerPortal(String),
+    RoleChoice(RoleEntry),
+    Launch(RoleEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,6 +354,24 @@ fn strip_launcher_base(raw: &str) -> &str {
     raw
 }
 
+fn customer_portal_query_ok(raw: &str) -> bool {
+    let raw = strip_launcher_base(raw);
+    let (before, fragment) = match raw.split_once('#') {
+        Some((before, value)) => (before, Some(value)),
+        None => (raw, None),
+    };
+    if before.contains('?') {
+        return false;
+    }
+    match fragment {
+        None => true,
+        Some(value) => value
+            .strip_prefix("support-ticket-")
+            .and_then(clean_id)
+            .is_some_and(|id| Some(id.as_str()) == value.strip_prefix("support-ticket-")),
+    }
+}
+
 fn customer_portal_entry(slug: &str, raw: &str) -> Option<Entry> {
     let (before_fragment, fragment) = match raw.split_once('#') {
         Some((before, value)) => (before, Some(value)),
@@ -293,7 +392,9 @@ fn customer_portal_entry(slug: &str, raw: &str) -> Option<Entry> {
                 Some(value) => Some(
                     value
                         .strip_prefix("support-ticket-")
-                        .and_then(clean_id)
+                        .and_then(|candidate| {
+                            clean_id(candidate).filter(|id| id.as_str() == candidate)
+                        })
                         .map(|id| Entry::Link(Link::CustomerPortal(id)))
                         .unwrap_or(Entry::Unavailable),
                 ),
@@ -308,6 +409,46 @@ fn customer_portal_entry(slug: &str, raw: &str) -> Option<Entry> {
     }
 }
 
+fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
+    let Some(query) = query else {
+        return Entry::Unavailable;
+    };
+    let Some(role) = role_query(&format!("?{query}")) else {
+        return Entry::Unavailable;
+    };
+    if role.next.split('/').nth(2) != Some(slug) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::RoleChoice(role))
+}
+
+fn launch_entry_for(slug: &str, query: Option<&str>) -> Entry {
+    let Some(query) = query else {
+        return Entry::Unavailable;
+    };
+    let Some(role) = role_query(&format!("?{query}")) else {
+        return Entry::Unavailable;
+    };
+    if role.next.split('/').nth(2) != Some(slug) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::Launch(role))
+}
+
+fn continued_entry(slug: &str, entry: Entry, company: &str) -> Entry {
+    match entry {
+        Entry::Link(Link::Launch(role)) if role.company == company => {
+            entry_for(slug, Some(role.next.clone()))
+        }
+        Entry::Link(Link::Launch(role)) => Entry::Link(Link::RoleChoice(RoleEntry {
+            company: role.company,
+            next: role.next,
+            changed: true,
+        })),
+        other => other,
+    }
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -319,7 +460,28 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return entry;
     }
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let head = raw.split('#').next().unwrap_or_default();
+    let query = head.split_once('?').map(|(_, query)| query);
+    if path == "/choose-work-role" || path.starts_with("/choose-work-role/") {
+        if path != "/choose-work-role" {
+            return Entry::Unavailable;
+        }
+        return role_entry_for(slug, query);
+    }
+    if path == "/launch" {
+        return launch_entry_for(slug, query);
+    }
+    if path.starts_with("/launch/") {
+        return Entry::Unavailable;
+    }
     if path.starts_with("/holdings/") {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() >= 4 && parts[3] == "choose-work-role" {
+            if parts.get(2) != Some(&slug) || parts.len() != 4 {
+                return Entry::Unavailable;
+            }
+            return role_entry_for(slug, query);
+        }
         return case_entry(path, slug, &raw);
     }
     if !path.starts_with("/support/") {
@@ -346,7 +508,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         {
             return Entry::Unavailable;
         }
-        return Entry::Link(Link::Case(id.to_owned()));
+        return Entry::Link(Link::Case(id.to_owned(), Some(parts[5].to_owned())));
     }
     if parts.len() == 6
         && parts[0] == ""
@@ -362,7 +524,87 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         {
             return Entry::Unavailable;
         }
-        return Entry::Link(Link::Session(id.to_owned()));
+        return Entry::Link(Link::Session(id.to_owned(), Some(parts[5].to_owned())));
+    }
+    if parts.len() == 6
+        && parts[0] == ""
+        && parts[1] == "support"
+        && parts[2] == slug
+        && parts[3] == "incident"
+    {
+        let id = parts[4];
+        if id.trim() != id
+            || clean_id(id).is_none()
+            || !incident_section_ok(parts[5])
+            || !incident_query_ok(&raw)
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Incident(id.to_owned(), Some(parts[5].to_owned())));
+    }
+    if parts.len() == 6
+        && parts[0] == ""
+        && parts[1] == "support"
+        && parts[2] == slug
+        && parts[3] == "desk"
+    {
+        let id = parts[4];
+        if id.trim() != id
+            || clean_id(id).is_none()
+            || !desk_section_ok(parts[5])
+            || !desk_query_ok(&raw)
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Desk(id.to_owned(), Some(parts[5].to_owned())));
+    }
+    if parts.len() == 6
+        && parts[0] == ""
+        && parts[1] == "support"
+        && parts[2] == slug
+        && parts[3] == "ticket"
+    {
+        let id = parts[4];
+        if id.trim() != id
+            || clean_id(id).is_none()
+            || !ticket_section_ok(parts[5])
+            || !ticket_query_ok(&raw)
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Ticket(id.to_owned(), Some(parts[5].to_owned())));
+    }
+    if parts.len() == 6
+        && parts[0] == ""
+        && parts[1] == "support"
+        && parts[2] == slug
+        && parts[3] == "sla"
+    {
+        let id = parts[4];
+        if id.trim() != id
+            || clean_id(id).is_none()
+            || !sla_section_ok(parts[5])
+            || !sla_query_ok(&raw)
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Sla(id.to_owned(), Some(parts[5].to_owned())));
+    }
+    if parts.len() == 6
+        && parts[0] == ""
+        && parts[1] == "support"
+        && parts[2] == slug
+        && parts[3] == "service-teams"
+    {
+        let id = parts[4];
+        if id.trim() != id
+            || clean_id(id).is_none()
+            || !service_team_section_ok(parts[5])
+            || !service_team_query_ok(&raw)
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::ServiceTeam(id.to_owned(), Some(parts[5].to_owned())));
     }
     if parts.len() != 5 || parts[0] != "" || parts[1] != "support" || parts[2] != slug {
         return Entry::Unavailable;
@@ -372,13 +614,19 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Unavailable;
     }
     match parts[3] {
-        "ticket" => Entry::Link(Link::Ticket(id.to_owned())),
-        "desk" => Entry::Link(Link::Desk(id.to_owned())),
-        "case" if case_query_ok(&raw) => Entry::Link(Link::Case(id.to_owned())),
-        "incident" => Entry::Link(Link::Incident(id.to_owned())),
-        "session" if session_query_ok(&raw) => Entry::Link(Link::Session(id.to_owned())),
-        "sla" => Entry::Link(Link::Sla(id.to_owned())),
-        "service-teams" => Entry::Link(Link::ServiceTeam(id.to_owned())),
+        "ticket" if ticket_query_ok(&raw) => {
+            Entry::Link(Link::Ticket(id.to_owned(), None))
+        }
+        "desk" if desk_query_ok(&raw) => Entry::Link(Link::Desk(id.to_owned(), None)),
+        "case" if case_query_ok(&raw) => Entry::Link(Link::Case(id.to_owned(), None)),
+        "incident" if incident_query_ok(&raw) => {
+            Entry::Link(Link::Incident(id.to_owned(), None))
+        }
+        "session" if session_query_ok(&raw) => Entry::Link(Link::Session(id.to_owned(), None)),
+        "sla" if sla_query_ok(&raw) => Entry::Link(Link::Sla(id.to_owned(), None)),
+        "service-teams" if service_team_query_ok(&raw) => {
+            Entry::Link(Link::ServiceTeam(id.to_owned(), None))
+        }
         "portal" => Entry::Link(Link::PortalRecord(id.to_owned())),
         _ => Entry::Unavailable,
     }
@@ -387,6 +635,46 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
 fn case_entry(path: &str, slug: &str, raw: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
     let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    let parts: Vec<&str> = if parts.len() > 1 && parts.last() == Some(&"") {
+        let prev = parts[parts.len() - 2];
+        if prev == "service"
+            || matches!(
+                prev,
+                "cases" | "incidents" | "sessions" | "sla" | "portal"
+            )
+            || prev == "desk" && parts.get(at) == Some(&"services")
+        {
+            parts[..parts.len() - 1].to_vec()
+        } else {
+            parts
+        }
+    } else {
+        parts
+    };
+    if parts.get(at) == Some(&"services") && parts.get(at + 1) == Some(&"desk") {
+        if slug.is_empty() || parts.get(2) != Some(&slug) {
+            return Entry::Unavailable;
+        }
+        if parts.len() == at + 2 {
+            return Entry::Link(Link::DeskList);
+        }
+        if parts.len() > at + 4 {
+            return Entry::Unavailable;
+        }
+        let id = parts[at + 2];
+        if id == "new" {
+            return Entry::Nav;
+        }
+        let section = parts.get(at + 3).copied();
+        if id.trim() != id
+            || clean_id(id).is_none()
+            || section.is_some_and(|value| !desk_section_ok(value))
+            || !desk_query_ok(raw)
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Desk(id.to_owned(), section.map(|value| value.to_owned())));
+    }
     if parts.len() < at + 3
         || parts.get(at) != Some(&"customers-sales")
         || parts.get(at + 1) != Some(&"customers")
@@ -405,16 +693,25 @@ fn case_entry(path: &str, slug: &str, raw: &str) -> Entry {
         Some(&"incidents") => Some(Link::IncidentList),
         Some(&"sessions") => Some(Link::SessionList),
         Some(&"sla") => Some(Link::SlaList),
-        Some(&"portal") => Some(Link::PortalList),
+        Some(&"portal") => Some(Link::PortalList(None)),
         _ => None,
     };
     if parts.len() == at + 4 {
+        if parts[at + 3] == "portal" {
+            return match portal_ticket_id(raw) {
+                Some(ticket) => Entry::Link(Link::PortalList(ticket)),
+                None => Entry::Unavailable,
+            };
+        }
         return match bare {
             Some(link) => Entry::Link(link),
             None => Entry::Nav,
         };
     }
-    if parts.get(at + 3) != Some(&"cases") {
+    if !matches!(
+        parts.get(at + 3).copied(),
+        Some("cases" | "incidents" | "sessions" | "portal")
+    ) {
         return Entry::Nav;
     }
     let id_at = at + 4;
@@ -422,18 +719,46 @@ fn case_entry(path: &str, slug: &str, raw: &str) -> Entry {
         return Entry::Unavailable;
     }
     let id = parts[id_at];
-    if id.trim() != id || clean_id(id).is_none() || !case_query_ok(raw) {
+    if id.trim() != id || clean_id(id).is_none() {
         return Entry::Unavailable;
     }
-    if parts.len() == id_at + 2 && !case_section_ok(parts[id_at + 1]) {
-        return Entry::Unavailable;
+    let section = parts.get(id_at + 1).copied();
+    match parts[at + 3] {
+        "cases" => {
+            if !case_query_ok(raw)
+                || section.is_some_and(|value| !case_section_ok(value))
+            {
+                return Entry::Unavailable;
+            }
+            Entry::Link(Link::Case(id.to_owned(), section.map(|value| value.to_owned())))
+        }
+        "incidents" => {
+            if !incident_query_ok(raw)
+                || section.is_some_and(|value| !incident_section_ok(value))
+            {
+                return Entry::Unavailable;
+            }
+            Entry::Link(Link::Incident(id.to_owned(), section.map(|value| value.to_owned())))
+        }
+        "sessions" => {
+            if !session_query_ok(raw)
+                || section.is_some_and(|value| !session_section_ok(value))
+            {
+                return Entry::Unavailable;
+            }
+            Entry::Link(Link::Session(id.to_owned(), section.map(|value| value.to_owned())))
+        }
+        _ => {
+            if section.is_some() {
+                return Entry::Unavailable;
+            }
+            Entry::Link(Link::PortalRecord(id.to_owned()))
+        }
     }
-    Entry::Link(Link::Case(id.to_owned()))
 }
 
 #[allow(dead_code)]
 pub(crate) fn entry_path(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
     let valid_slug = |value: &str| {
         !value.is_empty()
             && value.len() <= 128
@@ -447,25 +772,135 @@ pub(crate) fn entry_path(path: &str) -> bool {
         .unwrap_or_default();
     let portal_parts: Vec<&str> = portal_path.split('/').collect();
     if let ["", "customer-portal", slug, "tickets"] = portal_parts.as_slice() {
-        return valid_slug(slug);
+        return valid_slug(slug) && customer_portal_query_ok(path);
     }
-    match parts.as_slice() {
+    let bare_parts: Vec<&str> = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split('/')
+        .collect();
+    let bare_parts: Vec<&str> = if bare_parts.len() > 1
+        && bare_parts.get(1) == Some(&"holdings")
+        && bare_parts.last() == Some(&"")
+    {
+        let prev = bare_parts[bare_parts.len() - 2];
+        if prev == "service"
+            || matches!(
+                prev,
+                "cases" | "incidents" | "sessions" | "sla" | "portal"
+            )
+            || prev == "desk"
+                && (bare_parts.get(3) == Some(&"services")
+                    || bare_parts.get(3) == Some(&"@record")
+                        && bare_parts.get(4) == Some(&"services"))
+        {
+            bare_parts[..bare_parts.len() - 1].to_vec()
+        } else {
+            bare_parts
+        }
+    } else {
+        bare_parts
+    };
+    let portal_slug = match bare_parts.as_slice() {
+        ["", "holdings", slug, "customers-sales", "customers", "service", "portal"] => {
+            Some(*slug)
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "@record",
+            "customers-sales",
+            "customers",
+            "service",
+            "portal",
+        ] => Some(*slug),
+        _ => None,
+    };
+    if let Some(slug) = portal_slug {
+        return valid_slug(slug) && portal_query_ok(path);
+    }
+    if bare_parts.as_slice() == ["", "launch"] {
+        return role_query(path).is_some();
+    }
+    match bare_parts.as_slice() {
         ["", "support", slug] => valid_slug(slug),
-        ["", "support", slug, "desk-new"] => valid_slug(slug),
         ["", "holdings", slug, "support"] => valid_slug(slug),
+        ["", "support", slug, "desk-new"] => valid_slug(slug) && desk_new_link(path).is_some(),
         ["", "support", slug, "case", id, section] => {
             valid_slug(slug)
                 && case_section_ok(section)
+                && case_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "support", slug, "incident", id, section] => {
+            valid_slug(slug)
+                && incident_section_ok(section)
+                && incident_query_ok(path)
                 && clean_id(id).is_some_and(|value| value == *id)
         }
         ["", "support", slug, "session", id, section] => {
             valid_slug(slug)
                 && session_section_ok(section)
+                && session_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "support", slug, "desk", id, section] => {
+            valid_slug(slug)
+                && desk_section_ok(section)
+                && desk_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "support", slug, "ticket", id, section] => {
+            valid_slug(slug)
+                && ticket_section_ok(section)
+                && ticket_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "support", slug, "sla", id, section] => {
+            valid_slug(slug)
+                && sla_section_ok(section)
+                && sla_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "support", slug, "service-teams", id, section] => {
+            valid_slug(slug)
+                && service_team_section_ok(section)
+                && service_team_query_ok(path)
                 && clean_id(id).is_some_and(|value| value == *id)
         }
         ["", "holdings", slug, "customers-sales", "customers", "service"] => valid_slug(slug),
         ["", "holdings", slug, "@record", "customers-sales", "customers", "service"] => {
             valid_slug(slug)
+        }
+        ["", "holdings", slug, "services", "desk"] => valid_slug(slug),
+        ["", "holdings", slug, "@record", "services", "desk"] => valid_slug(slug),
+        ["", "holdings", slug, "services", "desk", id] => {
+            valid_slug(slug)
+                && *id != "new"
+                && desk_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "services", "desk", id, section] => {
+            valid_slug(slug)
+                && *id != "new"
+                && desk_section_ok(section)
+                && desk_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "@record", "services", "desk", id] => {
+            valid_slug(slug)
+                && *id != "new"
+                && desk_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "@record", "services", "desk", id, section] => {
+            valid_slug(slug)
+                && *id != "new"
+                && desk_section_ok(section)
+                && desk_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
         }
         ["", "holdings", slug, "customers-sales", "customers", "service", child] => {
             valid_slug(slug)
@@ -491,7 +926,9 @@ pub(crate) fn entry_path(path: &str) -> bool {
                 )
         }
         ["", "holdings", slug, "customers-sales", "customers", "service", "cases", id] => {
-            valid_slug(slug) && clean_id(id).is_some_and(|value| value == *id)
+            valid_slug(slug)
+                && case_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
         }
         [
             "",
@@ -506,10 +943,13 @@ pub(crate) fn entry_path(path: &str) -> bool {
         ] => {
             valid_slug(slug)
                 && case_section_ok(section)
+                && case_query_ok(path)
                 && clean_id(id).is_some_and(|value| value == *id)
         }
         ["", "holdings", slug, "@record", "customers-sales", "customers", "service", "cases", id] => {
-            valid_slug(slug) && clean_id(id).is_some_and(|value| value == *id)
+            valid_slug(slug)
+                && case_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
         }
         [
             "",
@@ -525,7 +965,100 @@ pub(crate) fn entry_path(path: &str) -> bool {
         ] => {
             valid_slug(slug)
                 && case_section_ok(section)
+                && case_query_ok(path)
                 && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "customers-sales", "customers", "service", "incidents", id] => {
+            valid_slug(slug)
+                && incident_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "customers-sales",
+            "customers",
+            "service",
+            "incidents",
+            id,
+            section,
+        ] => {
+            valid_slug(slug)
+                && incident_section_ok(section)
+                && incident_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "@record", "customers-sales", "customers", "service", "incidents", id] => {
+            valid_slug(slug)
+                && incident_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "@record",
+            "customers-sales",
+            "customers",
+            "service",
+            "incidents",
+            id,
+            section,
+        ] => {
+            valid_slug(slug)
+                && incident_section_ok(section)
+                && incident_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "customers-sales", "customers", "service", "sessions", id] => {
+            valid_slug(slug)
+                && session_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "customers-sales",
+            "customers",
+            "service",
+            "sessions",
+            id,
+            section,
+        ] => {
+            valid_slug(slug)
+                && session_section_ok(section)
+                && session_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "@record", "customers-sales", "customers", "service", "sessions", id] => {
+            valid_slug(slug)
+                && session_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "@record",
+            "customers-sales",
+            "customers",
+            "service",
+            "sessions",
+            id,
+            section,
+        ] => {
+            valid_slug(slug)
+                && session_section_ok(section)
+                && session_query_ok(path)
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "customers-sales", "customers", "service", "portal", id] => {
+            valid_slug(slug) && clean_id(id).is_some_and(|value| value == *id)
+        }
+        ["", "holdings", slug, "@record", "customers-sales", "customers", "service", "portal", id] => {
+            valid_slug(slug) && clean_id(id).is_some_and(|value| value == *id)
         }
         ["", "support", slug, kind, id] => {
             valid_slug(slug)
@@ -540,41 +1073,51 @@ pub(crate) fn entry_path(path: &str) -> bool {
                         | "service-teams"
                         | "portal"
                 )
+                && (*kind != "desk" || desk_query_ok(path))
+                && (*kind != "case" || case_query_ok(path))
+                && (*kind != "incident" || incident_query_ok(path))
+                && (*kind != "session" || session_query_ok(path))
+                && (*kind != "ticket" || ticket_query_ok(path))
+                && (*kind != "sla" || sla_query_ok(path))
+                && (*kind != "service-teams" || service_team_query_ok(path))
                 && clean_id(id).is_some_and(|value| value == *id)
         }
         _ => false,
     }
 }
 
-fn desk_new_entry(raw: &str) -> Entry {
+fn desk_new_link(raw: &str) -> Option<(String, String)> {
     let query = raw
+        .split('#')
+        .next()
+        .unwrap_or_default()
         .split_once('?')
-        .map(|(_, query)| query.split('#').next().unwrap_or_default())
+        .map(|(_, query)| query)
         .unwrap_or_default();
     let mut kind: Option<&str> = None;
     let mut from: Option<&str> = None;
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match name {
+        match decode_key(name).as_str() {
             "kind" if kind.is_none() => kind = Some(value),
             "from" if from.is_none() => from = Some(value),
+            "kind" | "from" => return None,
             _ => {}
         }
     }
-    let Some(kind) = desk_request_kind(kind.unwrap_or_default()) else {
-        return Entry::Unavailable;
-    };
+    let kind = desk_request_kind(kind.unwrap_or_default())?;
     let from = match from.unwrap_or_default().trim() {
         "" => String::new(),
-        value => match clean_id(value) {
-            Some(id) => id,
-            None => return Entry::Unavailable,
-        },
+        value => clean_id(value)?,
     };
-    Entry::Link(Link::DeskNew {
-        kind: kind.to_owned(),
-        from,
-    })
+    Some((kind.to_owned(), from))
+}
+
+fn desk_new_entry(raw: &str) -> Entry {
+    match desk_new_link(raw) {
+        Some((kind, from)) => Entry::Link(Link::DeskNew { kind, from }),
+        None => Entry::Unavailable,
+    }
 }
 
 fn source_new_entry(slug: &str, raw: &str) -> Option<Entry> {
@@ -590,13 +1133,12 @@ fn source_new_entry(slug: &str, raw: &str) -> Option<Entry> {
     let mut fresh: Option<&str> = None;
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let decoded_name = source_query_id(name);
-        match decoded_name.as_deref() {
-            Some("sourceKind") if kind.is_none() => kind = Some(value),
-            Some("sourceId") if id.is_none() => id = Some(value),
-            Some("sourceVersion") if version.is_none() => version = Some(value),
-            Some("new") if fresh.is_none() => fresh = Some(value),
-            Some("sourceKind" | "sourceId" | "sourceVersion" | "new") => {
+        match decode_key(name).as_str() {
+            "sourceKind" if kind.is_none() => kind = Some(value),
+            "sourceId" if id.is_none() => id = Some(value),
+            "sourceVersion" if version.is_none() => version = Some(value),
+            "new" if fresh.is_none() => fresh = Some(value),
+            "sourceKind" | "sourceId" | "sourceVersion" | "new" => {
                 return Some(Entry::Unavailable);
             }
             _ => {}
@@ -661,29 +1203,35 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
     if prev == next {
         return None;
     }
+    route_target(next)
+}
+
+fn route_target(next: &Entry) -> Option<(Screen, Option<Link>)> {
     match next {
         Entry::Nav => Some((Screen::Home, None)),
         Entry::Unavailable => None,
         Entry::Link(link) => Some((
             match link {
-                Link::Ticket(_) => Screen::Ticket,
+                Link::Ticket(..) => Screen::Ticket,
                 Link::DeskList => Screen::Desk,
                 Link::CaseList => Screen::Case,
                 Link::IncidentList => Screen::Incidents,
                 Link::SessionList => Screen::Sessions,
                 Link::SlaList => Screen::Sla,
-                Link::PortalList => Screen::Portal,
-                Link::Desk(_) => Screen::DeskRecord,
+                Link::PortalList(..) => Screen::Portal,
+                Link::Desk(..) => Screen::DeskRecord,
                 Link::DeskNew { .. } => Screen::DeskNew,
                 Link::SourceNew { .. } => Screen::SourceNew,
-                Link::Case(_) => Screen::CaseRecord,
-                Link::Incident(_) => Screen::Incident,
-                Link::Session(_) => Screen::Session,
-                Link::Sla(_) => Screen::SlaRecord,
-                Link::ServiceTeam(_) => Screen::ServiceTeamRecord,
+                Link::Case(..) => Screen::CaseRecord,
+                Link::Incident(..) => Screen::Incident,
+                Link::Session(..) => Screen::Session,
+                Link::Sla(..) => Screen::SlaRecord,
+                Link::ServiceTeam(..) => Screen::ServiceTeamRecord,
                 Link::PortalRecord(_) => Screen::PortalRecord,
                 Link::CustomerPortalList => Screen::CustomerPortal,
                 Link::CustomerPortal(_) => Screen::CustomerPortalRecord,
+                Link::RoleChoice(_) => Screen::RoleChoice,
+                Link::Launch(_) => Screen::Home,
             },
             Some(link.clone()),
         )),
@@ -704,10 +1252,14 @@ fn route_action(
     prev: &Entry,
     next: &Entry,
 ) -> RouteAction {
-    let Some((target, link)) = follow(prev, next) else {
+    let Some((target, link)) = route_target(next) else {
         return RouteAction::Stay;
     };
-    if dirty && (target != current || link.as_ref() != current_link) {
+    let synced = target == current && link.as_ref() == current_link;
+    if prev == next && synced {
+        return RouteAction::Stay;
+    }
+    if dirty && !synced {
         return RouteAction::Defer(target, link);
     }
     RouteAction::Apply(target, link)
@@ -717,40 +1269,52 @@ fn apply_link(
     link: Option<Link>,
     mut ticket_text: Signal<String>,
     mut ticket_id: Signal<Option<String>>,
+    mut ticket_section: Signal<Option<String>>,
     mut desk_text: Signal<String>,
     mut desk_id: Signal<Option<String>>,
+    mut desk_section: Signal<Option<String>>,
     mut case_text: Signal<String>,
     mut case_id: Signal<Option<String>>,
+    mut case_section: Signal<Option<String>>,
     mut incident_text: Signal<String>,
     mut incident_id: Signal<Option<String>>,
+    mut incident_section: Signal<Option<String>>,
     mut session_text: Signal<String>,
     mut session_id: Signal<Option<String>>,
+    mut session_section: Signal<Option<String>>,
     mut sla_text: Signal<String>,
     mut sla_id: Signal<Option<String>>,
+    mut sla_section: Signal<Option<String>>,
     mut team_text: Signal<String>,
     mut team_id: Signal<Option<String>>,
+    mut team_section: Signal<Option<String>>,
     mut portal_text: Signal<String>,
     mut portal_id: Signal<Option<String>>,
+    mut portal_ticket: Signal<Option<String>>,
     mut desk_new: Signal<Option<(String, String)>>,
     mut customer_id: Signal<Option<String>>,
     mut source_new: Signal<Option<(String, String, String)>>,
 ) {
     match link {
-        Some(Link::Ticket(id)) => {
+        Some(Link::Ticket(id, section)) => {
             ticket_text.set(id.clone());
             ticket_id.set(Some(id));
+            ticket_section.set(section);
         }
         Some(
             Link::DeskList
             | Link::CaseList
             | Link::IncidentList
             | Link::SessionList
-            | Link::SlaList
-            | Link::PortalList,
+            | Link::SlaList,
         ) => {}
-        Some(Link::Desk(id)) => {
+        Some(Link::PortalList(ticket)) => {
+            portal_ticket.set(ticket);
+        }
+        Some(Link::Desk(id, section)) => {
             desk_text.set(id.clone());
             desk_id.set(Some(id));
+            desk_section.set(section);
         }
         Some(Link::DeskNew { kind, from }) => {
             desk_new.set(Some((kind, from)));
@@ -758,25 +1322,30 @@ fn apply_link(
         Some(Link::SourceNew { kind, id, version }) => {
             source_new.set(Some((kind, id, version)));
         }
-        Some(Link::Case(id)) => {
+        Some(Link::Case(id, section)) => {
             case_text.set(id.clone());
             case_id.set(Some(id));
+            case_section.set(section);
         }
-        Some(Link::Incident(id)) => {
+        Some(Link::Incident(id, section)) => {
             incident_text.set(id.clone());
             incident_id.set(Some(id));
+            incident_section.set(section);
         }
-        Some(Link::Session(id)) => {
+        Some(Link::Session(id, section)) => {
             session_text.set(id.clone());
             session_id.set(Some(id));
+            session_section.set(section);
         }
-        Some(Link::Sla(id)) => {
+        Some(Link::Sla(id, section)) => {
             sla_text.set(id.clone());
             sla_id.set(Some(id));
+            sla_section.set(section);
         }
-        Some(Link::ServiceTeam(id)) => {
+        Some(Link::ServiceTeam(id, section)) => {
             team_text.set(id.clone());
             team_id.set(Some(id));
+            team_section.set(section);
         }
         Some(Link::PortalRecord(id)) => {
             portal_text.set(id.clone());
@@ -786,8 +1355,131 @@ fn apply_link(
             customer_id.set(Some(id));
         }
         Some(Link::CustomerPortalList) => {}
+        Some(Link::RoleChoice(_)) | Some(Link::Launch(_)) => {}
         None => {}
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn location_path() -> Option<String> {
+    let location = web_sys::window()?.location();
+    Some(format!(
+        "{}{}{}",
+        location.pathname().ok()?,
+        location.search().unwrap_or_default(),
+        location.hash().unwrap_or_default()
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn location_path() -> Option<String> {
+    None
+}
+
+fn return_to() -> Option<String> {
+    location_path()
+}
+
+fn login_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/login")
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn pct_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push(high * 16 + low);
+                    index += 3;
+                }
+                _ => {
+                    out.push(bytes[index]);
+                    index += 1;
+                }
+            }
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_key(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push(high * 16 + low);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(raw: &str, key: &str) -> Option<String> {
+    let query = raw.split('#').next()?.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if decode_key(name) == key {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pct_decode(value));
+        }
+    }
+    found
+}
+
+fn login_next(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return Some(raw.to_owned());
+    }
+    query_param(raw, "next").filter(|value| !value.is_empty())
+}
+
+fn login_expired(raw: Option<&str>) -> Option<bool> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return None;
+    }
+    (query_param(raw, "reason").as_deref() == Some("sign_in")).then_some(true)
 }
 
 fn raw_route(slug: &str) -> Option<String> {
@@ -861,6 +1553,97 @@ fn synthesized_route(slug: &str) -> Option<String> {
         .map(|id| format!("/support/{slug}/portal/{id}"))
 }
 
+fn pct_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn has_credential_param(value: &str) -> bool {
+    let query = match value
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+    {
+        Some((_, query)) => query,
+        None => return false,
+    };
+    query.split('&').any(|pair| {
+        let name = decode_key(pair.split('=').next().unwrap_or(pair));
+        let name = name.trim();
+        ["code", "state", "token", "session_token", "error", "_rsc"]
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
+    })
+}
+
+fn account_login_href(next: Option<String>) -> String {
+    let origin = crate::select::ACCOUNT_ORIGIN;
+    match next.filter(|value| {
+        if !erpx_ui::valid_return_path(value) || has_credential_param(value) {
+            return false;
+        }
+        let decoded = pct_decode(
+            value
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split('?')
+                .next()
+                .unwrap_or_default(),
+        );
+        decoded != "/login"
+            && !matches!(
+                decoded.split('/').nth(1),
+                Some("sso" | "api" | "login" | "product-entry")
+            )
+    }) {
+        Some(next) => format!("{origin}/login?next={}", pct_encode(&next)),
+        None => format!("{origin}/login"),
+    }
+}
+
+fn sign_in_required() -> Element {
+    let front =
+        crate::select::account_origin().and_then(|origin| erpx_ui::live_front_access(&origin));
+    let raw = return_to();
+    let next = login_next(raw.as_deref());
+    let expired = login_expired(raw.as_deref());
+    match front {
+        Some(port) => rsx! {
+            div { class: "sup-root",
+                erpx_ui::Login {
+                    port: port,
+                    next: next,
+                    forgot_href: None,
+                    verify_href: None,
+                    session_expired: expired,
+                }
+            }
+        },
+        None => {
+            let href = account_login_href(next);
+            rsx! {
+                div { class: "sup-root",
+                    section { class: "sup-card", aria_label: "Support sign in required",
+                        h2 { class: "sup-h2", "Sign in required" }
+                        p { class: "sup-muted", "Sign in and choose a company workspace to open Support." }
+                        a { class: "sup-btn", href: "{href}", "Sign in to Account" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn HomeView(port: Port, slug: String) -> Element {
     SupportHome(port.0, slug)
@@ -872,8 +1655,11 @@ fn TicketsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn TicketView(port: Port, slug: String, id: String) -> Element {
-    TicketRecord(port.0, slug, id)
+fn TicketView(port: Port, slug: String, id: String, section: Option<String>) -> Element {
+    match section {
+        Some(section) => TicketRecordSection(port.0, slug, id, section),
+        None => TicketRecord(port.0, slug, id),
+    }
 }
 
 #[component]
@@ -882,8 +1668,11 @@ fn DeskView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn DeskRecordView(port: Port, slug: String, id: String) -> Element {
-    DeskRecord(port.0, slug, id)
+fn DeskRecordView(port: Port, slug: String, id: String, section: Option<String>) -> Element {
+    match section {
+        Some(section) => DeskRecordSection(port.0, slug, id, section),
+        None => DeskRecord(port.0, slug, id),
+    }
 }
 
 #[component]
@@ -908,8 +1697,11 @@ fn CaseView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn CaseRecordView(port: Port, slug: String, id: String) -> Element {
-    CaseRecord(port.0, slug, id)
+fn CaseRecordView(port: Port, slug: String, id: String, section: Option<String>) -> Element {
+    match section {
+        Some(section) => CaseRecordSection(port.0, slug, id, section),
+        None => CaseRecord(port.0, slug, id),
+    }
 }
 
 #[component]
@@ -918,8 +1710,11 @@ fn IncidentsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn IncidentView(port: Port, slug: String, id: String) -> Element {
-    IncidentRecord(port.0, slug, id)
+fn IncidentView(port: Port, slug: String, id: String, section: Option<String>) -> Element {
+    match section {
+        Some(section) => IncidentRecordSection(port.0, slug, id, section),
+        None => IncidentRecord(port.0, slug, id),
+    }
 }
 
 #[component]
@@ -928,8 +1723,11 @@ fn SessionsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn SessionView(port: Port, slug: String, id: String) -> Element {
-    SessionRecord(port.0, slug, id)
+fn SessionView(port: Port, slug: String, id: String, section: Option<String>) -> Element {
+    match section {
+        Some(section) => SessionRecordSection(port.0, slug, id, section),
+        None => SessionRecord(port.0, slug, id),
+    }
 }
 
 #[component]
@@ -938,13 +1736,24 @@ fn SlaView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn SlaRecordView(port: Port, slug: String, id: String) -> Element {
-    SlaRecord(port.0, slug, id)
+fn SlaRecordView(port: Port, slug: String, id: String, section: Option<String>) -> Element {
+    match section {
+        Some(section) => SlaRecordSection(port.0, slug, id, section),
+        None => SlaRecord(port.0, slug, id),
+    }
 }
 
 #[component]
-fn PortalView(port: Port, slug: String) -> Element {
-    PortalList(port.0, slug)
+fn PortalView(port: Port, slug: String, ticket: Option<String>) -> Element {
+    match ticket {
+        Some(id) => TicketView(TicketViewProps {
+            port,
+            slug,
+            id,
+            section: None,
+        }),
+        None => PortalList(port.0, slug),
+    }
 }
 
 #[component]
@@ -958,8 +1767,11 @@ fn ServiceTeamsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn ServiceTeamRecordView(port: Port, slug: String, id: String) -> Element {
-    ServiceTeamRecord(port.0, slug, id)
+fn ServiceTeamRecordView(port: Port, slug: String, id: String, section: Option<String>) -> Element {
+    match section {
+        Some(section) => ServiceTeamRecordSection(port.0, slug, id, section),
+        None => ServiceTeamRecord(port.0, slug, id),
+    }
 }
 
 #[component]
@@ -972,12 +1784,159 @@ fn CustomerPortalRecordView(port: Port, slug: String, id: String) -> Element {
     CustomerPortalRecord(port.0, slug, id)
 }
 
+fn role_row_key(company: &str, option: &RoleOption) -> String {
+    format!(
+        "{company}\u{1f}{}\u{1f}{}\u{1f}{}",
+        option.id, option.version, option.href
+    )
+}
+
+#[component]
+fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) -> Element {
+    let first = port.0.clone();
+    let confirm_port = port.0.clone();
+    let confirm_company = company.clone();
+    let confirm_next = next.clone();
+    let mut epoch = use_signal(|| 0u64);
+    let mut pick = use_signal(|| None::<RoleOption>);
+    let mut revision = use_signal(|| 0i64);
+    let mut failure = use_signal(String::new);
+    let mut done = use_signal(|| None::<String>);
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let got = list.read().clone();
+    let company_key = company.clone();
+    use_effect(move || {
+        if let Some(Ok(list)) = &*list.read() {
+            let held_pick = pick.read().clone();
+            if held_pick.is_some() && !pick_still_valid(list, &company_key, held_pick.as_ref()) {
+                pick.set(None);
+            }
+        }
+    });
+    let shown_options = match &got {
+        Some(Ok(list)) => visible_options(list, &company),
+        _ => Vec::new(),
+    };
+    let revoked = match &got {
+        Some(Ok(list)) => roles_revoked(list, &company),
+        _ => false,
+    };
+    let stamp = match &got {
+        Some(Ok(list)) => list.revision,
+        _ => 0,
+    };
+    let selected = pick.read().clone();
+    let pick_valid = match &got {
+        Some(Ok(list)) => pick_still_valid(list, &company, selected.as_ref()),
+        _ => false,
+    };
+    rsx! {
+        div { class: "sup-root",
+            section { class: "sup-card", aria_label: "Choose a work role",
+                h2 { class: "sup-h2", "Choose a work role" }
+                p { class: "sup-muted", "Choose the role to use in this workspace." }
+                if changed || revoked {
+                    p { class: "sup-muted", role: "alert", "{CHANGED}" }
+                }
+                if !failure.read().is_empty() {
+                    p { class: "sup-muted", role: "alert", "{failure.read().clone()}" }
+                }
+                match got {
+                    None => rsx! { p { class: "sup-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "sup-muted", role: "alert", "{error}" }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = *epoch.read();
+                                epoch.set(next.wrapping_add(1));
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(_)) if shown_options.is_empty() => rsx! {
+                        p { class: "sup-muted", role: "alert", "{NO_ROLE}" }
+                    },
+                    Some(Ok(_)) => rsx! {
+                        for option in shown_options.clone() {
+                            div { key: "{role_row_key(&company, &option)}",
+                                strong { "{option.label}" }
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    type: "button",
+                                    aria_label: "Choose {option.label}",
+                                    onclick: move |_| {
+                                        revision.set(stamp);
+                                        pick.set(Some(option.clone()));
+                                        failure.set(String::new());
+                                        done.set(None);
+                                    },
+                                    "Choose"
+                                }
+                            }
+                        }
+                    },
+                }
+                if let Some(option) = &selected {
+                    strong { "{option.label}" }
+                    if let Some(path) = done.read().clone() {
+                        a { class: "sup-btn", href: "{path}", "Open workspace" }
+                    } else {
+                        button {
+                            class: "sup-btn",
+                            type: "button",
+                            onclick: move |_| {
+                                let picked = match pick.read().clone() {
+                                    Some(picked) => picked,
+                                    None => return,
+                                };
+                                if !pick_valid {
+                                    failure.set(CHANGED.to_owned());
+                                    let next = *epoch.read();
+                                    epoch.set(next.wrapping_add(1));
+                                    pick.set(None);
+                                    return;
+                                }
+                                failure.set(String::new());
+                                match confirm_port.select(&picked.id, picked.version, *revision.read()) {
+                                    Ok(_) => {
+                                        let path = launch_path(&confirm_company, &confirm_next);
+                                        go(&path);
+                                        done.set(Some(path));
+                                    }
+                                    Err(RoleError::Conflict(_)) => {
+                                        failure.set(CHANGED.to_owned());
+                                        let next = *epoch.read();
+                                        epoch.set(next.wrapping_add(1));
+                                        pick.set(None);
+                                    }
+                                    Err(_) => failure.set(FAIL.to_owned()),
+                                }
+                            },
+                            "Use this role"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn SupportStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let _seen_route = route_tick;
     let stand = crate::select::stand("SUPPORT");
     let fallback = crate::select::context("SUPPORT");
+    let raw = raw_route(&stand.slug);
+    if login_path(raw.as_deref()) {
+        return sign_in_required();
+    }
     let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
     let held_context = crate::select::resolve_context(held_context, fallback, denied)
         .ok()
@@ -1005,17 +1964,15 @@ pub fn SupportStandalone() -> Element {
         let scoped = scoped.clone();
         move || (scoped, None::<Arc<dyn SupportPort>>)
     });
+    let mut role_memo = use_signal({
+        let scoped = scoped.clone();
+        move || (scoped, None::<Arc<dyn RolePort>>)
+    });
     let Gate::Open(context) = opened else {
-        return rsx! {
-            div { class: "sup-root",
-                section { class: "sup-card", aria_label: "Support sign in required",
-                    h2 { class: "sup-h2", "Sign in required" }
-                    p { class: "sup-muted", "Sign in and choose a company workspace to open Support." }
-                }
-            }
-        };
+        return sign_in_required();
     };
     let tenant = tenant_key(&context);
+    let user = held_user.clone().unwrap_or_default();
     let scope = scoped.expect("open gate carries a port scope");
     let current = memo.read().clone();
     if current.0.as_ref() != Some(&scope) || current.1.is_none() {
@@ -1033,67 +1990,86 @@ pub fn SupportStandalone() -> Element {
         memo.set((Some(scope.clone()), Some(built)));
     }
     let port: Arc<dyn SupportPort> = memo.read().clone().1.expect("memoized support port");
-    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
+    let role_current = role_memo.read().clone();
+    if role_current.0.as_ref() != Some(&scope) || role_current.1.is_none() {
+        let built: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
+            scope.base.clone(),
+            scope.slug.clone(),
+            scope.headers.clone(),
+            scope.context.company().to_owned(),
+            erpx_ui::live_transport(),
+        ));
+        role_memo.set((Some(scope.clone()), Some(built)));
+    }
+    let role_port: Arc<dyn RolePort> =
+        role_memo.read().clone().1.expect("memoized role port");
+    let entry = continued_entry(
+        &stand.slug,
+        entry_for(&stand.slug, raw_route(&stand.slug)),
+        context.company(),
+    );
     let slug = stand.slug;
     let linked_screen = match &entry {
-        Entry::Link(Link::Ticket(_)) => Screen::Ticket,
+        Entry::Link(Link::Ticket(..)) => Screen::Ticket,
         Entry::Link(Link::DeskList) => Screen::Desk,
         Entry::Link(Link::CaseList) => Screen::Case,
         Entry::Link(Link::IncidentList) => Screen::Incidents,
         Entry::Link(Link::SessionList) => Screen::Sessions,
         Entry::Link(Link::SlaList) => Screen::Sla,
-        Entry::Link(Link::PortalList) => Screen::Portal,
-        Entry::Link(Link::Desk(_)) => Screen::DeskRecord,
+        Entry::Link(Link::PortalList(..)) => Screen::Portal,
+        Entry::Link(Link::Desk(..)) => Screen::DeskRecord,
         Entry::Link(Link::DeskNew { .. }) => Screen::DeskNew,
         Entry::Link(Link::SourceNew { .. }) => Screen::SourceNew,
-        Entry::Link(Link::Case(_)) => Screen::CaseRecord,
-        Entry::Link(Link::Incident(_)) => Screen::Incident,
-        Entry::Link(Link::Session(_)) => Screen::Session,
-        Entry::Link(Link::Sla(_)) => Screen::SlaRecord,
-        Entry::Link(Link::ServiceTeam(_)) => Screen::ServiceTeamRecord,
+        Entry::Link(Link::Case(..)) => Screen::CaseRecord,
+        Entry::Link(Link::Incident(..)) => Screen::Incident,
+        Entry::Link(Link::Session(..)) => Screen::Session,
+        Entry::Link(Link::Sla(..)) => Screen::SlaRecord,
+        Entry::Link(Link::ServiceTeam(..)) => Screen::ServiceTeamRecord,
         Entry::Link(Link::PortalRecord(_)) => Screen::PortalRecord,
         Entry::Link(Link::CustomerPortalList) => Screen::CustomerPortal,
         Entry::Link(Link::CustomerPortal(_)) => Screen::CustomerPortalRecord,
+        Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
+        Entry::Link(Link::Launch(_)) => Screen::Home,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_ticket = match &entry {
-        Entry::Link(Link::Ticket(id)) => Some(id.clone()),
+        Entry::Link(Link::Ticket(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_desk = match &entry {
-        Entry::Link(Link::Desk(id)) => Some(id.clone()),
+        Entry::Link(Link::Desk(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_case = match &entry {
-        Entry::Link(Link::Case(id)) => Some(id.clone()),
+        Entry::Link(Link::Case(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_incident = match &entry {
-        Entry::Link(Link::Incident(id)) => Some(id.clone()),
+        Entry::Link(Link::Incident(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_session = match &entry {
-        Entry::Link(Link::Session(id)) => Some(id.clone()),
+        Entry::Link(Link::Session(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_sla = match &entry {
-        Entry::Link(Link::Sla(id)) => Some(id.clone()),
+        Entry::Link(Link::Sla(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_team = match &entry {
-        Entry::Link(Link::ServiceTeam(id)) => Some(id.clone()),
+        Entry::Link(Link::ServiceTeam(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_portal = match &entry {
         Entry::Link(Link::PortalRecord(id)) => Some(id.clone()),
         _ => None,
     };
-    let linked_desk_new = match &entry {
-        Entry::Link(Link::DeskNew { kind, from }) => Some((kind.clone(), from.clone())),
+    let linked_portal_ticket = match &entry {
+        Entry::Link(Link::PortalList(ticket)) => ticket.clone(),
         _ => None,
     };
-    let linked_customer_portal = match &entry {
-        Entry::Link(Link::CustomerPortal(id)) => Some(id.clone()),
+    let linked_desk_new = match &entry {
+        Entry::Link(Link::DeskNew { kind, from }) => Some((kind.clone(), from.clone())),
         _ => None,
     };
     let linked_source_new = match &entry {
@@ -1102,104 +2078,195 @@ pub fn SupportStandalone() -> Element {
         }
         _ => None,
     };
+    let linked_customer_portal = match &entry {
+        Entry::Link(Link::CustomerPortal(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let role_now = match &entry {
+        Entry::Link(Link::RoleChoice(role)) => Some(role.clone()),
+        _ => None,
+    };
     let mut screen = use_signal(|| linked_screen);
-    let mut ticket_text = use_signal(|| linked_ticket.clone().unwrap_or_default());
-    let mut ticket_id = use_signal(|| linked_ticket.clone());
-    let mut desk_text = use_signal(|| linked_desk.clone().unwrap_or_default());
-    let mut desk_id = use_signal(|| linked_desk.clone());
-    let mut case_text = use_signal(|| linked_case.clone().unwrap_or_default());
-    let mut case_id = use_signal(|| linked_case.clone());
-    let mut incident_text = use_signal(|| linked_incident.clone().unwrap_or_default());
-    let mut incident_id = use_signal(|| linked_incident.clone());
-    let mut session_text = use_signal(|| linked_session.clone().unwrap_or_default());
-    let mut session_id = use_signal(|| linked_session.clone());
-    let mut sla_text = use_signal(|| linked_sla.clone().unwrap_or_default());
-    let mut sla_id = use_signal(|| linked_sla.clone());
-    let mut team_text = use_signal(|| linked_team.clone().unwrap_or_default());
-    let mut team_id = use_signal(|| linked_team.clone());
+    let mut ticket_text = use_signal(|| {
+        linked_ticket
+            .clone()
+            .map(|(id, _section)| id)
+            .unwrap_or_default()
+    });
+    let mut ticket_id = use_signal(|| linked_ticket.clone().map(|(id, _section)| id));
+    let mut ticket_section =
+        use_signal(|| linked_ticket.clone().and_then(|(_id, section)| section));
+    let mut desk_text = use_signal(|| {
+        linked_desk
+            .clone()
+            .map(|(id, _section)| id)
+            .unwrap_or_default()
+    });
+    let mut desk_id = use_signal(|| linked_desk.clone().map(|(id, _section)| id));
+    let mut desk_section =
+        use_signal(|| linked_desk.clone().and_then(|(_id, section)| section));
+    let mut case_text = use_signal(|| {
+        linked_case
+            .clone()
+            .map(|(id, _section)| id)
+            .unwrap_or_default()
+    });
+    let mut case_id = use_signal(|| linked_case.clone().map(|(id, _section)| id));
+    let mut case_section =
+        use_signal(|| linked_case.clone().and_then(|(_id, section)| section));
+    let mut incident_text = use_signal(|| {
+        linked_incident
+            .clone()
+            .map(|(id, _section)| id)
+            .unwrap_or_default()
+    });
+    let mut incident_id = use_signal(|| linked_incident.clone().map(|(id, _section)| id));
+    let mut incident_section =
+        use_signal(|| linked_incident.clone().and_then(|(_id, section)| section));
+    let mut session_text = use_signal(|| {
+        linked_session
+            .clone()
+            .map(|(id, _section)| id)
+            .unwrap_or_default()
+    });
+    let mut session_id = use_signal(|| linked_session.clone().map(|(id, _section)| id));
+    let mut session_section =
+        use_signal(|| linked_session.clone().and_then(|(_id, section)| section));
+    let mut sla_text = use_signal(|| {
+        linked_sla
+            .clone()
+            .map(|(id, _section)| id)
+            .unwrap_or_default()
+    });
+    let mut sla_id = use_signal(|| linked_sla.clone().map(|(id, _section)| id));
+    let mut sla_section =
+        use_signal(|| linked_sla.clone().and_then(|(_id, section)| section));
+    let mut team_text = use_signal(|| {
+        linked_team
+            .clone()
+            .map(|(id, _section)| id)
+            .unwrap_or_default()
+    });
+    let mut team_id = use_signal(|| linked_team.clone().map(|(id, _section)| id));
+    let mut team_section =
+        use_signal(|| linked_team.clone().and_then(|(_id, section)| section));
     let mut portal_text = use_signal(|| linked_portal.clone().unwrap_or_default());
     let mut portal_id = use_signal(|| linked_portal.clone());
+    let mut portal_ticket = use_signal(|| linked_portal_ticket.clone());
     let desk_new = use_signal(|| linked_desk_new.clone());
     let customer_id = use_signal(|| linked_customer_portal.clone());
     let source_new = use_signal(|| linked_source_new.clone());
     let mut seen_entry = use_signal(|| entry.clone());
+    let mut seen_tick = use_signal(|| route_tick);
     let mut pending_route = use_signal(|| None::<(Screen, Option<Link>)>);
-    let effect_entry = entry.clone();
-    use_effect(move || {
-        let prev = seen_entry.read().clone();
-        if prev != effect_entry {
-            seen_entry.set(effect_entry.clone());
-            let current = *screen.peek();
-            let current_link = match current {
-                Screen::Ticket => ticket_id.peek().clone().map(Link::Ticket),
-                Screen::Desk => Some(Link::DeskList),
-                Screen::Case => Some(Link::CaseList),
-                Screen::Incidents => Some(Link::IncidentList),
-                Screen::Sessions => Some(Link::SessionList),
-                Screen::Sla => Some(Link::SlaList),
-                Screen::Portal => Some(Link::PortalList),
-                Screen::DeskRecord => desk_id.peek().clone().map(Link::Desk),
-                Screen::DeskNew => desk_new
-                    .peek()
-                    .clone()
-                    .map(|(kind, from)| Link::DeskNew { kind, from }),
-                Screen::SourceNew => source_new
-                    .peek()
-                    .clone()
-                    .map(|(kind, id, version)| Link::SourceNew { kind, id, version }),
-                Screen::CaseRecord => case_id.peek().clone().map(Link::Case),
-                Screen::Incident => incident_id.peek().clone().map(Link::Incident),
-                Screen::Session => session_id.peek().clone().map(Link::Session),
-                Screen::SlaRecord => sla_id.peek().clone().map(Link::Sla),
-                Screen::ServiceTeamRecord => {
-                    team_id.peek().clone().map(Link::ServiceTeam)
-                }
-                Screen::PortalRecord => portal_id.peek().clone().map(Link::PortalRecord),
-                Screen::CustomerPortalRecord => {
-                    customer_id.peek().clone().map(Link::CustomerPortal)
-                }
+    let prev_entry = seen_entry.read().clone();
+    if prev_entry != entry || *seen_tick.read() != route_tick {
+        seen_tick.set(route_tick);
+        if prev_entry != entry {
+            seen_entry.set(entry.clone());
+        }
+        let current = *screen.peek();
+        let current_link = match current {
+            Screen::Ticket => ticket_id
+                .peek()
+                .clone()
+                .map(|id| Link::Ticket(id, ticket_section.peek().clone())),
+            Screen::Desk => Some(Link::DeskList),
+            Screen::Case => Some(Link::CaseList),
+            Screen::Incidents => Some(Link::IncidentList),
+            Screen::Sessions => Some(Link::SessionList),
+            Screen::Sla => Some(Link::SlaList),
+            Screen::Portal => Some(Link::PortalList(portal_ticket.peek().clone())),
+            Screen::DeskRecord => desk_id
+                .peek()
+                .clone()
+                .map(|id| Link::Desk(id, desk_section.peek().clone())),
+            Screen::DeskNew => desk_new
+                .peek()
+                .clone()
+                .map(|(kind, from)| Link::DeskNew { kind, from }),
+            Screen::SourceNew => source_new
+                .peek()
+                .clone()
+                .map(|(kind, id, version)| Link::SourceNew { kind, id, version }),
+            Screen::CaseRecord => case_id
+                .peek()
+                .clone()
+                .map(|id| Link::Case(id, case_section.peek().clone())),
+            Screen::Incident => incident_id
+                .peek()
+                .clone()
+                .map(|id| Link::Incident(id, incident_section.peek().clone())),
+            Screen::Session => session_id
+                .peek()
+                .clone()
+                .map(|id| Link::Session(id, session_section.peek().clone())),
+            Screen::SlaRecord => sla_id
+                .peek()
+                .clone()
+                .map(|id| Link::Sla(id, sla_section.peek().clone())),
+            Screen::ServiceTeamRecord => team_id
+                .peek()
+                .clone()
+                .map(|id| Link::ServiceTeam(id, team_section.peek().clone())),
+            Screen::PortalRecord => portal_id.peek().clone().map(Link::PortalRecord),
+            Screen::CustomerPortal => Some(Link::CustomerPortalList),
+            Screen::CustomerPortalRecord => {
+                customer_id.peek().clone().map(Link::CustomerPortal)
+            }
+            Screen::RoleChoice => match &prev_entry {
+                Entry::Link(link) => Some(link.clone()),
                 _ => None,
-            };
-            match route_action(
-                current,
-                current_link.as_ref(),
-                *desk_dirty.peek(),
-                &prev,
-                &effect_entry,
-            ) {
-                RouteAction::Stay => {}
-                RouteAction::Apply(target, link) => {
-                    screen.set(target);
-                    apply_link(
-                        link,
-                        ticket_text,
-                        ticket_id,
-                        desk_text,
-                        desk_id,
-                        case_text,
-                        case_id,
-                        incident_text,
-                        incident_id,
-                        session_text,
-                        session_id,
-                        sla_text,
-                        sla_id,
-                        team_text,
-                        team_id,
-                        portal_text,
-                        portal_id,
-                        desk_new,
-                        customer_id,
-                        source_new,
-                    );
-                }
-                RouteAction::Defer(target, link) => {
-                    pending_route.set(Some((target, link)));
-                    desk_pending.set(true);
-                }
+            },
+            _ => None,
+        };
+        match route_action(
+            current,
+            current_link.as_ref(),
+            *desk_dirty.peek(),
+            &prev_entry,
+            &entry,
+        ) {
+            RouteAction::Stay => {}
+            RouteAction::Apply(target, link) => {
+                screen.set(target);
+                apply_link(
+                    link,
+                    ticket_text,
+                    ticket_id,
+                    ticket_section,
+                    desk_text,
+                    desk_id,
+                    desk_section,
+                    case_text,
+                    case_id,
+                    case_section,
+                    incident_text,
+                    incident_id,
+                    incident_section,
+                    session_text,
+                    session_id,
+                    session_section,
+                    sla_text,
+                    sla_id,
+                    sla_section,
+                    team_text,
+                    team_id,
+                    team_section,
+                    portal_text,
+                    portal_id,
+                    portal_ticket,
+                    desk_new,
+                    customer_id,
+                    source_new,
+                );
+            }
+            RouteAction::Defer(target, link) => {
+                pending_route.set(Some((target, link)));
+                desk_pending.set(true);
             }
         }
-    });
+    }
     let go = Callback::new(move |target: Screen| {
         if target != Screen::DeskNew && *desk_guard.dirty.peek() {
             pending_route.set(Some((target, None)));
@@ -1216,20 +2283,28 @@ pub fn SupportStandalone() -> Element {
                     link,
                     ticket_text,
                     ticket_id,
+                    ticket_section,
                     desk_text,
                     desk_id,
+                    desk_section,
                     case_text,
                     case_id,
+                    case_section,
                     incident_text,
                     incident_id,
+                    incident_section,
                     session_text,
                     session_id,
+                    session_section,
                     sla_text,
                     sla_id,
+                    sla_section,
                     team_text,
                     team_id,
+                    team_section,
                     portal_text,
                     portal_id,
+                    portal_ticket,
                     desk_new,
                     customer_id,
                     source_new,
@@ -1240,20 +2315,29 @@ pub fn SupportStandalone() -> Element {
     let active = *screen.read();
     let ticket_value = ticket_text.read().clone();
     let open_ticket = ticket_id.read().clone();
+    let open_ticket_section = ticket_section.read().clone();
     let desk_value = desk_text.read().clone();
     let open_desk = desk_id.read().clone();
+    let open_desk_section = desk_section.read().clone();
     let case_value = case_text.read().clone();
     let open_case = case_id.read().clone();
+    let open_case_section = case_section.read().clone();
     let incident_value = incident_text.read().clone();
     let open_incident = incident_id.read().clone();
+    let open_incident_section = incident_section.read().clone();
     let session_value = session_text.read().clone();
     let open_session = session_id.read().clone();
+    let open_session_section = session_section.read().clone();
     let sla_value = sla_text.read().clone();
     let open_sla = sla_id.read().clone();
+    let open_sla_section = sla_section.read().clone();
     let team_value = team_text.read().clone();
     let open_team = team_id.read().clone();
+    let open_team_section = team_section.read().clone();
     let portal_value = portal_text.read().clone();
     let open_portal = portal_id.read().clone();
+    let open_portal_ticket = portal_ticket.read().clone();
+    let open_portal_ticket_key = open_portal_ticket.clone().unwrap_or_default();
     let open_desk_new = desk_new.read().clone();
     let open_customer_portal = customer_id.read().clone();
     let open_source_new = source_new.read().clone();
@@ -1283,7 +2367,7 @@ pub fn SupportStandalone() -> Element {
             if let Some(id) = &open_ticket {
                 rsx! {
                     div { key: "sup-ticket-{tenant}-{id}",
-                        TicketView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                        TicketView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_ticket_section.clone() }
                     }
                 }
             } else {
@@ -1299,7 +2383,7 @@ pub fn SupportStandalone() -> Element {
             if let Some(id) = &open_desk {
                 rsx! {
                     div { key: "sup-desk-record-{tenant}-{id}",
-                        DeskRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                        DeskRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_desk_section.clone() }
                     }
                 }
             } else {
@@ -1337,7 +2421,7 @@ pub fn SupportStandalone() -> Element {
             if let Some(id) = &open_case {
                 rsx! {
                     div { key: "sup-case-record-{tenant}-{id}",
-                        CaseRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                        CaseRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_case_section.clone() }
                     }
                 }
             } else {
@@ -1353,7 +2437,7 @@ pub fn SupportStandalone() -> Element {
             if let Some(id) = &open_incident {
                 rsx! {
                     div { key: "sup-incident-{tenant}-{id}",
-                        IncidentView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                        IncidentView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_incident_section.clone() }
                     }
                 }
             } else {
@@ -1369,7 +2453,7 @@ pub fn SupportStandalone() -> Element {
             if let Some(id) = &open_session {
                 rsx! {
                     div { key: "sup-session-{tenant}-{id}",
-                        SessionView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                        SessionView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_session_section.clone() }
                     }
                 }
             } else {
@@ -1385,7 +2469,7 @@ pub fn SupportStandalone() -> Element {
             if let Some(id) = &open_sla {
                 rsx! {
                     div { key: "sup-sla-record-{tenant}-{id}",
-                        SlaRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                        SlaRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_sla_section.clone() }
                     }
                 }
             } else {
@@ -1393,8 +2477,8 @@ pub fn SupportStandalone() -> Element {
             }
         }
         Screen::Portal => rsx! {
-            div { key: "{active.key()}-{tenant}",
-                PortalView { port: view.clone(), slug: slug.clone() }
+            div { key: "sup-portal-{tenant}-{open_portal_ticket_key}",
+                PortalView { port: view.clone(), slug: slug.clone(), ticket: open_portal_ticket.clone() }
             }
         },
         Screen::PortalRecord => {
@@ -1417,7 +2501,7 @@ pub fn SupportStandalone() -> Element {
             if let Some(id) = &open_team {
                 rsx! {
                     div { key: "sup-service-team-record-{tenant}-{id}",
-                        ServiceTeamRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                        ServiceTeamRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_team_section.clone() }
                     }
                 }
             } else {
@@ -1440,6 +2524,23 @@ pub fn SupportStandalone() -> Element {
                 rsx! {}
             }
         }
+        Screen::RoleChoice => rsx! {
+            match &role_now {
+                Some(role) if role.company == context.company() => rsx! {
+                    div { key: "{Screen::RoleChoice.key()}-{tenant}-{user}-{role.next}-{role.changed}",
+                        RoleChoiceView { port: RoleWrap(role_port.clone()), company: role.company.clone(), next: role.next.clone(), changed: role.changed }
+                    }
+                },
+                _ => rsx! {
+                    div { key: "{Screen::RoleChoice.key()}",
+                        section { class: "sup-card", aria_label: "Support work role link unavailable",
+                            h2 { class: "sup-h2", "Work role link unavailable" }
+                            p { class: "sup-muted", "This work role link is unavailable for the signed-in workspace. Return to Apps to choose a workspace." }
+                        }
+                    }
+                },
+            }
+        },
     };
     rsx! {
         nav { class: "sup-actions", aria_label: "Support screens",
@@ -1473,6 +2574,7 @@ pub fn SupportStandalone() -> Element {
                                     let query = ticket_text.read().trim().to_owned();
                                     if lookup_ready(&query) {
                                         ticket_id.set(Some(query));
+                                        ticket_section.set(None);
                                     }
                                 }
                             },
@@ -1486,6 +2588,7 @@ pub fn SupportStandalone() -> Element {
                             let query = ticket_text.read().trim().to_owned();
                             if lookup_ready(&query) {
                                 ticket_id.set(Some(query));
+                                ticket_section.set(None);
                             }
                         },
                         "Open ticket"
@@ -1512,6 +2615,7 @@ pub fn SupportStandalone() -> Element {
                                     let query = desk_text.read().trim().to_owned();
                                     if lookup_ready(&query) {
                                         desk_id.set(Some(query));
+                                        desk_section.set(None);
                                     }
                                 }
                             },
@@ -1525,6 +2629,7 @@ pub fn SupportStandalone() -> Element {
                             let query = desk_text.read().trim().to_owned();
                             if lookup_ready(&query) {
                                 desk_id.set(Some(query));
+                                desk_section.set(None);
                             }
                         },
                         "Open desk record"
@@ -1551,6 +2656,7 @@ pub fn SupportStandalone() -> Element {
                                     let query = case_text.read().trim().to_owned();
                                     if lookup_ready(&query) {
                                         case_id.set(Some(query));
+                                        case_section.set(None);
                                     }
                                 }
                             },
@@ -1564,6 +2670,7 @@ pub fn SupportStandalone() -> Element {
                             let query = case_text.read().trim().to_owned();
                             if lookup_ready(&query) {
                                 case_id.set(Some(query));
+                                case_section.set(None);
                             }
                         },
                         "Open case record"
@@ -1590,6 +2697,7 @@ pub fn SupportStandalone() -> Element {
                                     let query = incident_text.read().trim().to_owned();
                                     if lookup_ready(&query) {
                                         incident_id.set(Some(query));
+                                        incident_section.set(None);
                                     }
                                 }
                             },
@@ -1603,6 +2711,7 @@ pub fn SupportStandalone() -> Element {
                             let query = incident_text.read().trim().to_owned();
                             if lookup_ready(&query) {
                                 incident_id.set(Some(query));
+                                incident_section.set(None);
                             }
                         },
                         "Open incident"
@@ -1629,6 +2738,7 @@ pub fn SupportStandalone() -> Element {
                                     let query = session_text.read().trim().to_owned();
                                     if lookup_ready(&query) {
                                         session_id.set(Some(query));
+                                        session_section.set(None);
                                     }
                                 }
                             },
@@ -1642,6 +2752,7 @@ pub fn SupportStandalone() -> Element {
                             let query = session_text.read().trim().to_owned();
                             if lookup_ready(&query) {
                                 session_id.set(Some(query));
+                                session_section.set(None);
                             }
                         },
                         "Open session"
@@ -1668,6 +2779,7 @@ pub fn SupportStandalone() -> Element {
                                     let query = sla_text.read().trim().to_owned();
                                     if lookup_ready(&query) {
                                         sla_id.set(Some(query));
+                                        sla_section.set(None);
                                     }
                                 }
                             },
@@ -1681,6 +2793,7 @@ pub fn SupportStandalone() -> Element {
                             let query = sla_text.read().trim().to_owned();
                             if lookup_ready(&query) {
                                 sla_id.set(Some(query));
+                                sla_section.set(None);
                             }
                         },
                         "Open SLA record"
@@ -1746,6 +2859,7 @@ pub fn SupportStandalone() -> Element {
                                     let query = team_text.read().trim().to_owned();
                                     if lookup_ready(&query) {
                                         team_id.set(Some(query));
+                                        team_section.set(None);
                                     }
                                 }
                             },
@@ -1759,6 +2873,7 @@ pub fn SupportStandalone() -> Element {
                             let query = team_text.read().trim().to_owned();
                             if lookup_ready(&query) {
                                 team_id.set(Some(query));
+                                team_section.set(None);
                             }
                         },
                         "Open service team record"
@@ -1773,9 +2888,15 @@ pub fn SupportStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, RouteAction, Screen, case_query_ok, case_section_ok, clean_id,
-        entry_for, entry_path, follow, gate, lookup_ready, port_scope, route_action,
-        session_query_ok, session_section_ok, tenant_key,
+        Entry, Gate, Link, RouteAction, Screen, account_login_href, case_query_ok,
+        case_section_ok, clean_id, continued_entry, entry_for, entry_path, follow, gate,
+        launch_entry_for, login_expired,
+        login_next, login_path, lookup_ready, port_scope, route_action,
+        desk_query_ok, desk_section_ok, incident_query_ok, incident_section_ok, portal_query_ok,
+        role_row_key, session_query_ok,
+        service_team_query_ok, service_team_section_ok, sla_query_ok, sla_section_ok,
+        ticket_query_ok, ticket_section_ok,
+        session_section_ok, tenant_key,
     };
 
     #[test]
@@ -1809,23 +2930,23 @@ mod tests {
         assert_eq!(entry_for("acme", None), Entry::Nav);
         assert_eq!(
             entry_for("acme", Some("/support/acme/ticket/ticket-1".to_owned())),
-            Entry::Link(Link::Ticket("ticket-1".to_owned()))
+            Entry::Link(Link::Ticket("ticket-1".to_owned(), None))
         );
         assert_eq!(
             entry_for("acme", Some("/support/acme/desk/ticket-1".to_owned())),
-            Entry::Link(Link::Desk("ticket-1".to_owned()))
+            Entry::Link(Link::Desk("ticket-1".to_owned(), None))
         );
         assert_eq!(
             entry_for("acme", Some("/support/acme/case/ticket-1".to_owned())),
-            Entry::Link(Link::Case("ticket-1".to_owned()))
+            Entry::Link(Link::Case("ticket-1".to_owned(), None))
         );
         assert_eq!(
             entry_for("acme", Some("/support/acme/incident/incident-1".to_owned())),
-            Entry::Link(Link::Incident("incident-1".to_owned()))
+            Entry::Link(Link::Incident("incident-1".to_owned(), None))
         );
         assert_eq!(
             entry_for("acme", Some("/support/acme/session/session-1".to_owned())),
-            Entry::Link(Link::Session("session-1".to_owned()))
+            Entry::Link(Link::Session("session-1".to_owned(), None))
         );
         assert_eq!(
             entry_for("acme", Some("/support/acme/portal/portal-1".to_owned())),
@@ -1836,7 +2957,7 @@ mod tests {
                 "acme",
                 Some("/support/acme/ticket/ticket-1?tab=pay".to_owned())
             ),
-            Entry::Link(Link::Ticket("ticket-1".to_owned()))
+            Entry::Link(Link::Ticket("ticket-1".to_owned(), None))
         );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(
@@ -1936,6 +3057,159 @@ mod tests {
     }
 
     #[test]
+    fn login_alias_is_exact_and_reaches_the_form_without_a_scope() {
+        assert!(login_path(Some("/login")));
+        assert!(login_path(Some("/login?reason=sign_in")));
+        assert!(login_path(Some("/login?next=%2Fsupport%2Facme%2Fticket%2Ft1#top")));
+        assert!(login_path(Some("/login?connection=not-a-directory")));
+        for route in [
+            "/login/",
+            "/loginx",
+            "/LOGIN",
+            "/login/extra",
+            "/support/acme/login",
+            "/support/other/login",
+            "",
+            "/",
+        ] {
+            assert!(!login_path(Some(route)), "{route}");
+        }
+        assert!(!login_path(None));
+        assert_eq!(
+            entry_for("acme", Some("/support/other/ticket/ticket-1".to_owned())),
+            Entry::Unavailable
+        );
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let login_at = mount.find("login_path(raw.as_deref())").expect("login alias");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpSupportPort::new").expect("port");
+        assert!(login_at < gate_at && gate_at < port);
+        assert!(mount.contains("return sign_in_required();"));
+        assert!(source.contains("erpx_ui::Login"));
+        assert!(source.contains("live_front_access"));
+        assert!(source.contains("account_origin()"));
+        assert!(source.contains("next: next,"));
+        assert!(source.contains("session_expired: expired,"));
+        assert!(source.contains("login_next(raw.as_deref())"));
+        assert!(source.contains("account_login_href(next)"));
+    }
+
+    #[test]
+    fn login_alias_unwraps_next_and_marks_session_expired() {
+        let signed_in = "/login?reason=sign_in&next=%2Fsupport%2Facme%2Fticket%2Ft1";
+        assert_eq!(
+            login_next(Some(signed_in)).as_deref(),
+            Some("/support/acme/ticket/t1")
+        );
+        assert_eq!(login_expired(Some(signed_in)), Some(true));
+        assert_eq!(
+            login_next(Some("/login?next=%2Fsupport%2Facme&reason=sign_in")).as_deref(),
+            Some("/support/acme")
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Fsupport%2Facme#top")).as_deref(),
+            Some("/support/acme")
+        );
+        assert_eq!(
+            login_next(Some("/login?n%65xt=%2Fsupport%2Facme")).as_deref(),
+            Some("/support/acme")
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Fsupport%2Facme%23top")).as_deref(),
+            Some("/support/acme#top")
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Fsupport%2Facme%3Ftab%3Dvisits")).as_deref(),
+            Some("/support/acme?tab=visits")
+        );
+        assert_eq!(
+            login_next(Some("/support/acme/ticket/t1")).as_deref(),
+            Some("/support/acme/ticket/t1")
+        );
+        assert_eq!(login_expired(Some("/support/acme?reason=sign_in")), None);
+        assert_eq!(login_next(Some("/login")), None);
+        assert_eq!(login_next(Some("/login?reason=sign_in")), None);
+        assert_eq!(login_next(Some("/login?next=")), None);
+        assert_eq!(login_next(Some("/login#next=%2Fsupport%2Facme")), None);
+        assert_eq!(
+            login_next(Some("/login?next=%2Fsupport%2Facme&next=%2Flogin")),
+            None
+        );
+        assert_eq!(
+            login_expired(Some("/login?reason=sign_in&reason=other&next=%2Fsupport%2Facme")),
+            None
+        );
+        assert_eq!(login_expired(Some("/login?reason=other")), None);
+        assert_eq!(login_expired(Some("/login")), None);
+        assert_eq!(login_next(None), None);
+        assert_eq!(login_expired(None), None);
+        let evil = login_next(Some("/login?next=https%3A%2F%2Fevil.example%2Flogin"))
+            .expect("decoded next");
+        assert_eq!(evil, "https://evil.example/login");
+        assert!(!erpx_ui::valid_return_path(&evil));
+        let blocked = login_next(Some("/login?next=%2Flogin%3Fnext%3D%252Fsupport%252Facme"))
+            .expect("decoded next");
+        assert_eq!(blocked, "/login?next=%2Fsupport%2Facme");
+        assert_eq!(
+            account_login_href(Some(blocked)),
+            "https://account-dev-erpx.jesadakorn.com/login"
+        );
+    }
+
+    #[test]
+    fn account_login_href_carries_only_validated_support_returns() {
+        let origin = crate::select::ACCOUNT_ORIGIN;
+        assert_eq!(
+            account_login_href(Some("/support/acme/ticket/t1".to_owned())),
+            format!("{origin}/login?next=/support/acme/ticket/t1")
+        );
+        assert_eq!(
+            account_login_href(Some("/support/acme/ticket/t1?tab=visits".to_owned())),
+            format!("{origin}/login?next=/support/acme/ticket/t1%3Ftab%3Dvisits")
+        );
+        assert_eq!(
+            account_login_href(login_next(Some(
+                "/login?next=%2Fsupport%2Facme%2Fticket%2Ft1"
+            ))),
+            format!("{origin}/login?next=/support/acme/ticket/t1")
+        );
+        for rejected in [
+            None,
+            Some(String::new()),
+            Some("https://evil.example/login".to_owned()),
+            Some("//evil.example/login".to_owned()),
+            Some("/login".to_owned()),
+            Some("/login?next=%2Fsupport%2Facme".to_owned()),
+            Some("/sso/authorize".to_owned()),
+            Some("/api/auth/sign-in".to_owned()),
+            Some("/product-entry".to_owned()),
+            Some("/%6cogin".to_owned()),
+            Some("/login%2fextra".to_owned()),
+            Some("/%73so/authorize".to_owned()),
+            Some("/support/acme/ticket/t1?token=secret".to_owned()),
+            Some("/support/acme/ticket/t1?code=secret".to_owned()),
+            Some("/support/acme/ticket/t1?state=secret".to_owned()),
+            Some("/support/acme/ticket/t1?session_token=secret".to_owned()),
+            Some("/support/acme/ticket/t1?error=secret".to_owned()),
+            Some("/support/acme/ticket/t1?%74oken=secret".to_owned()),
+            Some("/support/acme/ticket/t1?Token=secret".to_owned()),
+            Some("/has space".to_owned()),
+            Some("relative/path".to_owned()),
+        ] {
+            assert_eq!(
+                account_login_href(rejected.clone()),
+                format!("{origin}/login"),
+                "{rejected:?}"
+            );
+        }
+        assert_eq!(account_login_href(Some("/".to_owned())), format!("{origin}/login?next=/"));
+    }
+
+    #[test]
     fn denied_or_changed_context_never_opens_the_gate() {
         let live =
             erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("live");
@@ -2001,7 +3275,7 @@ mod tests {
         let resolved = &mount[resolve_at..gate_at];
         assert!(resolved.contains(".ok()") && resolved.contains(".flatten()"));
         assert!(mount.contains(".with_context(scope.context.clone())"));
-        assert!(mount.contains("Sign in required"));
+        assert!(source.contains("Sign in required"));
     }
 
     #[test]
@@ -2077,7 +3351,8 @@ mod tests {
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
         assert!(mount.contains("let tenant = tenant_key(&context);"));
-        assert_eq!(mount.matches("key: \"{active.key()}-{tenant}\"").count(), 10);
+        assert_eq!(mount.matches("key: \"{active.key()}-{tenant}\"").count(), 9);
+        assert!(mount.contains("key: \"sup-portal-{tenant}-{open_portal_ticket_key}\""));
         assert!(mount.contains("key: \"sup-ticket-{tenant}-{id}\""));
         assert!(mount.contains("key: \"sup-desk-new-{tenant}-{kind}-{from}\""));
         assert!(mount.contains("key: \"sup-customer-portal-record-{tenant}-{id}\""));
@@ -2085,6 +3360,38 @@ mod tests {
             !mount.contains("key: \"{active.key()}\","),
             "unscoped screen key must not return"
         );
+    }
+
+    #[test]
+    fn role_choice_remounts_on_tenant_switch_so_pending_read_and_pick_die() {
+        let base = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("base");
+        let branch = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("north".to_owned()),
+            None,
+        )
+        .expect("branch");
+        let reassigned =
+            erpx_client::Context::new("co-acme", "as-9", 4, 2, None, None).expect("reassigned");
+        assert_ne!(tenant_key(&base), tenant_key(&branch));
+        assert_ne!(tenant_key(&base), tenant_key(&reassigned));
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
+        let role_at = mount.find("Screen::RoleChoice => rsx!").expect("role mount");
+        let role_mount = &mount[role_at..];
+        assert!(mount.contains("let user = held_user.clone().unwrap_or_default();"));
+        assert!(
+            role_mount.contains(
+                "key: \"{Screen::RoleChoice.key()}-{tenant}-{user}-{role.next}-{role.changed}\""
+            )
+        );
+        assert!(!role_mount.contains("key: \"{Screen::RoleChoice.key()}-{tenant}\""));
+        assert!(role_mount.contains("RoleChoiceView"));
     }
 
     #[test]
@@ -2185,6 +3492,34 @@ mod tests {
             ),
             Entry::Unavailable
         );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=service&kind=equipment".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=service&from=req-1&from=req-2".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=service&%6bind=equipment".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=service&from=req-1&%66rom=req-2".to_owned())
+            ),
+            Entry::Unavailable
+        );
     }
 
     #[test]
@@ -2278,6 +3613,59 @@ mod tests {
     }
 
     #[test]
+    fn entry_path_rejects_bad_desk_new_and_portal_selectors() {
+        for raw in [
+            "/support/acme/desk-new?kind=bogus",
+            "/support/acme/desk-new?kind=service&from=has space",
+            "/support/acme/desk-new?kind=service&kind=equipment",
+            "/support/acme/desk-new?kind=service&from=req-1&from=req-2",
+            "/support/acme/desk-new?kind=service&%6bind=equipment",
+            "/support/acme/desk-new?kind=service&from=req-1&%66rom=req-2",
+            "/customer-portal/acme/tickets?ticket=pb1",
+            "/customer-portal/acme/tickets#other-anchor",
+            "/customer-portal/acme/tickets#support-ticket-",
+            "/customer-portal/acme/tickets#support-ticket-has space",
+            "/dom/customer-portal/acme/tickets?ticket=pb1",
+        ] {
+            assert!(!entry_path(raw), "{raw}");
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert!(!entry_path(&format!(
+            "/support/acme/desk-new?kind=service&from={}",
+            "x".repeat(201)
+        )));
+        for raw in [
+            "/support/acme/desk-new",
+            "/support/acme/desk-new?kind=service&from=req-1",
+            "/support/acme/desk-new?kind=service",
+            "/support/acme/desk-new#top?kind=bogus",
+            "/support/acme/desk-new#x?kind=service&from=req-1",
+            "/customer-portal/acme/tickets",
+            "/customer-portal/acme/tickets#support-ticket-pb1",
+            "/dom/customer-portal/acme/tickets#support-ticket-pb1",
+        ] {
+            assert!(entry_path(raw), "{raw}");
+        }
+        for raw in [
+            "/support/acme/desk-new#top?kind=bogus",
+            "/support/acme/desk-new#x?kind=service&from=req-1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::DeskNew {
+                    kind: "purchase".to_owned(),
+                    from: String::new(),
+                }),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn standalone_mounts_desk_new_behind_the_gate() {
         let source = include_str!("support.rs");
         let start = source.find("pub fn SupportStandalone").expect("mount");
@@ -2299,14 +3687,14 @@ mod tests {
     fn second_window_opens_shell_sla_and_service_team_routes_only_in_its_workspace() {
         assert_eq!(
             entry_for("acme", Some("/support/acme/sla/sla-1".to_owned())),
-            Entry::Link(Link::Sla("sla-1".to_owned()))
+            Entry::Link(Link::Sla("sla-1".to_owned(), None))
         );
         assert_eq!(
             entry_for(
                 "acme",
                 Some("/support/acme/service-teams/team-1".to_owned())
             ),
-            Entry::Link(Link::ServiceTeam("team-1".to_owned()))
+            Entry::Link(Link::ServiceTeam("team-1".to_owned(), None))
         );
         assert_eq!(
             entry_for("acme", Some("/support/other/sla/sla-1".to_owned())),
@@ -2328,6 +3716,147 @@ mod tests {
     }
 
     #[test]
+    fn ticket_sla_and_service_team_records_carry_exact_section_and_reject_bad_sections() {
+        assert!(ticket_section_ok("overview"));
+        assert!(!ticket_section_ok(""));
+        assert!(!ticket_section_ok("history"));
+        assert!(!ticket_section_ok("Overview"));
+        assert!(sla_section_ok("overview"));
+        assert!(!sla_section_ok("history"));
+        assert!(service_team_section_ok("overview"));
+        assert!(!service_team_section_ok("history"));
+        for kind in ["ticket", "sla", "service-teams"] {
+            let base = format!("/support/acme/{kind}/record-1");
+            assert!(ticket_query_ok(&base));
+            assert!(sla_query_ok(&base));
+            assert!(service_team_query_ok(&base));
+            assert!(ticket_query_ok(&format!("{base}?recordSection=overview")));
+            assert!(!ticket_query_ok(&format!("{base}?recordSection=history")));
+            assert!(!sla_query_ok(&format!("{base}?recordSection=history")));
+            assert!(!service_team_query_ok(&format!("{base}?recordSection=history")));
+            assert!(!ticket_query_ok(&format!("{base}?section=")));
+            assert!(!ticket_query_ok(&format!("{base}?recordSection=%zz")));
+            assert!(!ticket_query_ok(&format!("{base}?recordSection=over+view")));
+        }
+        let kinds: [(&str, &str, Link, Link, Screen); 3] = [
+            (
+                "ticket",
+                "ticket-1",
+                Link::Ticket("ticket-1".to_owned(), None),
+                Link::Ticket("ticket-1".to_owned(), Some("overview".to_owned())),
+                Screen::Ticket,
+            ),
+            (
+                "sla",
+                "sla-1",
+                Link::Sla("sla-1".to_owned(), None),
+                Link::Sla("sla-1".to_owned(), Some("overview".to_owned())),
+                Screen::SlaRecord,
+            ),
+            (
+                "service-teams",
+                "team-1",
+                Link::ServiceTeam("team-1".to_owned(), None),
+                Link::ServiceTeam("team-1".to_owned(), Some("overview".to_owned())),
+                Screen::ServiceTeamRecord,
+            ),
+        ];
+        for (kind, id, plain, sectioned, screen) in kinds {
+            let base = format!("/support/acme/{kind}/{id}");
+            assert_eq!(
+                entry_for("acme", Some(base.clone())),
+                Entry::Link(plain.clone()),
+                "{base}"
+            );
+            assert_eq!(
+                entry_for("acme", Some(format!("{base}?recordSection=overview"))),
+                Entry::Link(plain.clone()),
+                "{base}"
+            );
+            assert_eq!(
+                entry_for("acme", Some(format!("{base}/overview"))),
+                Entry::Link(sectioned.clone()),
+                "{base}"
+            );
+            assert_eq!(
+                entry_for(
+                    "acme",
+                    Some(format!("{base}/overview?recordSection=overview&tab=activity"))
+                ),
+                Entry::Link(sectioned.clone()),
+                "{base}"
+            );
+            assert_eq!(
+                follow(&Entry::Nav, &Entry::Link(sectioned.clone())),
+                Some((screen, Some(sectioned.clone())))
+            );
+            assert_eq!(
+                route_action(screen, Some(&plain), false, &Entry::Nav, &Entry::Link(sectioned.clone())),
+                RouteAction::Apply(screen, Some(sectioned.clone()))
+            );
+            assert_eq!(
+                route_action(
+                    screen,
+                    Some(&plain),
+                    true,
+                    &Entry::Link(plain.clone()),
+                    &Entry::Link(sectioned.clone())
+                ),
+                RouteAction::Defer(screen, Some(sectioned.clone()))
+            );
+            for raw in [
+                format!("{base}/history"),
+                format!("{base}/bogus-section"),
+                format!("{base}/overview/extra"),
+                format!("{base}/"),
+                format!("{base}?recordSection=history"),
+                format!("{base}?section="),
+                format!("{base}/overview?recordSection=history"),
+                format!("{base}?recordSection=%zz"),
+                format!("/support/other/{kind}/{id}/overview"),
+                format!("/support/ACME/{kind}/{id}/overview"),
+            ] {
+                assert_eq!(
+                    entry_for("acme", Some(raw.clone())),
+                    Entry::Unavailable,
+                    "{raw}"
+                );
+            }
+            assert!(entry_path(&base), "{base}");
+            assert!(entry_path(&format!("{base}/overview")), "{base}");
+            assert!(entry_path(&format!("{base}?recordSection=overview")), "{base}");
+            for path in [
+                format!("{base}/history"),
+                format!("{base}?recordSection=history"),
+                format!("{base}/overview?section=history"),
+                format!("/support/ACME/{kind}/{id}/overview"),
+            ] {
+                assert!(!entry_path(&path), "{path}");
+            }
+        }
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpSupportPort::new").expect("port");
+        let view = mount.find("TicketView").expect("ticket view");
+        assert!(gate_at < port && port < view);
+        assert!(mount.contains("TicketView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_ticket_section.clone() }"));
+        assert!(mount.contains("SlaRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_sla_section.clone() }"));
+        assert!(mount.contains("ServiceTeamRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_team_section.clone() }"));
+        assert_eq!(mount.matches("ticket_section.set(None);").count(), 2);
+        assert_eq!(mount.matches("sla_section.set(None);").count(), 2);
+        assert_eq!(mount.matches("team_section.set(None);").count(), 2);
+        assert!(source.contains("TicketRecordSection(port.0, slug, id, section)"));
+        assert!(source.contains("TicketRecord(port.0, slug, id)"));
+        assert!(source.contains("SlaRecordSection(port.0, slug, id, section)"));
+        assert!(source.contains("SlaRecord(port.0, slug, id)"));
+        assert!(source.contains("ServiceTeamRecordSection(port.0, slug, id, section)"));
+        assert!(source.contains("ServiceTeamRecord(port.0, slug, id)"));
+    }
+
+    #[test]
     fn back_navigation_defers_to_the_desk_guard_when_dirty_and_applies_when_clean() {
         let ticket = entry_for("acme", Some("/support/acme/ticket/ticket-1".to_owned()));
         let next_ticket =
@@ -2337,10 +3866,10 @@ mod tests {
             "acme",
             Some("/support/acme/desk-new?kind=service&from=req-1".to_owned()),
         );
-        let current_ticket = Some(Link::Ticket("ticket-1".to_owned()));
+        let current_ticket = Some(Link::Ticket("ticket-1".to_owned(), None));
         assert_eq!(
             route_action(Screen::Ticket, current_ticket.as_ref(), false, &ticket, &next_ticket),
-            RouteAction::Apply(Screen::Ticket, Some(Link::Ticket("ticket-2".to_owned())))
+            RouteAction::Apply(Screen::Ticket, Some(Link::Ticket("ticket-2".to_owned(), None)))
         );
         assert_eq!(
             route_action(Screen::Ticket, current_ticket.as_ref(), true, &ticket, &root),
@@ -2362,7 +3891,7 @@ mod tests {
                 &desk_new,
                 &ticket
             ),
-            RouteAction::Defer(Screen::Ticket, Some(Link::Ticket("ticket-1".to_owned())))
+            RouteAction::Defer(Screen::Ticket, Some(Link::Ticket("ticket-1".to_owned(), None)))
         );
         assert_eq!(
             route_action(Screen::Ticket, current_ticket.as_ref(), true, &ticket, &ticket),
@@ -2437,6 +3966,228 @@ mod tests {
     }
 
     #[test]
+    fn services_desk_routes_to_scoped_desk_and_denies_foreign_slug() {
+        let desk = entry_for("acme", Some("/holdings/acme/services/desk".to_owned()));
+        assert_eq!(desk, Entry::Link(Link::DeskList));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/services/desk".to_owned())
+            ),
+            desk
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &desk),
+            Some((Screen::Desk, Some(Link::DeskList)))
+        );
+        for raw in [
+            "/holdings/other/services/desk",
+            "/holdings/other/@record/services/desk",
+            "/holdings/ACME/services/desk",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Unavailable, "{raw}");
+        }
+        let foreign = entry_for("acme", Some("/holdings/other/services/desk".to_owned()));
+        assert_eq!(
+            route_action(Screen::Desk, Some(&Link::DeskList), false, &desk, &foreign),
+            RouteAction::Stay
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/services/desk/extra".to_owned())),
+            Entry::Link(Link::Desk("extra".to_owned(), None))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/services/desk/new".to_owned())),
+            Entry::Nav
+        );
+        assert!(entry_path("/holdings/acme/services/desk"));
+        assert!(entry_path("/holdings/acme/@record/services/desk"));
+        assert!(!entry_path("/holdings/ACME/services/desk"));
+    }
+
+    #[test]
+    fn legacy_desk_records_open_scoped_screen_and_reject_bad_sections() {
+        assert!(desk_section_ok("overview"));
+        assert!(!desk_section_ok(""));
+        assert!(!desk_section_ok("history"));
+        assert!(!desk_section_ok("Overview"));
+        assert!(desk_query_ok("/support/acme/desk/req-1"));
+        assert!(desk_query_ok("/support/acme/desk/req-1?recordSection=overview"));
+        assert!(desk_query_ok("/support/acme/desk/req-1?section=overview#top"));
+        assert!(!desk_query_ok("/support/acme/desk/req-1?recordSection=history"));
+        assert!(!desk_query_ok("/support/acme/desk/req-1?section="));
+        assert!(desk_query_ok("/support/acme/desk/req-1?%72ecordSection=overview"));
+        assert!(desk_query_ok("/support/acme/desk/req-1?recordSection=%6fverview"));
+        assert!(!desk_query_ok("/support/acme/desk/req-1?%72ecordSection=history"));
+        assert!(!desk_query_ok("/support/acme/desk/req-1?section=%68istory"));
+        assert!(!desk_query_ok("/support/acme/desk/req-1?recordSection=%zz"));
+        assert!(!desk_query_ok("/support/acme/desk/req-1?recordSection=over+view"));
+        assert!(!desk_query_ok(
+            "/support/acme/desk/req-1?section=overview&section=overview"
+        ));
+        let linked = Entry::Link(Link::Desk("req-1".to_owned(), None));
+        for raw in [
+            "/holdings/acme/services/desk/req-1",
+            "/holdings/acme/@record/services/desk/req-1",
+            "/holdings/acme/services/desk/req-1?recordSection=overview",
+            "/holdings/acme/services/desk/req-1?tab=activity",
+            "/support/acme/desk/req-1",
+            "/support/acme/desk/req-1?section=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), linked, "{raw}");
+        }
+        let sectioned = Entry::Link(Link::Desk(
+            "req-1".to_owned(),
+            Some("overview".to_owned()),
+        ));
+        for raw in [
+            "/holdings/acme/services/desk/req-1/overview",
+            "/holdings/acme/@record/services/desk/req-1/overview",
+            "/holdings/acme/services/desk/req-1/overview?recordSection=overview&tab=activity",
+            "/support/acme/desk/req-1/overview",
+            "/support/acme/desk/req-1/overview?tab=activity",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                sectioned,
+                "{raw}"
+            );
+        }
+        let canonical = entry_for(
+            "acme",
+            Some("/holdings/acme/services/desk/req-1/overview".to_owned()),
+        );
+        assert_eq!(canonical, sectioned);
+        assert_eq!(
+            follow(&Entry::Nav, &canonical),
+            Some((
+                Screen::DeskRecord,
+                Some(Link::Desk("req-1".to_owned(), Some("overview".to_owned())))
+            ))
+        );
+        let current = Some(Link::Desk("req-1".to_owned(), None));
+        assert_eq!(
+            route_action(Screen::DeskRecord, current.as_ref(), false, &Entry::Nav, &canonical),
+            RouteAction::Apply(
+                Screen::DeskRecord,
+                Some(Link::Desk("req-1".to_owned(), Some("overview".to_owned())))
+            )
+        );
+        assert_eq!(
+            route_action(Screen::DeskRecord, current.as_ref(), true, &Entry::Nav, &canonical),
+            RouteAction::Defer(
+                Screen::DeskRecord,
+                Some(Link::Desk("req-1".to_owned(), Some("overview".to_owned())))
+            )
+        );
+        let dirty_next = entry_for(
+            "acme",
+            Some("/holdings/acme/services/desk/req-2/overview".to_owned()),
+        );
+        assert_eq!(
+            route_action(Screen::DeskRecord, current.as_ref(), true, &linked, &dirty_next),
+            RouteAction::Defer(
+                Screen::DeskRecord,
+                Some(Link::Desk("req-2".to_owned(), Some("overview".to_owned())))
+            )
+        );
+        for raw in [
+            "/holdings/acme/services/desk/req-1/history",
+            "/holdings/acme/services/desk/req-1/bogus-section",
+            "/holdings/acme/services/desk/req-1/overview/extra",
+            "/holdings/acme/services/desk/req-1/",
+            "/holdings/acme/services/desk/has space/overview",
+            "/holdings/acme/services/desk/req-1?recordSection=history",
+            "/holdings/acme/services/desk/req-1?section=",
+            "/holdings/acme/services/desk/req-1/overview?section=history",
+            "/holdings/acme/services/desk/req-1?%72ecordSection=history",
+            "/holdings/acme/services/desk/req-1?section=overview&section=overview",
+            "/holdings/acme/@record/services/desk/req-1/history",
+            "/support/acme/desk/req-1/history",
+            "/support/acme/desk/req-1/bogus-section",
+            "/support/acme/desk/req-1?recordSection=history",
+            "/support/acme/desk/req-1/overview/extra",
+            "/holdings/other/services/desk/req-1",
+            "/holdings/other/services/desk/req-1/overview",
+            "/holdings/other/@record/services/desk/req-1/overview",
+            "/holdings/ACME/services/desk/req-1",
+            "/support/other/desk/req-1",
+            "/support/other/desk/req-1/overview",
+            "/support/ACME/desk/req-1/overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/services/desk/{}/overview",
+                    "x".repeat(201)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/services/desk/new".to_owned())),
+            Entry::Nav
+        );
+        for path in [
+            "/holdings/acme/services/desk/req-1",
+            "/holdings/acme/services/desk/req-1/overview",
+            "/holdings/acme/@record/services/desk/req-1",
+            "/holdings/acme/@record/services/desk/req-1/overview",
+            "/support/acme/desk/req-1",
+            "/support/acme/desk/req-1/overview",
+            "/support/acme/desk/req-1?recordSection=overview",
+            "/holdings/acme/services/desk/req-1?section=overview",
+            "/holdings/acme/services/desk/req-1?tab=activity",
+        ] {
+            assert!(entry_path(path), "{path}");
+        }
+        for path in [
+            "/holdings/acme/services/desk/req-1/history",
+            "/holdings/acme/services/desk/req-1/bogus-section",
+            "/support/acme/desk/req-1/history",
+            "/holdings/ACME/services/desk/req-1",
+            "/holdings/acme/services/desk/new",
+            "/holdings/acme/services/desk/new/overview",
+            "/support/acme/desk/req-1?section=overview&section=overview",
+            "/support/acme/desk/req-1?recordSection=overview&section=overview",
+            "/support/acme/desk/req-1?recordSection=history",
+            "/holdings/acme/services/desk/req-1?recordSection=history",
+            "/holdings/acme/@record/services/desk/req-1?%72ecordSection=overview&section=overview",
+            "/holdings/acme/services/desk/req-1/overview?section=overview&section=overview",
+        ] {
+            assert!(!entry_path(path), "{path}");
+        }
+        let foreign =
+            entry_for("acme", Some("/holdings/other/services/desk/req-1/overview".to_owned()));
+        assert_eq!(
+            route_action(Screen::DeskRecord, current.as_ref(), false, &linked, &foreign),
+            RouteAction::Stay
+        );
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpSupportPort::new").expect("port");
+        let view = mount.find("DeskRecordView").expect("desk view");
+        assert!(gate_at < port && port < view);
+        assert!(mount.contains("entry_for(&stand.slug, raw_route(&stand.slug))"));
+        assert!(mount.contains("DeskRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_desk_section.clone() }"));
+        assert_eq!(mount.matches("desk_section.set(None);").count(), 2);
+        assert!(source.contains("DeskRecordSection(port.0, slug, id, section)"));
+        assert!(source.contains("DeskRecord(port.0, slug, id)"));
+    }
+
+    #[test]
     fn service_children_open_scoped_lists_not_home() {
         let root = entry_for("acme", Some("/support/acme".to_owned()));
         for (child, link, screen) in [
@@ -2444,7 +4195,7 @@ mod tests {
             ("incidents", Link::IncidentList, Screen::Incidents),
             ("sessions", Link::SessionList, Screen::Sessions),
             ("sla", Link::SlaList, Screen::Sla),
-            ("portal", Link::PortalList, Screen::Portal),
+            ("portal", Link::PortalList(None), Screen::Portal),
         ] {
             for raw in [
                 format!("/holdings/acme/customers-sales/customers/service/{child}"),
@@ -2508,6 +4259,244 @@ mod tests {
     }
 
     #[test]
+    fn bare_list_trailing_slash_opens_same_list_and_records_stay_denied() {
+        for (raw, link, screen) in [
+            (
+                "/holdings/acme/customers-sales/customers/service/",
+                Link::DeskList,
+                Screen::Desk,
+            ),
+            (
+                "/holdings/acme/@record/customers-sales/customers/service/",
+                Link::DeskList,
+                Screen::Desk,
+            ),
+            (
+                "/holdings/acme/customers-sales/customers/service/cases/",
+                Link::CaseList,
+                Screen::Case,
+            ),
+            (
+                "/holdings/acme/@record/customers-sales/customers/service/cases/",
+                Link::CaseList,
+                Screen::Case,
+            ),
+            (
+                "/holdings/acme/customers-sales/customers/service/incidents/",
+                Link::IncidentList,
+                Screen::Incidents,
+            ),
+            (
+                "/holdings/acme/customers-sales/customers/service/sessions/",
+                Link::SessionList,
+                Screen::Sessions,
+            ),
+            (
+                "/holdings/acme/customers-sales/customers/service/sla/",
+                Link::SlaList,
+                Screen::Sla,
+            ),
+            (
+                "/holdings/acme/customers-sales/customers/service/portal/",
+                Link::PortalList(None),
+                Screen::Portal,
+            ),
+            (
+                "/holdings/acme/customers-sales/customers/service/portal/?ticketId=ticket-1",
+                Link::PortalList(Some("ticket-1".to_owned())),
+                Screen::Portal,
+            ),
+            (
+                "/holdings/acme/services/desk/",
+                Link::DeskList,
+                Screen::Desk,
+            ),
+            (
+                "/holdings/acme/@record/services/desk/",
+                Link::DeskList,
+                Screen::Desk,
+            ),
+        ] {
+            let entry = entry_for("acme", Some(raw.to_owned()));
+            assert_eq!(entry, Entry::Link(link.clone()), "{raw}");
+            assert_eq!(
+                follow(&Entry::Nav, &entry),
+                Some((screen, Some(link))),
+                "{raw}"
+            );
+            assert!(entry_path(raw), "{raw}");
+            let foreign = entry_for(
+                "acme",
+                Some(raw.replacen("/holdings/acme", "/holdings/other", 1)),
+            );
+            assert_eq!(foreign, Entry::Unavailable, "{raw}");
+        }
+        for raw in [
+            "/holdings/acme/customers-sales/customers/service/cases//",
+            "/holdings/acme/services/desk//",
+            "/holdings/acme/services/desk/req-1/",
+            "/holdings/acme/customers-sales/customers/service/cases/case-1/",
+            "/holdings/acme/@record/services/desk/req-1/overview/",
+            "/holdings/acme/customers-sales/customers/service/portal/?ticketId=",
+            "/support/acme/ticket/cases/",
+            "/support/acme/ticket/portal/",
+            "/support/acme/portal/service/",
+            "/support/acme/sla/portal/",
+            "/support/cases/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+            assert!(!entry_path(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn holdings_portal_ticket_selection_survives_route_selection() {
+        assert!(portal_query_ok("/x"));
+        assert!(portal_query_ok("/x?ticketId=ticket-1"));
+        assert!(portal_query_ok("/x?ticketId=%74icket-1"));
+        assert!(portal_query_ok("/x?tab=activity"));
+        assert!(portal_query_ok("/x?tab=activity&ticketId=ticket-1"));
+        assert!(!portal_query_ok("/x?ticketId="));
+        assert!(!portal_query_ok("/x?ticketId"));
+        assert!(!portal_query_ok("/x?ticketId=%20"));
+        assert!(!portal_query_ok("/x?ticketId=a%20b"));
+        assert!(!portal_query_ok("/x?ticketId=a+b"));
+        assert!(!portal_query_ok("/x?ticketId=a&ticketId=b"));
+        assert!(!portal_query_ok("/x?ticketId=a&ticketId=a"));
+        assert!(!portal_query_ok(&format!("/x?ticketId={}", "x".repeat(201))));
+        assert!(portal_query_ok(&format!("/x?ticketId={}", "x".repeat(200))));
+        let list = Entry::Link(Link::PortalList(Some("ticket-1".to_owned())));
+        for raw in [
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId=ticket-1",
+            "/holdings/acme/@record/customers-sales/customers/service/portal?ticketId=ticket-1",
+            "/holdings/acme/customers-sales/customers/service/portal?tab=activity&ticketId=ticket-1",
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId=ticket-1#top",
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId=%74icket-1",
+        ] {
+            let entry = entry_for("acme", Some(raw.to_owned()));
+            assert_eq!(entry, list, "{raw}");
+            assert_eq!(
+                follow(&Entry::Nav, &entry),
+                Some((
+                    Screen::Portal,
+                    Some(Link::PortalList(Some("ticket-1".to_owned())))
+                )),
+                "{raw}"
+            );
+            assert!(entry_path(raw), "{raw}");
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/customers/service/portal".to_owned())
+            ),
+            Entry::Link(Link::PortalList(None))
+        );
+        let next = entry_for(
+            "acme",
+            Some(
+                "/holdings/acme/customers-sales/customers/service/portal?ticketId=ticket-2"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(
+            route_action(
+                Screen::Portal,
+                Some(&Link::PortalList(Some("ticket-1".to_owned()))),
+                false,
+                &list,
+                &next,
+            ),
+            RouteAction::Apply(
+                Screen::Portal,
+                Some(Link::PortalList(Some("ticket-2".to_owned())))
+            )
+        );
+        assert_eq!(
+            route_action(
+                Screen::Portal,
+                Some(&Link::PortalList(Some("ticket-1".to_owned()))),
+                true,
+                &list,
+                &next,
+            ),
+            RouteAction::Defer(
+                Screen::Portal,
+                Some(Link::PortalList(Some("ticket-2".to_owned())))
+            )
+        );
+        assert_eq!(
+            route_action(
+                Screen::Portal,
+                Some(&Link::PortalList(Some("ticket-1".to_owned()))),
+                false,
+                &list,
+                &list,
+            ),
+            RouteAction::Stay
+        );
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
+        assert!(mount.contains(
+            "PortalView { port: view.clone(), slug: slug.clone(), ticket: open_portal_ticket.clone() }"
+        ));
+        assert!(mount.contains("Screen::Portal => Some(Link::PortalList(portal_ticket.peek().clone()))"));
+        for raw in [
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId=",
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId",
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId=a&ticketId=b",
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId=a%20b",
+            "/holdings/other/customers-sales/customers/service/portal?ticketId=ticket-1",
+            "/holdings/other/@record/customers-sales/customers/service/portal?ticketId=ticket-1",
+            "/holdings/ACME/customers-sales/customers/service/portal?ticketId=ticket-1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+            if !raw.contains("/holdings/other/") {
+                assert!(!entry_path(raw), "{raw}");
+            }
+            let foreign = entry_for("acme", Some(raw.to_owned()));
+            assert_eq!(
+                route_action(
+                    Screen::Portal,
+                    Some(&Link::PortalList(Some("ticket-1".to_owned()))),
+                    false,
+                    &list,
+                    &foreign,
+                ),
+                RouteAction::Stay,
+                "{raw}"
+            );
+        }
+        assert!(entry_path(
+            "/holdings/other/customers-sales/customers/service/portal?ticketId=ticket-1"
+        ));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/customers-sales/customers/service/portal?ticketId={}",
+                    "x".repeat(201)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        assert!(!entry_path(&format!(
+            "/holdings/acme/customers-sales/customers/service/portal?ticketId={}",
+            "x".repeat(201)
+        )));
+    }
+
+    #[test]
     fn customer_portal_link_opens_recipient_record_in_matching_workspace_only() {
         let record = entry_for(
             "acme",
@@ -2553,6 +4542,8 @@ mod tests {
         for raw in [
             "/customer-portal/acme/tickets#support-ticket-",
             "/customer-portal/acme/tickets#support-ticket-has space",
+            "/customer-portal/acme/tickets#support-ticket- pb1",
+            "/customer-portal/acme/tickets#support-ticket-pb1 ",
             "/customer-portal/acme/tickets#other-anchor",
             "/customer-portal/acme/tickets?ticket=pb1",
             "/customer-portal/acme/tickets/extra",
@@ -2563,6 +4554,7 @@ mod tests {
                 Entry::Unavailable,
                 "{raw}"
             );
+            assert!(!entry_path(raw), "{raw}");
         }
         assert_eq!(
             entry_for(
@@ -2640,6 +4632,16 @@ mod tests {
             ),
             RouteAction::Stay
         );
+        assert_eq!(
+            route_action(
+                Screen::CustomerPortal,
+                Some(&Link::CustomerPortalList),
+                true,
+                &list,
+                &list
+            ),
+            RouteAction::Stay
+        );
     }
 
     #[test]
@@ -2677,8 +4679,10 @@ mod tests {
         let gate_at = mount.find("Gate::Open").expect("gate");
         assert!(tick < stand && stand < gate_at);
         assert!(mount.contains("let _seen_route = route_tick;"));
-        assert!(mount.contains("if prev != effect_entry"));
+        assert!(mount.contains("if prev_entry != entry || *seen_tick.read() != route_tick"));
+        assert!(mount.contains("Screen::CustomerPortal => Some(Link::CustomerPortalList)"));
         assert!(mount.contains("route_action("));
+        assert!(!mount.contains("let effect_entry"));
         assert!(mount.contains("pending_route"));
         assert!(!mount.contains("pending_screen"));
     }
@@ -2786,23 +4790,31 @@ mod tests {
         assert!(!case_query_ok(
             "/support/acme/case/case-1?recordSection=overview&%72ecordSection=history"
         ));
-        let linked = Entry::Link(Link::Case("case-1".to_owned()));
+        let linked = Entry::Link(Link::Case("case-1".to_owned(), None));
         for raw in [
             "/support/acme/case/case-1",
-            "/support/acme/case/case-1/overview",
             "/support/acme/case/case-1?recordSection=overview",
             "/support/acme/case/case-1?section=overview",
-            "/support/acme/case/case-1/overview?recordSection=overview",
             "/support/acme/case/case-1?%72ecordSection=overview",
             "/support/acme/case/case-1?recordSection=%6fverview",
-            "/support/acme/case/case-1/overview?tab=activity",
             "/holdings/acme/customers-sales/customers/service/cases/case-1",
-            "/holdings/acme/customers-sales/customers/service/cases/case-1/overview",
-            "/holdings/acme/customers-sales/customers/service/cases/case-1/overview?recordSection=overview&tab=activity",
             "/holdings/acme/@record/customers-sales/customers/service/cases/case-1",
-            "/holdings/acme/@record/customers-sales/customers/service/cases/case-1/overview",
         ] {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), linked, "{raw}");
+        }
+        let sectioned = Entry::Link(Link::Case(
+            "case-1".to_owned(),
+            Some("overview".to_owned()),
+        ));
+        for raw in [
+            "/support/acme/case/case-1/overview",
+            "/support/acme/case/case-1/overview?recordSection=overview",
+            "/support/acme/case/case-1/overview?tab=activity",
+            "/holdings/acme/customers-sales/customers/service/cases/case-1/overview",
+            "/holdings/acme/customers-sales/customers/service/cases/case-1/overview?recordSection=overview&tab=activity",
+            "/holdings/acme/@record/customers-sales/customers/service/cases/case-1/overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), sectioned, "{raw}");
         }
         let canonical = entry_for(
             "acme",
@@ -2811,18 +4823,28 @@ mod tests {
                     .to_owned(),
             ),
         );
+        assert_eq!(canonical, sectioned);
         assert_eq!(
             follow(&Entry::Nav, &canonical),
-            Some((Screen::CaseRecord, Some(Link::Case("case-1".to_owned()))))
+            Some((
+                Screen::CaseRecord,
+                Some(Link::Case("case-1".to_owned(), Some("overview".to_owned())))
+            ))
         );
-        let current = Some(Link::Case("case-1".to_owned()));
+        let current = Some(Link::Case("case-1".to_owned(), None));
         assert_eq!(
             route_action(Screen::CaseRecord, current.as_ref(), false, &Entry::Nav, &canonical),
-            RouteAction::Apply(Screen::CaseRecord, Some(Link::Case("case-1".to_owned())))
+            RouteAction::Apply(
+                Screen::CaseRecord,
+                Some(Link::Case("case-1".to_owned(), Some("overview".to_owned())))
+            )
         );
         assert_eq!(
             route_action(Screen::CaseRecord, current.as_ref(), true, &Entry::Nav, &canonical),
-            RouteAction::Apply(Screen::CaseRecord, Some(Link::Case("case-1".to_owned())))
+            RouteAction::Defer(
+                Screen::CaseRecord,
+                Some(Link::Case("case-1".to_owned(), Some("overview".to_owned())))
+            )
         );
         let dirty_next = entry_for(
             "acme",
@@ -2830,7 +4852,10 @@ mod tests {
         );
         assert_eq!(
             route_action(Screen::CaseRecord, current.as_ref(), true, &linked, &dirty_next),
-            RouteAction::Defer(Screen::CaseRecord, Some(Link::Case("case-2".to_owned())))
+            RouteAction::Defer(
+                Screen::CaseRecord,
+                Some(Link::Case("case-2".to_owned(), Some("overview".to_owned())))
+            )
         );
         let source = include_str!("support.rs");
         let start = source.find("pub fn SupportStandalone").expect("mount");
@@ -2842,12 +4867,91 @@ mod tests {
         let view = mount.find("CaseRecordView").expect("case view");
         assert!(gate_at < port && port < view);
         assert!(mount.contains("entry_for(&stand.slug, raw_route(&stand.slug))"));
-        assert!(mount.contains("CaseRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }"));
+        assert!(mount.contains("CaseRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_case_section.clone() }"));
+        assert_eq!(mount.matches("case_section.set(None);").count(), 2);
+        assert!(source.contains("CaseRecordSection(port.0, slug, id, section)"));
+        assert!(source.contains("CaseRecord(port.0, slug, id)"));
+    }
+
+    #[test]
+    fn case_back_forward_reconciles_diverged_screen_and_new_id() {
+        let first = entry_for("acme", Some("/support/acme/case/case-1".to_owned()));
+        let second = entry_for(
+            "acme",
+            Some("/holdings/acme/customers-sales/customers/service/cases/case-2/overview".to_owned()),
+        );
+        let root = entry_for("acme", Some("/support/acme".to_owned()));
+        let foreign = entry_for("acme", Some("/support/other/case/case-1".to_owned()));
+        let at_first = Some(Link::Case("case-1".to_owned(), None));
+        assert_eq!(
+            route_action(Screen::Case, Some(&Link::CaseList), false, &first, &first),
+            RouteAction::Apply(
+                Screen::CaseRecord,
+                Some(Link::Case("case-1".to_owned(), None))
+            )
+        );
+        assert_eq!(
+            route_action(Screen::Case, Some(&Link::CaseList), true, &first, &first),
+            RouteAction::Defer(
+                Screen::CaseRecord,
+                Some(Link::Case("case-1".to_owned(), None))
+            )
+        );
+        assert_eq!(
+            route_action(
+                Screen::CaseRecord,
+                at_first.as_ref(),
+                false,
+                &first,
+                &first
+            ),
+            RouteAction::Stay
+        );
+        assert_eq!(
+            route_action(
+                Screen::CaseRecord,
+                at_first.as_ref(),
+                false,
+                &first,
+                &second
+            ),
+            RouteAction::Apply(
+                Screen::CaseRecord,
+                Some(Link::Case("case-2".to_owned(), Some("overview".to_owned())))
+            )
+        );
+        assert_eq!(
+            route_action(
+                Screen::CaseRecord,
+                at_first.as_ref(),
+                false,
+                &first,
+                &root
+            ),
+            RouteAction::Apply(Screen::Home, None)
+        );
+        assert_eq!(
+            route_action(
+                Screen::CaseRecord,
+                at_first.as_ref(),
+                false,
+                &first,
+                &foreign
+            ),
+            RouteAction::Stay
+        );
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
+        assert!(mount.contains("key: \"sup-case-record-{tenant}-{id}\""));
+        assert!(mount.contains("route_action("));
+        assert!(mount.contains("*seen_tick.read() != route_tick"));
     }
 
     #[test]
     fn case_query_shared_boundaries_hold_in_entry_for() {
-        let linked = Entry::Link(Link::Case("case-1".to_owned()));
+        let linked = Entry::Link(Link::Case("case-1".to_owned(), None));
         for raw in [
             "/support/acme/case/case-1?&section=overview",
             "/support/acme/case/case-1?section=overview&&tab=activity",
@@ -2899,7 +5003,6 @@ mod tests {
             "/holdings/acme/customers-sales/customers/service/cases/case-1/history",
             "/holdings/acme/customers-sales/customers/service/cases/case-1/",
             "/holdings/acme/customers-sales/customers/service/cases/case-1/overview/extra",
-            "/holdings/acme/customers-sales/customers/service/cases/",
             "/holdings/acme/customers-sales/customers/service/cases/has space/overview",
             "/holdings/acme/customers-sales/customers/service/cases/case-1?recordSection=history",
             "/holdings/acme/customers-sales/customers/service/cases/case-1?%73ection=history",
@@ -2930,7 +5033,6 @@ mod tests {
         assert_eq!(entry_for("acme", None), Entry::Nav);
         for raw in [
             "/support/acme",
-            "/holdings/acme/customers-sales/customers/service/incidents/inc-1/overview",
             "/holdings/acme/customers-sales/customers/service/casesXYZ/case-1/overview",
             "/holdings/acme/home",
             "/holdings/acme/administration/agents/records/agent_assignment/asg-1/overview",
@@ -2977,7 +5079,7 @@ mod tests {
             "acme",
             Some("/holdings/other/customers-sales/customers/service/cases/case-1/overview".to_owned()),
         );
-        let current = Some(Link::Case("case-1".to_owned()));
+        let current = Some(Link::Case("case-1".to_owned(), None));
         let linked = entry_for("acme", Some("/support/acme/case/case-1/overview".to_owned()));
         assert_eq!(
             route_action(Screen::CaseRecord, current.as_ref(), false, &linked, &foreign),
@@ -3029,33 +5131,64 @@ mod tests {
         assert!(!session_query_ok(
             "/support/acme/session/session-1?recordSection=overview&%72ecordSection=history"
         ));
-        let linked = Entry::Link(Link::Session("session-1".to_owned()));
+        let linked = Entry::Link(Link::Session("session-1".to_owned(), None));
         for raw in [
             "/support/acme/session/session-1",
-            "/support/acme/session/session-1/overview",
             "/support/acme/session/session-1?recordSection=overview",
             "/support/acme/session/session-1?section=overview",
-            "/support/acme/session/session-1/overview?recordSection=overview",
             "/support/acme/session/session-1?%72ecordSection=overview",
             "/support/acme/session/session-1?recordSection=%6fverview",
-            "/support/acme/session/session-1/overview?tab=activity",
         ] {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), linked, "{raw}");
         }
+        let sectioned = Entry::Link(Link::Session(
+            "session-1".to_owned(),
+            Some("overview".to_owned()),
+        ));
+        for raw in [
+            "/support/acme/session/session-1/overview",
+            "/support/acme/session/session-1/overview?recordSection=overview",
+            "/support/acme/session/session-1/overview?tab=activity",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                sectioned,
+                "{raw}"
+            );
+        }
         let canonical =
             entry_for("acme", Some("/support/acme/session/session-1/overview".to_owned()));
+        assert_eq!(canonical, sectioned);
         assert_eq!(
             follow(&Entry::Nav, &canonical),
-            Some((Screen::Session, Some(Link::Session("session-1".to_owned()))))
+            Some((
+                Screen::Session,
+                Some(Link::Session(
+                    "session-1".to_owned(),
+                    Some("overview".to_owned())
+                ))
+            ))
         );
-        let current = Some(Link::Session("session-1".to_owned()));
+        let current = Some(Link::Session("session-1".to_owned(), None));
         assert_eq!(
             route_action(Screen::Session, current.as_ref(), false, &Entry::Nav, &canonical),
-            RouteAction::Apply(Screen::Session, Some(Link::Session("session-1".to_owned())))
+            RouteAction::Apply(
+                Screen::Session,
+                Some(Link::Session(
+                    "session-1".to_owned(),
+                    Some("overview".to_owned())
+                ))
+            )
         );
         assert_eq!(
             route_action(Screen::Session, current.as_ref(), true, &Entry::Nav, &canonical),
-            RouteAction::Apply(Screen::Session, Some(Link::Session("session-1".to_owned())))
+            RouteAction::Defer(
+                Screen::Session,
+                Some(Link::Session(
+                    "session-1".to_owned(),
+                    Some("overview".to_owned())
+                ))
+            )
         );
         let dirty_next = entry_for(
             "acme",
@@ -3063,7 +5196,13 @@ mod tests {
         );
         assert_eq!(
             route_action(Screen::Session, current.as_ref(), true, &linked, &dirty_next),
-            RouteAction::Defer(Screen::Session, Some(Link::Session("session-2".to_owned())))
+            RouteAction::Defer(
+                Screen::Session,
+                Some(Link::Session(
+                    "session-2".to_owned(),
+                    Some("overview".to_owned())
+                ))
+            )
         );
         let source = include_str!("support.rs");
         let start = source.find("pub fn SupportStandalone").expect("mount");
@@ -3075,7 +5214,10 @@ mod tests {
         let view = mount.find("SessionView").expect("session view");
         assert!(gate_at < port && port < view);
         assert!(mount.contains("entry_for(&stand.slug, raw_route(&stand.slug))"));
-        assert!(mount.contains("SessionView { port: view.clone(), slug: slug.clone(), id: id.clone() }"));
+        assert!(mount.contains("SessionView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_session_section.clone() }"));
+        assert_eq!(mount.matches("session_section.set(None);").count(), 2);
+        assert!(source.contains("SessionRecordSection(port.0, slug, id, section)"));
+        assert!(source.contains("SessionRecord(port.0, slug, id)"));
     }
 
     #[test]
@@ -3155,11 +5297,502 @@ mod tests {
             "acme",
             Some("/support/other/session/session-1/overview".to_owned()),
         );
-        let current = Some(Link::Session("session-1".to_owned()));
+        let current = Some(Link::Session("session-1".to_owned(), None));
         let linked = entry_for("acme", Some("/support/acme/session/session-1/overview".to_owned()));
         assert_eq!(
             route_action(Screen::Session, current.as_ref(), false, &linked, &foreign),
             RouteAction::Stay
         );
+    }
+
+    #[test]
+    fn holdings_incident_session_portal_records_open_scoped_screens_only() {
+        assert!(incident_section_ok("overview"));
+        assert!(!incident_section_ok("history"));
+        let root = entry_for("acme", Some("/support/acme".to_owned()));
+        let base = "/holdings/acme/customers-sales/customers/service";
+        let record_base = "/holdings/acme/@record/customers-sales/customers/service";
+        for (child, id, link, screen) in [
+            (
+                "incidents",
+                "inc-1",
+                Link::Incident("inc-1".to_owned(), None),
+                Screen::Incident,
+            ),
+            (
+                "sessions",
+                "ses-1",
+                Link::Session("ses-1".to_owned(), None),
+                Screen::Session,
+            ),
+        ] {
+            for raw in [
+                format!("{base}/{child}/{id}"),
+                format!("{base}/{child}/{id}/overview"),
+                format!("{record_base}/{child}/{id}"),
+                format!("{record_base}/{child}/{id}/overview"),
+            ] {
+                let expected = if raw.ends_with("/overview") {
+                    match child {
+                        "incidents" => Link::Incident(
+                            id.to_owned(),
+                            Some("overview".to_owned()),
+                        ),
+                        _ => Link::Session(
+                            id.to_owned(),
+                            Some("overview".to_owned()),
+                        ),
+                    }
+                } else {
+                    link.clone()
+                };
+                let entry = entry_for("acme", Some(raw.clone()));
+                assert_eq!(entry, Entry::Link(expected.clone()), "{raw}");
+                assert_eq!(
+                    follow(&Entry::Nav, &entry),
+                    Some((screen, Some(expected.clone()))),
+                    "{raw}"
+                );
+                assert!(entry_path(&raw), "{raw}");
+                let foreign = entry_for(
+                    "acme",
+                    Some(raw.replacen("/holdings/acme", "/holdings/other", 1)),
+                );
+                assert_eq!(foreign, Entry::Unavailable, "{raw}");
+                assert_eq!(
+                    route_action(screen, Some(&expected), false, &entry, &foreign),
+                    RouteAction::Stay,
+                    "{raw}"
+                );
+                assert_eq!(
+                    route_action(screen, Some(&expected), true, &entry, &root),
+                    RouteAction::Defer(Screen::Home, None),
+                    "{raw}"
+                );
+            }
+            for raw in [
+                format!("{base}/{child}/{id}/history"),
+                format!("{base}/{child}/{id}/overview/extra"),
+                format!("{base}/{child}/has space/overview"),
+            ] {
+                assert_eq!(
+                    entry_for("acme", Some(raw.clone())),
+                    Entry::Unavailable,
+                    "{raw}"
+                );
+                assert!(!entry_path(&raw), "{raw}");
+            }
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("{base}/incidents/inc-1?tab=activity"))
+            ),
+            Entry::Link(Link::Incident("inc-1".to_owned(), None))
+        );
+        assert!(incident_query_ok("/x?recordSection=overview"));
+        assert!(incident_query_ok("/x?tab=activity"));
+        for raw in [
+            format!("{base}/incidents/inc-1?recordSection=history"),
+            format!("{base}/incidents/inc-1/overview?section=history"),
+            format!("{base}/incidents/inc-1?section="),
+            format!("{base}/incidents/inc-1?%72ecordSection=history"),
+            format!("{base}/incidents/inc-1?section=%68istory"),
+            format!("{base}/incidents/inc-1?section=overview&section=overview"),
+            format!("{record_base}/incidents/inc-1?recordSection=history"),
+            "/support/acme/incident/inc-1?recordSection=history".to_owned(),
+            "/support/acme/incident/inc-1?section=history".to_owned(),
+            "/support/other/incident/inc-1".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/incident/inc-1?recordSection=overview".to_owned())
+            ),
+            Entry::Link(Link::Incident("inc-1".to_owned(), None))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/incident/inc-1/overview".to_owned())
+            ),
+            Entry::Link(Link::Incident(
+                "inc-1".to_owned(),
+                Some("overview".to_owned())
+            ))
+        );
+        assert!(entry_path("/support/acme/incident/inc-1/overview"));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/incident/inc-1/history".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert!(!entry_path("/support/acme/incident/inc-1/history"));
+        for raw in [
+            "/support/acme/incident/inc-1?section=overview&section=overview".to_owned(),
+            "/support/acme/incident/inc-1?recordSection=overview&section=overview".to_owned(),
+            "/support/acme/incident/inc-1?recordSection=history".to_owned(),
+            format!("{base}/incidents/inc-1?%72ecordSection=overview&section=overview"),
+            format!("{record_base}/incidents/inc-1?recordSection=%zz"),
+            format!("{base}/incidents/inc-1/overview?section=overview&section=overview"),
+        ] {
+            assert!(!entry_path(&raw), "{raw}");
+        }
+        assert!(entry_path("/support/acme/incident/inc-1?recordSection=overview"));
+        assert!(entry_path(&format!("{base}/incidents/inc-1?tab=activity")));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("{base}/sessions/ses-1?recordSection=overview"))
+            ),
+            Entry::Link(Link::Session("ses-1".to_owned(), None))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("{base}/sessions/ses-1?recordSection=history"))
+            ),
+            Entry::Unavailable
+        );
+        let portal = Link::PortalRecord("por-1".to_owned());
+        for raw in [
+            format!("{base}/portal/por-1"),
+            format!("{record_base}/portal/por-1"),
+        ] {
+            let entry = entry_for("acme", Some(raw.clone()));
+            assert_eq!(entry, Entry::Link(portal.clone()), "{raw}");
+            assert_eq!(
+                follow(&Entry::Nav, &entry),
+                Some((Screen::PortalRecord, Some(portal.clone()))),
+                "{raw}"
+            );
+            assert!(entry_path(&raw), "{raw}");
+            let foreign = entry_for(
+                "acme",
+                Some(raw.replacen("/holdings/acme", "/holdings/other", 1)),
+            );
+            assert_eq!(
+                route_action(Screen::PortalRecord, Some(&portal), false, &entry, &foreign),
+                RouteAction::Stay,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some(format!("{base}/portal/por-1/overview"))),
+            Entry::Unavailable
+        );
+        assert!(!entry_path(&format!("{base}/portal/por-1/overview")));
+        assert_eq!(
+            entry_for("acme", Some(format!("{base}/sla/pol-1"))),
+            Entry::Nav
+        );
+        assert!(!entry_path(&format!("{base}/sla/pol-1")));
+        assert!(!entry_path(
+            "/holdings/ACME/customers-sales/customers/service/incidents/inc-1"
+        ));
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpSupportPort::new").expect("port");
+        for view in ["IncidentView", "SessionView", "PortalRecordView"] {
+            let view_at = mount.find(view).expect("record view");
+            assert!(gate_at < port && port < view_at, "{view}");
+        }
+        assert!(mount.contains("entry_for(&stand.slug, raw_route(&stand.slug))"));
+        assert!(mount.contains("IncidentView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_incident_section.clone() }"));
+        assert_eq!(mount.matches("incident_section.set(None);").count(), 2);
+        assert!(source.contains("IncidentRecordSection(port.0, slug, id, section)"));
+        assert!(source.contains("IncidentRecord(port.0, slug, id)"));
+    }
+
+    #[test]
+    fn entry_path_matches_bare_path_and_guards_case_session_queries() {
+        for path in [
+            "/support/acme/desk/req-1/overview?recordSection=overview",
+            "/support/acme/desk/req-1/overview#top",
+            "/support/acme/case/case-1/overview?recordSection=overview",
+            "/support/acme/case/case-1?recordSection=overview",
+            "/support/acme/session/session-1/overview?recordSection=overview",
+            "/support/acme/session/session-1?section=overview",
+            "/support/acme/desk-new?kind=service",
+            "/holdings/acme/services/desk/req-1/overview?recordSection=overview",
+            "/holdings/acme/customers-sales/customers/service/cases/case-1?recordSection=overview",
+            "/holdings/acme/customers-sales/customers/service/cases/case-1/overview?recordSection=overview",
+            "/holdings/acme/@record/customers-sales/customers/service/cases/case-1/overview?recordSection=overview",
+            "/holdings/acme/customers-sales/customers/service/sessions/ses-1?recordSection=overview",
+            "/holdings/acme/@record/customers-sales/customers/service/sessions/ses-1/overview?section=overview",
+            "/holdings/acme/customers-sales/customers/service/incidents/inc-1/overview?recordSection=overview",
+            "/support/acme/incident/inc-1/overview",
+            "/support/acme/incident/inc-1/overview?recordSection=overview",
+        ] {
+            assert!(entry_path(path), "{path}");
+        }
+        for path in [
+            "/support/acme/case/case-1?section=overview&section=overview",
+            "/support/acme/case/case-1/overview?section=overview&section=overview",
+            "/support/acme/case/case-1/overview?recordSection=history",
+            "/support/acme/session/session-1?recordSection=history",
+            "/support/acme/session/session-1/overview?recordSection=%zz",
+            "/support/acme/desk/req-1/overview?recordSection=history",
+            "/holdings/acme/customers-sales/customers/service/cases/case-1?recordSection=history",
+            "/holdings/acme/@record/customers-sales/customers/service/cases/case-1/overview?section=overview&section=overview",
+            "/holdings/acme/customers-sales/customers/service/sessions/ses-1?section=history",
+            "/holdings/acme/@record/customers-sales/customers/service/sessions/ses-1/overview?%72ecordSection=history",
+            "/support/acme/incident/inc-1/history",
+            "/support/acme/incident/inc-1/overview?section=history",
+        ] {
+            assert!(!entry_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn choose_work_role_deep_link_validates_company_and_slug_before_reads() {
+        let next = "%2Fholdings%2Facme%2Fcustomers-sales%2Fcustomers%2Fservice";
+        let role = Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/customers-sales/customers/service".to_owned(),
+            changed: false,
+        }));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/choose-work-role?companyId=co-acme&next={next}"))
+            ),
+            role.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/choose-work-role?companyId=co-acme&next={next}&notice=access-changed"
+                ))
+            ),
+            Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/customers-sales/customers/service".to_owned(),
+                changed: true,
+            }))
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some(
+                    "/choose-work-role?companyId=co-northstar&next=%2Fholdings%2Fnorthstar%2Fhome"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+                company: "co-northstar".to_owned(),
+                next: "/holdings/northstar/home".to_owned(),
+                changed: false,
+            }))
+        );
+        for raw in [
+            "/choose-work-role".to_owned(),
+            "/choose-work-role?companyId=co-acme".to_owned(),
+            "/choose-work-role?next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            format!("/choose-work-role/extra?companyId=co-acme&next={next}"),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co%20acme&next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fchoose-work-role".to_owned(),
+            "/holdings/other/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome"
+                .to_owned(),
+            format!("/holdings/acme/choose-work-role/extra?companyId=co-acme&next={next}"),
+            "/holdings/acme/choose-work-role".to_owned(),
+            format!("/holdings/%61cme/choose-work-role?companyId=co-acme&next={next}"),
+            format!("/support/acme/choose-work-role?companyId=co-acme&next={next}"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "foreign or malformed work role link must fail closed: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/choose-work-role?companyId=co-acme&next={next}&extra=1#frag"
+                ))
+            ),
+            role.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/choose-work-role?companyId=co-northstar&next=%2Fholdings%2Fnorthstar%2Fhome"
+                        .to_owned()
+                )
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "",
+                Some(format!("/choose-work-role?companyId=co-acme&next={next}"))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &role),
+            Some((
+                Screen::RoleChoice,
+                Some(Link::RoleChoice(crate::role_choice::RoleEntry {
+                    company: "co-acme".to_owned(),
+                    next: "/holdings/acme/customers-sales/customers/service".to_owned(),
+                    changed: false,
+                }))
+            ))
+        );
+        assert_eq!(follow(&role, &role), None);
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/choose-work-role?companyId=co-acme".to_owned()),
+        );
+        assert_eq!(follow(&role, &foreign), None);
+        assert_eq!(
+            follow(&role, &entry_for("acme", Some("/support/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        let ticket = entry_for("acme", Some("/support/acme/ticket/ticket-1".to_owned()));
+        let current = Some(Link::Ticket("ticket-1".to_owned(), None));
+        let role_link = Some(Link::RoleChoice(crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/customers-sales/customers/service".to_owned(),
+            changed: false,
+        }));
+        assert_eq!(
+            route_action(Screen::Ticket, current.as_ref(), true, &ticket, &role),
+            RouteAction::Defer(Screen::RoleChoice, role_link.clone())
+        );
+        assert_eq!(
+            route_action(Screen::Ticket, current.as_ref(), false, &ticket, &role),
+            RouteAction::Apply(Screen::RoleChoice, role_link)
+        );
+        assert!(!Screen::all().contains(&Screen::RoleChoice));
+        assert_eq!(Screen::RoleChoice.key(), "sup-role-choice");
+        assert_eq!(Screen::RoleChoice.label(), "Work role");
+        let option = crate::role_choice::RoleOption {
+            id: "as-1".to_owned(),
+            version: 2,
+            label: "Owner".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        assert_ne!(
+            role_row_key("co-acme", &option),
+            role_row_key("co-other", &option)
+        );
+        let source = include_str!("support.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("role_query(&format!(\"?{query}\"))"));
+        assert!(production.contains("role.next.split('/').nth(2) != Some(slug)"));
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("role.company == context.company()"));
+        assert!(mount.contains("RoleChoiceView"));
+        assert!(mount.contains("HttpRolePort::new"));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let role_at = mount
+            .find("role.company == context.company()")
+            .expect("role gate");
+        assert!(gate_at < role_at);
+    }
+
+    #[test]
+    fn launch_continues_only_for_the_signed_in_company_and_holding() {
+        let launch = Entry::Link(Link::Launch(crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/home".to_owned(),
+            changed: false,
+        }));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome".to_owned()),
+            ),
+            launch
+        );
+        assert_eq!(continued_entry("acme", launch.clone(), "co-acme"), Entry::Nav);
+        assert_eq!(
+            continued_entry("acme", launch.clone(), "co-other"),
+            Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/home".to_owned(),
+                changed: true,
+            }))
+        );
+        let record_launch = entry_for(
+            "acme",
+            Some(
+                "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers-sales%2Fcustomers%2Fservice%2Fcases%2Fcase-1"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(
+            continued_entry("acme", record_launch.clone(), "co-acme"),
+            Entry::Link(Link::Case("case-1".to_owned(), None))
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &record_launch),
+            Some((
+                Screen::Home,
+                Some(Link::Launch(crate::role_choice::RoleEntry {
+                    company: "co-acme".to_owned(),
+                    next: "/holdings/acme/customers-sales/customers/service/cases/case-1"
+                        .to_owned(),
+                    changed: false,
+                }))
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome".to_owned()),
+            ),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/launch",
+            "/launch?next=%2Fholdings%2Facme%2Fhome",
+            "/launch?companyId=co-acme",
+            "/launch?companyId=co-acme&next=https%3A%2F%2Fevil.example%2Fhome",
+            "/launch?companyId=co-acme&next=%2F%2Fevil.example%2Fhome",
+            "/launch/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+            assert!(!entry_path(raw), "{raw}");
+        }
+        assert!(entry_path(
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
+        ));
+        assert_eq!(launch_entry_for("acme", None), Entry::Unavailable);
+        let source = include_str!("support.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("fn launch_entry_for(slug: &str, query: Option<&str>)"));
+        assert!(production.contains("fn continued_entry(slug: &str, entry: Entry, company: &str)"));
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("continued_entry("));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let continued_at = mount.find("continued_entry(").expect("launch continuation");
+        assert!(gate_at < continued_at);
     }
 }
