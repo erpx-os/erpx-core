@@ -297,3 +297,264 @@ async fn enforced_refuses_course_create_without_grant_then_allows_with_active_gr
     })
     .await;
 }
+
+fn chdrs(token: &str, assignment: &str, version: &str, key: &str) -> Vec<(String, String)> {
+    let mut headers = hdrs(token, assignment, version, Some(key));
+    headers.push(("content-type".to_owned(), "application/json".to_owned()));
+    headers
+}
+
+async fn assignment_count(p: &review::Prepared) -> i64 {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query_scalar("SELECT count(*)::bigint FROM learning_assignments WHERE company_id='company'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn assignment_status(p: &review::Prepared, id: &str) -> String {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query_scalar("SELECT status FROM learning_assignments WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn remove_grant(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::raw_sql(
+        "DELETE FROM company_package_grant_events WHERE id='learn-enforced-purchase'; \
+         DELETE FROM company_package_grants WHERE company_id='company' AND package_id='learn'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn create_published_course(
+    addr: std::net::SocketAddr,
+    maker: &str,
+    reviewer: &str,
+    prefix: &str,
+) -> String {
+    let create_body = serde_json::json!({
+        "title": "Purchase matrix course",
+        "description": "Published source for purchase mode matrix.",
+        "provider": "Internal academy",
+        "durationMinutes": 30,
+        "requiredFor": "equipment_operator"
+    })
+    .to_string();
+    let (status, created) = call(
+        addr,
+        "POST",
+        "/api/v1/holdings/acme/learning/courses",
+        chdrs(maker, "finance-fixture-a", "4", &format!("{prefix}-create")),
+        Some(create_body),
+    )
+    .await;
+    assert_eq!(status, 200, "{created}");
+    let cid = created["data"]["id"].as_str().expect("course id").to_owned();
+    let publish_body = serde_json::json!({
+        "action": "publish",
+        "expectedVersion": 1,
+        "reason": "Independent reviewer checked the current course source"
+    })
+    .to_string();
+    let (status, published) = call(
+        addr,
+        "POST",
+        &format!("/api/v1/holdings/acme/learning/courses/{cid}"),
+        chdrs(reviewer, "finance-fixture-b", "3", &format!("{prefix}-publish")),
+        Some(publish_body),
+    )
+    .await;
+    assert_eq!(status, 200, "{published}");
+    assert_eq!(published["data"]["status"], "published", "{published}");
+    assert_eq!(published["data"]["version"], 2, "{published}");
+    cid
+}
+
+async fn enroll(
+    addr: std::net::SocketAddr,
+    reviewer: &str,
+    cid: &str,
+    key: &str,
+) -> (u16, serde_json::Value) {
+    let body = serde_json::json!({
+        "courseId": cid,
+        "courseVersion": 2,
+        "learnerId": "fixture-a",
+        "dueDate": "2026-11-30",
+        "reason": "Required before operating production equipment"
+    })
+    .to_string();
+    call(
+        addr,
+        "POST",
+        "/api/v1/holdings/acme/learning/assignments",
+        chdrs(reviewer, "finance-fixture-b", "3", key),
+        Some(body),
+    )
+    .await
+}
+
+async fn start_assignment(
+    addr: std::net::SocketAddr,
+    maker: &str,
+    aid: &str,
+    key: &str,
+) -> (u16, serde_json::Value) {
+    let body = serde_json::json!({
+        "action": "start",
+        "expectedVersion": 1,
+        "reason": "Learner opened the assigned course"
+    })
+    .to_string();
+    call(
+        addr,
+        "POST",
+        &format!("/api/v1/holdings/acme/learning/assignments/{aid}"),
+        chdrs(maker, "finance-fixture-a", "4", key),
+        Some(body),
+    )
+    .await
+}
+
+async fn matrix_setup(system: review::account::System) -> (review::Prepared, std::net::SocketAddr, String, String) {
+    let p = review::setup_with_finance(system, false).await;
+    grant(
+        &p,
+        2,
+        &[
+            "records.read",
+            "records.write",
+            "records.review",
+            "module.learning.read",
+        ],
+        4,
+    )
+    .await;
+    seed_org(&p).await;
+    let addr = serve(router(&p)).await;
+    let maker = p.maker_token.expose();
+    let reviewer = p.reviewer_token.expose();
+    (p, addr, maker, reviewer)
+}
+
+#[tokio::test]
+async fn enforced_blocks_unpurchased_enroll_and_start() {
+    assert_eq!(
+        std::env::var("ERPX_LEARNING_PACKAGE_ENFORCEMENT").unwrap(),
+        "enforced"
+    );
+    assert_eq!(std::env::var("ERPX_ENVIRONMENT").unwrap(), "local");
+    review::account::with_system(|system| async move {
+        let (p, addr, maker, reviewer) = matrix_setup(system).await;
+        insert_grant(&p).await;
+        let cid = create_published_course(addr, &maker, &reviewer, "learn-matrix-enforced").await;
+        let (status, assigned) = enroll(addr, &reviewer, &cid, "learn-matrix-enrolled-1").await;
+        assert_eq!(status, 200, "{assigned}");
+        assert_eq!(assigned["data"]["status"], "assigned", "{assigned}");
+        assert_eq!(assigned["data"]["version"], 1, "{assigned}");
+        let aid = assigned["data"]["id"]
+            .as_str()
+            .expect("assignment id")
+            .to_owned();
+        assert_eq!(assignment_count(&p).await, 1);
+        remove_grant(&p).await;
+        let (status, denied_enroll) =
+            enroll(addr, &reviewer, &cid, "learn-matrix-enroll-denied-1").await;
+        assert_eq!(status, 403, "{denied_enroll}");
+        assert_eq!(
+            denied_enroll["error"]["code"], "LEARNING_PURCHASE_REQUIRED",
+            "{denied_enroll}"
+        );
+        assert_eq!(assignment_count(&p).await, 1);
+        let (status, denied_start) =
+            start_assignment(addr, &maker, &aid, "learn-matrix-start-denied-1").await;
+        assert_eq!(status, 403, "{denied_start}");
+        assert_eq!(
+            denied_start["error"]["code"], "LEARNING_PURCHASE_REQUIRED",
+            "{denied_start}"
+        );
+        assert_eq!(assignment_status(&p, &aid).await, "assigned");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn disabled_admits_enroll_and_start_without_grant() {
+    let mode = std::env::var("ERPX_LEARNING_PACKAGE_ENFORCEMENT").unwrap_or_default();
+    assert!(mode.is_empty() || mode == "disabled", "{mode}");
+    assert_eq!(std::env::var("ERPX_ENVIRONMENT").unwrap(), "local");
+    review::account::with_system(|system| async move {
+        let (p, addr, maker, reviewer) = matrix_setup(system).await;
+        let cid = create_published_course(addr, &maker, &reviewer, "learn-matrix-disabled").await;
+        let (status, assigned) = enroll(addr, &reviewer, &cid, "learn-matrix-disabled-enroll").await;
+        assert_eq!(status, 200, "{assigned}");
+        let aid = assigned["data"]["id"]
+            .as_str()
+            .expect("assignment id")
+            .to_owned();
+        let (status, started) =
+            start_assignment(addr, &maker, &aid, "learn-matrix-disabled-start").await;
+        assert_eq!(status, 200, "{started}");
+        assert_eq!(started["data"]["status"], "in_progress", "{started}");
+        assert_eq!(assignment_status(&p, &aid).await, "in_progress");
+        let (status, workspace) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/learning/workspace",
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{workspace}");
+        assert!(workspace["data"]["purchases"].is_null(), "{workspace}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn shadow_admits_enroll_and_start_without_grant() {
+    assert_eq!(
+        std::env::var("ERPX_LEARNING_PACKAGE_ENFORCEMENT").unwrap(),
+        "shadow"
+    );
+    assert_eq!(std::env::var("ERPX_ENVIRONMENT").unwrap(), "local");
+    review::account::with_system(|system| async move {
+        let (p, addr, maker, reviewer) = matrix_setup(system).await;
+        let cid = create_published_course(addr, &maker, &reviewer, "learn-matrix-shadow").await;
+        let (status, assigned) = enroll(addr, &reviewer, &cid, "learn-matrix-shadow-enroll").await;
+        assert_eq!(status, 200, "{assigned}");
+        let aid = assigned["data"]["id"]
+            .as_str()
+            .expect("assignment id")
+            .to_owned();
+        let (status, started) =
+            start_assignment(addr, &maker, &aid, "learn-matrix-shadow-start").await;
+        assert_eq!(status, 200, "{started}");
+        assert_eq!(started["data"]["status"], "in_progress", "{started}");
+        assert_eq!(assignment_status(&p, &aid).await, "in_progress");
+        let (status, workspace) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/learning/workspace",
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{workspace}");
+        assert_eq!(
+            workspace["data"]["purchases"]["learn.courses"]["newWork"], true,
+            "{workspace}"
+        );
+        assert_eq!(
+            workspace["data"]["purchases"]["learn.assignments"]["settleExisting"], true,
+            "{workspace}"
+        );
+    })
+    .await;
+}
