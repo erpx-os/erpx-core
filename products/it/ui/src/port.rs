@@ -1049,9 +1049,26 @@ struct SharedTransport<'a, T: Transport> {
     inner: &'a HttpItPort<T>,
 }
 
+impl<'a, T: Transport> SharedTransport<'a, T> {
+    fn forwarded(&self, headers: &[(String, String)], mutate: bool) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = headers
+            .iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case("origin"))
+            .cloned()
+            .collect();
+        if mutate {
+            if let Some(origin) = &self.inner.origin {
+                out.push(("origin".to_owned(), origin.clone()));
+            }
+        }
+        out
+    }
+}
+
 impl<T: Transport> Transport for SharedTransport<'_, T> {
     fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
-        self.inner.transport.get(url, headers)
+        let headers = self.forwarded(headers, false);
+        self.inner.transport.get(url, &headers)
     }
 
     fn post(
@@ -1060,7 +1077,8 @@ impl<T: Transport> Transport for SharedTransport<'_, T> {
         headers: &[(String, String)],
         body: &str,
     ) -> Result<TransportResponse, String> {
-        self.inner.transport.post(url, headers, body)
+        let headers = self.forwarded(headers, true);
+        self.inner.transport.post(url, &headers, body)
     }
 
     fn patch(
@@ -1069,7 +1087,8 @@ impl<T: Transport> Transport for SharedTransport<'_, T> {
         headers: &[(String, String)],
         body: &str,
     ) -> Result<TransportResponse, String> {
-        self.inner.transport.patch(url, headers, body)
+        let headers = self.forwarded(headers, true);
+        self.inner.transport.patch(url, &headers, body)
     }
 }
 
@@ -1089,6 +1108,7 @@ impl<T: Transport> HttpItPort<T> {
                     .chain(IDENTITY_HEADERS.iter())
                     .chain(STALE_RECORD_HEADERS.iter())
                     .any(|seen| seen.eq_ignore_ascii_case(name))
+                    && !name.eq_ignore_ascii_case("origin")
             })
             .collect();
         Self {
@@ -1175,6 +1195,10 @@ impl<T: Transport> HttpItPort<T> {
             self.headers.clone(),
             SharedTransport { inner: self },
         );
+        let port = match &self.origin {
+            Some(origin) => port.with_origin(origin.clone()),
+            None => port,
+        };
         match &self.context {
             Some(context) => port.with_context(context.clone()),
             None => port,
@@ -1325,9 +1349,13 @@ impl<T: Transport> HttpItPort<T> {
                     !STALE_RECORD_HEADERS
                         .iter()
                         .any(|seen| seen.eq_ignore_ascii_case(name))
+                        && !name.eq_ignore_ascii_case("origin")
                 })
                 .cloned(),
         );
+        if let Some(origin) = &self.origin {
+            headers.push(("origin".to_owned(), origin.clone()));
+        }
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
@@ -1352,6 +1380,18 @@ impl<T: Transport> HttpItPort<T> {
             return Err(ItError::Invalid("holding slug is required".into()));
         }
         Ok(())
+    }
+
+    fn assignment_rows(&self, data: &Value, key: &str) -> Result<Vec<Assignment>, ItError> {
+        let items = strict_rows(&rows_req(data, key)?, "assignment", assignment_of)?;
+        if let Some(context) = &self.context {
+            for item in &items {
+                if !item.company_id.is_empty() && item.company_id != context.company() {
+                    return Err(malformed("assignment"));
+                }
+            }
+        }
+        Ok(items)
     }
 }
 
@@ -1503,6 +1543,63 @@ pub fn valid_preview_token(token: &str) -> bool {
             8 | 13 | 18 | 23 => *byte == b'-',
             _ => byte.is_ascii_hexdigit(),
         })
+}
+
+fn role_receipt_ok(change: Option<&Value>, id: &str) -> bool {
+    let Some(change) = change.filter(|change| change.is_object()) else {
+        return false;
+    };
+    let text_ok = |key: &str, min: usize, max: usize| {
+        change.get(key).and_then(Value::as_str).is_some_and(|value| {
+            value.trim() == value && people_text_ok(value, min, max)
+        })
+    };
+    if !text_ok("name", 2, 100) || !text_ok("reason", 3, 1000) {
+        return false;
+    }
+    let Some(expected) = change
+        .get("expectedVersion")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 0)
+    else {
+        return false;
+    };
+    let permissions_ok = change
+        .get("permissions")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            !items.is_empty()
+                && items.len() <= 1000
+                && items.iter().all(|item| {
+                    item.as_str().is_some_and(|permission| {
+                        permission.trim() == permission
+                            && (1..=180).contains(&permission.chars().count())
+                            && !permission.chars().any(char::is_control)
+                            && !PROTECTED_PERMISSIONS.contains(&permission)
+                    })
+                })
+        });
+    let scopes_ok = change
+        .get("scopes")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            !items.is_empty()
+                && items.len() <= 3
+                && items.iter().all(|item| {
+                    item.as_str()
+                        .is_some_and(|scope| SCOPE_KINDS.contains(&scope))
+                })
+        });
+    if !permissions_ok || !scopes_ok {
+        return false;
+    }
+    match change.get("id") {
+        Some(Value::String(change_id)) => {
+            change_id.as_str() == id && change_id.starts_with("custom_")
+        }
+        Some(Value::Null) | None => expected == 0 && id.starts_with("custom_"),
+        _ => false,
+    }
 }
 
 pub fn permission_available(snapshot: &AccessSnapshot, id: &str) -> bool {
@@ -2186,11 +2283,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             }
             Ok(Some(EntryDetail {
                 entry,
-                assignments: strict_rows(
-                    &rows_req(&data, "assignments")?,
-                    "assignment",
-                    assignment_of,
-                )?,
+                assignments: self.assignment_rows(&data, "assignments")?,
                 linked: strict_rows(&rows_req(&data, "linked")?, "entry", entry_of)?,
             }))
         })
@@ -2200,7 +2293,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         Box::pin(async move {
             let reply = self.get("/iam/assignments")?;
             let data = data_of(&reply.body)?;
-            let items = strict_rows(&rows_req(&data, "assignments")?, "assignment", assignment_of)?;
+            let items = self.assignment_rows(&data, "assignments")?;
             Ok(AssignmentPage { items })
         })
     }
@@ -2210,7 +2303,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             self.check_record(id, "assignment id is required")?;
             let reply = self.get("/iam/assignments")?;
             let data = data_of(&reply.body)?;
-            let items = strict_rows(&rows_req(&data, "assignments")?, "assignment", assignment_of)?;
+            let items = self.assignment_rows(&data, "assignments")?;
             let mut matching = items.iter().filter(|item| item.id == id);
             let Some(row) = matching.next() else {
                 return Ok(None);
@@ -2326,14 +2419,22 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                     ("idempotency-key".to_owned(), key),
                 ],
             )?;
-            let data = data_of(&reply.body)?;
+            let data = data_of(&reply.body).map_err(|_| {
+                ItError::Uncertain(
+                    "preview result could not be read; reload access setup before trying again"
+                        .into(),
+                )
+            })?;
             let token = data
                 .get("token")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
             if !valid_preview_token(&token) {
-                return Err(ItError::Unavailable("malformed preview receipt".into()));
+                return Err(ItError::Uncertain(
+                    "preview receipt did not confirm the change; reload access setup before trying again"
+                        .into(),
+                ));
             }
             Ok(AccessPreview {
                 token,
@@ -2367,7 +2468,39 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                 )
             })?;
             let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
-            if id.is_empty() {
+            let assignment_id = opt_text_of(&data, &["assignmentId", "assignment_id"]);
+            let invitation_id = opt_text_of(&data, &["invitationId", "invitation_id"]);
+            let change = data.get("change");
+            let operation = change
+                .and_then(|change| change.get("operation"))
+                .and_then(Value::as_str);
+            let subject_id = opt_text_of(&data, &["subjectId", "subject_id"]);
+            let change_subject = change
+                .and_then(|change| change.get("subjectId"))
+                .and_then(Value::as_str);
+            let change_assignment = change
+                .and_then(|change| change.get("assignmentId"))
+                .and_then(Value::as_str);
+            let confirmed = match operation {
+                Some("account") => true,
+                Some("role") => role_receipt_ok(change, id),
+                Some("grant") => {
+                    subject_id.as_deref() == Some(id)
+                        && change_subject == Some(id)
+                        && assignment_id.is_some()
+                }
+                Some("invite") => {
+                    subject_id.as_deref() == Some(id)
+                        && change_subject == Some(id)
+                        && assignment_id.is_some()
+                        && invitation_id.is_some()
+                }
+                Some("revoke") => {
+                    assignment_id.as_deref() == Some(id) && change_assignment == Some(id)
+                }
+                _ => false,
+            };
+            if id.is_empty() || !confirmed {
                 return Err(ItError::Uncertain(
                     "apply receipt did not confirm the change; reload access setup before trying again"
                         .into(),
@@ -2375,8 +2508,8 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             }
             Ok(AccessReceipt {
                 id: id.to_owned(),
-                assignment_id: opt_text_of(&data, &["assignmentId", "assignment_id"]),
-                invitation_id: opt_text_of(&data, &["invitationId", "invitation_id"]),
+                assignment_id,
+                invitation_id,
             })
         })
     }
@@ -4507,6 +4640,46 @@ mod agent_tests {
     }
 
     #[test]
+    fn assignment_other_company_unavailable_branch_id_accepted() {
+        fn scoped(body: &str) -> HttpItPort<Rec> {
+            HttpItPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                Vec::new(),
+                rec_at(200, body, ""),
+            )
+            .with_context(
+                Context::new("co-1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+        }
+        let bad = ItError::Unavailable("malformed assignment row".to_owned());
+        let matching = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co-1","branch_id":"branch-1","scope_kind":"branch","source":"manual","version":3,"active":true},{"id":"as-2","user_id":"u-2","role":"role-viewer","company_id":"co-1","branch_id":null,"scope_kind":"holding","source":"manual","version":1,"active":true}]}}"#;
+        let page = run(scoped(matching).list_assignments()).expect("matching page");
+        assert_eq!(page.items.len(), 2);
+        let found = run(scoped(matching).get_assignment("as-1"))
+            .expect("matching read")
+            .expect("some assignment");
+        assert_eq!(found.id, "as-1");
+        let other_company = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co-2","branch_id":"branch-1","scope_kind":"branch","source":"manual","version":3,"active":true}]}}"#;
+        assert_eq!(run(scoped(other_company).list_assignments()), Err(bad.clone()));
+        assert_eq!(run(scoped(other_company).get_assignment("as-1")), Err(bad.clone()));
+        let other_branch = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co-1","branch_id":"branch-2","scope_kind":"branch","source":"manual","version":3,"active":true}]}}"#;
+        let page = run(scoped(other_branch).list_assignments()).expect("branch id page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].branch_id.as_deref(), Some("branch-2"));
+        let found = run(scoped(other_branch).get_assignment("as-1"))
+            .expect("branch id read")
+            .expect("some assignment");
+        assert_eq!(found.branch_id.as_deref(), Some("branch-2"));
+        let entry_other_company = r#"{"data":{"entry":{"id":"entry-1","label":"Ada"},"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co-2","scope_kind":"company","source":"manual","version":3,"active":true}],"linked":[]}}"#;
+        assert_eq!(run(scoped(entry_other_company).get_entry("entry-1")), Err(bad));
+        let unscoped = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","scope_kind":"company","source":"manual","version":3,"active":true}]}}"#;
+        let page = run(scoped(unscoped).list_assignments()).expect("absent scope fields stay readable");
+        assert_eq!(page.items.len(), 1);
+    }
+
+    #[test]
     fn entry_detail_mismatched_id_is_unavailable_and_denied_stays_denied() {
         let matching =
             r#"{"data":{"entry":{"id":"entry-1","label":"Ada"},"assignments":[],"linked":[]}}"#;
@@ -4680,5 +4853,181 @@ mod agent_tests {
             run(port.get_agent_record(AgentKind::Invocation, "inv-1")),
             Err(ItError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn preview_ack_with_unreadable_receipt_is_uncertain() {
+        let change = serde_json::json!({"operation": "account", "name": "Ada Person", "email": "ada@example.test", "reason": "New starter"});
+        for body in ["not json", "{\"data\":{}}", "{\"data\":{\"token\":\"short\"}}"] {
+            let rec = rec_at(200, "", body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.preview_access_change(&change)),
+                    Err(ItError::Uncertain(_))
+                ),
+                "unreadable preview ack accepted: {body}"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+    }
+
+    #[test]
+    fn apply_receipt_must_confirm_operation_and_result_ids() {
+        let token = "123e4567-e89b-42d3-a456-426614174000";
+        let key = "it-access-apply-key-1";
+        let partial = [
+            r#"{"data":{"id":"subj-1"}}"#,
+            r#"{"data":{"id":"subj-1","subjectId":"subj-1","change":{"operation":"grant","subjectId":"subj-1"}}}"#,
+            r#"{"data":{"id":"subj-1","subjectId":"subj-1","assignmentId":"asg-9","change":{"operation":"invite","subjectId":"subj-1"}}}"#,
+            r#"{"data":{"id":"subj-1","subjectId":"other-1","assignmentId":"asg-9","change":{"operation":"grant","subjectId":"subj-1"}}}"#,
+            r#"{"data":{"id":"asg-1","assignmentId":"asg-9","change":{"operation":"revoke","assignmentId":"asg-1"}}}"#,
+            r#"{"data":{"id":"custom_read","change":{"operation":"role"}}}"#,
+            r#"{"data":{"id":"custom_other","change":{"operation":"role","id":"custom_read","expectedVersion":2,"name":"Support reader","permissions":["module.collaboration.read"],"scopes":["holding"],"reason":"Cover team inbox"}}}"#,
+            r#"{"data":{"id":"reader","change":{"operation":"role","id":"reader","expectedVersion":2,"name":"Support reader","permissions":["module.collaboration.read"],"scopes":["holding"],"reason":"Cover team inbox"}}}"#,
+            r#"{"data":{"id":"custom_read","change":{"operation":"role","id":"custom_read","expectedVersion":2,"name":"Support reader","permissions":[],"scopes":["holding"],"reason":"Cover team inbox"}}}"#,
+            r#"{"data":{"id":"custom_read","change":{"operation":"role","id":"custom_read","expectedVersion":2,"name":"Support reader","permissions":["module.collaboration.read"],"scopes":["everywhere"],"reason":"Cover team inbox"}}}"#,
+            r#"{"data":{"id":"custom_read","change":{"operation":"role","id":"custom_read","expectedVersion":2,"name":"Support reader","permissions":["company.owner"],"scopes":["holding"],"reason":"Cover team inbox"}}}"#,
+            r#"{"data":{"id":"custom_new","change":{"operation":"role","id":null,"expectedVersion":2,"name":"Support reader","permissions":["module.collaboration.read"],"scopes":["holding"],"reason":"Cover team inbox"}}}"#,
+        ];
+        for body in partial {
+            let port = http(rec_at(200, "", body));
+            assert!(
+                matches!(
+                    run(port.apply_access_change(token, key)),
+                    Err(ItError::Uncertain(_))
+                ),
+                "partial receipt accepted: {body}"
+            );
+        }
+        let grant = r#"{"data":{"id":"subj-1","subjectId":"subj-1","assignmentId":"asg-9","change":{"operation":"grant","subjectId":"subj-1"}}}"#;
+        let port = http(rec_at(200, "", grant));
+        let receipt = run(port.apply_access_change(token, key)).expect("grant apply");
+        assert_eq!(receipt.id, "subj-1");
+        assert_eq!(receipt.assignment_id.as_deref(), Some("asg-9"));
+        let invite = r#"{"data":{"id":"subj-1","subjectId":"subj-1","assignmentId":"asg-9","invitationId":"inv-1","change":{"operation":"invite","subjectId":"subj-1"}}}"#;
+        let port = http(rec_at(200, "", invite));
+        let receipt = run(port.apply_access_change(token, key)).expect("invite apply");
+        assert_eq!(receipt.invitation_id.as_deref(), Some("inv-1"));
+        let edit = r#"{"data":{"id":"custom_read","change":{"operation":"role","id":"custom_read","expectedVersion":2,"name":"Support reader","permissions":["module.collaboration.read"],"scopes":["holding"],"reason":"Cover team inbox"}}}"#;
+        let port = http(rec_at(200, "", edit));
+        let receipt = run(port.apply_access_change(token, key)).expect("role edit apply");
+        assert_eq!(receipt.id, "custom_read");
+        let create = r#"{"data":{"id":"custom_new","change":{"operation":"role","id":null,"expectedVersion":0,"name":"Support reader","permissions":["module.collaboration.read"],"scopes":["holding"],"reason":"Cover team inbox"}}}"#;
+        let port = http(rec_at(200, "", create));
+        let receipt = run(port.apply_access_change(token, key)).expect("role create apply");
+        assert_eq!(receipt.id, "custom_new");
+    }
+
+    fn origins(sent: &[(String, String)]) -> Vec<&str> {
+        sent.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("origin"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn direct_post_sends_only_configured_origin() {
+        let post_body = serde_json::json!({
+            "data": {"row": {"id": "inv-1", "turn_id": "turn-1", "outcome": "failed", "user_id": "u-1"}}
+        })
+        .to_string();
+        let rec = Rec::new(&workspace_body(), &post_body);
+        let port = HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("Origin".to_owned(), "https://stale.example.test".to_owned())],
+            rec.clone(),
+        )
+        .with_origin("https://acme.example.test");
+        run(port.get_agent_record(AgentKind::Invocation, "inv-1"))
+            .expect("record")
+            .expect("some record");
+        let sent = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(origins(&sent[0]), vec!["https://acme.example.test"]);
+    }
+
+    #[test]
+    fn readiness_rollout_sends_forwarded_origin() {
+        let rec = Rec::new("", r#"{"data":{"id":"pms","state":"pilot","version":3}}"#);
+        let port = HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("origin".to_owned(), "https://stale.example.test".to_owned())],
+            rec.clone(),
+        )
+        .with_origin("https://acme.example.test");
+        let feature = Feature {
+            id: "pms".to_owned(),
+            name: "PMS".to_owned(),
+            state: "Pilot".to_owned(),
+            delivery: "partial".to_owned(),
+            rollout: "off".to_owned(),
+            version: 2,
+            setup_ready: true,
+            setup_checked: true,
+            production_accepted: false,
+            business_accepted: false,
+            permitted: true,
+            environment: "development".to_owned(),
+            reason: None,
+            changed_at: None,
+        };
+        let receipt = run(port.set_pilot_rollout(
+            &feature,
+            "pilot",
+            "Hotel pilot starts",
+            "test-key-123",
+        ))
+        .expect("rollout");
+        assert_eq!(receipt.version, 3);
+        let sent = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(origins(&sent[0]), vec!["https://acme.example.test"]);
+    }
+
+    #[test]
+    fn delegated_ai_test_sends_only_configured_origin() {
+        let rec = Rec::new(
+            "",
+            r#"{"data":{"id":"ai-1","version":5,"textVerified":true,"imageVerified":false,"error":null}}"#,
+        );
+        let port = HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("Origin".to_owned(), "https://stale.example.test".to_owned())],
+            rec.clone(),
+        )
+        .with_origin("https://acme.example.test");
+        let receipt = run(port.ai_test("ai-1", 4, "test-key-123")).expect("ai test");
+        assert!(receipt.text_verified);
+        let sent = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(origins(&sent[0]), vec!["https://acme.example.test"]);
+    }
+
+    #[test]
+    fn delegated_save_without_configured_origin_sends_none() {
+        let rec = Rec::new("", r#"{"data":{"saved":true}}"#);
+        let port = HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("origin".to_owned(), "https://stale.example.test".to_owned())],
+            rec.clone(),
+        );
+        let input = PushPreferenceInput {
+            work: true,
+            mention: false,
+            system: false,
+            calendar: false,
+            notice: false,
+            quiet_start: None,
+            quiet_end: None,
+        };
+        run(port.save_notification_preferences(&input, "test-key-123")).expect("save");
+        let sent = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(sent.len(), 1);
+        assert!(origins(&sent[0]).is_empty());
     }
 }

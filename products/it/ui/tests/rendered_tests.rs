@@ -1820,6 +1820,18 @@ fn agent_record_renders_version_detail() {
 }
 
 #[test]
+fn agent_record_missing_version_shows_not_found_without_fallback_or_actions() {
+    let rendered = render(
+        agent_record_root,
+        agent_props(Fake::sample(), "agent_version", "gone"),
+    );
+    assert_has(&rendered, "Agent record not found");
+    assert_lacks(&rendered, "Guardrail");
+    assert_lacks(&rendered, "Prompt content is not shown.");
+    assert_lacks(&rendered, "Revoke");
+}
+
+#[test]
 fn agent_record_invalid_kind_shows_choose() {
     let rendered = render(
         agent_record_root,
@@ -1993,6 +2005,124 @@ fn it_suite_renders_tabs() {
     assert_has(&rendered, "Technology home");
 }
 
+struct Restricted {
+    inner: Fake,
+}
+
+impl ItPort for Restricted {
+    fn list_entries<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, EntryPage> {
+        self.inner.list_entries(cursor)
+    }
+
+    fn get_entry<'a>(&'a self, id: &'a str) -> Fut<'a, Option<EntryDetail>> {
+        self.inner.get_entry(id)
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        self.inner.list_assignments()
+    }
+
+    fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
+        self.inner.get_assignment(id)
+    }
+
+    fn get_access_snapshot<'a>(&'a self) -> Fut<'a, AccessSnapshot> {
+        let mut snapshot = self.inner.snapshot.clone();
+        snapshot.can_apply = false;
+        Box::pin(async move { Ok(snapshot) })
+    }
+
+    fn list_agents<'a>(&'a self) -> Fut<'a, AgentPage> {
+        Box::pin(async {
+            Err(ItError::Denied(
+                "This module is unavailable for the current role.".to_owned(),
+            ))
+        })
+    }
+
+    fn list_approvals<'a>(&'a self) -> Fut<'a, ApprovalQueue> {
+        self.inner.list_approvals()
+    }
+
+    fn ai_overview<'a>(&'a self) -> Fut<'a, AiOverview> {
+        self.inner.ai_overview()
+    }
+
+    fn get_notification_settings<'a>(&'a self) -> Fut<'a, PushSettings> {
+        self.inner.get_notification_settings()
+    }
+
+    fn list_executive_reports<'a>(&'a self) -> Fut<'a, ExecutiveLibrary> {
+        self.inner.list_executive_reports()
+    }
+
+    fn get_readiness<'a>(&'a self) -> Fut<'a, Readiness> {
+        self.inner.get_readiness()
+    }
+
+    fn get_usage<'a>(&'a self, month: &'a str) -> Fut<'a, UsageReport> {
+        self.inner.get_usage(month)
+    }
+
+    fn list_directory<'a>(&'a self) -> DirFut<'a, DirectoryData> {
+        self.inner.list_directory()
+    }
+
+    fn list_resources<'a>(&'a self) -> ResFut<'a, ResourcesData> {
+        self.inner.list_resources()
+    }
+
+    fn list_settings<'a>(&'a self) -> SetFut<'a, SettingsData> {
+        self.inner.list_settings()
+    }
+}
+
+#[test]
+fn it_suite_role_restricted_hides_denied_tabs_and_navigates_open_sections() {
+    let restricted_props = RootProps {
+        port: Port(Arc::new(Restricted {
+            inner: Fake::sample(),
+        })),
+        slug: "acme".to_owned(),
+        id: String::new(),
+        kind: String::new(),
+        month: "2026-12".to_owned(),
+    };
+    let (mut dom, mut tree, out) = start(suite_root, restricted_props);
+    assert_has(&out, "Technology home");
+    let shown = tree.text_of(0);
+    for label in [
+        "Home",
+        "People & access",
+        "Assignments",
+        "Directory",
+        "Resources",
+        "Access settings",
+        "Approvals",
+        "AI providers",
+        "Notifications",
+        "Executive reports",
+        "Readiness",
+        "Usage",
+    ] {
+        assert!(shown.contains(label), "missing open tab {label:?}");
+    }
+    assert!(!shown.contains("Agents"), "denied Agents tab rendered");
+    assert!(
+        !shown.contains("Access setup"),
+        "denied Access setup tab rendered"
+    );
+    press(&mut dom, &tree, "Approvals");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_has(&leg, "Approval oversight");
+    let navigated = tree.text_of(0);
+    assert!(navigated.contains("Approval oversight"));
+    assert!(!navigated.contains("Admin agents"));
+    assert!(!navigated.contains("Agents"));
+    assert!(!navigated.contains("Access setup"));
+}
+
 #[test]
 fn access_setup_denied_role_hides_protected_controls_and_snapshot_data() {
     let mut denied_fake = Fake::sample();
@@ -2047,6 +2177,60 @@ fn assignment_revoke_unknown_outcome_blocks_second_submit() {
     assert_eq!(revokes.load(Ordering::SeqCst), 1);
     assert_has(&leg, "Result unknown. Do not submit again yet.");
     assert_has(&leg, "Check current state");
+    assert_lacks(&leg, "Revoked. This assignment is now inactive.");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    assert_lacks(&leg, "Revoked. This assignment is now inactive.");
+}
+
+#[test]
+fn assignment_revoke_denied_shows_rejected_copy_and_allows_retry() {
+    let mut fake = Fake::sample();
+    fake.revoke_fail = Some(ItError::Denied("revoke denied by policy".to_owned()));
+    let revokes = fake.revokes.clone();
+    let (mut dom, mut tree, mut out) =
+        start(assignment_record_root, props(fake, "as-1"));
+    fill(&mut dom, &mut tree, &mut out, "Left the company");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    assert_has(&leg, "revoke denied by policy");
+    assert_has(
+        &leg,
+        "This attempt was rejected and not saved. Your access does not permit this change.",
+    );
+    assert_lacks(&leg, "Revoked. This assignment is now inactive.");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(revokes.load(Ordering::SeqCst), 2);
+    assert_lacks(&leg, "Revoked. This assignment is now inactive.");
+}
+
+#[test]
+fn assignment_revoke_conflict_blocks_second_submit_until_reload() {
+    let mut fake = Fake::sample();
+    fake.revoke_fail = Some(ItError::Conflict(
+        "assignment version changed".to_owned(),
+    ));
+    let revokes = fake.revokes.clone();
+    let (mut dom, mut tree, mut out) =
+        start(assignment_record_root, props(fake, "as-1"));
+    fill(&mut dom, &mut tree, &mut out, "Left the company");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    assert_has(
+        &leg,
+        "This changed since it was loaded. Reload the current state, then review again.",
+    );
+    assert_has(&leg, "assignment version changed");
+    assert_has(&leg, "Reload current state");
+    assert_lacks(&leg, "Check current state");
     assert_lacks(&leg, "Revoked. This assignment is now inactive.");
     press(&mut dom, &tree, "Revoke assignment");
     let mut leg = Rendered::default();
@@ -2116,4 +2300,76 @@ fn assignment_record_swap_with_load_in_flight_never_presents_old_error() {
     assert!(!seen.iter().any(|text| text.contains("stale-old-denied")));
     assert!(!tree.text_of(0).contains("stale-old-denied"));
     assert!(tree.text_of(0).contains("role-admin"));
+}
+
+#[test]
+fn assignment_record_after_success_denied_swap_clears_detail_and_recovers_without_wrong_revoke() {
+    let first = Fake::sample();
+    let first_revokes = first.revokes.clone();
+    let denied = Fake::failing(ItError::Denied(
+        "assignment detail denied after swap".to_owned(),
+    ));
+    let denied_revokes = denied.revokes.clone();
+    let recovered = Fake::sample();
+    let recovered_revokes = recovered.revokes.clone();
+    let denied_port = Port(Arc::new(denied));
+    let recovered_port = Port(Arc::new(recovered));
+    let (mut dom, mut tree, out, slot) = start_swap(Port(Arc::new(first)), "as-1");
+    assert_has(&out, "role-admin");
+    let shown = tree.text_of(0);
+    assert!(shown.contains("role-admin"), "initial detail missing: {shown}");
+    assert!(
+        shown.contains("Revoke assignment"),
+        "initial revoke action missing: {shown}"
+    );
+    swap_port(&slot, denied_port);
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_has(&leg, "assignment detail denied after swap");
+    let denied_live = tree.text_of(0);
+    assert!(
+        denied_live.contains("assignment detail denied after swap"),
+        "denied detail missing in live tree: {denied_live}"
+    );
+    assert!(
+        !denied_live.contains("role-admin"),
+        "previous record leaked after denied swap: {denied_live}"
+    );
+    assert!(
+        !denied_live.contains("Revoke assignment"),
+        "previous revoke action leaked after denied swap: {denied_live}"
+    );
+    assert!(
+        !denied_live.contains("Revoke reason"),
+        "previous revoke form leaked after denied swap: {denied_live}"
+    );
+    assert!(
+        tree.live().into_iter().all(|idx| {
+            tree.els[idx].tag != "button" || tree.text_of(idx).trim() != "Revoke assignment"
+        }),
+        "revoke button remains pressable after denied swap"
+    );
+    assert_eq!(first_revokes.load(Ordering::SeqCst), 0);
+    assert_eq!(denied_revokes.load(Ordering::SeqCst), 0);
+    swap_port(&slot, recovered_port);
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_has(&leg, "role-admin");
+    let recovered_live = tree.text_of(0);
+    assert!(
+        recovered_live.contains("role-admin"),
+        "recovered detail missing in live tree: {recovered_live}"
+    );
+    assert!(
+        !recovered_live.contains("assignment detail denied after swap"),
+        "denied message persisted after recovery: {recovered_live}"
+    );
+    fill(&mut dom, &mut tree, &mut leg, "Left the company");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(recovered_revokes.load(Ordering::SeqCst), 1);
+    assert_eq!(first_revokes.load(Ordering::SeqCst), 0);
+    assert_eq!(denied_revokes.load(Ordering::SeqCst), 0);
+    assert_has(&leg, "Revoked. This assignment is now inactive.");
 }

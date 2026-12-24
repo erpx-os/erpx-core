@@ -478,6 +478,10 @@ fn grant_revoked(error: &ItError) -> bool {
     )
 }
 
+pub fn list_blocked(error: &ItError) -> bool {
+    grant_revoked(error) || matches!(error, ItError::Unavailable(_))
+}
+
 fn probe_grant<T>(value: Option<&Result<T, ItError>>) -> Grant {
     match value {
         None => Grant::Pending,
@@ -1045,7 +1049,30 @@ fn fail_block(error: &ItError, retry: Callback<()>) -> Element {
     }
 }
 
-fn write_fail_block(error: &ItError, check: Callback<()>) -> Element {
+fn uncertain_copy(replay: bool) -> (&'static str, &'static str) {
+    if replay {
+        (
+            "Result unknown. You can retry this change safely.",
+            "The change may have been saved before the connection failed. Retry sends this same request again and will not apply it twice, or check the current state first.",
+        )
+    } else {
+        (
+            "Result unknown. Do not submit again yet.",
+            "The change may have been saved before the connection failed. Reload and check the current state first. Submit again only if the change is still missing.",
+        )
+    }
+}
+
+fn uncertain_detail<'a>(message: &'a str, replay: bool) -> Option<&'a str> {
+    if replay || message.is_empty() {
+        None
+    } else {
+        Some(message)
+    }
+}
+
+fn write_fail_block(error: &ItError, check: Callback<()>, replay: bool) -> Element {
+    let (uncertain_title, uncertain_body) = uncertain_copy(replay);
     match error {
         ItError::Unauthorized => rsx! {
             div { class: "it-signin", role: "alert",
@@ -1080,10 +1107,10 @@ fn write_fail_block(error: &ItError, check: Callback<()>) -> Element {
         },
         ItError::Uncertain(message) | ItError::Unavailable(message) => rsx! {
             div { class: "it-load-error",
-                p { class: "it-error", role: "alert", "Result unknown. Do not submit again yet." }
-                p { class: "it-muted", "The change may have been saved before the connection failed. Reload and check the current state first. Submit again only if the change is still missing." }
-                if !message.is_empty() {
-                    p { class: "it-muted", "{message}" }
+                p { class: "it-error", role: "alert", "{uncertain_title}" }
+                p { class: "it-muted", "{uncertain_body}" }
+                if let Some(detail) = uncertain_detail(message, replay) {
+                    p { class: "it-muted", "{detail}" }
                 }
                 button {
                     class: "it-btn it-btn-ghost",
@@ -1113,7 +1140,7 @@ fn write_fail_block(error: &ItError, check: Callback<()>) -> Element {
 
 fn preview_fail_block(error: &ItError, retry: Callback<()>, check: Callback<()>) -> Element {
     if matches!(error, ItError::Conflict(_)) {
-        write_fail_block(error, check)
+        write_fail_block(error, check, false)
     } else {
         fail_block(error, retry)
     }
@@ -1475,7 +1502,7 @@ fn assignment_panel(
                 p { class: "it-done", role: "status", "{text}" }
             }
             if let Some(error) = &got_failed {
-                { write_fail_block(error, check) }
+                { write_fail_block(error, check, false) }
             }
         }
     }
@@ -1588,7 +1615,7 @@ fn agent_revoke_panel(
                 p { class: "it-done", role: "status", "{text}" }
             }
             if let Some(error) = &got_failed {
-                { write_fail_block(error, check) }
+                { write_fail_block(error, check, false) }
             }
         }
     }
@@ -2752,7 +2779,7 @@ fn EntryListBody(port: PortHandle, holding_slug: String) -> Element {
         let got = list.read();
         match &*got {
             Some(Ok(page)) => shown.set(Some(page.clone())),
-            Some(Err(ItError::Denied(_) | ItError::Unavailable(_))) => {
+            Some(Err(error)) if list_blocked(error) => {
                 shown.set(None);
                 picked.set(None);
             }
@@ -2776,10 +2803,7 @@ fn EntryListBody(port: PortHandle, holding_slug: String) -> Element {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let blocked = matches!(
-        &load_error,
-        Some(ItError::Denied(_) | ItError::Unavailable(_))
-    );
+    let blocked = load_error.as_ref().is_some_and(list_blocked);
     let page_now = if blocked {
         None
     } else {
@@ -2881,7 +2905,11 @@ fn EntryListBody(port: PortHandle, holding_slug: String) -> Element {
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "it-row it-row-active" } else { "it-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            onclick: move |_| {
+                                let same = picked.read().as_ref() == Some(&row.id);
+                                let mut p = picked;
+                                p.set(if same { None } else { Some(row.id.clone()) });
+                            },
                             span {
                                 span { class: "it-row-title", "{row.title}" }
                                 span { class: "it-row-sub", "{row.sub}" }
@@ -3060,6 +3088,20 @@ fn AssignmentListBody(port: PortHandle, holding_slug: String) -> Element {
             }
         }
     });
+    use_effect(move || {
+        let revoked = matches!(&*list.read(), Some(Err(error)) if grant_revoked(error));
+        if !revoked || picked.read().is_none() {
+            return;
+        }
+        let mut p = picked;
+        p.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut m = notice;
+        m.set(None);
+    });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (assignment_rows(page), None),
@@ -3067,7 +3109,12 @@ fn AssignmentListBody(port: PortHandle, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let list_revoked = list_error.as_ref().is_some_and(grant_revoked);
+    let want = if list_revoked {
+        None
+    } else {
+        picked.read().clone()
+    };
     let got_record = record.read();
     let record_now = scoped_record(&*got_record, &want);
     let retry_list = Callback::new(move |_: ()| {
@@ -3115,16 +3162,17 @@ fn AssignmentListBody(port: PortHandle, holding_slug: String) -> Element {
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
                                 let same = picked.read().as_ref() == Some(&row.id);
-                                let mut p = picked;
-                                p.set(Some(row.id.clone()));
-                                if !same {
-                                    let mut a = attempt;
-                                    a.set(None);
-                                    let mut f = failed;
-                                    f.set(None);
-                                    let mut m = notice;
-                                    m.set(None);
+                                if same && attempt.read().is_some() {
+                                    return;
                                 }
+                                let mut p = picked;
+                                p.set(if same { None } else { Some(row.id.clone()) });
+                                let mut a = attempt;
+                                a.set(None);
+                                let mut f = failed;
+                                f.set(None);
+                                let mut m = notice;
+                                m.set(None);
                             },
                             span {
                                 span { class: "it-row-title", "{row.title}" }
@@ -3362,6 +3410,20 @@ fn AgentListBody(port: PortHandle, holding_slug: String) -> Element {
             }
         }
     });
+    use_effect(move || {
+        let revoked = matches!(&*list.read(), Some(Err(error)) if grant_revoked(error));
+        if !revoked || picked.read().is_none() {
+            return;
+        }
+        let mut p = picked;
+        p.set(None);
+        let mut a = revoke_attempt;
+        a.set(None);
+        let mut f = revoke_failed;
+        f.set(None);
+        let mut m = revoke_notice;
+        m.set(None);
+    });
     let revoke_busy = revoke_attempt
         .read()
         .as_ref()
@@ -3382,7 +3444,12 @@ fn AgentListBody(port: PortHandle, holding_slug: String) -> Element {
         .as_ref()
         .map(|page| visible_agent_rows(kind_now, page, &query_text))
         .unwrap_or_default();
-    let want = picked.read().clone();
+    let list_revoked = load_error.as_ref().is_some_and(grant_revoked);
+    let want = if list_revoked {
+        None
+    } else {
+        picked.read().clone()
+    };
     let got_record = record.read();
     let want_key = want.as_ref().map(|id| (kind_now, id.clone()));
     let record_now = scoped_record(&*got_record, &want_key);
@@ -3491,16 +3558,17 @@ fn AgentListBody(port: PortHandle, holding_slug: String) -> Element {
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
                                 let same = picked.read().as_ref() == Some(&row.id);
-                                let mut p = picked;
-                                p.set(Some(row.id.clone()));
-                                if !same {
-                                    let mut a = revoke_attempt;
-                                    a.set(None);
-                                    let mut f = revoke_failed;
-                                    f.set(None);
-                                    let mut m = revoke_notice;
-                                    m.set(None);
+                                if same && revoke_attempt.read().is_some() {
+                                    return;
                                 }
+                                let mut p = picked;
+                                p.set(if same { None } else { Some(row.id.clone()) });
+                                let mut a = revoke_attempt;
+                                a.set(None);
+                                let mut f = revoke_failed;
+                                f.set(None);
+                                let mut m = revoke_notice;
+                                m.set(None);
                             },
                             span {
                                 span { class: "it-row-title", "{row.title}" }
@@ -3683,6 +3751,10 @@ pub fn apply_blocked(attempt: &Option<HeldApply>, failed: &Option<ItError>) -> b
     attempt.is_some() || failed.is_some()
 }
 
+pub fn apply_replayable(failed: &Option<ItError>, held: &Option<HeldApply>) -> bool {
+    held.is_some() && failed.as_ref().is_some_and(write_uncertain)
+}
+
 fn toggle_in(list: &mut Vec<String>, id: &str) {
     if list.iter().any(|item| item == id) {
         list.retain(|item| item != id);
@@ -3708,6 +3780,8 @@ fn review_box(
     let staged = stage.read().clone();
     let got_preview_failed = preview_failed.read().clone();
     let got_apply_failed = apply_failed.read().clone();
+    let got_held = held.read().clone();
+    let replay = apply_replayable(&got_apply_failed, &got_held);
     let got_notice = notice.read().clone();
     let got_key_error = key_error.read().clone();
     rsx! {
@@ -3726,10 +3800,23 @@ fn review_box(
                 div { class: "it-action-row",
                     button {
                         class: "it-btn",
-                        disabled: apply_busy || got_apply_failed.is_some(),
+                        disabled: apply_busy || (got_apply_failed.is_some() && !replay),
                         onclick: move |_| {
                             let attempt_now = attempt.read().clone();
+                            if attempt_now.is_some() {
+                                return;
+                            }
                             let failed_now = apply_failed.read().clone();
+                            if failed_now.as_ref().is_some_and(write_uncertain) {
+                                let Some(held_now) = held.read().clone() else {
+                                    return;
+                                };
+                                let mut a = attempt;
+                                a.set(Some(held_now));
+                                let mut f = apply_failed;
+                                f.set(None);
+                                return;
+                            }
                             if apply_blocked(&attempt_now, &failed_now) {
                                 return;
                             }
@@ -3759,7 +3846,7 @@ fn review_box(
                                 }
                             }
                         },
-                        "Apply this change"
+                        {if replay { "Retry this change" } else { "Apply this change" }}
                     }
                     button {
                         class: "it-btn it-btn-ghost",
@@ -3784,7 +3871,7 @@ fn review_box(
             { preview_fail_block(error, retry_preview, check_apply.clone()) }
         }
         if let Some(error) = &got_apply_failed {
-            { write_fail_block(error, check_apply) }
+            { write_fail_block(error, check_apply, replay) }
         }
     }
 }
@@ -3809,6 +3896,9 @@ fn role_setup_panel(
 ) -> Element {
     let snap_click = snapshot.clone();
     let touch = Callback::new(move |_: ()| {
+        if apply_failed.read().as_ref().is_some_and(write_uncertain) {
+            return;
+        }
         let mut s = stage;
         s.set(None);
         let mut c = change;
@@ -4132,6 +4222,9 @@ fn person_setup_panel(
 ) -> Element {
     let snap_click = snapshot.clone();
     let touch = Callback::new(move |_: ()| {
+        if apply_failed.read().as_ref().is_some_and(write_uncertain) {
+            return;
+        }
         let mut s = stage;
         s.set(None);
         let mut c = change;
@@ -4314,6 +4407,9 @@ fn grant_setup_panel(
 ) -> Element {
     let snap_click = snapshot.clone();
     let touch = Callback::new(move |_: ()| {
+        if apply_failed.read().as_ref().is_some_and(write_uncertain) {
+            return;
+        }
         let mut s = stage;
         s.set(None);
         let mut c = change;
@@ -6713,6 +6809,56 @@ mod suite_tests {
     }
 
     #[test]
+    fn uncertain_apply_replays_original_held_identity() {
+        let held = HeldApply {
+            token: "preview-token".to_owned(),
+            key: "it-access-0123456789abcdef0123456789abcdef".to_owned(),
+        };
+        assert!(apply_replayable(
+            &Some(ItError::Uncertain("lost".to_owned())),
+            &Some(held.clone())
+        ));
+        assert!(apply_replayable(
+            &Some(ItError::Unavailable("down".to_owned())),
+            &Some(held.clone())
+        ));
+        assert!(!apply_replayable(
+            &Some(ItError::Conflict("stale".to_owned())),
+            &Some(held.clone())
+        ));
+        assert!(!apply_replayable(
+            &Some(ItError::Invalid("bad".to_owned())),
+            &Some(held.clone())
+        ));
+        assert!(!apply_replayable(
+            &Some(ItError::Uncertain("lost".to_owned())),
+            &None
+        ));
+        assert!(!apply_replayable(&None, &Some(held)));
+    }
+
+    #[test]
+    fn uncertain_copy_allows_retry_only_when_replayable() {
+        let (title, body) = uncertain_copy(true);
+        assert!(title.contains("retry this change safely"));
+        assert!(!title.contains("Do not submit"));
+        assert!(!body.contains("Do not submit"));
+        assert!(body.contains("will not apply it twice"));
+        let (title, body) = uncertain_copy(false);
+        assert!(title.contains("Do not submit again yet"));
+        assert!(body.contains("still missing"));
+    }
+
+    #[test]
+    fn uncertain_detail_hidden_when_replayable() {
+        let message = "apply result could not be read; reload access setup before trying again";
+        assert_eq!(uncertain_detail(message, true), None);
+        assert_eq!(uncertain_detail(message, false), Some(message));
+        assert_eq!(uncertain_detail("", false), None);
+        assert_eq!(uncertain_detail("", true), None);
+    }
+
+    #[test]
     fn revoke_blocked_while_pending_or_write_locked() {
         assert!(revoke_blocked(&Some("attempt".to_owned()), &None));
         assert!(revoke_blocked(
@@ -6732,5 +6878,16 @@ mod suite_tests {
             &Some(ItError::Invalid("bad reason".to_owned()))
         ));
         assert!(!revoke_blocked(&None::<String>, &None));
+    }
+
+    #[test]
+    fn list_blocked_when_access_revoked_or_unavailable() {
+        assert!(list_blocked(&ItError::Unauthorized));
+        assert!(list_blocked(&ItError::Denied("revoked".to_owned())));
+        assert!(list_blocked(&ItError::NotFound));
+        assert!(list_blocked(&ItError::Unavailable("down".to_owned())));
+        assert!(!list_blocked(&ItError::Invalid("bad".to_owned())));
+        assert!(!list_blocked(&ItError::Conflict("stale".to_owned())));
+        assert!(!list_blocked(&ItError::Uncertain("lost".to_owned())));
     }
 }

@@ -19,10 +19,11 @@ use erpx_it_product_ui::settings::{
     new_mapping_proposal, set_mapping_key,
 };
 use erpx_it_product_ui::screens::{
-    Grant, Pick, Probes, Section, assignment_rows, can_revoke, dir_case_rows,
-    dir_connection_rows, dir_job_rows, entry_rows, error_line, find_assignment, find_entry,
-    pick_assignment, pick_entry, res_operation_rows, res_package_rows, retryable,
-    set_group_rows, set_mapping_rows, set_role_rows, state_line, suite_grant, suite_open,
+    Grant, HeldApply, Pick, Probes, Section, View, apply_replayable, assignment_rows,
+    can_revoke, dir_case_rows, dir_connection_rows, dir_job_rows, entry_rows, error_line,
+    find_assignment, find_entry, list_blocked, pick_assignment, pick_entry, picked_assignment,
+    res_operation_rows, res_package_rows, retryable, scoped_record, set_group_rows,
+    set_mapping_rows, set_role_rows, state_line, suite_grant, suite_open, view,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -943,6 +944,33 @@ fn http_assignment_reads_conflict_are_conflict() {
 }
 
 #[test]
+fn http_assignment_other_company_is_unavailable_branch_accepted() {
+    let bad = ItError::Unavailable("malformed assignment row".to_owned());
+    let other_company = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co2","scope_kind":"company","source":"manual","version":3,"active":true}],"roles":[],"evaluatedAt":99},"context":{}}"#;
+    let port = http(Rec::new(200, other_company));
+    assert_eq!(run(port.list_assignments()), Err(bad.clone()));
+    let port = http(Rec::new(200, other_company));
+    assert_eq!(run(port.get_assignment("as-1")), Err(bad.clone()));
+    let other_branch = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co1","branch_id":"hkt","scope_kind":"branch","source":"manual","version":3,"active":true}],"roles":[],"evaluatedAt":99},"context":{}}"#;
+    let port = http(Rec::new(200, other_branch));
+    let page = run(port.list_assignments()).expect("other branch id page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].branch_id.as_deref(), Some("hkt"));
+    let port = http(Rec::new(200, other_branch));
+    let found = run(port.get_assignment("as-1"))
+        .expect("other branch id read")
+        .expect("some assignment");
+    assert_eq!(found.branch_id.as_deref(), Some("hkt"));
+    let unscoped = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","scope_kind":"company","source":"manual","version":3,"active":true}],"roles":[],"evaluatedAt":99},"context":{}}"#;
+    let port = http(Rec::new(200, unscoped));
+    let page = run(port.list_assignments()).expect("absent company stays readable");
+    assert_eq!(page.items.len(), 1);
+    let entry_other_company = r#"{"data":{"entry":{"id":"person:p-1","kind":"person","label":"Ada"},"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co2","scope_kind":"company","source":"manual","version":3,"active":true}],"linked":[]},"context":{}}"#;
+    let port = http(Rec::new(200, entry_other_company));
+    assert_eq!(run(port.get_entry("person:p-1")), Err(bad));
+}
+
+#[test]
 fn http_get_entry_malformed_entry_is_unavailable() {
     let rec = Rec::new(
         200,
@@ -1250,6 +1278,70 @@ fn scope_stamp_tracks_company_branch_and_department() {
     assert_ne!(base, stamp_for("co1", Some("hkt"), None));
     assert_ne!(base, stamp_for("co1", None, None));
     assert_ne!(base, stamp_for("co1", Some("bkk"), Some("ops")));
+}
+
+#[test]
+fn stale_workspace_and_failed_reload_assignment_cannot_remain_actionable() {
+    let prior_stamp = stamp_for("co1", Some("bkk"), None);
+    let current_stamp = stamp_for("co2", Some("hkt"), None);
+    assert_ne!(prior_stamp, current_stamp);
+    let assignment = sample_assignment();
+    let want = Some(current_stamp.clone());
+    let stale = Some(Some((prior_stamp, Ok(Some(assignment.clone())))));
+    let stale_shown = scoped_record(&stale, &want);
+    assert_eq!(stale_shown, None);
+    assert!(matches!(view(stale_shown.as_ref()), View::Wait));
+    let denied_reload: Option<Option<(String, Result<Option<Assignment>, ItError>)>> =
+        Some(Some((
+            current_stamp.clone(),
+            Err(ItError::Denied("No access".to_owned())),
+        )));
+    let denied_shown = scoped_record(&denied_reload, &want);
+    assert_eq!(
+        denied_shown,
+        Some(Err(ItError::Denied("No access".to_owned())))
+    );
+    assert!(matches!(view(denied_shown.as_ref()), View::Fail(_)));
+    let refreshed = Some(Some((current_stamp, Ok(Some(assignment.clone())))));
+    let refreshed_shown = scoped_record(&refreshed, &want);
+    assert_eq!(refreshed_shown, Some(Ok(Some(assignment.clone()))));
+    let shown = refreshed_shown
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|found| found.as_ref())
+        .expect("current record must be shown");
+    assert_eq!(picked_assignment("as-1", Some(shown)), Some(shown));
+    assert!(can_revoke(shown));
+}
+
+#[test]
+fn revoked_or_unavailable_list_blocks_and_uncertain_apply_replays_held() {
+    assert!(list_blocked(&ItError::Unauthorized));
+    assert!(list_blocked(&ItError::Denied("revoked".to_owned())));
+    assert!(list_blocked(&ItError::Unavailable("down".to_owned())));
+    assert!(!list_blocked(&ItError::Invalid("bad".to_owned())));
+    assert!(!list_blocked(&ItError::Conflict("stale".to_owned())));
+    let held = HeldApply {
+        token: "123e4567-e89b-42d3-a456-426614174000".to_owned(),
+        key: "it-access-apply-key-1".to_owned(),
+    };
+    assert!(apply_replayable(
+        &Some(ItError::Uncertain("lost".to_owned())),
+        &Some(held.clone())
+    ));
+    assert!(apply_replayable(
+        &Some(ItError::Unavailable("down".to_owned())),
+        &Some(held.clone())
+    ));
+    assert!(!apply_replayable(
+        &Some(ItError::Conflict("stale".to_owned())),
+        &Some(held.clone())
+    ));
+    assert!(!apply_replayable(
+        &Some(ItError::Uncertain("lost".to_owned())),
+        &None
+    ));
+    assert!(!apply_replayable(&None, &Some(held)));
 }
 
 fn denied_http() -> (HttpItPort<Rec>, Rec) {
@@ -1948,7 +2040,7 @@ fn http_preview_access_change_forbidden_is_denied() {
 }
 
 #[test]
-fn http_preview_access_change_transport_unknown_and_bad_token_unavailable() {
+fn http_preview_access_change_transport_unknown_and_bad_token_uncertain() {
     let change = access_change();
     let rec = Rec::down("connection refused");
     let port = http(rec.clone());
@@ -1964,20 +2056,29 @@ fn http_preview_access_change_transport_unknown_and_bad_token_unavailable() {
     let port = wport(rec);
     assert_eq!(
         run(port.preview_access_change(&change)),
-        Err(ItError::Unavailable("malformed preview receipt".to_owned()))
+        Err(ItError::Uncertain(
+            "preview receipt did not confirm the change; reload access setup before trying again"
+                .to_owned()
+        ))
     );
+    let rec = PostRec::new(200, "not json");
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.preview_access_change(&change)),
+        Err(ItError::Uncertain(_))
+    ));
 }
 
 #[test]
 fn http_apply_access_change_success_receipt() {
     let rec = PostRec::new(
         200,
-        r#"{"data":{"id":"chg-1","assignmentId":"as-9","invitationId":null},"context":{}}"#,
+        r#"{"data":{"id":"subj-1","subjectId":"subj-1","assignmentId":"as-9","change":{"operation":"grant","subjectId":"subj-1"}},"context":{}}"#,
     );
     let port = wport(rec.clone());
     let token = "123e4567-e89b-42d3-a456-426614174000";
     let receipt = run(port.apply_access_change(token, "it-access-apply-key-1")).expect("apply");
-    assert_eq!(receipt.id, "chg-1");
+    assert_eq!(receipt.id, "subj-1");
     assert_eq!(receipt.assignment_id.as_deref(), Some("as-9"));
     assert_eq!(receipt.invitation_id, None);
     let calls = rec.calls();
@@ -2047,6 +2148,33 @@ fn http_apply_access_change_result_unknown_is_uncertain() {
         Err(ItError::Uncertain(_))
     ));
     let rec = PostRec::new(200, r#"{"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"chg-1","assignmentId":"as-9","invitationId":null},"context":{}}"#,
+    );
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"subj-1","subjectId":"subj-1","change":{"operation":"grant","subjectId":"subj-1"}},"context":{}}"#,
+    );
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"subj-1","subjectId":"other-1","assignmentId":"as-9","change":{"operation":"grant","subjectId":"subj-1"}},"context":{}}"#,
+    );
     let port = wport(rec);
     assert!(matches!(
         run(port.apply_access_change(token, "it-access-apply-key-1")),
@@ -2665,6 +2793,85 @@ fn http_save_notification_preferences_result_unknown_is_uncertain() {
         run(port.save_notification_preferences(&input, &key)),
         Err(ItError::Uncertain(_))
     ));
+}
+
+fn origins_of(headers: &[(String, String)]) -> Vec<&str> {
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+#[test]
+fn http_save_notification_preferences_sends_only_configured_origin() {
+    let input = push_input();
+    let key = save_key(&input);
+    let build = |rec: PostRec| {
+        HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                (
+                    "Origin".to_owned(),
+                    "https://stale.example.test".to_owned(),
+                ),
+                (
+                    "x-erpx-context-company".to_owned(),
+                    "stale".to_owned(),
+                ),
+            ],
+            rec,
+        )
+        .with_context(ctx())
+        .with_origin("https://acme.example.test")
+    };
+    let rec = PostRec::new(200, r#"{"data":{"saved":true},"context":{}}"#);
+    let port = build(rec.clone());
+    run(port.save_notification_preferences(&input, &key)).expect("save");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/push"
+    );
+    assert_eq!(calls[0].3, save_body(&input));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(origins_of(&calls[0].2), vec!["https://acme.example.test"]);
+
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = build(rec.clone());
+    assert_eq!(
+        run(port.save_notification_preferences(&input, &key)),
+        Err(ItError::Denied("No access".to_owned()))
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(origins_of(&calls[0].2), vec!["https://acme.example.test"]);
+
+    let rec = Rec::down("connection refused");
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![(
+            "Origin".to_owned(),
+            "https://stale.example.test".to_owned(),
+        )],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_origin("https://acme.example.test");
+    assert!(matches!(
+        run(port.save_notification_preferences(&input, &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(origins_of(&calls[0].2), vec!["https://acme.example.test"]);
 }
 
 #[test]
@@ -3443,6 +3650,47 @@ fn http_directory_retry_replay_reuses_same_key_and_body() {
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_directory_retry_after_denied_reuses_key_and_keeps_selection() {
+    let job = sample_retry_job();
+    let mut data = DirectoryData {
+        jobs: vec![job.clone()],
+        ..sample_directory()
+    };
+    let key = dir_retry_key(&job);
+    assert!(dir_can_retry(&data, &job));
+    assert_eq!(dir_job_rows(&data)[0].id, "job-9");
+    let denied_rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let denied_port = wport(denied_rec.clone());
+    assert_eq!(
+        run(denied_port.retry_job(&job, &key)),
+        Err(ItError::Denied("No access".to_owned()))
+    );
+    let denied_calls = denied_rec.calls();
+    assert_eq!(denied_calls.len(), 1);
+    data.can_apply = false;
+    assert!(!dir_can_retry(&data, &job));
+    assert_eq!(dir_job_rows(&data)[0].id, "job-9");
+    data.can_apply = true;
+    assert!(dir_can_retry(&data, &job));
+    assert_eq!(dir_retry_key(&job), key);
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"job-9","status":"queued"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let receipt = run(port.retry_job(&job, &key)).expect("retry after denied");
+    assert_eq!(receipt.status, "queued");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, denied_calls[0].1);
+    assert_eq!(calls[0].3, denied_calls[0].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&denied_calls[0].2, "idempotency-key")
     );
 }
 
