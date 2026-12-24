@@ -1630,6 +1630,364 @@ fn onboarding_limit(name: &str, fallback: i64) -> i64 {
         .filter(|value| *value > 0)
         .unwrap_or(fallback)
 }
+use erpx_identity_access_server::public::{
+    AccountSession, account_sessions::verify_session_in_transaction, session_is_fresh,
+};
+use erpx_manage_erpx_server::public::onboarding::OnboardingActor;
+use erpx_manage_erpx_server::public::onboarding_command::{
+    OnboardingCommandActor, OnboardingCommandLimits, OnboardingCommandResource,
+};
+use erpx_manage_erpx_server::public::onboarding_command_http::{
+    ManageErpxOnboardingCommandBackend, ManageErpxOnboardingCommandRequest,
+};
+use erpx_manage_erpx_server::public::onboarding_http::{
+    ManageErpxHttpBackend, ManageErpxHttpFuture, ManageErpxHttpResponse,
+    ManageErpxOnboardingRequest,
+};
+fn account_onboarding_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+fn account_onboarding_revoked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "SESSION_REVOKED",
+        "Sign in again to continue.",
+    )
+}
+fn account_onboarding_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => BusinessError::new(
+            FailureKind::Unavailable,
+            "MANAGE_ERPX_UNAVAILABLE",
+            "The Manage ERPX workspace is unavailable.",
+        ),
+    }
+}
+fn require_account_audience(
+    audience: &erpx_identity_access_server::public::RequestAudience,
+) -> Result<(), BusinessError> {
+    if matches!(
+        audience,
+        erpx_identity_access_server::public::RequestAudience::Account
+    ) {
+        Ok(())
+    } else {
+        Err(account_onboarding_not_found())
+    }
+}
+fn require_account_origin(origin: Option<&str>, expected: &str) -> Result<(), BusinessError> {
+    if origin == Some(expected) {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ORIGIN_FORBIDDEN",
+            "Use the application origin.",
+        ))
+    }
+}
+fn require_fresh_account_session(authenticated_at: i64, now: i64) -> Result<(), BusinessError> {
+    if session_is_fresh(authenticated_at, now) {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "SESSION_NOT_FRESH",
+            "Session is not fresh",
+        ))
+    }
+}
+fn account_onboarding_actor(session: &AccountSession) -> Result<OnboardingActor, BusinessError> {
+    let actor = OnboardingActor {
+        user_id: erpx_platform_shared_server::public::UserId::new(session.user.id.clone())?,
+        email_verified: session.user.email_verified,
+    };
+    actor.require_verified()?;
+    Ok(actor)
+}
+struct AccountOnboardingBackend {
+    policy: Arc<AccountPolicy>,
+    registry: Arc<ConfiguredHoldingRegistry>,
+    control: DatabasePool,
+    holdings: BTreeMap<String, DatabasePool>,
+    resources: Vec<OnboardingCommandResource>,
+    limits: OnboardingCommandLimits,
+    enabled: bool,
+    clock: Arc<dyn Clock + Send + Sync>,
+}
+impl AccountOnboardingBackend {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        policy: Arc<AccountPolicy>,
+        registry: Arc<ConfiguredHoldingRegistry>,
+        control: DatabasePool,
+        holdings: BTreeMap<String, DatabasePool>,
+        resources: Vec<OnboardingCommandResource>,
+        limits: OnboardingCommandLimits,
+        enabled: bool,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) -> Self {
+        Self {
+            policy,
+            registry,
+            control,
+            holdings,
+            resources,
+            limits,
+            enabled,
+            clock,
+        }
+    }
+    fn command_actor(
+        session: &AccountSession,
+        now: i64,
+    ) -> Result<OnboardingCommandActor, BusinessError> {
+        require_fresh_account_session(session.authenticated_at, now)?;
+        let actor = OnboardingCommandActor {
+            user_id: erpx_platform_shared_server::public::UserId::new(session.user.id.clone())?,
+            display_name: session.user.name.clone(),
+            email: session.user.email.clone(),
+            email_verified: session.user.email_verified,
+        };
+        actor.require_verified()?;
+        Ok(actor)
+    }
+}
+impl ManageErpxHttpBackend for AccountOnboardingBackend {
+    fn onboarding_view<'a>(
+        &'a self,
+        request: ManageErpxOnboardingRequest<'a>,
+    ) -> ManageErpxHttpFuture<'a, ManageErpxHttpResponse> {
+        Box::pin(async move {
+            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                request.headers,
+            )?;
+            require_account_audience(inbound.audience())?;
+            let proof = inbound.into_proof();
+            let now = self.clock.now().get();
+            let policy = self.policy.clone();
+            let registry = self.registry.clone();
+            let enabled = self.enabled;
+            PgUnitOfWork::new(self.control.clone())
+                .run_once(TransactionOptions::default(), move |connection| {
+                    Box::pin(async move {
+                        let session = verify_session_in_transaction(
+                            connection,
+                            &proof,
+                            &erpx_identity_access_server::public::RequestAudience::Account,
+                            &policy.environment,
+                            now,
+                            &registry,
+                        )
+                        .await?
+                        .ok_or_else(account_onboarding_revoked)?;
+                        require_fresh_account_session(session.authenticated_at, now)?;
+                        let actor = account_onboarding_actor(&session)?;
+                        let view = erpx_manage_erpx_server::public::onboarding::read_onboarding_view(
+                            connection,
+                            &actor,
+                            enabled,
+                        )
+                        .await?;
+                        Ok(ManageErpxHttpResponse {
+                            data: view.value(),
+                            context: serde_json::json!({"userId": actor.user_id.as_str()}),
+                        })
+                    })
+                })
+                .await
+                .map_err(account_onboarding_business)
+        })
+    }
+}
+impl ManageErpxOnboardingCommandBackend for AccountOnboardingBackend {
+    fn onboarding_command<'a>(
+        &'a self,
+        request: ManageErpxOnboardingCommandRequest<'a>,
+    ) -> ManageErpxHttpFuture<'a, ManageErpxHttpResponse> {
+        Box::pin(async move {
+            use erpx_manage_erpx_server::public::onboarding_command::{
+                OnboardingCommandInput, OnboardingCommandReceipt, OnboardingReservation,
+                PgOnboardingBootstrap, PgOnboardingControl, activate_onboarding,
+                provision_onboarding, reserve_onboarding,
+            };
+            let input = OnboardingCommandInput::from_json(request.body)?;
+            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                request.headers,
+            )?;
+            require_account_audience(inbound.audience())?;
+            require_account_origin(
+                erpx_identity_access_server::public::account_inbound_http::unique_request_header(
+                    request.headers,
+                    "origin",
+                )?,
+                inbound.expected_origin(),
+            )?;
+            let proof = inbound.into_proof();
+            let now = self.clock.now().get();
+            let policy = self.policy.clone();
+            let registry = self.registry.clone();
+            let resources = self.resources.clone();
+            let limits = self.limits;
+            let enabled = self.enabled;
+            let (actor, reservation) = PgUnitOfWork::new(self.control.clone())
+                .run_once(TransactionOptions::default(), move |connection| {
+                    Box::pin(async move {
+                        let session = verify_session_in_transaction(
+                            connection,
+                            &proof,
+                            &erpx_identity_access_server::public::RequestAudience::Account,
+                            &policy.environment,
+                            now,
+                            &registry,
+                        )
+                        .await?
+                        .ok_or_else(account_onboarding_revoked)?;
+                        let actor = Self::command_actor(&session, now)?;
+                        let mut repository = PgOnboardingControl::new(connection);
+                        let reservation = reserve_onboarding(
+                            &actor,
+                            enabled,
+                            &input.company_name,
+                            &input.branch_name,
+                            &input.slug,
+                            &resources,
+                            limits,
+                            now,
+                            &mut repository,
+                        )
+                        .await?;
+                        Ok((actor, reservation))
+                    })
+                })
+                .await
+                .map_err(account_onboarding_business)?;
+            let OnboardingReservation::Reserved { slot, resource } = reservation else {
+                return Ok(ManageErpxHttpResponse {
+                    data: OnboardingCommandReceipt::waitlisted().value(),
+                    context: serde_json::json!({"userId": actor.user_id.as_str()}),
+                });
+            };
+            let holding = self.holdings.get(&slot.holding_id).cloned().ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "ONBOARDING_HOLDING_UNAVAILABLE",
+                    "The reserved Holding database is unavailable.",
+                )
+            })?;
+            let receipt = PgUnitOfWork::new(holding)
+                .run_once(TransactionOptions::default(), {
+                    let slot = slot.clone();
+                    let actor = actor.clone();
+                    move |connection| {
+                        Box::pin(async move {
+                            let mut repository = PgOnboardingBootstrap::new(connection);
+                            provision_onboarding(&actor, &slot, limits, now, &mut repository)
+                                .await
+                        })
+                    }
+                })
+                .await
+                .map_err(account_onboarding_business)?;
+            PgUnitOfWork::new(self.control.clone())
+                .run_once(TransactionOptions::default(), {
+                    let slot = slot.clone();
+                    let resource = resource.clone();
+                    let actor = actor.clone();
+                    move |connection| {
+                        Box::pin(async move {
+                            let mut repository = PgOnboardingControl::new(connection);
+                            activate_onboarding(&actor, &slot, &resource, now, &mut repository)
+                                .await
+                        })
+                    }
+                })
+                .await
+                .map_err(account_onboarding_business)?;
+            Ok(ManageErpxHttpResponse {
+                data: receipt.value(),
+                context: serde_json::json!({"userId": actor.user_id.as_str()}),
+            })
+        })
+    }
+}
+#[cfg(test)]
+mod account_onboarding_backend_tests {
+    use super::*;
+    use erpx_identity_access_server::public::{AccountUser, SESSION_FRESH_AGE_MS};
+    fn session(email_verified: bool, authenticated_at: i64) -> AccountSession {
+        AccountSession {
+            id: "session-1".to_owned(),
+            user: AccountUser {
+                id: "owner-1".to_owned(),
+                name: "Owner".to_owned(),
+                email: "owner@example.test".to_owned(),
+                email_verified,
+                image: None,
+            },
+            authenticated_at,
+            expires_at: authenticated_at
+                .checked_add(SESSION_FRESH_AGE_MS)
+                .unwrap_or(authenticated_at),
+        }
+    }
+    #[test]
+    fn account_audience_is_accepted_and_holding_audience_is_not_found() {
+        use erpx_identity_access_server::public::RequestAudience;
+        assert!(require_account_audience(&RequestAudience::Account).is_ok());
+        let denied = require_account_audience(&RequestAudience::Holding {
+            audience: "holding:development:h001:acme.example.test".to_owned(),
+        })
+        .unwrap_err();
+        assert_eq!(denied.kind, FailureKind::NotFound);
+        assert_eq!(denied.code, "NOT_FOUND");
+    }
+    #[test]
+    fn origin_must_equal_the_exact_account_origin() {
+        assert!(require_account_origin(
+            Some("https://account.example.test"),
+            "https://account.example.test"
+        )
+        .is_ok());
+        for origin in [None, Some("https://acme.example.test"), Some("")] {
+            let denied = require_account_origin(origin, "https://account.example.test")
+                .unwrap_err();
+            assert_eq!(denied.kind, FailureKind::Forbidden);
+            assert_eq!(denied.code, "ORIGIN_FORBIDDEN");
+        }
+    }
+    #[test]
+    fn freshness_boundary_is_stale_at_the_fresh_age_limit() {
+        let created = 1_700_000_000_000;
+        assert!(require_fresh_account_session(created, created).is_ok());
+        assert!(session_is_fresh(created, created + SESSION_FRESH_AGE_MS - 1));
+        assert!(!session_is_fresh(created, created + SESSION_FRESH_AGE_MS));
+        let denied = require_fresh_account_session(created, created + SESSION_FRESH_AGE_MS)
+            .unwrap_err();
+        assert_eq!(denied.code, "SESSION_NOT_FRESH");
+        assert!(!session_is_fresh(i64::MAX, i64::MAX));
+    }
+    #[test]
+    fn verified_identity_maps_to_actor_and_unverified_is_denied() {
+        let now = 1_700_000_000_000;
+        let actor = account_onboarding_actor(&session(true, now)).unwrap();
+        assert_eq!(actor.user_id.as_str(), "owner-1");
+        let denied = account_onboarding_actor(&session(false, now)).unwrap_err();
+        assert_eq!(denied.code, "VERIFY_EMAIL");
+        let command = AccountOnboardingBackend::command_actor(&session(true, now), now).unwrap();
+        assert_eq!(command.user_id.as_str(), "owner-1");
+        assert_eq!(command.email, "owner@example.test");
+        let stale = AccountOnboardingBackend::command_actor(
+            &session(true, now),
+            now + SESSION_FRESH_AGE_MS,
+        )
+        .unwrap_err();
+        assert_eq!(stale.code, "SESSION_NOT_FRESH");
+    }
+}
 
 fn validate_private_production_address(address: &str) -> Result<SocketAddr, &'static str> {
     let address: SocketAddr = address
@@ -14633,8 +14991,8 @@ async fn assemble_checked(
                 config.policy.clone(),
                 config.holdings_registry.clone(),
                 pools[0].clone(),
-                onboarding_holdings,
-                onboarding_resources,
+                onboarding_holdings.clone(),
+                onboarding_resources.clone(),
                 onboarding_limits,
                 onboarding_enabled,
                 clock.clone(),
@@ -14647,6 +15005,28 @@ async fn assemble_checked(
                 onboarding_enabled,
                 clock.clone(),
             ));
+        let account_onboarding_backend = Arc::new(AccountOnboardingBackend::new(
+            config.policy.clone(),
+            config.holdings_registry.clone(),
+            pools[0].clone(),
+            onboarding_holdings,
+            onboarding_resources,
+            onboarding_limits,
+            onboarding_enabled,
+            clock.clone(),
+        ));
+        manage_erpx_targets.push(
+            erpx_manage_erpx_server::public::onboarding_http::ManageErpxHttpTarget {
+                host: config.policy.account_host.clone(),
+                backend: account_onboarding_backend.clone(),
+            },
+        );
+        manage_erpx_command_targets.push(
+            erpx_manage_erpx_server::public::onboarding_command_http::ManageErpxOnboardingCommandTarget {
+                host: config.policy.account_host.clone(),
+                backend: account_onboarding_backend,
+            },
+        );
         let mut agent_evidence_targets = Vec::new();
         let mut records_context_targets = Vec::new();
         let mut records_details_targets = Vec::new();
