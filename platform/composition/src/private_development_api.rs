@@ -10148,7 +10148,7 @@ mod pos_pair_source_registry_tests {
     };
     use erpx_platform_shared_server::public::{RecordId, UserId};
 
-    fn authority() -> crate::pair_pos_submit::PosPairSubmitAuthority {
+    fn pair_authority() -> crate::pair_pos_submit::PosPairSubmitAuthority {
         crate::pair_pos_submit::PosPairSubmitAuthority {
             company_id: CompanyId::new("company-1").unwrap(),
             branch_id: RecordId::new("branch-1").unwrap(),
@@ -10220,7 +10220,7 @@ mod pos_pair_source_registry_tests {
 
     #[test]
     fn trusted_registry_for_the_authorized_pair_is_accepted() {
-        let accepted = pos_pair_trusted_source_registry(&authority(), &pair(), Some(registry()))
+        let accepted = pos_pair_trusted_source_registry(&pair_authority(), &pair(), Some(registry()))
             .unwrap();
         assert_eq!(accepted.pair_id.as_str(), "pair-1");
         assert_eq!(accepted.company_id, CompanyId::new("company-1").unwrap());
@@ -10238,23 +10238,23 @@ mod pos_pair_source_registry_tests {
 
     #[test]
     fn missing_registry_fails_closed() {
-        let error = denied(&authority(), &pair(), None);
+        let error = denied(&pair_authority(), &pair(), None);
         assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
         assert_eq!(error.kind, FailureKind::Forbidden);
     }
 
     #[test]
     fn authority_outside_the_pair_scope_is_rejected() {
-        let mut foreign_company = authority();
+        let mut foreign_company = pair_authority();
         foreign_company.company_id = CompanyId::new("company-2").unwrap();
         let error = denied(&foreign_company, &pair(), Some(registry()));
         assert_eq!(error.code, "CROSS_COMPANY_PAIRING_FORBIDDEN");
         assert_eq!(error.kind, FailureKind::Forbidden);
-        let mut foreign_holding = authority();
+        let mut foreign_holding = pair_authority();
         foreign_holding.holding_id = HoldingId::new("holding-2").unwrap();
         let error = denied(&foreign_holding, &pair(), Some(registry()));
         assert_eq!(error.code, "PAIR_SENDER_UNAUTHENTICATED");
-        let mut foreign_local = authority();
+        let mut foreign_local = pair_authority();
         foreign_local.local_installation_id = InstallationId::new("install-c").unwrap();
         let error = denied(&foreign_local, &pair(), Some(registry()));
         assert_eq!(error.code, "PAIR_SENDER_UNAUTHENTICATED");
@@ -10264,11 +10264,11 @@ mod pos_pair_source_registry_tests {
     fn registry_bound_to_another_pair_or_company_is_rejected() {
         let mut other_pair = registry();
         other_pair.pair_id = RecordId::new("pair-2").unwrap();
-        let error = denied(&authority(), &pair(), Some(other_pair));
+        let error = denied(&pair_authority(), &pair(), Some(other_pair));
         assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
         let mut other_company = registry();
         other_company.company_id = CompanyId::new("company-2").unwrap();
-        let error = denied(&authority(), &pair(), Some(other_company));
+        let error = denied(&pair_authority(), &pair(), Some(other_company));
         assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
     }
 
@@ -10279,15 +10279,15 @@ mod pos_pair_source_registry_tests {
         reverse.target_installation_id = InstallationId::new("install-a").unwrap();
         reverse.freshness.source_installation_id =
             InstallationId::new("install-b").unwrap();
-        let error = denied(&authority(), &pair(), Some(reverse));
+        let error = denied(&pair_authority(), &pair(), Some(reverse));
         assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
         let mut stale = registry();
         stale.grant_revision = "b".repeat(64);
-        let error = denied(&authority(), &pair(), Some(stale));
+        let error = denied(&pair_authority(), &pair(), Some(stale));
         assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
         let mut malformed = registry();
         malformed.freshness.captured_at = 0;
-        let error = denied(&authority(), &pair(), Some(malformed));
+        let error = denied(&pair_authority(), &pair(), Some(malformed));
         assert_eq!(error.code, "SNAPSHOT_FRESHNESS_INVALID");
     }
 }
