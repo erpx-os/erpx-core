@@ -1758,9 +1758,11 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
         operation: &'a str,
         record_id: &'a str,
         input: &'a Value,
+        now: i64,
     ) -> OrganizationFuture<'a, Option<Value>, Self::Error> {
         Box::pin(async move {
             self.transaction()?;
+            self.authorize(&actor.projection(), now).await?;
             let hash = fingerprint(actor, operation, record_id, input)?;
             self.receipt(actor, key, operation, record_id, &hash).await
         })

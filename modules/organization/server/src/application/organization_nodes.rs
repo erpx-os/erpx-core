@@ -445,6 +445,7 @@ pub trait OrganizationNodeRepository: Send {
         operation: &'a str,
         record_id: &'a str,
         input: &'a Value,
+        now: i64,
     ) -> OrganizationFuture<'a, Option<Value>, Self::Error>;
 
     fn change<'a>(
@@ -621,7 +622,7 @@ pub async fn save_change<R: OrganizationNodeRepository>(
     let operation = save_operation(submit);
     let receipt_input = input_json(&input)?;
     if let Some(prior) = repository
-        .replay(&actor, key, operation, &record_id, &receipt_input)
+        .replay(&actor, key, operation, &record_id, &receipt_input, clock.now().get())
         .await?
     {
         return Ok(prior);
@@ -807,7 +808,7 @@ pub async fn review_change<R: OrganizationNodeRepository>(
     let operation = "organization.node-change.review";
     let receipt_input = decision_json(&input);
     if let Some(prior) = repository
-        .replay(&actor, key, operation, id, &receipt_input)
+        .replay(&actor, key, operation, id, &receipt_input, clock.now().get())
         .await?
     {
         return Ok(prior);
@@ -915,7 +916,7 @@ pub async fn cancel_change<R: OrganizationNodeRepository>(
     receipt.insert("expectedVersion".into(), Value::from(expected_version));
     let receipt_input = Value::Object(receipt);
     if let Some(prior) = repository
-        .replay(&actor, key, operation, id, &receipt_input)
+        .replay(&actor, key, operation, id, &receipt_input, clock.now().get())
         .await?
     {
         return Ok(prior);

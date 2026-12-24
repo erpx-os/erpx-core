@@ -731,6 +731,108 @@ async fn company_isolation_scope_stale_versions_and_authority_revocation_fail_cl
 }
 
 #[tokio::test]
+async fn revoked_or_expired_assignment_retry_never_replays_stored_result() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let clock = TestClock;
+        let created = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationNodes::new(connection);
+                save_change(
+                    &mut ports,
+                    owner(),
+                    "organization-revoked-retry-0001",
+                    None,
+                    change("create", "branch", Some("alpha"), "Alpha branch", None),
+                    true,
+                    &clock,
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    error => panic!("unexpected persistence {error:?}"),
+                })
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(created["state"], "submitted");
+        let conflicted = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        owner(),
+                        "organization-revoked-retry-0001",
+                        None,
+                        change("create", "branch", Some("beta"), "Beta branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(conflicted, "IDEMPOTENCY_CONFLICT");
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=2 WHERE id='assignment-owner'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let revoked_retry = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        owner(),
+                        "organization-revoked-retry-0001",
+                        None,
+                        change("create", "branch", Some("alpha"), "Alpha branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(revoked_retry, "ORGANIZATION_AUTHORITY_CHANGED");
+        sqlx::query("UPDATE assignments SET revoked_at=NULL,valid_until=1700000000000 WHERE id='assignment-owner'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let expired_retry = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        owner(),
+                        "organization-revoked-retry-0001",
+                        None,
+                        change("create", "branch", Some("alpha"), "Alpha branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(expired_retry, "ORGANIZATION_AUTHORITY_CHANGED");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM organization_node_changes WHERE id='org-change-organization-revoked-retry-0001'), \
+             (SELECT count(*) FROM organization_node_change_events WHERE change_id='org-change-organization-revoked-retry-0001'), \
+             (SELECT count(*) FROM command_receipts WHERE command_id='organization-revoked-retry-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn relocation_moves_placement_authority_channels_and_rejects_stale_evidence() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
