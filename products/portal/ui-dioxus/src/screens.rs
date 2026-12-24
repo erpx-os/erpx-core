@@ -5,9 +5,10 @@ use dioxus::prelude::*;
 use erpx_client::wire::{command_key, escape};
 
 use crate::port::{
-    BindingScope, EvidenceLink, EvidenceReservation, EvidenceSet, LinkStatus, PortalError,
-    PortalPage, PortalPort, PortalRecord, RecordReceipt, Thread, TicketItem, TicketProjection,
-    UPLOAD_MAX_BYTES, UploadFile, enrollment_accept_key, enrollment_signup_key, upload_media_type,
+    BindingScope, EvidenceLink, EvidenceReservation, EvidenceSet, LinkStatus, LoginContext,
+    LoginDirectory, PortalError, PortalPage, PortalPort, PortalRecord, RecordReceipt, Thread,
+    TicketItem, TicketProjection, UPLOAD_MAX_BYTES, UploadFile, enrollment_accept_key,
+    enrollment_signup_key, login_return_path, public_launch_path, upload_media_type,
 };
 
 const CSS: &str = include_str!("portal.css");
@@ -217,6 +218,32 @@ pub fn ticket_acked(item: &TicketItem, mark: Option<&TicketAckMark>) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketAckArm {
+    Fresh,
+    RetryHeld,
+    Blocked,
+}
+
+pub fn ticket_ack_arm(
+    held: Option<&TicketAttempt>,
+    failed: Option<&PortalError>,
+    failed_for: Option<&str>,
+    item_id: &str,
+) -> TicketAckArm {
+    match held {
+        None => TicketAckArm::Fresh,
+        Some(held)
+            if held.item_id == item_id
+                && failed_for == Some(item_id)
+                && failed.is_some_and(retryable) =>
+        {
+            TicketAckArm::RetryHeld
+        }
+        Some(_) => TicketAckArm::Blocked,
+    }
+}
+
 pub type ThreadAckMark = (String, String, i64);
 
 pub fn support_ack_ready(open: bool, allowed: bool, thread: &Thread) -> bool {
@@ -333,6 +360,37 @@ pub fn accept_retry_ready(accept: &Option<Result<String, PortalError>>) -> bool 
     matches!(accept, Some(Err(_)))
 }
 
+pub enum LoginRoute {
+    Onward(String),
+    Form,
+}
+
+pub fn login_route(context: &LoginContext, signed_in: bool) -> LoginRoute {
+    match signed_in {
+        true => LoginRoute::Onward(
+            login_return_path(context.next.as_deref()).unwrap_or_else(|| "/".to_owned()),
+        ),
+        false => LoginRoute::Form,
+    }
+}
+
+pub fn login_email_ok(email: &str) -> bool {
+    let email = email.trim();
+    !email.is_empty()
+        && email.chars().count() <= 320
+        && !email.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+pub fn login_password_ok(password: &str) -> bool {
+    !password.is_empty()
+        && password.len() <= 4096
+        && password.encode_utf16().count() <= 128
+}
+
+pub fn login_directory_ready(directory: &LoginDirectory, username: &str, password: &str) -> bool {
+    directory.mode == "oidc" || (!username.trim().is_empty() && !password.is_empty())
+}
+
 pub fn record_open(record: &PortalRecord) -> bool {
     record.purchase.as_ref().map(|purchase| purchase.open()).unwrap_or(true)
 }
@@ -351,6 +409,13 @@ pub fn shared_file_href(slug: &str, link_id: &str) -> String {
 
 pub fn order_anchor(binding_id: &str) -> String {
     format!("customer-order-{}", escape(binding_id))
+}
+
+pub fn ticket_sign_in_href(slug: &str) -> Option<String> {
+    public_launch_path(Some(&format!(
+        "/customer-portal/{}/tickets",
+        escape(slug)
+    )))
 }
 
 pub fn ticket_file_href(slug: &str, item_id: &str, link_id: &str) -> String {
@@ -523,6 +588,26 @@ fn fail_block(error: &PortalError, retry: Callback<()>) -> Element {
             }
         }
     }
+}
+
+fn ticket_fail_block(error: &PortalError, slug: &str, retry: Callback<()>) -> Element {
+    if *error == PortalError::Unauthorized {
+        if let Some(href) = ticket_sign_in_href(slug) {
+            return rsx! {
+                div { class: "ptl-signin", role: "alert",
+                    p { class: "ptl-signin-title", "Sign-in required" }
+                    p { class: "ptl-muted", "{SIGN_IN_TEXT}" }
+                    a { class: "ptl-btn ptl-btn-ghost", href: "{href}", "Sign in to continue" }
+                    button {
+                        class: "ptl-btn ptl-btn-ghost",
+                        onclick: move |_| retry.call(()),
+                        "Try again"
+                    }
+                }
+            };
+        }
+    }
+    fail_block(error, retry)
 }
 
 #[component]
@@ -2034,7 +2119,7 @@ fn portal_home_body(
                             };
                             rsx! {
                                 {scope_node}
-                                if scope_value.is_some() || matches!(view(scope_value), View::Ready(_)) {
+                                if matches!(view(scope_value), View::Ready(_)) {
                                     RecordDetail {
                                         slug: slug_now.clone(),
                                         record: record.clone(),
@@ -2366,7 +2451,7 @@ fn ticket_list_body(port: Arc<dyn PortalPort>, holding_slug: String) -> Element 
             a { href: "/customer-portal/{escape(&slug_now)}", "Customer documents" }
             match view(fresh_page) {
                 View::Wait => rsx! { p { class: "ptl-muted", "Loading your tickets…" } },
-                View::Fail(error) => fail_block(error, retry_list),
+                View::Fail(error) => ticket_fail_block(error, &slug_now, retry_list),
                 View::Ready(projection) => {
                     let busy = attempt.read().is_some();
                     let opened_now = opened.read().clone();
@@ -2409,7 +2494,7 @@ fn ticket_list_body(port: Arc<dyn PortalPort>, holding_slug: String) -> Element 
                                                     },
                                                     "Open ticket"
                                                 }
-                                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, Callback::new(move |_: ()| {
+                                                {ticket_card(item, &slug_now, notes, attempt, failed, failed_for, notice_for.read().clone(), busy, Callback::new(move |_: ()| {
                                                     let mut f = failed;
                                                     f.set(None);
                                                     let mut ff = failed_for;
@@ -2587,7 +2672,7 @@ fn ticket_record_body(port: Arc<dyn PortalPort>, holding_slug: String, binding_i
                             View::Wait => rsx! { p { class: "ptl-muted", "Loading this ticket…" } },
                             View::Fail(error) => fail_block(error, retry_record),
                             View::Ready(Some(item)) if ticket_scope_matches(projection, &binding_id, item) => {
-                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, Callback::new(move |_: ()| {
+                                {ticket_card(item, &slug_now, notes, attempt, failed, failed_for, notice_for.read().clone(), busy, Callback::new(move |_: ()| {
                                     let mut f = failed;
                                     f.set(None);
                                     let mut ff = failed_for;
@@ -2619,8 +2704,8 @@ fn ticket_card(
     slug: &str,
     notes: Signal<HashMap<String, String>>,
     mut attempt: Signal<Option<TicketAttempt>>,
-    failed: Option<PortalError>,
-    failed_for: Option<String>,
+    failed: Signal<Option<PortalError>>,
+    failed_for: Signal<Option<String>>,
     notice_for: Option<TicketAckMark>,
     busy: bool,
     on_retry: Callback<()>,
@@ -2638,7 +2723,9 @@ fn ticket_card(
     let item_id = item.id.clone();
     let note_value = notes.read().get(&item_id).cloned().unwrap_or_default();
     let note_valid = note_ok(&note_value);
-    let show_error = failed_for.as_deref() == Some(item.id.as_str());
+    let failed_now = failed.read().clone();
+    let failed_for_now = failed_for.read().clone();
+    let show_error = failed_for_now.as_deref() == Some(item.id.as_str());
     let mine = attempt.read().as_ref().is_some_and(|held_attempt| held_attempt.item_id == item.id);
     let held = show_error && mine;
     let other_busy = busy && !mine;
@@ -2649,7 +2736,7 @@ fn ticket_card(
         .map(|file| (file.link_id.clone(), file.label.clone()))
         .collect();
     rsx! {
-        article { class: "ptl-card", aria_label: "Ticket {item.ticket_id}",
+        article { class: "ptl-card", id: "support-ticket-{escape(&item.id)}", aria_label: "Ticket {item.ticket_id}",
             h2 { class: "ptl-h2", "{item.subject}" }
             p { class: "ptl-muted", "{item.customer_name} · {item.ticket_id} · v{item.version}" }
             p { class: "ptl-pre", "{item.summary}" }
@@ -2707,25 +2794,36 @@ fn ticket_card(
                                 type: "button",
                                 disabled: other_busy || (mine && !held) || !ack_ready || !note_valid,
                                 onclick: move |_| {
-                                    if mine {
-                                        if held {
-                                            on_retry.call(());
+                                    let held_now = attempt.read().clone();
+                                    let failed_now = failed.read().clone();
+                                    let failed_for_now = failed_for.read().clone();
+                                    match ticket_ack_arm(
+                                        held_now.as_ref(),
+                                        failed_now.as_ref(),
+                                        failed_for_now.as_deref(),
+                                        &ack_id,
+                                    ) {
+                                        TicketAckArm::RetryHeld => on_retry.call(()),
+                                        TicketAckArm::Blocked => {}
+                                        TicketAckArm::Fresh => {
+                                            let note_text = notes.read().get(&ack_id).cloned().unwrap_or_default().trim().to_owned();
+                                            if note_ok(&note_text) {
+                                                attempt.set(Some(TicketAttempt {
+                                                    item_id: ack_id.clone(),
+                                                    version: ack_version,
+                                                    response_id: ack_response_id.clone(),
+                                                    response_version: ack_response_version,
+                                                    key: ticket_ack_key(&ack_id, &ack_response_id, ack_response_version, &note_text),
+                                                    note: note_text,
+                                                }));
+                                                if failed_for_now.as_deref() == Some(ack_id.as_str()) {
+                                                    let mut f = failed;
+                                                    f.set(None);
+                                                    let mut ff = failed_for;
+                                                    ff.set(None);
+                                                }
+                                            }
                                         }
-                                        return;
-                                    }
-                                    if busy {
-                                        return;
-                                    }
-                                    let note_text = notes.read().get(&ack_id).cloned().unwrap_or_default().trim().to_owned();
-                                    if note_ok(&note_text) {
-                                        attempt.set(Some(TicketAttempt {
-                                            item_id: ack_id.clone(),
-                                            version: ack_version,
-                                            response_id: ack_response_id.clone(),
-                                            response_version: ack_response_version,
-                                            key: ticket_ack_key(&ack_id, &ack_response_id, ack_response_version, &note_text),
-                                            note: note_text,
-                                        }));
                                     }
                                 },
                                 if acknowledged { "Acknowledged" } else if held { "Retry acknowledgement" } else { "Acknowledge this response" }
@@ -2740,7 +2838,7 @@ fn ticket_card(
                 p { class: "ptl-notice", role: "status", "Your acknowledgement was recorded." }
             }
             if show_error {
-                if let Some(error) = &failed {
+                if let Some(error) = &failed_now {
                     p { class: "ptl-error", role: "alert", "{error_line(error)}" }
                 }
                 if held {
@@ -2793,11 +2891,35 @@ enum EnrollView {
     Accepted(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignupArm {
+    Fresh,
+    RetryHeld,
+    Blocked,
+}
+
+pub fn signup_arm(
+    intent: Option<&SignupIntent>,
+    signup: &Option<Result<(), PortalError>>,
+) -> SignupArm {
+    match intent {
+        None => SignupArm::Fresh,
+        Some(_) => match signup {
+            Some(Err(error)) if retryable(error) => SignupArm::RetryHeld,
+            Some(Err(_)) => SignupArm::Fresh,
+            _ => SignupArm::Blocked,
+        },
+    }
+}
+
 fn enroll_view(intent: &Option<SignupIntent>, signup: &Option<Result<(), PortalError>>, accept: &Option<Result<String, PortalError>>, accept_armed: bool) -> EnrollView {
     if let Some(Ok(url)) = accept {
         return EnrollView::Accepted(url.clone());
     }
     if accept_armed && accept.is_none() {
+        return EnrollView::Sending;
+    }
+    if intent.is_some() && signup.is_none() {
         return EnrollView::Sending;
     }
     if let Some(Err(error)) = accept {
@@ -2869,6 +2991,9 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
     };
     let view = enroll_view(&intent.read(), &signup_value, &accept_value, accept_intent.read().is_some());
     let accept_failed = accept_retry_ready(&accept_value);
+    let signup_arm_now = signup_arm(intent_now.as_ref(), &signup_value);
+    let signup_held = signup_arm_now == SignupArm::RetryHeld;
+    let signup_done = matches!(signup_value, Some(Ok(())));
     let name_now = name.read().clone();
     let password_now = password.read().clone();
     let name_error = if name_now.trim().is_empty() || name_ok(&name_now) { None } else { Some("Enter your name (up to 100 characters).") };
@@ -2876,17 +3001,26 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
     let armed = signup_ok(&token, &name_now, &password_now);
     let token_submit = token.clone();
     let on_signup = Callback::new(move |_: ()| {
-        let candidate = SignupIntent {
-            token: token_submit.clone(),
-            name: name.read().trim().to_owned(),
-            password: password.read().clone(),
-            key: signup_key(token_submit.as_str(), name.read().trim(), &password.read()),
-        };
-        if signup_ok(&candidate.token, &candidate.name, &candidate.password) {
-            let mut it = intent;
-            it.set(Some(candidate));
-            let mut pw = password;
-            pw.set(String::new());
+        match signup_arm_now {
+            SignupArm::RetryHeld => {
+                let mut r = signup_run;
+                r.restart();
+            }
+            SignupArm::Blocked => {}
+            SignupArm::Fresh => {
+                let candidate = SignupIntent {
+                    token: token_submit.clone(),
+                    name: name.read().trim().to_owned(),
+                    password: password.read().clone(),
+                    key: signup_key(token_submit.as_str(), name.read().trim(), &password.read()),
+                };
+                if signup_ok(&candidate.token, &candidate.name, &candidate.password) {
+                    let mut it = intent;
+                    it.set(Some(candidate));
+                    let mut pw = password;
+                    pw.set(String::new());
+                }
+            }
         }
     });
     let token_accept = token.clone();
@@ -2913,6 +3047,7 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
         let mut a = accept_run;
         a.restart();
     });
+    let retry_signup = on_signup.clone();
     rsx! {
         div { class: "ptl-root",
             style { "{CSS}" }
@@ -2930,8 +3065,12 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
                     EnrollView::Accepted(url) => rsx! {
                         div { class: "ptl-card", role: "status",
                             p { class: "ptl-empty-title", "Invitation accepted" }
-                            p { class: "ptl-muted", "You can now open the Customer Portal for this approved document." }
-                            a { href: "{url}", "Open Customer Portal" }
+                            if url.is_empty() {
+                                p { class: "ptl-muted", "Reopen the Customer Portal from your account." }
+                            } else {
+                                p { class: "ptl-muted", "You can now open the Customer Portal for this approved document." }
+                                a { href: "{url}", "Open Customer Portal" }
+                            }
                         }
                     },
                     EnrollView::Sending => rsx! {
@@ -2943,11 +3082,30 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
                         }
                         if let EnrollView::Failed(error) = &view {
                             {fail_block(error, retry)}
+                            if signup_held {
+                                p { class: "ptl-muted", "The original sign-up has no confirmed result. Retry it exactly as submitted." }
+                                div { class: "ptl-action-row",
+                                    button {
+                                        class: "ptl-btn ptl-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_signup.call(()),
+                                        "Retry submitted sign-up"
+                                    }
+                                }
+                            }
                             if matches!(&signup_value, Some(Err(signup_error)) if verification_delivery_failed(signup_error)) {
                                 p { class: "ptl-muted", role: "status",
                                     "If an account was created, request a fresh verification email for the invited address from "
                                     a { href: "/verify-email", "Resend verification email" }
                                     "."
+                                }
+                            }
+                            if matches!(&signup_value, Some(Ok(()))) {
+                                p { class: "ptl-notice", role: "status", "Check the invited email address and verify your account. Then reopen this invitation link and sign in to accept it." }
+                            }
+                            if let Some(Err(signup_error)) = &signup_value {
+                                if matches!(&accept_value, Some(Err(_))) && signup_error != error {
+                                    p { class: "ptl-error", role: "alert", "{error_line(signup_error)}" }
                                 }
                             }
                         }
@@ -2968,6 +3126,7 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
                                     class: "ptl-input",
                                     autocomplete: "name",
                                     maxlength: "100",
+                                    disabled: signup_held || signup_done,
                                     value: "{name_now}",
                                     oninput: move |event| name.set(event.value()),
                                 }
@@ -2980,6 +3139,7 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
                                     class: "ptl-input",
                                     type: "password",
                                     autocomplete: "new-password",
+                                    disabled: signup_held || signup_done,
                                     value: "{password_now}",
                                     oninput: move |event| password.set(event.value()),
                                 }
@@ -2990,7 +3150,7 @@ fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Elem
                                     button {
                                         class: "ptl-btn",
                                         type: "submit",
-                                        disabled: !armed,
+                                        disabled: !armed || signup_held || signup_done,
                                         "Create invited account"
                                     }
                                 }
@@ -3034,21 +3194,161 @@ pub fn EnrollNotice(verified: bool) -> Element {
     }
 }
 
+#[component]
+pub fn PortalLogin(
+    context: LoginContext,
+    signed_in: bool,
+    mut email: Signal<String>,
+    mut password: Signal<String>,
+    mut dir_username: Signal<String>,
+    mut dir_password: Signal<String>,
+    busy: bool,
+    failed: Option<PortalError>,
+    on_sign_in: Callback<()>,
+    on_directory: Callback<()>,
+) -> Element {
+    let route = login_route(&context, signed_in);
+    let email_now = email.read().clone();
+    let password_now = password.read().clone();
+    let dir_username_now = dir_username.read().clone();
+    let dir_password_now = dir_password.read().clone();
+    let email_ready = login_email_ok(&email_now) && login_password_ok(&password_now);
+    let directory_ready = context
+        .directory
+        .as_ref()
+        .is_some_and(|directory| login_directory_ready(directory, &dir_username_now, &dir_password_now));
+    rsx! {
+        div { class: "ptl-root",
+            style { "{CSS}" }
+            {head("Welcome back.", "")}
+            p { class: "ptl-muted", "Sign in to your workspace and pick up where you left off." }
+            match &route {
+                LoginRoute::Onward(target) => rsx! {
+                    div { class: "ptl-card", role: "status",
+                        p { class: "ptl-muted", "You are signed in." }
+                        a { href: "{target}", "Continue" }
+                    }
+                },
+                LoginRoute::Form => rsx! {
+                    if context.expired_session {
+                        p { class: "ptl-notice", role: "status", "Your session has expired. Sign in to continue to the requested page." }
+                    }
+                    if let Some(error) = &failed {
+                        p { class: "ptl-error", role: "alert", "{error_line(error)}" }
+                    }
+                    if let Some(directory) = &context.directory {
+                        section { class: "ptl-card", aria_label: "{directory.name}",
+                            h2 { class: "ptl-h2", "{directory.name}" }
+                            p { class: "ptl-muted", "Use your approved corporate identity." }
+                            form {
+                                onsubmit: move |event| {
+                                    event.prevent_default();
+                                    on_directory.call(());
+                                },
+                                if directory.mode == "ldaps" {
+                                    label { class: "ptl-label", r#for: "ptl-directory-username", "Directory username" }
+                                    input {
+                                        id: "ptl-directory-username",
+                                        class: "ptl-input",
+                                        autocomplete: "username",
+                                        required: true,
+                                        disabled: busy,
+                                        value: "{dir_username_now}",
+                                        oninput: move |event| dir_username.set(event.value()),
+                                    }
+                                    label { class: "ptl-label", r#for: "ptl-directory-password", "Directory password" }
+                                    input {
+                                        id: "ptl-directory-password",
+                                        class: "ptl-input",
+                                        type: "password",
+                                        autocomplete: "current-password",
+                                        required: true,
+                                        disabled: busy,
+                                        value: "{dir_password_now}",
+                                        oninput: move |event| dir_password.set(event.value()),
+                                    }
+                                }
+                                div { class: "ptl-action-row",
+                                    button {
+                                        class: "ptl-btn",
+                                        type: "submit",
+                                        disabled: busy || !directory_ready,
+                                        if busy { "Connecting…" } else if directory.mode == "oidc" { "Continue to corporate sign-in" } else { "Sign in with directory" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    section { class: "ptl-card", aria_label: "Sign in",
+                        form {
+                            onsubmit: move |event| {
+                                event.prevent_default();
+                                on_sign_in.call(());
+                            },
+                            label { class: "ptl-label", r#for: "ptl-login-email", "Work email" }
+                            input {
+                                id: "ptl-login-email",
+                                class: "ptl-input",
+                                type: "email",
+                                autocomplete: "username",
+                                required: true,
+                                disabled: busy,
+                                value: "{email_now}",
+                                oninput: move |event| email.set(event.value()),
+                            }
+                            label { class: "ptl-label", r#for: "ptl-login-password", "Password" }
+                            input {
+                                id: "ptl-login-password",
+                                class: "ptl-input",
+                                type: "password",
+                                autocomplete: "current-password",
+                                required: true,
+                                disabled: busy,
+                                value: "{password_now}",
+                                oninput: move |event| password.set(event.value()),
+                            }
+                            div { class: "ptl-action-row",
+                                button {
+                                    class: "ptl-btn",
+                                    type: "submit",
+                                    disabled: busy || !email_ready,
+                                    if busy { "Signing in…" } else { "Sign in" }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "ptl-action-row",
+                        if context.registration {
+                            a { href: "/signup", "Create an account" }
+                        }
+                        a { href: "/forgot-password", "Forgot password?" }
+                        a { href: "/verify-email", "Verify email" }
+                    }
+                    p { class: "ptl-muted", "Access is based on your assigned workspace and role." }
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
     use dioxus::prelude::*;
 
     use super::{
-        EnrollForm, EnrollView, RecordDetail, accept_retry_ready, accept_token_ok, enroll_view,
-        evidence_preview_href, evidence_preview_ready, evidence_state_text, evidence_tag, fresh,
-        malformed_evidence_reply, order_anchor, pinned_rows, record_scope_matches, retryable,
-        scope_key,
-        selected_record, ticket_scope_matches, upload_retryable,
+        EnrollForm, EnrollView, LoginRoute, PortalHomePreselected, PortalLogin, RecordDetail,
+        SignupArm, SignupIntent, TicketAckArm, TicketAttempt,
+        accept_retry_ready, accept_token_ok, enroll_view, evidence_preview_href,
+        evidence_preview_ready, evidence_state_text, evidence_tag, fresh, login_directory_ready,
+        login_email_ok, login_password_ok, login_route, malformed_evidence_reply, order_anchor,
+        pinned_rows, record_scope_matches, retryable, scope_key, selected_record,
+        signup_arm, ticket_ack_arm, ticket_scope_matches, ticket_sign_in_href, upload_retryable,
     };
     use crate::port::{
-        BindingScope, EvidenceLink, EvidenceSet, Fut, PortalError, PortalPage, PortalPort,
-        PortalRecord, QuickAccess, SharedFile, Thread, TicketItem, TicketProjection,
+        BindingScope, EvidenceLink, EvidenceSet, Fulfillment, Fut, LoginContext, LoginDirectory,
+        PortalError, PortalPage, PortalPort, PortalRecord, QuickAccess, SharedFile, Thread,
+        TicketItem, TicketProjection,
     };
 
     fn sample_link(id: &str, source: Option<&str>, state: &str, preview: bool) -> EvidenceLink {
@@ -3597,6 +3897,21 @@ mod tests {
     }
 
     #[test]
+    fn ticket_sign_in_href_preserves_tickets_deep_link_and_fails_closed() {
+        assert_eq!(
+            ticket_sign_in_href("acme").as_deref(),
+            Some("/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets")
+        );
+        assert_eq!(ticket_sign_in_href(""), None);
+        assert_eq!(ticket_sign_in_href("a/b"), None);
+        assert_eq!(ticket_sign_in_href("../evil"), None);
+        assert_eq!(ticket_sign_in_href("a b"), None);
+        let source = include_str!("screens.rs");
+        assert!(source.contains("ticket_fail_block(error, &slug_now, retry_list)"));
+        assert!(source.contains("support-ticket-{escape(&item.id)}"));
+    }
+
+    #[test]
     fn pending_retries_never_restart_in_flight_attempts() {
         let source = include_str!("screens.rs");
         assert!(source.contains("if att_ack.read().is_some()"));
@@ -3729,6 +4044,111 @@ mod tests {
     }
 
     #[test]
+    fn enroll_view_signup_sending_outranks_stale_accept_denial() {
+        let intent = SignupIntent {
+            token: "tok-1".to_owned(),
+            name: "Ada".to_owned(),
+            password: "correct-horse-12".to_owned(),
+            key: "signup-key".to_owned(),
+        };
+        let denied = PortalError::Conflict("already accepted".to_owned());
+        match enroll_view(&Some(intent), &None, &Some(Err(denied)), true) {
+            EnrollView::Sending => {}
+            _ => panic!("pending signup must stay visible over stale accept denial"),
+        }
+    }
+
+    #[test]
+    fn ticket_ack_arm_blocks_duplicate_and_rapid_second_activation() {
+        let held = TicketAttempt {
+            item_id: "tb1".to_owned(),
+            version: 2,
+            response_id: "resp-1".to_owned(),
+            response_version: 1,
+            note: "thanks".to_owned(),
+            key: "ack-key".to_owned(),
+        };
+        let unknown = PortalError::Unavailable("request outcome unknown".to_owned());
+        assert_eq!(ticket_ack_arm(None, None, None, "tb1"), TicketAckArm::Fresh);
+        assert_eq!(
+            ticket_ack_arm(Some(&held), None, None, "tb1"),
+            TicketAckArm::Blocked
+        );
+        assert_eq!(
+            ticket_ack_arm(Some(&held), Some(&unknown), Some("tb1"), "tb1"),
+            TicketAckArm::RetryHeld
+        );
+        assert_eq!(
+            ticket_ack_arm(Some(&held), Some(&unknown), Some("tb2"), "tb1"),
+            TicketAckArm::Blocked
+        );
+        assert_eq!(
+            ticket_ack_arm(
+                Some(&held),
+                Some(&PortalError::Conflict("stale".to_owned())),
+                Some("tb1"),
+                "tb1",
+            ),
+            TicketAckArm::Blocked
+        );
+        assert_eq!(
+            ticket_ack_arm(Some(&held), Some(&unknown), Some("tb1"), "tb2"),
+            TicketAckArm::Blocked
+        );
+        assert_eq!(
+            ticket_ack_arm(None, Some(&unknown), Some("tb1"), "tb1"),
+            TicketAckArm::Fresh
+        );
+    }
+
+    #[test]
+    fn ticket_fresh_ack_clears_stale_failure_for_same_item_only() {
+        let stale = PortalError::Conflict("stale".to_owned());
+        assert!(!retryable(&stale));
+        assert_eq!(
+            ticket_ack_arm(None, Some(&stale), Some("tb1"), "tb1"),
+            TicketAckArm::Fresh
+        );
+        assert_eq!(
+            ticket_ack_arm(None, Some(&stale), Some("tb2"), "tb1"),
+            TicketAckArm::Fresh
+        );
+        let source = include_str!("screens.rs");
+        let fresh_at = source.find("TicketAckArm::Fresh =>").expect("fresh arm");
+        let tail = &source[fresh_at..];
+        let arm_at = tail.find("attempt.set(Some(TicketAttempt").expect("fresh attempt arm");
+        let clear_at = tail
+            .find("failed_for_now.as_deref() == Some(ack_id.as_str())")
+            .expect("scoped stale failure clear");
+        assert!(arm_at < clear_at);
+        let scoped = &tail[clear_at..];
+        assert!(scoped.contains("let mut f = failed;"));
+        assert!(scoped.contains("f.set(None);"));
+        assert!(scoped.contains("ff.set(None);"));
+    }
+
+    #[test]
+    fn enroll_view_accepted_without_url_keeps_fallback() {
+        match enroll_view(&None, &None, &Some(Ok(String::new())), true) {
+            EnrollView::Accepted(url) => assert!(url.is_empty()),
+            _ => panic!("accepted without url must stay visible"),
+        }
+        match enroll_view(
+            &None,
+            &None,
+            &Some(Ok("/customer-portal/acme".to_owned())),
+            true,
+        ) {
+            EnrollView::Accepted(url) => assert_eq!(url, "/customer-portal/acme"),
+            _ => panic!("accepted with url must carry the portal link"),
+        }
+        let source = include_str!("screens.rs");
+        assert!(source.contains("if url.is_empty()"));
+        assert!(source.contains("Reopen the Customer Portal from your account."));
+        assert!(source.contains("a { href: \"{url}\", \"Open Customer Portal\" }"));
+    }
+
+    #[test]
     fn accept_retry_ready_only_after_failed_attempt() {
         assert!(accept_retry_ready(&Some(Err(PortalError::Conflict(
             "already accepted".to_owned()
@@ -3744,6 +4164,99 @@ mod tests {
         let flat: String = include_str!("screens.rs").chars().filter(|c| !c.is_whitespace()).collect();
         assert!(flat.contains("accept_intent.read().is_some()&&!accept_failed"));
         assert!(flat.contains("letmutr=accept_retry;"));
+    }
+
+    #[test]
+    fn signup_arm_replays_held_intent_only_after_ambiguous_failure() {
+        let intent = SignupIntent {
+            token: "tok-1".to_owned(),
+            name: "Ada".to_owned(),
+            password: "correct-horse-12".to_owned(),
+            key: "signup-key".to_owned(),
+        };
+        assert_eq!(signup_arm(None, &None), SignupArm::Fresh);
+        assert_eq!(signup_arm(Some(&intent), &None), SignupArm::Blocked);
+        for error in [
+            PortalError::Unavailable("request outcome unknown".to_owned()),
+            PortalError::Unauthorized,
+            PortalError::VerificationDeliveryFailed("delivery failed".to_owned()),
+        ] {
+            assert_eq!(
+                signup_arm(Some(&intent), &Some(Err(error))),
+                SignupArm::RetryHeld
+            );
+        }
+        for error in [
+            PortalError::Conflict("already created".to_owned()),
+            PortalError::Invalid("name rejected".to_owned()),
+            PortalError::NotFound,
+        ] {
+            assert_eq!(
+                signup_arm(Some(&intent), &Some(Err(error))),
+                SignupArm::Fresh
+            );
+        }
+        assert_eq!(
+            signup_arm(Some(&intent), &Some(Ok(()))),
+            SignupArm::Blocked
+        );
+        let source = include_str!("screens.rs");
+        let arm_at = source
+            .find("SignupArm::RetryHeld =>")
+            .expect("held signup arm");
+        let tail = &source[arm_at..];
+        let blocked_at = tail
+            .find("SignupArm::Blocked => {}")
+            .expect("blocked signup arm");
+        let held_branch = &tail[..blocked_at];
+        assert!(held_branch.contains("signup_run"));
+        assert!(held_branch.contains("r.restart();"));
+        assert!(!held_branch.contains("candidate"));
+        assert!(!held_branch.contains("it.set"));
+        assert!(source.contains("disabled: signup_held || signup_done"));
+        assert!(source.contains("disabled: !armed || signup_held || signup_done"));
+    }
+
+    #[test]
+    fn held_signup_keeps_retry_control_after_definitive_accept_error() {
+        let intent = SignupIntent {
+            token: "tok-1".to_owned(),
+            name: "Ada".to_owned(),
+            password: "correct-horse-12".to_owned(),
+            key: "signup-key".to_owned(),
+        };
+        assert_eq!(
+            signup_arm(
+                Some(&intent),
+                &Some(Err(PortalError::Unavailable(
+                    "request outcome unknown".to_owned()
+                )))
+            ),
+            SignupArm::RetryHeld
+        );
+        let denied = PortalError::Conflict("already accepted".to_owned());
+        match enroll_view(
+            &Some(intent),
+            &Some(Err(PortalError::Unavailable(
+                "request outcome unknown".to_owned(),
+            ))),
+            &Some(Err(denied.clone())),
+            true,
+        ) {
+            EnrollView::Failed(error) => {
+                assert_eq!(error, denied);
+                assert!(!retryable(&error));
+            }
+            _ => panic!("definitive accept error must stay primary"),
+        }
+        let source = include_str!("screens.rs");
+        let note_at = source
+            .find("The original sign-up has no confirmed result.")
+            .expect("held signup note");
+        let tail = &source[note_at..];
+        assert!(tail.contains("Retry submitted sign-up"));
+        assert!(tail.contains("retry_signup.call(())"));
+        assert!(source.contains("let retry_signup = on_signup.clone();"));
     }
 
     #[test]
@@ -3774,5 +4287,248 @@ mod tests {
         assert!(source.contains("href: \"#customer-portal-content\""));
         assert!(source.contains("main { id: \"customer-portal-content\", tabindex: \"-1\","));
         assert!(source.contains("(None, true) => rsx!"));
+    }
+
+    struct ScopeDenied;
+
+    impl PortalPort for ScopeDenied {
+        fn list_records<'a>(&'a self) -> Fut<'a, PortalPage> {
+            Box::pin(async move {
+                let mut record = sample_record();
+                record.fulfillments = vec![Fulfillment {
+                    number: "DN-9".to_owned(),
+                    created_at: 7,
+                    recorded: true,
+                }];
+                Ok(PortalPage {
+                    items: vec![record],
+                })
+            })
+        }
+
+        fn get_record_scope<'a>(&'a self, _binding_id: &'a str) -> Fut<'a, Option<BindingScope>> {
+            Box::pin(async move { Err(PortalError::NotFound) })
+        }
+
+        fn list_support_threads<'a>(
+            &'a self,
+            _binding_id: &'a str,
+        ) -> Fut<'a, Option<Vec<Thread>>> {
+            Box::pin(async move {
+                Ok(Some(vec![Thread {
+                    request_id: "req-9".to_owned(),
+                    requested_at: 5,
+                    note: "secret-thread-note".to_owned(),
+                    response: None,
+                    acknowledged_at: None,
+                    closed_at: None,
+                }]))
+            })
+        }
+
+        fn get_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess> {
+            Box::pin(async move {
+                Ok(QuickAccess {
+                    pinned_ids: Some(Vec::new()),
+                    version: 0,
+                })
+            })
+        }
+
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection> {
+            Box::pin(async move { Err(PortalError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketItem>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[component]
+    fn ScopeDeniedRoot() -> Element {
+        PortalHomePreselected(
+            std::sync::Arc::new(ScopeDenied),
+            "acme".to_owned(),
+            Some("binding-1".to_owned()),
+        )
+    }
+
+    #[test]
+    fn portal_home_scope_failure_shows_error_without_record_detail() {
+        let mut dom = VirtualDom::new_with_props(ScopeDeniedRoot, ());
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
+        assert!(has("That record was not found."));
+        assert!(has("SO-1"));
+        assert!(!has("Deliveries"));
+        assert!(!has("DN-9"));
+        assert!(!has("secret-thread-note"));
+        assert!(!has("Acknowledge this response"));
+    }
+
+    fn login_context_sample(next: Option<&str>) -> LoginContext {
+        LoginContext {
+            next: next.map(str::to_owned),
+            directory: Some(LoginDirectory {
+                id: "01234567-89ab-cdef-0123-456789abcdef".to_owned(),
+                name: "Acme AD".to_owned(),
+                mode: "ldaps".to_owned(),
+            }),
+            expired_session: true,
+            registration: true,
+        }
+    }
+
+    #[test]
+    fn login_route_signed_in_goes_onward_and_denies_evil_next() {
+        let ready = login_context_sample(Some("/holdings/acme/customer-portal/acme"));
+        match login_route(&ready, true) {
+            LoginRoute::Onward(target) => {
+                assert_eq!(target, "/holdings/acme/customer-portal/acme")
+            }
+            LoginRoute::Form => {
+                panic!("signed-in user must not receive a second sign-in workflow")
+            }
+        }
+        let bare = login_context_sample(None);
+        match login_route(&bare, true) {
+            LoginRoute::Onward(target) => assert_eq!(target, "/"),
+            LoginRoute::Form => panic!("signed-in user must go onward"),
+        }
+        let evil = login_context_sample(Some("//evil.test/holdings/acme"));
+        match login_route(&evil, true) {
+            LoginRoute::Onward(target) => assert_eq!(target, "/"),
+            LoginRoute::Form => panic!("signed-in user must go onward"),
+        }
+        assert!(matches!(login_route(&ready, false), LoginRoute::Form));
+    }
+
+    #[test]
+    fn login_gates_match_account_sign_in_bounds() {
+        assert!(login_email_ok("person@acme.test"));
+        assert!(!login_email_ok(""));
+        assert!(!login_email_ok("person @acme.test"));
+        assert!(login_password_ok("correct horse"));
+        assert!(!login_password_ok(""));
+        assert!(login_password_ok(&"a".repeat(128)));
+        assert!(!login_password_ok(&"a".repeat(129)));
+        let ldaps = LoginDirectory {
+            id: "01234567-89ab-cdef-0123-456789abcdef".to_owned(),
+            name: "Acme AD".to_owned(),
+            mode: "ldaps".to_owned(),
+        };
+        assert!(!login_directory_ready(&ldaps, "", "secret"));
+        assert!(login_directory_ready(&ldaps, "person", "secret"));
+        let oidc = LoginDirectory {
+            id: "01234567-89ab-cdef-0123-456789abcdef".to_owned(),
+            name: "Acme AD".to_owned(),
+            mode: "oidc".to_owned(),
+        };
+        assert!(login_directory_ready(&oidc, "", ""));
+    }
+
+    #[component]
+    fn SignedInLoginRoot() -> Element {
+        let email = use_signal(String::new);
+        let password = use_signal(String::new);
+        let dir_username = use_signal(String::new);
+        let dir_password = use_signal(String::new);
+        PortalLogin {
+            context: login_context_sample(Some("/holdings/acme/customer-portal/acme")),
+            signed_in: true,
+            email,
+            password,
+            dir_username,
+            dir_password,
+            busy: false,
+            failed: None,
+            on_sign_in: Callback::new(|_: ()| {}),
+            on_directory: Callback::new(|_: ()| {}),
+        }
+    }
+
+    #[test]
+    fn portal_login_signed_in_redirects_onward_without_second_workflow() {
+        let mut dom = VirtualDom::new_with_props(SignedInLoginRoot, ());
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
+        assert!(has("/holdings/acme/customer-portal/acme"));
+        assert!(has("Continue"));
+        assert!(has("You are signed in."));
+        assert!(!has("Work email"));
+        assert!(!has("Your session has expired. Sign in to continue to the requested page."));
+        assert!(!has("Create an account"));
+        assert!(!has("/forgot-password"));
+        assert!(!has("Sign in with directory"));
+        assert!(!has("Acme AD"));
+    }
+
+    #[component]
+    fn AnonymousLoginRoot() -> Element {
+        let email = use_signal(String::new);
+        let password = use_signal(String::new);
+        let dir_username = use_signal(String::new);
+        let dir_password = use_signal(String::new);
+        PortalLogin {
+            context: login_context_sample(Some("/holdings/acme/customer-portal/acme")),
+            signed_in: false,
+            email,
+            password,
+            dir_username,
+            dir_password,
+            busy: false,
+            failed: Some(PortalError::Invalid(
+                "Check your email, password or approved Directory sign-in.".to_owned(),
+            )),
+            on_sign_in: Callback::new(|_: ()| {}),
+            on_directory: Callback::new(|_: ()| {}),
+        }
+    }
+
+    #[test]
+    fn portal_login_anonymous_shows_expired_directory_and_account_links() {
+        let mut dom = VirtualDom::new_with_props(AnonymousLoginRoot, ());
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
+        assert!(has("Your session has expired. Sign in to continue to the requested page."));
+        assert!(has("Work email"));
+        assert!(has("Acme AD"));
+        assert!(has("Directory username"));
+        assert!(has("Sign in with directory"));
+        assert!(has("/signup"));
+        assert!(has("/forgot-password"));
+        assert!(has("/verify-email"));
+        assert!(has("Check your email, password or approved Directory sign-in."));
+        assert!(!has("You are signed in."));
     }
 }

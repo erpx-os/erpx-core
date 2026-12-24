@@ -14,10 +14,11 @@ use erpx_portal_product_ui::port::{
     BindingScope, EvidenceLink, EvidenceSet, Fulfillment, Fut, PortalError, PortalPage, PortalPort,
     PortalRecord, PurchaseControls, QuickAccess, RecordAction, RecordReceipt, SharedFile,
     SupportAckReceipt, Thread, ThreadResponse,
-    TicketAckReceipt, TicketItem, TicketProjection, TicketResponse,
+    TicketAckReceipt, TicketItem, TicketProjection, TicketResponse, login_context,
 };
 use erpx_portal_product_ui::screens::{
-    EnrollForm, EnrollNotice, PortalHome, RecordDetail, TicketList, TicketRecord,
+    EnrollForm, EnrollNotice, PortalHome, PortalHomePreselected, PortalLogin, RecordDetail,
+    TicketList, TicketRecord,
 };
 
 #[derive(Clone)]
@@ -41,6 +42,10 @@ fn home_root(props: RootProps) -> Element {
     PortalHome(props.port.0, props.holding_slug)
 }
 
+fn preselected_home_root(props: RootProps) -> Element {
+    PortalHomePreselected(props.port.0, props.holding_slug, Some(props.id.clone()))
+}
+
 fn ticket_list_root(props: RootProps) -> Element {
     TicketList(props.port.0, props.holding_slug)
 }
@@ -55,6 +60,34 @@ fn enroll_root(props: RootProps) -> Element {
 
 fn notice_root(props: RootProps) -> Element {
     EnrollNotice(props.verified)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct LoginProps {
+    next: Option<String>,
+    signed_in: bool,
+}
+
+fn login_root(props: LoginProps) -> Element {
+    let email = use_signal(String::new);
+    let password = use_signal(String::new);
+    let dir_username = use_signal(String::new);
+    let dir_password = use_signal(String::new);
+    let context = login_context(props.next.as_deref(), None, None, false);
+    rsx! {
+        PortalLogin {
+            context,
+            signed_in: props.signed_in,
+            email,
+            password,
+            dir_username,
+            dir_password,
+            busy: false,
+            failed: None,
+            on_sign_in: Callback::new(|_: ()| {}),
+            on_directory: Callback::new(|_: ()| {}),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -798,6 +831,63 @@ impl Future for GateFut {
 }
 
 #[derive(Clone)]
+struct ScopeGate {
+    state: Arc<Mutex<ScopeGateState>>,
+}
+
+struct ScopeGateState {
+    value: Option<Result<Option<BindingScope>, PortalError>>,
+    waker: Option<Waker>,
+}
+
+struct ScopeGateFut {
+    state: Arc<Mutex<ScopeGateState>>,
+}
+
+impl ScopeGate {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(ScopeGateState {
+                value: None,
+                waker: None,
+            })),
+        }
+    }
+
+    fn release(&self, value: Result<Option<BindingScope>, PortalError>) {
+        let waker = {
+            let mut state = self.state.lock().expect("scope gate");
+            state.value = Some(value);
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wait(&self) -> ScopeGateFut {
+        ScopeGateFut {
+            state: self.state.clone(),
+        }
+    }
+}
+
+impl Future for ScopeGateFut {
+    type Output = Result<Option<BindingScope>, PortalError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = self.state.lock().expect("scope gate");
+        match &state.value {
+            Some(value) => Poll::Ready(value.clone()),
+            None => {
+                state.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Fake {
     page: PortalPage,
     scope: Option<BindingScope>,
@@ -812,7 +902,9 @@ struct Fake {
     ack_keys: Arc<Mutex<Vec<String>>>,
     ack_pending: bool,
     ack_fail_first: bool,
+    ack_conflict_first: bool,
     tickets_gate: Option<Gate>,
+    scope_gate: Option<ScopeGate>,
 }
 
 impl Fake {
@@ -846,7 +938,9 @@ impl Fake {
             ack_keys: Arc::new(Mutex::new(Vec::new())),
             ack_pending: false,
             ack_fail_first: false,
+            ack_conflict_first: false,
             tickets_gate: None,
+            scope_gate: None,
         }
     }
 
@@ -872,7 +966,9 @@ impl Fake {
             ack_keys: Arc::new(Mutex::new(Vec::new())),
             ack_pending: false,
             ack_fail_first: false,
+            ack_conflict_first: false,
             tickets_gate: None,
+            scope_gate: None,
         }
     }
 
@@ -910,6 +1006,10 @@ impl PortalPort for Fake {
     }
 
     fn get_record_scope<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<BindingScope>> {
+        if let Some(gate) = &self.scope_gate {
+            let gate = gate.clone();
+            return Box::pin(async move { gate.wait().await });
+        }
         let found = self
             .scope
             .as_ref()
@@ -997,7 +1097,9 @@ impl PortalPort for Fake {
             .expect("ack keys")
             .push(key.to_owned());
         let pending = self.ack_pending || (self.ack_fail_first && call > 0);
-        let fail = if self.ack_fail_first && call == 0 {
+        let fail = if self.ack_conflict_first && call == 0 {
+            Some(PortalError::Conflict("stale response".to_owned()))
+        } else if self.ack_fail_first && call == 0 {
             Some(PortalError::Unavailable("ack unknown".to_owned()))
         } else {
             None
@@ -1184,6 +1286,102 @@ fn ticket_list_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Need help");
+}
+
+fn live_attr_values(tree: &Tree, tag: &str, attr: &str) -> Vec<String> {
+    tree.live()
+        .into_iter()
+        .filter(|idx| tree.els[*idx].tag == tag)
+        .filter_map(|idx| {
+            tree.els[idx]
+                .attrs
+                .iter()
+                .find(|(name, _)| name.as_str() == attr)
+                .map(|(_, value)| value.clone())
+        })
+        .collect()
+}
+
+fn live_link_href(tree: &Tree, label: &str) -> Option<String> {
+    tree.live().into_iter().find_map(|idx| {
+        let el = &tree.els[idx];
+        (el.tag == "a" && tree.text_of(idx).trim() == label)
+            .then(|| {
+                el.attrs
+                    .iter()
+                    .find(|(name, _)| name.as_str() == "href")
+                    .map(|(_, value)| value.clone())
+            })
+            .flatten()
+    })
+}
+
+#[test]
+fn ticket_list_unauthorized_final_dom_shows_sign_in_recovery_link() {
+    let (_, tree, _) = start(
+        ticket_list_root,
+        props(Fake::failing(PortalError::Unauthorized), ""),
+    );
+    assert!(live_has(&tree, "Sign-in required"));
+    assert!(live_has(&tree, "session has expired"));
+    assert!(live_has(&tree, "Try again"));
+    assert!(!live_has(&tree, "Loading your tickets…"));
+    assert!(!live_has(&tree, "Need help"));
+    assert!(!live_has(&tree, "Delivery question"));
+    assert_eq!(
+        live_link_href(&tree, "Sign in to continue").as_deref(),
+        Some("/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets")
+    );
+}
+
+#[test]
+fn ticket_list_unauthorized_invalid_slug_final_dom_fails_closed() {
+    let mut root = props(Fake::failing(PortalError::Unauthorized), "");
+    root.holding_slug = "a/b".to_owned();
+    let (_, tree, _) = start(ticket_list_root, root);
+    assert!(live_has(&tree, "Sign-in required"));
+    assert!(live_has(&tree, "Try again"));
+    assert!(!live_has(&tree, "Loading your tickets…"));
+    assert!(!live_has(&tree, "Sign in to continue"));
+    assert!(!live_has(&tree, "Need help"));
+    assert_eq!(live_link_href(&tree, "Sign in to continue"), None);
+    assert!(
+        !live_attr_values(&tree, "a", "href")
+            .iter()
+            .any(|href| href.contains("/public/launch"))
+    );
+}
+
+#[test]
+fn ticket_list_unavailable_final_dom_shows_error_and_retry() {
+    let (_, tree, _) = start(
+        ticket_list_root,
+        props(
+            Fake::failing(PortalError::Unavailable("tickets down".to_owned())),
+            "",
+        ),
+    );
+    assert!(live_has(&tree, "tickets down"));
+    assert!(live_has(&tree, "Try again"));
+    assert!(!live_has(&tree, "Loading your tickets…"));
+    assert!(!live_has(&tree, "Sign-in required"));
+    assert!(!live_has(&tree, "Sign in to continue"));
+    assert!(!live_has(&tree, "Need help"));
+    assert!(
+        !live_attr_values(&tree, "a", "href")
+            .iter()
+            .any(|href| href.contains("/public/launch"))
+    );
+}
+
+#[test]
+fn ticket_list_cards_final_dom_carry_legacy_anchor_ids() {
+    let (_, tree, _) = start(ticket_list_root, props(Fake::sample(), ""));
+    assert!(live_has(&tree, "Need help"));
+    assert!(!live_has(&tree, "Loading your tickets…"));
+    let ids = live_attr_values(&tree, "article", "id");
+    assert!(ids.iter().any(|id| id == "support-ticket-tb1"));
+    assert!(ids.iter().any(|id| id == "support-ticket-tb2"));
 }
 
 #[test]
@@ -1481,6 +1679,7 @@ fn ticket_ack_pending_ignores_repeated_click_and_form_submit() {
     let keys = fake.ack_keys.clone();
     let (mut dom, mut tree, mut out) = start(ticket_list_root, props(fake, ""));
     click(&mut dom, &tree, "Acknowledge this response");
+    click(&mut dom, &tree, "Acknowledge this response");
     pump(&mut dom, &mut tree, &mut out);
     assert_eq!(acks.load(Ordering::SeqCst), 1);
     assert_has(&out, "Sending acknowledgement…");
@@ -1508,6 +1707,7 @@ fn ticket_ack_unknown_outcome_retries_once_with_same_key() {
     pump(&mut dom, &mut tree, &mut out);
     assert_eq!(acks.load(Ordering::SeqCst), 1);
     click(&mut dom, &tree, "Retry acknowledgement");
+    click(&mut dom, &tree, "Retry acknowledgement");
     pump(&mut dom, &mut tree, &mut out);
     assert_eq!(acks.load(Ordering::SeqCst), 2);
     let sent = keys.lock().expect("ack keys").clone();
@@ -1519,6 +1719,33 @@ fn ticket_ack_unknown_outcome_retries_once_with_same_key() {
     pump(&mut dom, &mut tree, &mut out);
     assert_eq!(acks.load(Ordering::SeqCst), 2);
     assert_eq!(keys.lock().expect("ack keys").len(), 2);
+}
+
+#[test]
+fn ticket_ack_conflict_denial_clears_held_attempt_and_fresh_arm_reuses_key() {
+    let mut fake = Fake::sample();
+    fake.ack_conflict_first = true;
+    let acks = fake.acks.clone();
+    let keys = fake.ack_keys.clone();
+    let (mut dom, mut tree, mut out) = start(ticket_list_root, props(fake, ""));
+    click(&mut dom, &tree, "Acknowledge this response");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 1);
+    assert!(live_has(&tree, "stale response"));
+    assert!(!live_has(&tree, "Retry acknowledgement"));
+    assert!(!live_has(&tree, "exactly as submitted"));
+    submit(&mut dom, &tree);
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 1);
+    click(&mut dom, &tree, "Acknowledge this response");
+    click(&mut dom, &tree, "Acknowledge this response");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 2);
+    let sent = keys.lock().expect("ack keys").clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert!(!live_has(&tree, "stale response"));
+    assert!(live_has(&tree, "Your acknowledgement was recorded."));
 }
 
 fn live_has(tree: &Tree, needle: &str) -> bool {
@@ -1613,4 +1840,125 @@ fn ticket_list_actor_switch_drops_inflight_old_session_and_keeps_new_scope() {
     switch_scenario(Err(PortalError::Unavailable(
         "old session unavailable".to_owned(),
     )));
+}
+
+#[test]
+fn portal_home_scope_loading_then_failure_shows_error_without_record_detail() {
+    let mut fake = Fake::sample();
+    fake.page.items[0].actions.clear();
+    fake.threads = Some(vec![Thread {
+        request_id: "req-9".to_owned(),
+        requested_at: 5,
+        note: "secret-thread-note".to_owned(),
+        response: Some(ThreadResponse {
+            id: "resp-9".to_owned(),
+            version: 1,
+            message: "confidential reply".to_owned(),
+            published_at: 110,
+        }),
+        acknowledged_at: None,
+        closed_at: None,
+    }]);
+    let gate = ScopeGate::new();
+    fake.scope_gate = Some(gate.clone());
+    let (mut dom, mut tree, mut out) = start(preselected_home_root, props(fake, "binding-1"));
+    assert!(live_has(&tree, "Opening document…"));
+    assert!(live_has(&tree, "SO-1"));
+    assert!(!live_has(&tree, "Deliveries"));
+    assert!(!live_has(&tree, "DN-1"));
+    assert!(!live_has(&tree, "secret-thread-note"));
+    assert!(!live_has(&tree, "confidential reply"));
+    assert!(!live_has(&tree, "evidence-1.jpg"));
+    assert!(!live_has(&tree, "Acknowledge this response"));
+    gate.release(Err(PortalError::NotFound));
+    pump(&mut dom, &mut tree, &mut out);
+    assert!(live_has(&tree, "That record was not found."));
+    assert!(live_has(&tree, "SO-1"));
+    assert!(!live_has(&tree, "Opening document…"));
+    assert!(!live_has(&tree, "Deliveries"));
+    assert!(!live_has(&tree, "DN-1"));
+    assert!(!live_has(&tree, "secret-thread-note"));
+    assert!(!live_has(&tree, "confidential reply"));
+    assert!(!live_has(&tree, "evidence-1.jpg"));
+    assert!(!live_has(&tree, "Acknowledge this response"));
+}
+
+#[test]
+fn portal_home_preselected_missing_document_shows_unavailable_without_detail_or_actions() {
+    let (_, tree, out) = start(
+        preselected_home_root,
+        props(Fake::sample(), "binding-gone"),
+    );
+    assert!(live_has(&tree, "This document is not available to your account."));
+    assert!(live_has(&tree, "SO-1"));
+    assert!(!live_has(&tree, "Opening document…"));
+    assert!(!live_has(&tree, "DN-1"));
+    assert!(!live_has(&tree, "Invoice"));
+    assert!(!live_has(&tree, "Company co1 · version 3"));
+    assert!(!live_has(&tree, "evidence-1.jpg"));
+    assert!(!live_has(&tree, "on it"));
+    assert!(!live_has(&tree, "Acknowledge delivery"));
+    assert!(!live_has(&tree, "Send support request"));
+    assert!(!live_has(&tree, "Add evidence file"));
+    assert!(!live_has(&tree, "Acknowledge this response"));
+    assert_lacks(&out, "DN-1");
+    assert_lacks(&out, "Invoice");
+    assert_lacks(&out, "Company co1 · version 3");
+    assert_lacks(&out, "evidence-1.jpg");
+    assert_lacks(&out, "Acknowledge delivery");
+    assert_lacks(&out, "Send support request");
+}
+
+#[test]
+fn portal_login_anonymous_safe_next_and_malformed_return_never_go_onward() {
+    let anonymous_safe = render(
+        login_root,
+        LoginProps {
+            next: Some("/holdings/acme/customer-portal/acme".to_owned()),
+            signed_in: false,
+        },
+    );
+    assert_has(&anonymous_safe, "Work email");
+    assert_has(&anonymous_safe, "/forgot-password");
+    assert_lacks(&anonymous_safe, "/holdings/acme/customer-portal/acme");
+    assert_lacks(&anonymous_safe, "You are signed in.");
+    assert_lacks(&anonymous_safe, "Continue");
+
+    let anonymous_malformed = render(
+        login_root,
+        LoginProps {
+            next: Some("//evil.test/holdings/acme".to_owned()),
+            signed_in: false,
+        },
+    );
+    assert_has(&anonymous_malformed, "Work email");
+    assert_lacks(&anonymous_malformed, "evil.test");
+    assert_lacks(&anonymous_malformed, "You are signed in.");
+    assert_lacks(&anonymous_malformed, "Continue");
+
+    let (_, tree, _) = start(
+        login_root,
+        LoginProps {
+            next: Some("//evil.test/holdings/acme".to_owned()),
+            signed_in: true,
+        },
+    );
+    let href = tree
+        .live()
+        .into_iter()
+        .find_map(|idx| {
+            let el = &tree.els[idx];
+            (el.tag == "a" && tree.text_of(idx).trim() == "Continue")
+                .then(|| {
+                    el.attrs
+                        .iter()
+                        .find(|(name, _)| name.as_str() == "href")
+                        .map(|(_, value)| value.clone())
+                })
+                .flatten()
+        })
+        .expect("signed-in login onward link");
+    assert_eq!(href, "/");
+    assert!(!live_has(&tree, "evil.test"));
+    assert!(!live_has(&tree, "Work email"));
 }

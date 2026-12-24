@@ -279,6 +279,12 @@ pub struct LoginContext {
     pub registration: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductEntry {
+    pub title: String,
+    pub message: String,
+}
+
 pub trait BytesTransport: Send + Sync {
     fn put_bytes(
         &self,
@@ -382,9 +388,78 @@ fn dot_segment(segment: &str) -> bool {
     decoded == b"." || decoded == b".."
 }
 
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn strip_login_params(value: &str) -> String {
+    let fragment_start = value.find('#').unwrap_or(value.len());
+    let (before, fragment) = value.split_at(fragment_start);
+    let Some(query_start) = before.find('?') else {
+        return value.to_owned();
+    };
+    let (path, query) = before.split_at(query_start);
+    let kept: Vec<&str> = query[1..]
+        .split('&')
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or_default();
+            let decoded = percent_decode(name).unwrap_or_else(|| name.to_owned());
+            !matches!(
+                decoded.as_str(),
+                "code" | "state" | "token" | "session_token" | "_rsc"
+            )
+        })
+        .collect();
+    if kept.is_empty() {
+        format!("{path}{fragment}")
+    } else {
+        format!("{path}?{}{fragment}", kept.join("&"))
+    }
+}
+
+fn is_js_space(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}'
+            | '\u{3000}' | '\u{feff}'
+    )
+}
+
 pub fn login_return_path(value: Option<&str>) -> Option<String> {
     let value = value?;
-    if value.encode_utf16().count() > 2000 || value.chars().any(|ch| ch <= ' ') {
+    if value.encode_utf16().count() > 2000
+        || value.chars().any(|ch| {
+            ch == '\\'
+                || is_js_space(ch)
+                || (ch as u32) <= 0x1f
+                || (ch as u32) == 0x7f
+        })
+    {
+        return None;
+    }
+    let decoded = percent_decode(value)?;
+    if decoded.starts_with("//")
+        || decoded
+            .chars()
+            .any(|ch| ch == '\\' || (ch as u32) <= 0x1f || (ch as u32) == 0x7f)
+    {
         return None;
     }
     let path_end = value
@@ -402,7 +477,7 @@ pub fn login_return_path(value: Option<&str>) -> Option<String> {
                 .ok()
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
             {
-                if byte == 0x2f || byte == 0x5c || byte <= 0x1f {
+                if byte == 0x2f || byte == 0x5c || byte <= 0x1f || byte == 0x7f {
                     return None;
                 }
             }
@@ -420,7 +495,7 @@ pub fn login_return_path(value: Option<&str>) -> Option<String> {
     if segments.any(dot_segment) {
         return None;
     }
-    Some(value.to_owned())
+    Some(strip_login_params(value))
 }
 
 pub fn login_directory_of(row: &Value) -> Option<LoginDirectory> {
@@ -458,6 +533,161 @@ pub fn login_context(
         directory: connection.and_then(login_directory_of),
         expired_session: reason == Some("sign_in"),
         registration,
+    }
+}
+
+pub fn product_entry(key: Option<&str>) -> Option<ProductEntry> {
+    (key == Some("portal")).then(|| ProductEntry {
+        title: "Customer Portal".to_owned(),
+        message: "Use the document link shared with you.".to_owned(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublicSurfaceHost {
+    Booking,
+    Portal,
+    LegalPortal,
+    Forms,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicSurfaceTarget {
+    pub host: PublicSurfaceHost,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublicLaunchDecision {
+    Redirect(String),
+    SsoRecovery(String),
+    NotFound,
+    InvalidDestination,
+    MethodNotAllowed,
+}
+
+fn surface_id(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn encode_next_target(target: &str) -> String {
+    let mut encoded = String::with_capacity(target.len());
+    for byte in target.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+pub fn public_surface_target(value: Option<&str>) -> Option<PublicSurfaceTarget> {
+    let value = value?;
+    if value.encode_utf16().count() > 2000
+        || !value.starts_with('/')
+        || value.starts_with("//")
+        || value.chars().any(|ch| {
+            ch == '\\' || is_js_space(ch) || (ch as u32) <= 0x1f || (ch as u32) == 0x7f
+        })
+    {
+        return None;
+    }
+    let decoded = percent_decode(value)?;
+    if decoded.starts_with("//")
+        || decoded
+            .chars()
+            .any(|ch| ch == '\\' || (ch as u32) <= 0x1f || (ch as u32) == 0x7f)
+    {
+        return None;
+    }
+    let path_end = value
+        .find(|ch| ch == '?' || ch == '#')
+        .unwrap_or(value.len());
+    let pathname = &value[..path_end];
+    let segments: Vec<&str> = pathname[1..].split('/').collect();
+    if segments.iter().any(|segment| dot_segment(segment)) {
+        return None;
+    }
+    let host = match segments.as_slice() {
+        ["book", id] if surface_id(id) => PublicSurfaceHost::Booking,
+        ["book", id, sub] if surface_id(id) && surface_id(sub) => PublicSurfaceHost::Booking,
+        ["customer-portal", id] if surface_id(id) => PublicSurfaceHost::Portal,
+        ["customer-portal", id, "tickets"] if surface_id(id) => PublicSurfaceHost::Portal,
+        ["legal-portal", id] if surface_id(id) && !matches!(*id, "enroll" | "continue") => {
+            PublicSurfaceHost::LegalPortal
+        }
+        ["forms", id, form] if surface_id(id) && surface_id(form) => PublicSurfaceHost::Forms,
+        _ => return None,
+    };
+    Some(PublicSurfaceTarget {
+        host,
+        target: strip_login_params(value),
+    })
+}
+
+pub fn public_launch_path(value: Option<&str>) -> Option<String> {
+    let target = public_surface_target(value)?;
+    if !matches!(target.host, PublicSurfaceHost::Portal | PublicSurfaceHost::LegalPortal) {
+        return None;
+    }
+    Some(format!(
+        "/public/launch?next={}",
+        encode_next_target(&target.target)
+    ))
+}
+
+pub fn public_launch(
+    host: Option<&str>,
+    method: &str,
+    at_launch_path: bool,
+    next_values: &[&str],
+    foreign_key: bool,
+    holding_slug: Option<&str>,
+    authenticated: bool,
+) -> PublicLaunchDecision {
+    let host_key = match host {
+        Some("portal") => PublicSurfaceHost::Portal,
+        Some("legal-portal") => PublicSurfaceHost::LegalPortal,
+        _ => return PublicLaunchDecision::NotFound,
+    };
+    if !at_launch_path {
+        return PublicLaunchDecision::NotFound;
+    }
+    if method != "GET" {
+        return PublicLaunchDecision::MethodNotAllowed;
+    }
+    if foreign_key || next_values.len() != 1 {
+        return PublicLaunchDecision::InvalidDestination;
+    }
+    let Some(target) = public_surface_target(Some(next_values[0])) else {
+        return PublicLaunchDecision::InvalidDestination;
+    };
+    if target.host != host_key {
+        return PublicLaunchDecision::InvalidDestination;
+    }
+    if let Some(slug) = holding_slug {
+        let pathname = target
+            .target
+            .split(|ch| ch == '?' || ch == '#')
+            .next()
+            .unwrap_or_default();
+        let scoped = pathname != "/customer-portal/tickets"
+            && pathname.split('/').nth(2) != Some(slug);
+        if scoped {
+            return PublicLaunchDecision::InvalidDestination;
+        }
+    }
+    if authenticated {
+        PublicLaunchDecision::Redirect(target.target)
+    } else {
+        match public_launch_path(Some(&target.target)) {
+            Some(next) => PublicLaunchDecision::SsoRecovery(next),
+            None => PublicLaunchDecision::NotFound,
+        }
     }
 }
 
@@ -1314,8 +1544,8 @@ fn ticket_response_of(row: &Value) -> Option<TicketResponse> {
     }
     Some(TicketResponse {
         id,
-        version: req_int(row, "version").filter(|value| (0..=MAX_SAFE).contains(value))?,
-        message: body_text(row, "message", 4000)?,
+        version: req_int(row, "version").filter(|value| (1..=MAX_SAFE).contains(value))?,
+        message: body_text(row, "message", 4000).filter(|value| !value.is_empty())?,
         published_at: req_int(row, "publishedAt")
             .filter(|value| (0..=MAX_SAFE).contains(value))?,
     })
@@ -1325,7 +1555,7 @@ fn ticket_of(row: &Value) -> Option<TicketItem> {
     let id = req_text(row, "id")?;
     let ticket_id = req_text(row, "ticketId")?;
     let subject = req_text(row, "subject")?;
-    let summary = body_text(row, "summary", 4000)?;
+    let summary = body_text(row, "summary", 4000).filter(|value| !value.is_empty())?;
     let customer_name = req_text(row, "customerName")?;
     if !valid_id(&id)
         || !valid_id(&ticket_id)
@@ -1362,7 +1592,12 @@ fn ticket_of(row: &Value) -> Option<TicketItem> {
 fn ticket_projection_of(data: &Value) -> Result<TicketProjection, PortalError> {
     let malformed = || PortalError::Unavailable("malformed ticket projection row".into());
     let context_key = req_text(data, "contextKey")
-        .filter(|value| bounded(value, 200))
+        .filter(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
         .ok_or_else(malformed)?;
     let schema_available = req_bool(data, "schemaAvailable").ok_or_else(malformed)?;
     let rows = data
@@ -1542,6 +1777,7 @@ fn evidence_upload_of(
     };
     if upload.upload_intent_id != reservation.upload_intent_id
         || upload.attachment_link_id != reservation.attachment_link_id
+        || !matches!(upload.state.as_str(), "quarantined" | "scanning" | "available")
         || req_text(data, "status").as_deref() != Some("scan_pending")
     {
         return Err(malformed());
@@ -2827,6 +3063,7 @@ mod tests {
             "/holdings/acme/front?tab=inbox#top",
             "/platform/admin/home",
             "/holdings/acme?next=%2Fother",
+            "/holdings/acme?tag=\u{85}x",
         ] {
             assert_eq!(
                 login_return_path(Some(accepted)).as_deref(),
@@ -2834,11 +3071,28 @@ mod tests {
                 "{accepted}"
             );
         }
+        assert_eq!(
+            login_return_path(Some(
+                "/holdings/acme?code=abc&state=x&token=t&session_token=s&_rsc=r&tab=inbox"
+            ))
+            .as_deref(),
+            Some("/holdings/acme?tab=inbox")
+        );
+        assert_eq!(
+            login_return_path(Some("/holdings/acme?%63ode=abc&tab=inbox#top")).as_deref(),
+            Some("/holdings/acme?tab=inbox#top")
+        );
+        assert_eq!(
+            login_return_path(Some("/holdings/acme?code=abc#top")).as_deref(),
+            Some("/holdings/acme#top")
+        );
         assert_eq!(login_return_path(None), None);
         for rejected in [
             "//evil.test/holdings/acme",
             "https://evil.test/holdings/acme",
             "/login?next=/holdings/acme",
+            "/product-entry",
+            "/product-entry?next=/holdings/acme",
             "/my-access",
             "/holdings",
             "/holdings/",
@@ -2850,6 +3104,15 @@ mod tests {
             "/holdings/../platform/x",
             "/holdings/ac me",
             "/holdings/ac\tme",
+            "/holdings/ac\u{a0}me",
+            "/holdings/ac\u{feff}me",
+            "/holdings/acme?tag=\u{feff}x",
+            "/holdings/ac\u{7f}me",
+            "/holdings/ac%7fx",
+            "/holdings/acme?next=/x\\y",
+            "/holdings/acme?x=%5cy",
+            "/holdings/acme?x=%7fy",
+            "/holdings/acme?x=%zz",
         ] {
             assert_eq!(login_return_path(Some(rejected)), None, "{rejected}");
         }
@@ -2928,6 +3191,136 @@ mod tests {
     }
 
     #[test]
+    fn product_entry_allows_portal_key_only() {
+        assert_eq!(
+            product_entry(Some("portal")),
+            Some(ProductEntry {
+                title: "Customer Portal".to_owned(),
+                message: "Use the document link shared with you.".to_owned(),
+            })
+        );
+        for key in [
+            None,
+            Some(""),
+            Some("legal-portal"),
+            Some("forms"),
+            Some("finance"),
+            Some("Portal"),
+            Some(" portal"),
+            Some("portal "),
+            Some("portal-dev-erpx.jesadakorn.com"),
+            Some("portal:3100"),
+        ] {
+            assert_eq!(product_entry(key), None, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn public_launch_mirrors_legacy_bridge() {
+        for (path, host) in [
+            ("/book/h001", PublicSurfaceHost::Booking),
+            ("/book/h001/property", PublicSurfaceHost::Booking),
+            ("/customer-portal/h001", PublicSurfaceHost::Portal),
+            ("/legal-portal/h001", PublicSurfaceHost::LegalPortal),
+            ("/forms/h001/form", PublicSurfaceHost::Forms),
+        ] {
+            assert_eq!(
+                public_surface_target(Some(&format!("{path}?tag=one#details"))),
+                Some(PublicSurfaceTarget {
+                    host,
+                    target: format!("{path}?tag=one#details"),
+                }),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            public_surface_target(Some(
+                "/customer-portal/h001/tickets?code=secret&token=secret&tag=one#ticket-original"
+            ))
+            .map(|found| found.target.as_str()),
+            Some("/customer-portal/h001/tickets?tag=one#ticket-original")
+        );
+        assert_eq!(
+            public_surface_target(Some("/customer-portal/h001?tag=\u{85}x"))
+                .map(|found| found.target.as_str()),
+            Some("/customer-portal/h001?tag=\u{85}x")
+        );
+        for rejected in [
+            "/legal-portal/enroll",
+            "/legal-portal/continue",
+            "/forms/h001",
+            "/book/h001/property/other",
+            "/customer-portal/h001/other",
+            "/x/../legal-portal/h001",
+            "/forms/%68olding/form",
+            "https://evil.test/book/h001",
+            "//evil.test/forms/h001/form",
+            "/forms/h001/form?x=%00",
+            "/customer-portal/h001/tickets/other",
+            "/customer-portal/h001/tickets/../tickets",
+            "/customer-portal/%68olding/tickets",
+            "/customer-portal/h001/%74ickets",
+            "/customer-portal/h001/tickets?tag=%00",
+            "/customer-portal/h001?tag=\u{feff}x",
+        ] {
+            assert_eq!(public_surface_target(Some(rejected)), None, "{rejected}");
+        }
+        let next = "/customer-portal/h001?order=binding#customer-order-binding";
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &[next], false, None, true),
+            PublicLaunchDecision::Redirect(next.to_owned())
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &[next], false, None, false),
+            PublicLaunchDecision::SsoRecovery(
+                "/public/launch?next=%2Fcustomer-portal%2Fh001%3Forder%3Dbinding%23customer-order-binding"
+                    .to_owned()
+                )
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &[next], false, None, false),
+            PublicLaunchDecision::SsoRecovery(public_launch_path(Some(next)).unwrap())
+        );
+        assert_eq!(
+            public_launch(Some("forms"), "GET", true, &["/forms/h001/form"], false, None, true),
+            PublicLaunchDecision::NotFound
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", false, &[next], false, None, true),
+            PublicLaunchDecision::NotFound
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "POST", true, &[next], false, None, true),
+            PublicLaunchDecision::MethodNotAllowed
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &[next, next], false, None, true),
+            PublicLaunchDecision::InvalidDestination
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &[next], true, None, true),
+            PublicLaunchDecision::InvalidDestination
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &["/legal-portal/h001"], false, None, true),
+            PublicLaunchDecision::InvalidDestination
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &[next], false, Some("other"), true),
+            PublicLaunchDecision::InvalidDestination
+        );
+        assert_eq!(
+            public_launch(Some("portal"), "GET", true, &[next], false, Some("h001"), true),
+            PublicLaunchDecision::Redirect(next.to_owned())
+        );
+        assert_eq!(
+            public_launch_path(Some("/book/h001")),
+            None
+        );
+        assert_eq!(public_launch_path(Some("https://evil.test/customer-portal/h001")), None);
+    }
+
+    #[test]
     fn login_directory_read_omits_without_backend_operation() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let port = HttpPortalPort::new(
@@ -2946,5 +3339,77 @@ mod tests {
             Ok(None)
         );
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ticket_projection_pins_context_key_and_response() {
+        let key = "a".repeat(64);
+        let projection = |key: &str, version: i64, summary: &str, message: &str| {
+            serde_json::json!({
+                "schemaAvailable": true,
+                "contextKey": key,
+                "items": [{
+                    "id": "tb1",
+                    "ticketId": "t1",
+                    "subject": "Help",
+                    "summary": summary,
+                    "customerName": "Ann",
+                    "version": 2,
+                    "expiresAt": 999,
+                    "response": {
+                        "id": "resp-1",
+                        "version": version,
+                        "message": message,
+                        "publishedAt": 110
+                    },
+                    "acknowledgedAt": null,
+                    "sharedFiles": []
+                }]
+            })
+        };
+        let accepted = ticket_projection_of(&projection(&key, 1, "Need help", "on it"))
+            .expect("sha256 context key");
+        assert_eq!(accepted.context_key, key);
+        assert_eq!(accepted.items.len(), 1);
+        for row in [
+            projection("ctx1", 1, "Need help", "on it"),
+            projection(&"A".repeat(64), 1, "Need help", "on it"),
+            projection(&"a".repeat(63), 1, "Need help", "on it"),
+            projection(&key, 0, "Need help", "on it"),
+            projection(&key, 1, "", "on it"),
+            projection(&key, 1, "Need help", ""),
+        ] {
+            let err = ticket_projection_of(&row).expect_err("malformed ticket projection");
+            assert!(matches!(err, PortalError::Unavailable(_)), "{row}");
+        }
+    }
+
+    #[test]
+    fn evidence_upload_rejects_terminal_scan_states() {
+        let reservation = EvidenceReservation {
+            upload_intent_id: "up-1".to_owned(),
+            attachment_link_id: "link-new".to_owned(),
+            upload_url: "/api/customer-portal/acme/attachments/uploads/up-1/content".to_owned(),
+            expires_at: 999,
+        };
+        let reply = |state: &str| {
+            serde_json::json!({
+                "uploadIntentId": "up-1",
+                "attachmentLinkId": "link-new",
+                "sourceId": "attachment-up-1",
+                "state": state,
+                "status": "scan_pending"
+            })
+        };
+        for state in ["quarantined", "scanning", "available"] {
+            let upload = evidence_upload_of(&reply(state), &reservation)
+                .unwrap_or_else(|_| panic!("{state} must upload"));
+            assert_eq!(upload.state, state);
+        }
+        for state in ["malware_rejected", "scan_error", "destroyed", "bogus"] {
+            let err = evidence_upload_of(&reply(state), &reservation)
+                .expect_err("terminal scan state must not upload");
+            assert!(matches!(err, PortalError::Unavailable(_)), "{state} gave {err:?}");
+        }
     }
 }

@@ -9,13 +9,14 @@ use erpx_portal_product_ui::port::{
     ThreadResponse, TicketItem, TicketProjection, TicketResponse, UploadFile, upload_media_type,
 };
 use erpx_portal_product_ui::screens::{
-    accept_key, action_done, error_line, evidence_attach, evidence_create_key, evidence_pending,
-    evidence_refresh_ids, evidence_refresh_key, evidence_reserve_key, evidence_set_for_upload,
-    evidence_tag, find_ticket, fresh, name_ok, note_ok, password_ok, quick_access_key,
-    record_action_key, record_open, record_rows, record_scope_matches, retryable, selected_record,
-    signup_key, signup_ok, support_ack_key, support_ack_ready, support_acked, thread_rows,
-    ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows, ticket_scope_matches,
-    upload_file_ok, verification_delivery_failed, withdraw_key, withdraw_ok,
+    TicketAckArm, TicketAttempt, accept_key, action_done, error_line, evidence_attach,
+    evidence_create_key, evidence_pending, evidence_refresh_ids, evidence_refresh_key,
+    evidence_reserve_key, evidence_set_for_upload, evidence_tag, find_ticket, fresh, name_ok,
+    note_ok, password_ok, quick_access_key, record_action_key, record_open, record_rows,
+    record_scope_matches, retryable, selected_record, signup_key, signup_ok, support_ack_key,
+    support_ack_ready, support_acked, thread_rows, ticket_ack_arm, ticket_ack_key,
+    ticket_ack_ready, ticket_acked, ticket_rows, ticket_scope_matches, upload_file_ok,
+    verification_delivery_failed, withdraw_key, withdraw_ok,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -193,7 +194,7 @@ const THREADS_BODY: &str = r#"{"data":[{"requestId":"req-1","requestedAt":100,"n
 
 const QUICK_BODY: &str = r#"{"data":{"pinnedIds":["order:binding-1"],"version":2},"context":{}}"#;
 
-const TICKETS_BODY: &str = r#"{"data":{"schemaAvailable":true,"contextKey":"ctx1","items":[{"id":"tb1","ticketId":"t1","subject":"Help","summary":"Need help","customerName":"Ann","version":2,"expiresAt":999,"response":{"id":"resp-1","version":1,"message":"on it","publishedAt":110},"acknowledgedAt":null,"sharedFiles":[{"linkId":"link-1","label":"Photo","previewAvailable":true}]}]},"context":{}}"#;
+const TICKETS_BODY: &str = r#"{"data":{"schemaAvailable":true,"contextKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","items":[{"id":"tb1","ticketId":"t1","subject":"Help","summary":"Need help","customerName":"Ann","version":2,"expiresAt":999,"response":{"id":"resp-1","version":1,"message":"on it","publishedAt":110},"acknowledgedAt":null,"sharedFiles":[{"linkId":"link-1","label":"Photo","previewAvailable":true}]}]},"context":{}}"#;
 
 const SETS_BODY: &str = r#"{"data":[{"id":"set-ready","targetType":"customer_access_binding","targetId":"binding-1","componentKind":"action","componentRef":"request_support","purposeKey":"customer_support_evidence","expectedTargetVersion":3,"policyVersion":1,"classification":"private","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":10,"updatedAt":11,"links":[{"id":"link-ready","sourceId":"att-1","filename":"photo.jpg","mediaType":"image/jpeg","bytes":1200,"sourceState":"available","linkState":"draft","caption":null,"previewAvailable":true,"createdAt":10,"expiresAt":999,"boundAt":null}]},{"id":"set-waiting","targetType":"customer_access_binding","targetId":"binding-1","componentKind":"action","componentRef":"request_support","purposeKey":"customer_support_evidence","expectedTargetVersion":3,"policyVersion":1,"classification":"private","requiredCount":0,"maxFiles":10,"state":"draft","createdAt":10,"updatedAt":11,"links":[{"id":"link-waiting","sourceId":null,"filename":"scan.pdf","mediaType":"application/pdf","bytes":null,"sourceState":"scanning","linkState":"draft","caption":null,"previewAvailable":false,"createdAt":10,"expiresAt":999,"boundAt":null}]}],"context":{}}"#;
 
@@ -459,7 +460,10 @@ fn http_list_tickets_parse_and_url() {
     let port = http(rec.clone());
     let projection = run(port.list_tickets()).expect("tickets");
     assert!(projection.schema_available);
-    assert_eq!(projection.context_key, "ctx1");
+    assert_eq!(
+        projection.context_key,
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    );
     assert_eq!(projection.items.len(), 1);
     let item = &projection.items[0];
     assert_eq!(item.id, "tb1");
@@ -482,6 +486,44 @@ fn http_list_tickets_parse_and_url() {
         calls[0].1,
         "http://127.0.0.1:4100/api/customer-portal/acme/tickets"
     );
+}
+
+#[test]
+fn http_list_tickets_pins_context_key_and_denies_stale_rows() {
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let rec = Rec::new(200, TICKETS_BODY);
+    let port = http(rec.clone());
+    let projection = run(port.list_tickets()).expect("tickets");
+    assert_eq!(projection.context_key, key);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/tickets"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    let template = r#"{"data":{"schemaAvailable":true,"contextKey":"__KEY__","items":[{"id":"tb1","ticketId":"t1","subject":"Help","summary":"__SUMMARY__","customerName":"Ann","version":2,"expiresAt":999,"response":{"id":"resp-1","version":__VERSION__,"message":"__MESSAGE__","publishedAt":110},"acknowledgedAt":null,"sharedFiles":[]}]},"context":{}}"#;
+    let body = |context_key: &str, version: i64, summary: &str, message: &str| {
+        template
+            .replace("__KEY__", context_key)
+            .replace("__VERSION__", &version.to_string())
+            .replace("__SUMMARY__", summary)
+            .replace("__MESSAGE__", message)
+    };
+    for stale in [
+        body("ctx1", 1, "Need help", "on it"),
+        body(&"A".repeat(64), 1, "Need help", "on it"),
+        body(key, 0, "Need help", "on it"),
+        body(key, 1, "", "on it"),
+        body(key, 1, "Need help", ""),
+    ] {
+        let rec = Rec::new(200, &stale);
+        let port = http(rec.clone());
+        let err = run(port.list_tickets()).expect_err("stale ticket row");
+        assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+        assert_eq!(rec.calls().len(), 1);
+    }
 }
 
 #[test]
@@ -553,6 +595,85 @@ fn find_ticket_and_ack_gate_stay_inside_projection() {
     let mut pending = item;
     pending.response = None;
     assert!(!ticket_ack_ready(true, &pending));
+}
+
+#[test]
+fn ticket_ack_unauthorized_failure_holds_retry_without_duplicate_or_selection_loss() {
+    let item = TicketItem {
+        id: "tb1".to_owned(),
+        ticket_id: "t1".to_owned(),
+        subject: "Help".to_owned(),
+        summary: "Need help".to_owned(),
+        customer_name: "Ann".to_owned(),
+        version: 2,
+        expires_at: 999,
+        response: Some(TicketResponse {
+            id: "resp-1".to_owned(),
+            version: 1,
+            message: "on it".to_owned(),
+            published_at: 110,
+        }),
+        acknowledged_at: None,
+        shared_files: Vec::new(),
+    };
+    let held = TicketAttempt {
+        item_id: "tb1".to_owned(),
+        version: 2,
+        response_id: "resp-1".to_owned(),
+        response_version: 1,
+        note: "thanks".to_owned(),
+        key: ticket_ack_key("tb1", "resp-1", 1, "thanks"),
+    };
+    let denied = PortalError::Unauthorized;
+    assert!(retryable(&denied));
+    assert_eq!(
+        ticket_ack_arm(Some(&held), Some(&denied), Some("tb1"), "tb1"),
+        TicketAckArm::RetryHeld
+    );
+    assert_eq!(
+        ticket_ack_arm(Some(&held), None, None, "tb1"),
+        TicketAckArm::Blocked
+    );
+    assert_eq!(
+        ticket_ack_arm(Some(&held), Some(&denied), Some("tb2"), "tb1"),
+        TicketAckArm::Blocked
+    );
+    assert_eq!(
+        ticket_ack_arm(Some(&held), Some(&denied), Some("tb1"), "tb2"),
+        TicketAckArm::Blocked
+    );
+    assert_eq!(
+        ticket_ack_arm(
+            Some(&held),
+            Some(&PortalError::Conflict("stale response".to_owned())),
+            Some("tb1"),
+            "tb1",
+        ),
+        TicketAckArm::Blocked
+    );
+    assert_eq!(
+        ticket_ack_arm(None, Some(&denied), Some("tb1"), "tb1"),
+        TicketAckArm::Fresh
+    );
+    assert_eq!(held.key, ticket_ack_key("tb1", "resp-1", 1, "thanks"));
+    assert_ne!(held.key, ticket_ack_key("tb1", "resp-1", 1, "changed"));
+    let refreshed = TicketProjection {
+        schema_available: true,
+        context_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+        items: vec![item.clone()],
+    };
+    assert_eq!(
+        find_ticket(&refreshed, "tb1").map(|found| found.id.as_str()),
+        Some("tb1")
+    );
+    assert!(ticket_scope_matches(&refreshed, "tb1", &item));
+    assert!(ticket_ack_ready(refreshed.schema_available, &item));
+    let revoked = TicketProjection {
+        items: Vec::new(),
+        ..refreshed.clone()
+    };
+    assert_eq!(find_ticket(&revoked, "tb1"), None);
+    assert!(!ticket_scope_matches(&revoked, "tb1", &item));
 }
 
 #[test]
@@ -1316,7 +1437,7 @@ const CREATE_SET_BODY: &str = r#"{"data":{"id":"set-ready","targetType":"custome
 
 const RESERVE_BODY: &str = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-new","uploadUrl":"/api/customer-portal/acme/attachments/uploads/up-1/content","expiresAt":999},"context":{}}"#;
 
-const UPLOAD_BODY: &str = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-new","sourceId":"attachment-up-1","state":"scanning","status":"scan_pending"},"context":{}}"#;
+const UPLOAD_BODY: &str = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-new","sourceId":"attachment-up-1","state":"quarantined","status":"scan_pending"},"context":{}}"#;
 
 fn sample_reservation() -> EvidenceReservation {
     EvidenceReservation {
@@ -1476,7 +1597,7 @@ fn http_upload_evidence_file_puts_bytes_and_verifies_reply() {
     assert_eq!(uploaded.upload_intent_id, "up-1");
     assert_eq!(uploaded.attachment_link_id, "link-new");
     assert_eq!(uploaded.source_id, "attachment-up-1");
-    assert_eq!(uploaded.state, "scanning");
+    assert_eq!(uploaded.state, "quarantined");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "PUT");
@@ -1539,6 +1660,17 @@ fn http_upload_evidence_file_rejects_foreign_url_mismatch_and_bad_inputs() {
     let err = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", b"bytes"))
         .expect_err("status mismatch");
     assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+
+    for state in ["malware_rejected", "scan_error", "destroyed"] {
+        let terminal = UPLOAD_BODY.replace(
+            r#""state":"quarantined""#,
+            &format!(r#""state":"{state}""#),
+        );
+        let port = upload_http(Rec::putting(200, &terminal));
+        let err = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", b"bytes"))
+            .expect_err("terminal scan state");
+        assert!(matches!(err, PortalError::Unavailable(_)), "{state} gave {err:?}");
+    }
 
     let rec = Rec::putting(200, UPLOAD_BODY);
     let port = upload_http(rec.clone());
