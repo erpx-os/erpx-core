@@ -2075,3 +2075,155 @@ async fn projects_live_worker_settings_admin_vs_ordinary_get_authority() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn projects_live_close_parent_open_child_and_parent_cycle_no_partial_write() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &["records.read", "records.write", "module.projects.read"],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/projects",
+            json_headers(hdrs(&p, "4", Some("projects-live-guard-project-1"))),
+            Some(
+                r#"{"title":"Guarded delivery","description":"Guard leg project","memberUserIds":["fixture-b"],"expectedVersion":1}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let project_id = created["data"]["id"].as_str().expect("project id").to_owned();
+
+        let (status, parent) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{project_id}/milestones"),
+            json_headers(hdrs(&p, "4", Some("projects-live-guard-parent-1"))),
+            Some(
+                r#"{"title":"Guard parent","description":"Parent package","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b"}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{parent}");
+        let parent_id = parent["data"]["id"].as_str().expect("parent id").to_owned();
+
+        let child_body = format!(
+            r#"{{"title":"Guard child","description":"Child package","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b","parentMilestoneId":"{parent_id}"}}"#
+        );
+        let (status, child) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{project_id}/milestones"),
+            json_headers(hdrs(&p, "4", Some("projects-live-guard-child-1"))),
+            Some(child_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{child}");
+        let child_id = child["data"]["id"].as_str().expect("child id").to_owned();
+
+        let before: (String, i64, Option<String>, String) = sqlx::query_as(
+            "SELECT state,version::bigint,parent_milestone_id,title FROM staff_project_milestones WHERE id=$1",
+        )
+        .bind(&parent_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let project_version: i64 =
+            sqlx::query_scalar("SELECT version::bigint FROM staff_projects WHERE id=$1")
+                .bind(&project_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+
+        let (status, denied) = call(
+            addr,
+            "POST",
+            &format!(
+                "/api/v1/holdings/acme/projects/{project_id}/milestones/{parent_id}/transition"
+            ),
+            json_headers(hdrs(&p, "4", Some("projects-live-guard-close-denied"))),
+            Some(
+                r#"{"action":"complete","expectedVersion":1,"reason":"Owner reviewed the blocked package before closing it."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{denied}");
+        assert_eq!(
+            denied["error"]["code"], "PROJECT_PACKAGE_CHILDREN_INCOMPLETE",
+            "{denied}"
+        );
+
+        let cycle_body = format!(
+            r#"{{"title":"Guard parent","description":"Parent package","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b","parentMilestoneId":"{child_id}","expectedVersion":1}}"#
+        );
+        let (status, cycle) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{project_id}/milestones/{parent_id}"),
+            json_headers(hdrs(&p, "4", Some("projects-live-guard-cycle-denied"))),
+            Some(cycle_body),
+        )
+        .await;
+        assert_eq!(status, 409, "{cycle}");
+        assert_eq!(
+            cycle["error"]["code"], "PROJECT_PACKAGE_CYCLE_OR_DEPTH",
+            "{cycle}"
+        );
+
+        let after: (String, i64, Option<String>, String) = sqlx::query_as(
+            "SELECT state,version::bigint,parent_milestone_id,title FROM staff_project_milestones WHERE id=$1",
+        )
+        .bind(&parent_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(before, after);
+        let child_after: (String, i64, Option<String>) = sqlx::query_as(
+            "SELECT state,version::bigint,parent_milestone_id FROM staff_project_milestones WHERE id=$1",
+        )
+        .bind(&child_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            child_after,
+            ("planned".to_owned(), 1, Some(parent_id.clone()))
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT version::bigint FROM staff_projects WHERE id=$1")
+                .bind(&project_id)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+            project_version
+        );
+        let untouched: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('projects-live-guard-close-denied','projects-live-guard-cycle-denied')),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('projects-live-guard-close-denied','projects-live-guard-cycle-denied')),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('projects-live-guard-close-denied','projects-live-guard-cycle-denied')),\
+             (SELECT count(*)::bigint FROM staff_project_milestone_events WHERE milestone_id=$1),\
+             (SELECT count(*)::bigint FROM staff_project_milestone_dependencies WHERE successor_milestone_id=$1),\
+             (SELECT count(*)::bigint FROM staff_project_milestones WHERE project_id=$2)",
+        )
+        .bind(&parent_id)
+        .bind(&project_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(untouched, (0, 0, 0, 1, 0, 2), "{untouched:?}");
+    })
+    .await;
+}
