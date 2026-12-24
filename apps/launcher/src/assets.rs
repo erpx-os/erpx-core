@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use crate::role_choice::{
+    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleOption, RolePort, RoleWrap, go,
+    launch_path, pick_still_valid, role_query, roles_revoked, visible_options,
+};
 use crate::select::{Gate, gate, record_section_query_ok};
 use dioxus::prelude::*;
 use erpx_assets_product_ui::{
@@ -27,6 +31,7 @@ enum Screen {
     Plan,
     Financial,
     FinancialAsset,
+    RoleChoice,
 }
 
 impl Screen {
@@ -55,6 +60,7 @@ impl Screen {
             Screen::Plan => "ast-plan",
             Screen::Financial => "ast-financial",
             Screen::FinancialAsset => "ast-financial-asset",
+            Screen::RoleChoice => "ast-role-choice",
         }
     }
 
@@ -69,6 +75,7 @@ impl Screen {
             Screen::Plan => "Plan",
             Screen::Financial => "Financial assets",
             Screen::FinancialAsset => "Financial asset",
+            Screen::RoleChoice => "Work role",
         }
     }
 }
@@ -139,9 +146,575 @@ fn pct_decode(text: &str) -> Option<String> {
     Some(decoded)
 }
 
+fn segment_id(text: &str) -> Option<String> {
+    let decoded = pct_decode(text)?;
+    (!decoded.is_empty()
+        && decoded.trim() == decoded
+        && decoded != "."
+        && decoded != ".."
+        && decoded.chars().count() <= 180
+        && decoded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')))
+    .then(|| decoded)
+}
+
+fn nav_ok(raw: &str) -> bool {
+    pct_decode(raw).is_some_and(|decoded| {
+        if !erpx_ui::valid_return_path(raw) {
+            return false;
+        }
+        let end = decoded.find(['?', '#']).unwrap_or(decoded.len());
+        let parts: Vec<&str> = decoded[..end].split('/').collect();
+        let scope_at = |index: usize, name: &str| {
+            parts.get(index) == Some(&name)
+                && parts.get(index + 1).is_some_and(|id| !id.is_empty())
+        };
+        let slot = if parts.get(1) != Some(&"holdings") {
+            None
+        } else if parts.get(3) == Some(&"@record") {
+            Some(3)
+        } else if (scope_at(3, "branches") || scope_at(3, "departments"))
+            && parts.get(5) == Some(&"@record")
+        {
+            Some(5)
+        } else if scope_at(3, "branches")
+            && scope_at(5, "departments")
+            && parts.get(7) == Some(&"@record")
+        {
+            Some(7)
+        } else {
+            None
+        };
+        let checked = match slot {
+            Some(at)
+                if parts.get(at + 1) == Some(&"services")
+                    && parts.get(at + 2) == Some(&"assets") =>
+            {
+                let mut copy = parts.clone();
+                copy[at] = "record";
+                format!("{}{}", copy.join("/"), &decoded[end..])
+            }
+            _ => decoded.clone(),
+        };
+        erpx_ui::safe_nav_href(&checked)
+    })
+}
+
 fn section_query_ok(kind: &str, raw: &str) -> bool {
     let allowed = record_sections(kind);
     record_section_query_ok(raw, &allowed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Asset(String),
+    Work(String),
+    Plan(String),
+    FinancialAsset(String),
+    Register(String),
+    WorkList,
+    PlanList,
+    FinancialList,
+    RoleChoice(RoleEntry),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn launch_path_ok(path: &str) -> bool {
+    matches!(path, "/launch" | "/dom/launch" | "/blitz/launch")
+}
+
+fn launch_params(query: Option<&str>) -> Option<(String, String)> {
+    let query = query?;
+    let mut company: Option<String> = None;
+    let mut next: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode_key(key);
+        match key.as_str() {
+            "companyId" => {
+                if company.is_some() {
+                    return None;
+                }
+                company = Some(pct_decode_once(&value.replace('+', " "))?);
+            }
+            "next" => {
+                if next.is_some() {
+                    return None;
+                }
+                next = Some(pct_decode_once(&value.replace('+', " "))?);
+            }
+            _ => {}
+        }
+    }
+    match (company, next) {
+        (Some(company), Some(next)) => Some((company, next)),
+        _ => None,
+    }
+}
+
+fn launch_company_ok(company: &str) -> bool {
+    !company.is_empty()
+        && company.len() <= 128
+        && company.trim() == company
+        && !company
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+fn launch_company(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    if !launch_path_ok(path) {
+        return None;
+    }
+    let (company, _) = launch_params(query)?;
+    launch_company_ok(&company).then_some(company)
+}
+
+fn link_company_ok(raw: Option<&str>, company: &str) -> bool {
+    let Some(raw) = raw else {
+        return true;
+    };
+    let Some(query) = raw
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, query)| query)
+    else {
+        return true;
+    };
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if decode_key(key) != "companyId" {
+            continue;
+        }
+        if found.is_some() {
+            return false;
+        }
+        let Some(value) = pct_decode(&value.replace('+', " ")) else {
+            return false;
+        };
+        found = Some(value);
+    }
+    match found {
+        None => true,
+        Some(value) => launch_company_ok(&value) && value == company,
+    }
+}
+
+fn launch_next_has_company(next: &str) -> bool {
+    let Some(start) = next.find(['?', '#']) else {
+        return false;
+    };
+    next[start..]
+        .split(['?', '#', '&'])
+        .filter_map(|pair| pair.split('=').next())
+        .any(|key| decode_key(key).eq_ignore_ascii_case("companyId"))
+}
+
+fn launch_entry(slug: &str, query: Option<&str>) -> Entry {
+    let Some((company, next)) = launch_params(query) else {
+        return Entry::Unavailable;
+    };
+    if !launch_company_ok(&company)
+        || next.chars().count() > 2000
+        || !erpx_ui::valid_return_path(&next)
+    {
+        return Entry::Unavailable;
+    }
+    let head = next.split('#').next().unwrap_or_default();
+    let npath = head.split('?').next().unwrap_or_default();
+    let suffix = &head[npath.len()..];
+    let parts: Vec<&str> = npath.split('/').collect();
+    if parts.len() < 4
+        || parts[0] != ""
+        || parts[1] != "holdings"
+        || parts[2] != slug
+        || slug.is_empty()
+    {
+        return Entry::Unavailable;
+    }
+    if parts[3..].iter().any(|segment| *segment == "launch") {
+        return Entry::Unavailable;
+    }
+    let mut rest = &parts[3..];
+    let mut scoped = false;
+    for scope in ["branches", "departments"] {
+        if rest.first() == Some(&scope) {
+            if rest.len() < 2 || rest[1].is_empty() {
+                return Entry::Unavailable;
+            }
+            scoped = true;
+            rest = &rest[2..];
+        }
+    }
+    if rest.is_empty() {
+        return Entry::Unavailable;
+    }
+    let at = usize::from(rest.first() == Some(&"@record"));
+    let dest = &rest[at..];
+    let assets_dest = dest.len() >= 2 && dest[0] == "services" && dest[1] == "assets";
+    let product_entry = dest.len() == 1 && dest[0] == "product-entry";
+    let role_dest = !scoped && dest.len() == 1 && dest[0] == "choose-work-role";
+    if launch_next_has_company(&next) && !role_dest {
+        return Entry::Unavailable;
+    }
+    if !assets_dest && !product_entry && !role_dest {
+        return Entry::Unavailable;
+    }
+    let normalized = format!("/holdings/{slug}/{}{suffix}", rest.join("/"));
+    match entry_for(slug, Some(normalized)) {
+        Entry::Nav if assets_dest || product_entry => Entry::Nav,
+        Entry::Nav => Entry::Unavailable,
+        other => other,
+    }
+}
+
+fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
+    let Some(query) = query else {
+        return Entry::Unavailable;
+    };
+    let Some(role) = role_query(&format!("?{query}")) else {
+        return Entry::Unavailable;
+    };
+    if role.next.split('/').nth(2) != Some(slug) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::RoleChoice(role))
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let query = raw
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, query)| query);
+    if path == "/choose-work-role" {
+        return role_entry_for(slug, query);
+    }
+    if path.starts_with("/choose-work-role/") {
+        return Entry::Unavailable;
+    }
+    if matches!(
+        path,
+        "/product-entry" | "/dom/product-entry" | "/blitz/product-entry"
+    ) {
+        return Entry::Nav;
+    }
+    if path.starts_with("/product-entry/")
+        || path.starts_with("/dom/product-entry/")
+        || path.starts_with("/blitz/product-entry/")
+    {
+        return Entry::Unavailable;
+    }
+    if launch_path_ok(path) {
+        return launch_entry(slug, query);
+    }
+    if path.starts_with("/launch/")
+        || path.starts_with("/dom/launch/")
+        || path.starts_with("/blitz/launch/")
+    {
+        return Entry::Unavailable;
+    }
+    if path.starts_with("/holdings/") {
+        return entry_for_register(path, slug, &raw);
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() > 2 && parts[1] == "services" && parts[2] == "assets" {
+        return Entry::Unavailable;
+    }
+    if !path.starts_with("/assets/") {
+        return Entry::Nav;
+    }
+    if parts.len() == 3 && parts[1] == "assets" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() == 4 && parts[1] == "assets" && parts[3] == "product-entry" {
+        return if !slug.is_empty() && parts[2] == slug {
+            Entry::Nav
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if parts.len() != 5
+        || parts[0] != ""
+        || parts[1] != "assets"
+        || parts[2] != slug
+        || slug.is_empty()
+    {
+        return Entry::Unavailable;
+    }
+    let Some(id) = segment_id(parts[4]) else {
+        return Entry::Unavailable;
+    };
+    if !nav_ok(&raw) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "asset" if section_query_ok("asset", &raw) => Entry::Link(Link::Asset(id)),
+        "work" if section_query_ok("maintenance", &raw) => Entry::Link(Link::Work(id)),
+        "plan" if section_query_ok("maintenance_plan", &raw) => Entry::Link(Link::Plan(id)),
+        "financial-asset" => Entry::Link(Link::FinancialAsset(id)),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn entry_for_register(path: &str, slug: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() >= 4 && parts[3] == "choose-work-role" {
+        if slug.is_empty() || parts[2] != slug || parts.len() != 4 {
+            return Entry::Unavailable;
+        }
+        let query = raw
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_once('?')
+            .map(|(_, query)| query);
+        return role_entry_for(slug, query);
+    }
+    if parts.len() >= 4 && parts[3] == "product-entry" {
+        if slug.is_empty() || parts[2] != slug || parts.len() != 4 {
+            return Entry::Unavailable;
+        }
+        return Entry::Nav;
+    }
+    let mut base = 3;
+    let mut bad_scope = false;
+    for scope in ["branches", "departments"] {
+        if parts.get(base) == Some(&scope) {
+            match parts.get(base + 1).and_then(|id| segment_id(id)) {
+                Some(_) => base += 2,
+                None => {
+                    bad_scope = true;
+                    break;
+                }
+            }
+        }
+    }
+    let at = if parts.get(base) == Some(&"@record") {
+        base + 1
+    } else {
+        base
+    };
+    if parts.get(at) == Some(&"choose-work-role") {
+        return Entry::Unavailable;
+    }
+    if parts.len() < at + 2
+        || parts[1] != "holdings"
+        || parts.get(at) != Some(&"services")
+        || parts.get(at + 1) != Some(&"assets")
+    {
+        if parts
+            .windows(2)
+            .any(|window| window == ["services", "assets"])
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Nav;
+    }
+    if bad_scope {
+        return Entry::Unavailable;
+    }
+    if slug.is_empty() || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let tail = &parts[at + 2..];
+    if at > base
+        && !matches!(tail.len(), 2 | 3)
+        && !(tail.len() == 1 && tail[0] == "accounting")
+    {
+        return Entry::Unavailable;
+    }
+    tail_entry(tail, raw)
+}
+
+fn tail_entry(tail: &[&str], raw: &str) -> Entry {
+    if !nav_ok(raw) {
+        return Entry::Unavailable;
+    }
+    match tail.len() {
+        0 => Entry::Nav,
+        1 => match tail[0] {
+            "register" => Entry::Link(Link::Register(String::new())),
+            "maintenance" => Entry::Link(Link::WorkList),
+            "plans" => Entry::Link(Link::PlanList),
+            "accounting" => Entry::Link(Link::FinancialList),
+            _ => Entry::Unavailable,
+        },
+        2 => tail_record(tail[0], tail[1], None, raw),
+        3 => tail_record(tail[0], tail[1], Some(tail[2]), raw),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn tail_record(kind_name: &str, raw_id: &str, section: Option<&str>, raw: &str) -> Entry {
+    let (make, kind): (fn(String) -> Link, Option<&str>) = match kind_name {
+        "register" => (Link::Register, Some("asset")),
+        "maintenance" => (Link::Work, Some("maintenance")),
+        "plans" => (Link::Plan, Some("maintenance_plan")),
+        "accounting" => (Link::FinancialAsset, None),
+        _ => return Entry::Unavailable,
+    };
+    let Some(id) = segment_id(raw_id) else {
+        return Entry::Unavailable;
+    };
+    if let Some(section) = section {
+        let valid = kind.is_some_and(|kind| {
+            section.is_empty() || record_sections(kind).contains(&section)
+        });
+        if !valid {
+            return Entry::Unavailable;
+        }
+    }
+    if kind.is_some_and(|kind| !section_query_ok(kind, raw)) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(make(id))
+}
+
+fn register_query_for(entry: &Entry, raw: Option<&str>) -> String {
+    if !matches!(entry, Entry::Link(Link::Register(_))) {
+        return String::new();
+    }
+    raw.and_then(|raw| {
+        raw.split('#')
+            .next()
+            .and_then(|raw| raw.split_once('?'))
+            .map(|(_, query)| query.to_owned())
+    })
+    .unwrap_or_default()
+}
+
+fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
+    if prev == next {
+        return None;
+    }
+    match next {
+        Entry::Nav => Some((Screen::Home, None)),
+        Entry::Unavailable => None,
+        Entry::Link(link) => Some((
+            match link {
+                Link::Asset(_) => Screen::Asset,
+                Link::Work(_) => Screen::WorkItem,
+                Link::Plan(_) => Screen::Plan,
+                Link::FinancialAsset(_) => Screen::FinancialAsset,
+                Link::WorkList => Screen::Work,
+                Link::PlanList => Screen::Plans,
+                Link::FinancialList => Screen::Financial,
+                Link::RoleChoice(_) => Screen::RoleChoice,
+                Link::Register(id) => {
+                    if id.is_empty() {
+                        Screen::Assets
+                    } else {
+                        Screen::Asset
+                    }
+                }
+            },
+            Some(link.clone()),
+        )),
+    }
+}
+
+const DRAWER_CLOSE_ID: &str = "ast-drawer-close";
+const DRAWER_BACK_ID: &str = "ast-drawer-back";
+const DRAWER_FOOT_ID: &str = "ast-drawer-foot-close";
+
+fn pane_for(entry: &Entry) -> Option<Screen> {
+    match entry {
+        Entry::Link(Link::Asset(_)) => Some(Screen::Assets),
+        Entry::Link(Link::Register(id)) if !id.is_empty() => Some(Screen::Assets),
+        Entry::Link(Link::Work(_)) => Some(Screen::Work),
+        Entry::Link(Link::Plan(_)) => Some(Screen::Plans),
+        _ => None,
+    }
+}
+
+fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    if reverse {
+        if current == 0 || current >= count {
+            count - 1
+        } else {
+            current - 1
+        }
+    } else if current + 1 >= count {
+        0
+    } else {
+        current + 1
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    document::eval(&format!("document.getElementById({id:?})?.focus();"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_id(_id: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+fn defer_focus(id: &'static str) {
+    document::eval(&format!(
+        "requestAnimationFrame(()=>requestAnimationFrame(()=>document.getElementById({id:?})?.focus()));"
+    ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn defer_focus(_id: &'static str) {}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_ASSETS_ROUTE") {
+            return Some(route);
+        }
+        if let Some(route) = synthesized_route(slug) {
+            return Some(route);
+        }
+        crate::select::standalone_section_route(crate::select::Product::Assets)
+    }
+}
+
+fn login_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/login")
 }
 
 fn decode_key(value: &str) -> String {
@@ -192,168 +765,79 @@ fn maintenance_product_route(slug: &str, raw: Option<&str>) -> Option<String> {
     Some(format!("/holdings/{slug}/services/assets/maintenance"))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Link {
-    Asset(String),
-    Work(String),
-    Plan(String),
-    FinancialAsset(String),
-    Register(String),
-    WorkList,
-    PlanList,
-    FinancialList,
+fn login_next(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return Some(raw.to_owned());
+    }
+    query_param(raw, "next").filter(|value| !value.is_empty())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Entry {
-    Nav,
-    Link(Link),
-    Unavailable,
-}
-
-fn entry_for(slug: &str, raw: Option<String>) -> Entry {
-    let Some(raw) = raw else {
-        return Entry::Nav;
-    };
-    let path = raw.split(['?', '#']).next().unwrap_or_default();
-    if path.starts_with("/holdings/") {
-        return entry_for_register(path, slug, &raw);
-    }
-    if !path.starts_with("/assets/") {
-        return Entry::Nav;
-    }
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() == 3 && parts[1] == "assets" && parts[2] == slug {
-        return Entry::Nav;
-    }
-    if parts.len() != 5 || parts[0] != "" || parts[1] != "assets" || parts[2] != slug {
-        return Entry::Unavailable;
-    }
-    let id = parts[4];
-    if id.trim() != id || !id_ok(id) {
-        return Entry::Unavailable;
-    }
-    match parts[3] {
-        "asset" if section_query_ok("asset", &raw) => Entry::Link(Link::Asset(id.to_owned())),
-        "work" if section_query_ok("maintenance", &raw) => {
-            Entry::Link(Link::Work(id.to_owned()))
-        }
-        "plan" if section_query_ok("maintenance_plan", &raw) => {
-            Entry::Link(Link::Plan(id.to_owned()))
-        }
-        "financial-asset" => Entry::Link(Link::FinancialAsset(id.to_owned())),
-        _ => Entry::Unavailable,
-    }
-}
-
-fn entry_for_register(path: &str, slug: &str, raw: &str) -> Entry {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() < 5 || parts[1] != "holdings" || parts[3] != "services" || parts[4] != "assets" {
-        return Entry::Nav;
-    }
-    if parts[2] != slug {
-        return Entry::Unavailable;
-    }
-    if parts.len() == 5 {
-        return Entry::Nav;
-    }
-    let (make, kind): (fn(String) -> Link, Option<&str>) = match parts[5] {
-        "register" => (Link::Register, Some("asset")),
-        "maintenance" => (Link::Work, Some("maintenance")),
-        "plans" => (Link::Plan, Some("maintenance_plan")),
-        "accounting" => (Link::FinancialAsset, None),
-        _ => return Entry::Unavailable,
-    };
-    if parts.len() == 6 {
-        return Entry::Link(match parts[5] {
-            "register" => Link::Register(String::new()),
-            "maintenance" => Link::WorkList,
-            "plans" => Link::PlanList,
-            _ => Link::FinancialList,
-        });
-    }
-    if parts.len() > 8 {
-        return Entry::Unavailable;
-    }
-    let id = parts[6];
-    if id.trim() != id || !id_ok(id) {
-        return Entry::Unavailable;
-    }
-    if parts.len() == 8 {
-        let valid = kind.is_some_and(|kind| record_sections(kind).contains(&parts[7]));
-        if !valid {
-            return Entry::Unavailable;
-        }
-    }
-    if kind.is_some_and(|kind| !section_query_ok(kind, raw)) {
-        return Entry::Unavailable;
-    }
-    Entry::Link(make(id.to_owned()))
-}
-
-fn register_query_for(entry: &Entry, raw: Option<&str>) -> String {
-    if !matches!(entry, Entry::Link(Link::Register(_))) {
-        return String::new();
-    }
-    raw.and_then(|raw| {
-        raw.split('#')
-            .next()
-            .and_then(|raw| raw.split_once('?'))
-            .map(|(_, query)| query.to_owned())
-    })
-    .unwrap_or_default()
-}
-
-fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
-    if prev == next {
+fn login_expired(raw: Option<&str>) -> Option<bool> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
         return None;
     }
-    match next {
-        Entry::Nav => Some((Screen::Home, None)),
-        Entry::Unavailable => None,
-        Entry::Link(link) => Some((
-            match link {
-                Link::Asset(_) => Screen::Asset,
-                Link::Work(_) => Screen::WorkItem,
-                Link::Plan(_) => Screen::Plan,
-                Link::FinancialAsset(_) => Screen::FinancialAsset,
-                Link::WorkList => Screen::Work,
-                Link::PlanList => Screen::Plans,
-                Link::FinancialList => Screen::Financial,
-                Link::Register(id) => {
-                    if id.is_empty() {
-                        Screen::Assets
-                    } else {
-                        Screen::Asset
-                    }
-                }
-            },
-            Some(link.clone()),
-        )),
-    }
+    (query_param(raw, "reason").as_deref() == Some("sign_in")).then_some(true)
 }
 
-fn raw_route(slug: &str) -> Option<String> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let location = web_sys::window()?.location();
-        let raw = format!(
-            "{}{}{}",
-            location.pathname().ok()?,
-            location.search().unwrap_or_default(),
-            location.hash().unwrap_or_default()
-        );
-        Some(raw)
+fn pct_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    out
+}
+
+fn has_credential_param(value: &str) -> bool {
+    let query = match value
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
     {
-        if let Some(route) = crate::select::setting("ERPX_ASSETS_ROUTE") {
-            return Some(route);
+        Some((_, query)) => query,
+        None => return false,
+    };
+    query.split('&').any(|pair| {
+        let name = decode_key(pair.split('=').next().unwrap_or(pair));
+        let name = name.trim();
+        ["code", "state", "token", "session_token", "error", "_rsc"]
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
+    })
+}
+
+fn account_login_href(next: Option<String>) -> String {
+    let origin = crate::select::ACCOUNT_ORIGIN;
+    match next.filter(|value| {
+        if !erpx_ui::valid_return_path(value) || has_credential_param(value) {
+            return false;
         }
-        if let Some(route) = synthesized_route(slug) {
-            return Some(route);
-        }
-        crate::select::standalone_section_route(crate::select::Product::Assets)
+        let Some(decoded) = pct_decode(
+            value
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split('?')
+                .next()
+                .unwrap_or_default(),
+        ) else {
+            return false;
+        };
+        decoded != "/login"
+            && !matches!(
+                decoded.split('/').nth(1),
+                Some("sso" | "api" | "login" | "product-entry")
+            )
+    }) {
+        Some(next) => format!("{origin}/login?next={}", pct_encode(&next)),
+        None => format!("{origin}/login"),
     }
 }
 
@@ -446,6 +930,7 @@ fn synthesized_route(slug: &str) -> Option<String> {
         return Some(format!("/assets/{slug}/plan/{id}"));
     }
     crate::select::setting("ERPX_ASSETS_FINANCIAL_ASSET_ID")
+        .or_else(|| crate::select::setting("ERPX_ASSETS_FINANCIAL_ID"))
         .and_then(|value| clean_id(&value))
         .map(|id| format!("/assets/{slug}/financial-asset/{id}"))
 }
@@ -537,27 +1022,200 @@ fn FinancialAssetView(port: Port, slug: String, id: String) -> Element {
     FinancialRecord(port.0, slug, id)
 }
 
+fn role_row_key(company: &str, option: &RoleOption) -> String {
+    format!(
+        "{company}\u{1f}{}\u{1f}{}\u{1f}{}",
+        option.id, option.version, option.href
+    )
+}
+
+#[component]
+fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) -> Element {
+    let first = port.0.clone();
+    let confirm_port = port.0.clone();
+    let confirm_company = company.clone();
+    let confirm_next = next.clone();
+    let mut epoch = use_signal(|| 0u64);
+    let mut pick = use_signal(|| None::<RoleOption>);
+    let mut revision = use_signal(|| 0i64);
+    let mut failure = use_signal(String::new);
+    let mut done = use_signal(|| None::<String>);
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let got = list.read().clone();
+    let company_key = company.clone();
+    use_effect(move || {
+        if let Some(Ok(list)) = &*list.read() {
+            let held_pick = pick.read().clone();
+            if held_pick.is_some() && !pick_still_valid(list, &company_key, held_pick.as_ref()) {
+                pick.set(None);
+            }
+        }
+    });
+    let shown_options = match &got {
+        Some(Ok(list)) => visible_options(list, &company),
+        _ => Vec::new(),
+    };
+    let revoked = match &got {
+        Some(Ok(list)) => roles_revoked(list, &company),
+        _ => false,
+    };
+    let stamp = match &got {
+        Some(Ok(list)) => list.revision,
+        _ => 0,
+    };
+    let selected = pick.read().clone();
+    let pick_valid = match &got {
+        Some(Ok(list)) => pick_still_valid(list, &company, selected.as_ref()),
+        _ => false,
+    };
+    rsx! {
+        div { class: "ast-root",
+            section { class: "ast-card", aria_label: "Choose a work role",
+                h2 { class: "ast-h2", "Choose a work role" }
+                p { class: "ast-muted", "Choose the role to use in this workspace." }
+                if changed || revoked {
+                    p { class: "ast-muted", role: "alert", "{CHANGED}" }
+                }
+                if !failure.read().is_empty() {
+                    p { class: "ast-muted", role: "alert", "{failure.read().clone()}" }
+                }
+                match got {
+                    None => rsx! { p { class: "ast-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "ast-muted", role: "alert", "{error}" }
+                        button {
+                            class: "ast-btn ast-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = *epoch.read();
+                                epoch.set(next.wrapping_add(1));
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(_)) if shown_options.is_empty() => rsx! {
+                        p { class: "ast-muted", role: "alert", "{NO_ROLE}" }
+                    },
+                    Some(Ok(_)) => rsx! {
+                        for option in shown_options.clone() {
+                            div { key: "{role_row_key(&company, &option)}",
+                                strong { "{option.label}" }
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    aria_label: "Choose {option.label}",
+                                    onclick: move |_| {
+                                        revision.set(stamp);
+                                        pick.set(Some(option.clone()));
+                                        failure.set(String::new());
+                                        done.set(None);
+                                    },
+                                    "Choose"
+                                }
+                            }
+                        }
+                    },
+                }
+                if let Some(option) = &selected {
+                    strong { "{option.label}" }
+                    if let Some(path) = done.read().clone() {
+                        a { class: "ast-btn", href: "{path}", "Open workspace" }
+                    } else {
+                        button {
+                            class: "ast-btn",
+                            type: "button",
+                            onclick: move |_| {
+                                let picked = match pick.read().clone() {
+                                    Some(picked) => picked,
+                                    None => return,
+                                };
+                                if !pick_valid {
+                                    failure.set(CHANGED.to_owned());
+                                    let next = *epoch.read();
+                                    epoch.set(next.wrapping_add(1));
+                                    pick.set(None);
+                                    return;
+                                }
+                                failure.set(String::new());
+                                match confirm_port.select(&picked.id, picked.version, *revision.read()) {
+                                    Ok(_) => {
+                                        let path = launch_path(&confirm_company, &confirm_next);
+                                        go(&path);
+                                        done.set(Some(path));
+                                    }
+                                    Err(RoleError::Conflict(_)) => {
+                                        failure.set(CHANGED.to_owned());
+                                        let next = *epoch.read();
+                                        epoch.set(next.wrapping_add(1));
+                                        pick.set(None);
+                                    }
+                                    Err(_) => failure.set(FAIL.to_owned()),
+                                }
+                            },
+                            "Use this role"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sign_in_required(raw: Option<String>) -> Element {
+    let front =
+        crate::select::account_origin().and_then(|origin| erpx_ui::live_front_access(&origin));
+    let next = login_next(raw.as_deref());
+    let expired = login_expired(raw.as_deref());
+    match front {
+        Some(port) => rsx! {
+            div { class: "ast-root",
+                erpx_ui::Login {
+                    port: port,
+                    next: next,
+                    forgot_href: None,
+                    verify_href: None,
+                    session_expired: expired,
+                }
+            }
+        },
+        None => {
+            let href = account_login_href(next);
+            rsx! {
+                div { class: "ast-root",
+                    section { class: "ast-card", aria_label: "Assets sign in required",
+                        h2 { class: "ast-h2", "Sign in required" }
+                        p { class: "ast-muted", "Sign in and choose a company workspace to open Assets." }
+                        a { class: "ast-btn", href: "{href}", "Sign in to Account" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn AssetsStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let _seen_route = route_tick;
     let stand = crate::select::stand("ASSETS");
     let fallback = crate::select::context("ASSETS");
+    let raw = raw_route(&stand.slug);
+    if login_path(raw.as_deref()) {
+        return sign_in_required(raw);
+    }
     let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
     let held_context = crate::select::resolve_context(held_context, fallback, denied)
         .ok()
         .flatten();
     let Gate::Open(context) = gate(held_context) else {
-        return rsx! {
-            div { class: "ast-root",
-                section { class: "ast-card", aria_label: "Assets sign in required",
-                    h2 { class: "ast-h2", "Sign in required" }
-                    p { class: "ast-muted", "Sign in and choose a company workspace to open Assets." }
-                }
-            }
-        };
+        return sign_in_required(raw);
     };
     let scope = scope_key(&stand.slug, &stand.base, &context, held_user.as_deref());
+    let role_company = context.company().to_owned();
     let key = port_key(&scope, &stand.base, &stand.headers);
     let mut port_memo = use_signal({
         let key = key.clone();
@@ -579,11 +1237,52 @@ pub fn AssetsStandalone() -> Element {
         port_memo.set((key.clone(), Some(built)));
     }
     let port = port_memo.read().clone().1.expect("memoized assets port");
+    let mut role_memo = use_signal({
+        let key = key.clone();
+        move || (key, None::<Arc<dyn RolePort>>)
+    });
+    let role_current = role_memo.read().clone();
+    if role_current.0 != key || role_current.1.is_none() {
+        let role_http = HttpRolePort::new(
+            stand.base.clone(),
+            stand.slug.clone(),
+            stand.headers.clone(),
+            role_company.clone(),
+            erpx_ui::live_transport(),
+        );
+        let built_role: Arc<dyn RolePort> = Arc::new(role_http);
+        role_memo.set((key.clone(), Some(built_role)));
+    }
+    let role_port = role_memo.read().clone().1.expect("memoized role port");
     let raw_route_value = raw_route(&stand.slug);
     let entry = entry_for(
         &stand.slug,
         maintenance_product_route(&stand.slug, raw_route_value.as_deref()).or(raw_route_value),
     );
+    let entry = match launch_company(raw_route(&stand.slug).as_deref()) {
+        Some(company) if company.as_str() != role_company.as_str() => Entry::Unavailable,
+        _ => entry,
+    };
+    let record_link = matches!(
+        entry,
+        Entry::Link(
+            Link::Asset(_)
+                | Link::Work(_)
+                | Link::Plan(_)
+                | Link::FinancialAsset(_)
+                | Link::Register(_)
+                | Link::WorkList
+                | Link::PlanList
+                | Link::FinancialList
+        )
+    );
+    let entry = if record_link
+        && !link_company_ok(raw_route(&stand.slug).as_deref(), &role_company)
+    {
+        Entry::Unavailable
+    } else {
+        entry
+    };
     let slug = stand.slug;
     let register_query = register_query_for(&entry, raw_route(&slug).as_deref());
     let linked_screen = match &entry {
@@ -596,6 +1295,7 @@ pub fn AssetsStandalone() -> Element {
         Entry::Link(Link::WorkList) => Screen::Work,
         Entry::Link(Link::PlanList) => Screen::Plans,
         Entry::Link(Link::FinancialList) => Screen::Financial,
+        Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_asset = match &entry {
@@ -626,6 +1326,8 @@ pub fn AssetsStandalone() -> Element {
     let mut financial_id = use_signal(|| linked_financial.clone());
     let mut seen_entry = use_signal(|| entry.clone());
     let mut seen_scope = use_signal(|| scope.clone());
+    let mut drawer = use_signal(|| pane_for(&entry));
+    let mut drawer_focus = use_signal(|| 0usize);
     let effect_entry = entry.clone();
     let effect_scope = scope.clone();
     let effect_screen = linked_screen;
@@ -638,6 +1340,12 @@ pub fn AssetsStandalone() -> Element {
         if prev_scope != effect_scope {
             seen_scope.set(effect_scope.clone());
             seen_entry.set(effect_entry.clone());
+            let pane = pane_for(&effect_entry);
+            drawer.set(pane);
+            if pane.is_some() {
+                drawer_focus.set(0);
+                defer_focus(DRAWER_CLOSE_ID);
+            }
             screen.set(effect_screen);
             asset_text.set(effect_asset.clone().unwrap_or_default());
             asset_id.set(effect_asset.clone());
@@ -652,6 +1360,12 @@ pub fn AssetsStandalone() -> Element {
         let prev = seen_entry.read().clone();
         if prev != effect_entry {
             seen_entry.set(effect_entry.clone());
+            let pane = pane_for(&effect_entry);
+            drawer.set(pane);
+            if pane.is_some() {
+                drawer_focus.set(0);
+                defer_focus(DRAWER_CLOSE_ID);
+            }
             if let Some((target, link)) = follow(&prev, &effect_entry) {
                 screen.set(target);
                 match link {
@@ -677,6 +1391,7 @@ pub fn AssetsStandalone() -> Element {
                             asset_id.set(Some(id));
                         }
                     }
+                    Some(Link::RoleChoice(_)) => {}
                     Some(Link::WorkList | Link::PlanList | Link::FinancialList) => {}
                     None => {}
                 }
@@ -688,6 +1403,31 @@ pub fn AssetsStandalone() -> Element {
     let open_work = work_id.read().clone();
     let open_plan = plan_id.read().clone();
     let open_financial = financial_id.read().clone();
+    let open_role = match &entry {
+        Entry::Link(Link::RoleChoice(role)) => Some(role.clone()),
+        _ => None,
+    };
+    let open_drawer = *drawer.read();
+    let asset_drawer = open_drawer == Some(Screen::Assets) && open_asset.is_some();
+    let work_drawer = open_drawer == Some(Screen::Work) && open_work.is_some();
+    let plan_drawer = open_drawer == Some(Screen::Plans) && open_plan.is_some();
+    let drawer_return = match open_drawer {
+        Some(Screen::Assets) => {
+            let href = format!("/holdings/{slug}/services/assets/register");
+            erpx_ui::safe_nav_href(&href).then_some(href)
+        }
+        Some(Screen::Work) => {
+            let href = format!("/holdings/{slug}/services/assets/maintenance");
+            erpx_ui::safe_nav_href(&href).then_some(href)
+        }
+        Some(Screen::Plans) => {
+            let href = format!("/holdings/{slug}/services/assets/plans");
+            erpx_ui::safe_nav_href(&href).then_some(href)
+        }
+        _ => None,
+    };
+    let back_on = drawer_return.is_some();
+    let foot_index = if back_on { 2 } else { 1 };
     let view = Port(port.clone());
     let scope_stale = seen_scope.read().clone() != scope;
     if scope_stale {
@@ -722,10 +1462,99 @@ pub fn AssetsStandalone() -> Element {
             }
         },
         Screen::Asset => rsx! {
-            { lookup("Asset", "Open asset", asset_text, asset_id) }
-            if let Some(id) = &open_asset {
-                div { key: "ast-asset-{scope}-{id}",
-                    AssetView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+            if asset_drawer {
+                div { key: "{scope}-{Screen::Assets.key()}",
+                    AssetsView { port: view.clone(), slug: slug.clone(), query: register_query.clone() }
+                }
+                div {
+                    class: "fx-backdrop",
+                    aria_hidden: "true",
+                    onclick: move |_| {
+                        drawer.set(None);
+                        screen.set(Screen::Assets);
+                    },
+                }
+                aside {
+                    class: "fx-drawer",
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Asset",
+                    onkeydown: move |evt| {
+                        if evt.key() == Key::Named(NamedKey::Escape) {
+                            drawer.set(None);
+                            screen.set(Screen::Assets);
+                        }
+                        if evt.key() == Key::Named(NamedKey::Tab) {
+                            evt.prevent_default();
+                            let mut targets = vec![DRAWER_CLOSE_ID];
+                            if back_on {
+                                targets.push(DRAWER_BACK_ID);
+                            }
+                            targets.push(DRAWER_FOOT_ID);
+                            let next = trap_next(
+                                *drawer_focus.read(),
+                                targets.len(),
+                                evt.modifiers().contains(Modifiers::SHIFT),
+                            );
+                            drawer_focus.set(next);
+                            if let Some(id) = targets.get(next) {
+                                focus_id(id);
+                            }
+                        }
+                    },
+                    div { class: "fx-drawer-head",
+                        h2 { class: "fx-h2", "Asset" }
+                        button {
+                            class: "fx-close",
+                            id: DRAWER_CLOSE_ID,
+                            autofocus: true,
+                            onfocus: move |_| drawer_focus.set(0),
+                            r#type: "button",
+                            aria_label: "Close asset",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                screen.set(Screen::Assets);
+                            },
+                            "×"
+                        }
+                    }
+                    div { class: "fx-drawer-body",
+                        if let Some(id) = &open_asset {
+                            div { key: "ast-asset-{scope}-{id}",
+                                AssetView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                            }
+                        }
+                    }
+                    div { class: "fx-drawer-foot",
+                        if let Some(href) = &drawer_return {
+                            a {
+                                class: "fx-btn fx-btn-ghost",
+                                id: DRAWER_BACK_ID,
+                                onfocus: move |_| drawer_focus.set(1),
+                                href: "{href}",
+                                "Back to register"
+                            }
+                        }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            id: DRAWER_FOOT_ID,
+                            onfocus: move |_| drawer_focus.set(foot_index),
+                            r#type: "button",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                screen.set(Screen::Assets);
+                            },
+                            "Close"
+                        }
+                    }
+                }
+            }
+            if !asset_drawer {
+                { lookup("Asset", "Open asset", asset_text, asset_id) }
+                if let Some(id) = &open_asset {
+                    div { key: "ast-asset-{scope}-{id}",
+                        AssetView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
                 }
             }
         },
@@ -735,10 +1564,99 @@ pub fn AssetsStandalone() -> Element {
             }
         },
         Screen::WorkItem => rsx! {
-            { lookup("Work record", "Open work", work_text, work_id) }
-            if let Some(id) = &open_work {
-                div { key: "ast-work-item-{scope}-{id}",
-                    WorkItemView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+            if work_drawer {
+                div { key: "{scope}-{Screen::Work.key()}",
+                    WorkView { port: view.clone(), slug: slug.clone() }
+                }
+                div {
+                    class: "fx-backdrop",
+                    aria_hidden: "true",
+                    onclick: move |_| {
+                        drawer.set(None);
+                        screen.set(Screen::Work);
+                    },
+                }
+                aside {
+                    class: "fx-drawer",
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Work record",
+                    onkeydown: move |evt| {
+                        if evt.key() == Key::Named(NamedKey::Escape) {
+                            drawer.set(None);
+                            screen.set(Screen::Work);
+                        }
+                        if evt.key() == Key::Named(NamedKey::Tab) {
+                            evt.prevent_default();
+                            let mut targets = vec![DRAWER_CLOSE_ID];
+                            if back_on {
+                                targets.push(DRAWER_BACK_ID);
+                            }
+                            targets.push(DRAWER_FOOT_ID);
+                            let next = trap_next(
+                                *drawer_focus.read(),
+                                targets.len(),
+                                evt.modifiers().contains(Modifiers::SHIFT),
+                            );
+                            drawer_focus.set(next);
+                            if let Some(id) = targets.get(next) {
+                                focus_id(id);
+                            }
+                        }
+                    },
+                    div { class: "fx-drawer-head",
+                        h2 { class: "fx-h2", "Work record" }
+                        button {
+                            class: "fx-close",
+                            id: DRAWER_CLOSE_ID,
+                            autofocus: true,
+                            onfocus: move |_| drawer_focus.set(0),
+                            r#type: "button",
+                            aria_label: "Close work record",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                screen.set(Screen::Work);
+                            },
+                            "×"
+                        }
+                    }
+                    div { class: "fx-drawer-body",
+                        if let Some(id) = &open_work {
+                            div { key: "ast-work-item-{scope}-{id}",
+                                WorkItemView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                            }
+                        }
+                    }
+                    div { class: "fx-drawer-foot",
+                        if let Some(href) = &drawer_return {
+                            a {
+                                class: "fx-btn fx-btn-ghost",
+                                id: DRAWER_BACK_ID,
+                                onfocus: move |_| drawer_focus.set(1),
+                                href: "{href}",
+                                "Back to work records"
+                            }
+                        }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            id: DRAWER_FOOT_ID,
+                            onfocus: move |_| drawer_focus.set(foot_index),
+                            r#type: "button",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                screen.set(Screen::Work);
+                            },
+                            "Close"
+                        }
+                    }
+                }
+            }
+            if !work_drawer {
+                { lookup("Work record", "Open work", work_text, work_id) }
+                if let Some(id) = &open_work {
+                    div { key: "ast-work-item-{scope}-{id}",
+                        WorkItemView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
                 }
             }
         },
@@ -748,10 +1666,99 @@ pub fn AssetsStandalone() -> Element {
             }
         },
         Screen::Plan => rsx! {
-            { lookup("Preventive plan", "Open plan", plan_text, plan_id) }
-            if let Some(id) = &open_plan {
-                div { key: "ast-plan-{scope}-{id}",
-                    PlanView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+            if plan_drawer {
+                div { key: "{scope}-{Screen::Plans.key()}",
+                    PlansView { port: view.clone(), slug: slug.clone() }
+                }
+                div {
+                    class: "fx-backdrop",
+                    aria_hidden: "true",
+                    onclick: move |_| {
+                        drawer.set(None);
+                        screen.set(Screen::Plans);
+                    },
+                }
+                aside {
+                    class: "fx-drawer",
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Preventive plan",
+                    onkeydown: move |evt| {
+                        if evt.key() == Key::Named(NamedKey::Escape) {
+                            drawer.set(None);
+                            screen.set(Screen::Plans);
+                        }
+                        if evt.key() == Key::Named(NamedKey::Tab) {
+                            evt.prevent_default();
+                            let mut targets = vec![DRAWER_CLOSE_ID];
+                            if back_on {
+                                targets.push(DRAWER_BACK_ID);
+                            }
+                            targets.push(DRAWER_FOOT_ID);
+                            let next = trap_next(
+                                *drawer_focus.read(),
+                                targets.len(),
+                                evt.modifiers().contains(Modifiers::SHIFT),
+                            );
+                            drawer_focus.set(next);
+                            if let Some(id) = targets.get(next) {
+                                focus_id(id);
+                            }
+                        }
+                    },
+                    div { class: "fx-drawer-head",
+                        h2 { class: "fx-h2", "Preventive plan" }
+                        button {
+                            class: "fx-close",
+                            id: DRAWER_CLOSE_ID,
+                            autofocus: true,
+                            onfocus: move |_| drawer_focus.set(0),
+                            r#type: "button",
+                            aria_label: "Close preventive plan",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                screen.set(Screen::Plans);
+                            },
+                            "×"
+                        }
+                    }
+                    div { class: "fx-drawer-body",
+                        if let Some(id) = &open_plan {
+                            div { key: "ast-plan-{scope}-{id}",
+                                PlanView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                            }
+                        }
+                    }
+                    div { class: "fx-drawer-foot",
+                        if let Some(href) = &drawer_return {
+                            a {
+                                class: "fx-btn fx-btn-ghost",
+                                id: DRAWER_BACK_ID,
+                                onfocus: move |_| drawer_focus.set(1),
+                                href: "{href}",
+                                "Back to plans"
+                            }
+                        }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            id: DRAWER_FOOT_ID,
+                            onfocus: move |_| drawer_focus.set(foot_index),
+                            r#type: "button",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                screen.set(Screen::Plans);
+                            },
+                            "Close"
+                        }
+                    }
+                }
+            }
+            if !plan_drawer {
+                { lookup("Preventive plan", "Open plan", plan_text, plan_id) }
+                if let Some(id) = &open_plan {
+                    div { key: "ast-plan-{scope}-{id}",
+                        PlanView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
                 }
             }
         },
@@ -768,6 +1775,23 @@ pub fn AssetsStandalone() -> Element {
                 }
             }
         },
+        Screen::RoleChoice => rsx! {
+            match &open_role {
+                Some(role) if role.company == role_company => rsx! {
+                    div { key: "{scope}-{Screen::RoleChoice.key()}-{role.company}-{role.next}-{role.changed}",
+                        RoleChoiceView { port: RoleWrap(role_port.clone()), company: role.company.clone(), next: role.next.clone(), changed: role.changed }
+                    }
+                },
+                _ => rsx! {
+                    div { key: "{Screen::RoleChoice.key()}",
+                        section { class: "ast-card", aria_label: "Assets work role link unavailable",
+                            h2 { class: "ast-h2", "Work role link unavailable" }
+                            p { class: "ast-muted", "This work role link is unavailable for the signed-in workspace. Return to Apps to choose a workspace." }
+                        }
+                    }
+                },
+            }
+        },
     };
     rsx! {
         nav { class: "ast-chips", aria_label: "Asset screens",
@@ -777,7 +1801,10 @@ pub fn AssetsStandalone() -> Element {
                     class: if tabbed == active { "ast-chip ast-chip-on" } else { "ast-chip" },
                     type: "button",
                     aria_pressed: if tabbed == active { "true" } else { "false" },
-                    onclick: move |_| screen.set(tabbed),
+                    onclick: move |_| {
+                        drawer.set(None);
+                        screen.set(tabbed);
+                    },
                     "{tabbed.label()}"
                 }
             }
@@ -789,10 +1816,43 @@ pub fn AssetsStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, clean_id, entry_for, follow, gate, id_ok,
-        maintenance_product_route, port_key, register_query_for, scope_key,
-        section_query_ok, stamp,
+        Entry, Gate, Link, Screen, account_login_href, clean_id, entry_for, follow, gate, id_ok,
+        launch_company, launch_params, link_company_ok, login_expired, login_next,
+        maintenance_product_route, pane_for,
+        pct_decode, pct_decode_once,
+        port_key, register_query_for, role_row_key, scope_key,
+        section_query_ok, segment_id, stamp, trap_next,
     };
+
+    #[test]
+    fn every_screen_has_unique_key_and_label() {
+        let all = Screen::all();
+        assert_eq!(all.len(), 9);
+        for (index, tab) in all.iter().enumerate() {
+            assert!(!tab.label().is_empty());
+            assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
+            assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
+        }
+    }
+
+    #[test]
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("asset-1"));
+        assert!(id_ok("  asset-1  "));
+        assert!(id_ok("work:2026.01_1"));
+        assert!(id_ok(&"x".repeat(180)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("asset\n1"));
+        assert!(!id_ok("asset 1"));
+        assert!(!id_ok("asset/1"));
+        assert!(!id_ok(&"x".repeat(181)));
+        assert_eq!(clean_id("  asset-1  ").as_deref(), Some("asset-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("asset 1"), None);
+        assert_eq!(clean_id(&"x".repeat(181)), None);
+    }
 
     #[test]
     fn maintenance_section_opens_work_list_and_denies_foreign_or_unknown() {
@@ -855,36 +1915,6 @@ mod tests {
                 "{raw:?}"
             );
         }
-    }
-
-    #[test]
-    fn every_screen_has_unique_key_and_label() {
-        let all = Screen::all();
-        assert_eq!(all.len(), 9);
-        for (index, tab) in all.iter().enumerate() {
-            assert!(!tab.label().is_empty());
-            assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
-            assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
-        }
-    }
-
-    #[test]
-    fn lookup_open_requires_a_bounded_valid_id() {
-        assert!(id_ok("asset-1"));
-        assert!(id_ok("  asset-1  "));
-        assert!(id_ok("work:2026.01_1"));
-        assert!(id_ok(&"x".repeat(180)));
-        assert!(!id_ok(""));
-        assert!(!id_ok("   "));
-        assert!(!id_ok("asset\n1"));
-        assert!(!id_ok("asset 1"));
-        assert!(!id_ok("asset/1"));
-        assert!(!id_ok(&"x".repeat(181)));
-        assert_eq!(clean_id("  asset-1  ").as_deref(), Some("asset-1"));
-        assert_eq!(clean_id(""), None);
-        assert_eq!(clean_id("   "), None);
-        assert_eq!(clean_id("asset 1"), None);
-        assert_eq!(clean_id(&"x".repeat(181)), None);
     }
 
     #[test]
@@ -1188,6 +2218,202 @@ mod tests {
         );
         assert_eq!(
             entry_for("northstar", Some("/holdings/northstar/services/assets/plans/plan-9".to_owned())),
+            Entry::Link(Link::Plan("plan-9".to_owned()))
+        );
+    }
+
+    #[test]
+    fn branch_and_department_scoped_links_open_the_same_typed_assets_views() {
+        for (raw, want) in [
+            (
+                "/holdings/acme/branches/main/services/assets/accounting",
+                Entry::Link(Link::FinancialList),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/services/assets/accounting/fin-1",
+                Entry::Link(Link::FinancialAsset("fin-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/departments/ops/services/assets/maintenance",
+                Entry::Link(Link::WorkList),
+            ),
+            (
+                "/holdings/acme/branches/main/services/assets/maintenance/work-1/overview",
+                Entry::Link(Link::Work("work-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/services/assets/plans/plan-1",
+                Entry::Link(Link::Plan("plan-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/departments/ops/services/assets/register",
+                Entry::Link(Link::Register(String::new())),
+            ),
+            (
+                "/holdings/acme/branches/main/@record/services/assets/register/ast-1",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/@record/services/assets/maintenance/work-1/overview",
+                Entry::Link(Link::Work("work-1".to_owned())),
+            ),
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want, "{raw}");
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/branches/main/services/assets/accounting".to_owned())
+                )
+            ),
+            Some((Screen::Financial, Some(Link::FinancialList)))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/departments/ops/services/assets/register".to_owned())
+                )
+            ),
+            Some((Screen::Assets, Some(Link::Register(String::new()))))
+        );
+        for raw in [
+            "/holdings/other/branches/main/services/assets/register",
+            "/holdings/acme/branches//services/assets/register",
+            "/holdings/acme/branches/%2e%2e/services/assets/maintenance/work-1",
+            "/holdings/acme/branches/main%2Fevil/services/assets/plans/plan-1",
+            "/holdings/acme/branches/main/departments//services/assets/accounting/fin-1",
+            "/holdings/acme/branches/main/@record/services/assets/register",
+            "/holdings/acme/branches/main/departments/ops/services/assets/maintenance/work-1/bogus",
+            "/holdings/acme/departments/ops/branches/main/services/assets/register/ast-1/overview",
+            "/holdings/acme/branches/main/branches/east/services/assets/register/ast-1/overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let retained = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/register/ast-1".to_owned()),
+        );
+        assert_eq!(
+            follow(
+                &retained,
+                &entry_for(
+                    "acme",
+                    Some(
+                        "/holdings/acme/departments/ops/branches/main/services/assets/register/ast-1/overview"
+                            .to_owned()
+                    )
+                )
+            ),
+            None
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/branches/main/home".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/branches/main/@record/finance/journals/jrn-1".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/holdings/northstar/branches/main/departments/ops/services/assets/plans/plan-9".to_owned())
+            ),
+            Entry::Link(Link::Plan("plan-9".to_owned()))
+        );
+    }
+
+    #[test]
+    fn record_slot_links_open_typed_records_in_matching_holding() {
+        for (raw, want) in [
+            (
+                "/holdings/acme/@record/services/assets/register/ast-1",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/services/assets/register/ast-1/overview",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/services/assets/register/ast%3A1",
+                Entry::Link(Link::Register("ast:1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/services/assets/register/ast-1?recordSection=overview",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/services/assets/maintenance/work-1/overview",
+                Entry::Link(Link::Work("work-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/services/assets/plans/plan-1",
+                Entry::Link(Link::Plan("plan-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/services/assets/accounting/fin-1",
+                Entry::Link(Link::FinancialAsset("fin-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/services/assets/accounting",
+                Entry::Link(Link::FinancialList),
+            ),
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want, "{raw}");
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/@record/services/assets/register/ast-1".to_owned())
+                )
+            ),
+            Some((Screen::Asset, Some(Link::Register("ast-1".to_owned()))))
+        );
+        for raw in [
+            "/holdings/other/@record/services/assets/register/ast-1",
+            "/holdings/other/@record/services/assets/accounting/fin-1",
+            "/holdings/acme/@record/services/assets/register/ast-1/bogus",
+            "/holdings/acme/@record/services/assets/register/ast-1?recordSection=history",
+            "/holdings/acme/@record/services/assets/accounting/fin-1/overview",
+            "/holdings/acme/@record/services/assets/register",
+            "/holdings/acme/@record/services/assets/maintenance",
+            "/holdings/acme/@record/services/assets/plans",
+            "/holdings/acme/@record/services/assets",
+            "/holdings/acme/@record/services/assets/bogus/rec-1",
+            "/holdings/acme/@record/services/assets/register/has space",
+            "/holdings/acme/@record/services/assets/register/%2e%2e",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/@record/finance/journals/jrn-1".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/holdings/northstar/@record/services/assets/plans/plan-9".to_owned())
+            ),
             Entry::Link(Link::Plan("plan-9".to_owned()))
         );
     }
@@ -1594,7 +2820,20 @@ mod tests {
         assert!(!mount.contains("live_context(&stand.base"));
         assert!(mount.contains(".with_context(stamp(context))"));
         assert!(mount.contains(".with_context_user(user_id)"));
-        assert!(mount.contains("Sign in required"));
+        assert_eq!(mount.matches("return sign_in_required(raw);").count(), 2);
+        let gate_signin = mount
+            .rfind("return sign_in_required(raw);")
+            .expect("gate sign in view");
+        assert!(gate_at < gate_signin && gate_signin < port);
+        let helper_start = source
+            .find("fn sign_in_required(raw: Option<String>)")
+            .expect("helper");
+        assert!(helper_start < start);
+        let helper = &source[helper_start..start];
+        assert!(helper.contains("Sign in required"));
+        assert!(helper.contains("account_login_href(next)"));
+        assert!(helper.contains("login_next(raw.as_deref())"));
+        assert!(helper.contains("login_expired(raw.as_deref())"));
     }
 
     #[test]
@@ -1764,6 +3003,858 @@ mod tests {
         let memo_at = mount.find("let mut port_memo = use_signal").expect("memo");
         let built_at = mount.find("Arc::new(http)").expect("built port");
         assert!(gate_at < memo_at && memo_at < built_at);
+    }
+
+    #[test]
+    fn encoded_links_open_typed_records_and_unscoped_links_fail_closed() {
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/register/ast%3A1%2E2".to_owned())
+            ),
+            Entry::Link(Link::Register("ast:1.2".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/register/%2E%2E%2E".to_owned())
+            ),
+            Entry::Link(Link::Register("...".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/maintenance/w%3A1".to_owned())
+            ),
+            Entry::Link(Link::Work("w:1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/plans/p%2E1".to_owned())
+            ),
+            Entry::Link(Link::Plan("p.1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/accounting/f%3A1".to_owned())
+            ),
+            Entry::Link(Link::FinancialAsset("f:1".to_owned()))
+        );
+        for raw in [
+            "/services/assets/register/a1",
+            "/services/assets/register",
+            "/services/assets/maintenance",
+            "/services/assets/accounting/f1",
+            "/services/assets",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for("acme", Some("/services/assets/register/a1".to_owned()))
+            ),
+            None
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/asset/ast%3A1".to_owned())),
+            Entry::Link(Link::Asset("ast:1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/register/a1/".to_owned())
+            ),
+            Entry::Link(Link::Register("a1".to_owned()))
+        );
+        let encoded = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/register/ast%3A1%2E2".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &encoded),
+            Some((Screen::Asset, Some(Link::Register("ast:1.2".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn shell_denied_links_fail_closed_in_standalone() {
+        for raw in [
+            "/holdings/acme/services/assets/register/..",
+            "/holdings/acme/services/assets/register/.",
+            "/holdings/acme/services/assets/register/%2e%2e",
+            "/holdings/acme/services/assets/maintenance/..",
+            "/holdings/acme/services/assets/register/ast%253A1",
+            "/holdings/acme/services/assets/register/a%2f1",
+            "/holdings/acme/services/assets/register?%zz",
+            "/holdings/acme/services/assets/accounting/fin-1?%zz",
+            "/holdings/acme/services/assets/register/a1?tab=a//b",
+            "/holdings/acme/services/assets/register/a1?token=secret",
+            "/holdings/acme/services/assets/accounting/f1/",
+            "/services/assets/register/a1?token=secret",
+            "/assets/acme/asset/..",
+            "/assets/acme/financial-asset/fin-1?%zz",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/holdings//services/assets/register/a1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("", Some("/assets//asset/a1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("", Some("/services/assets/maintenance".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("", Some("/services/assets/maintenance/work-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/services/assets/register/..".to_owned())
+                )
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn double_encoded_separators_and_controls_fail_closed() {
+        assert_eq!(pct_decode("%2f").as_deref(), Some("/"));
+        assert_eq!(pct_decode_once("%252f").as_deref(), Some("%2f"));
+        assert_eq!(pct_decode_once("%25252f").as_deref(), Some("%252f"));
+        assert_eq!(pct_decode("%252f"), None);
+        assert_eq!(pct_decode("%255c"), None);
+        assert_eq!(pct_decode("%2500"), None);
+        assert_eq!(pct_decode("%250a"), None);
+        assert_eq!(pct_decode("%257f"), None);
+        assert_eq!(pct_decode("%25252f"), None);
+        assert_eq!(pct_decode("a%253fb"), None);
+        assert_eq!(segment_id("a%252fb"), None);
+        assert_eq!(segment_id("a%255cb"), None);
+        assert_eq!(segment_id("a%2500b"), None);
+        assert_eq!(segment_id("a%2fb"), None);
+        assert_eq!(segment_id("a%5cb"), None);
+        assert_eq!(segment_id("ast%3A1").as_deref(), Some("ast:1"));
+        for raw in [
+            "/assets/acme/asset/a%252fb",
+            "/assets/acme/work/a%255cb",
+            "/assets/acme/plan/a%2500b",
+            "/assets/acme/financial-asset/a%250ab",
+            "/holdings/acme/services/assets/register/a%252fb",
+            "/holdings/acme/services/assets/maintenance/a%255c1",
+            "/holdings/acme/services/assets/plans/a%25252fb",
+            "/holdings/acme/services/assets/accounting/a%257fb",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+            assert_eq!(
+                follow(&Entry::Nav, &entry_for("acme", Some(raw.to_owned()))),
+                None,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            login_next(Some("/login?next=/assets/acme/asset/a%252fb")),
+            None
+        );
+        assert_eq!(
+            account_login_href(login_next(Some(
+                "/login?next=/assets/acme/asset/a%252fb"
+            ))),
+            format!("{}/login", crate::select::ACCOUNT_ORIGIN)
+        );
+    }
+
+    #[test]
+    fn record_entries_open_drawer_over_their_list_on_mount_and_transition() {
+        let register_list = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/register".to_owned()),
+        );
+        let register_record = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/register/ast-1".to_owned()),
+        );
+        let work_list = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/maintenance".to_owned()),
+        );
+        let work_record = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/maintenance/work-1".to_owned()),
+        );
+        let plan_list = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/plans".to_owned()),
+        );
+        let plan_record = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/plans/plan-1/overview".to_owned()),
+        );
+        assert_eq!(pane_for(&register_record), Some(Screen::Assets));
+        assert_eq!(
+            pane_for(&Entry::Link(Link::Asset("ast-1".to_owned()))),
+            Some(Screen::Assets)
+        );
+        assert_eq!(pane_for(&work_record), Some(Screen::Work));
+        assert_eq!(pane_for(&plan_record), Some(Screen::Plans));
+        assert_eq!(pane_for(&register_list), None);
+        assert_eq!(pane_for(&work_list), None);
+        assert_eq!(pane_for(&plan_list), None);
+        assert_eq!(pane_for(&Entry::Nav), None);
+        assert_eq!(pane_for(&Entry::Unavailable), None);
+        assert_eq!(
+            pane_for(&Entry::Link(Link::FinancialAsset("fin-1".to_owned()))),
+            None
+        );
+        assert_eq!(pane_for(&Entry::Link(Link::FinancialList)), None);
+    }
+
+    #[test]
+    fn trap_next_cycles_wraps_and_fails_safe_on_empty_targets() {
+        assert_eq!(trap_next(0, 3, false), 1);
+        assert_eq!(trap_next(1, 3, false), 2);
+        assert_eq!(trap_next(2, 3, false), 0);
+        assert_eq!(trap_next(2, 3, true), 1);
+        assert_eq!(trap_next(1, 3, true), 0);
+        assert_eq!(trap_next(0, 3, true), 2);
+        assert_eq!(trap_next(0, 1, false), 0);
+        assert_eq!(trap_next(0, 1, true), 0);
+        assert_eq!(trap_next(0, 0, false), 0);
+        assert_eq!(trap_next(0, 0, true), 0);
+        assert_eq!(trap_next(9, 3, false), 0);
+        assert_eq!(trap_next(9, 3, true), 2);
+    }
+
+    #[test]
+    fn list_open_drawer_preserves_the_filtered_list_under_the_shared_drawer() {
+        let source = include_str!("assets.rs");
+        let start = source.find("pub fn AssetsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(source.contains("fn pane_for(entry: &Entry) -> Option<Screen>"));
+        assert!(mount.contains("let mut drawer = use_signal(|| pane_for(&entry));"));
+        assert_eq!(mount.matches("let pane = pane_for(&effect_entry);").count(), 2);
+        assert_eq!(mount.matches("drawer.set(pane);").count(), 2);
+        assert!(mount.contains("drawer.set(None);"));
+        assert_eq!(mount.matches("autofocus: true").count(), 3);
+        assert_eq!(mount.matches("id: DRAWER_CLOSE_ID").count(), 3);
+        assert_eq!(mount.matches("NamedKey::Tab").count(), 3);
+        assert_eq!(mount.matches("evt.prevent_default()").count(), 3);
+        assert_eq!(mount.matches("trap_next(").count(), 3);
+        assert!(mount.contains("defer_focus(DRAWER_CLOSE_ID)"));
+        let chips_at = mount.find("for tabbed in Screen::all()").expect("chips");
+        let chips = &mount[chips_at..];
+        assert!(chips.contains("drawer.set(None);"));
+        assert!(chips.find("drawer.set(None);").expect("chip clears drawer") < chips.find("screen.set(tabbed)").expect("chip sets screen"));
+        assert!(mount.contains("class: \"fx-backdrop\""));
+        assert!(mount.contains("class: \"fx-drawer\""));
+        assert!(mount.contains("role: \"dialog\""));
+        assert!(mount.contains("aria_modal: \"true\""));
+        assert!(mount.contains("NamedKey::Escape"));
+        assert!(mount.contains("screen.set(Screen::Assets);"));
+        assert!(mount.contains("screen.set(Screen::Work);"));
+        assert!(mount.contains("screen.set(Screen::Plans);"));
+        assert_eq!(mount.matches("AssetsView { port: view.clone(), slug: slug.clone(), query: register_query.clone() }").count(), 2);
+        assert_eq!(mount.matches("WorkView { port: view.clone(), slug: slug.clone() }").count(), 2);
+        assert_eq!(mount.matches("PlansView { port: view.clone(), slug: slug.clone() }").count(), 2);
+        assert!(mount.contains("erpx_ui::safe_nav_href(&href).then_some(href)"));
+        assert!(mount.contains("/holdings/{slug}/services/assets/register"));
+        assert!(mount.contains("/holdings/{slug}/services/assets/maintenance"));
+        assert!(mount.contains("/holdings/{slug}/services/assets/plans"));
+        assert!(mount.contains("asset_drawer"));
+        assert!(mount.contains("work_drawer"));
+        assert!(mount.contains("plan_drawer"));
+        assert!(!mount.contains("financial_drawer"));
+        let unavailable_at = mount.find("entry == Entry::Unavailable").expect("unavailable");
+        let drawer_at = mount.find("class: \"fx-drawer\"").expect("drawer");
+        let port_at = mount.find("HttpAssetsPort::new").expect("scoped port");
+        assert!(unavailable_at < drawer_at);
+        assert!(port_at < drawer_at);
+    }
+
+    #[test]
+    fn product_entry_alias_opens_home_in_scope_and_fails_closed_outside_it() {
+        for raw in [
+            "/product-entry",
+            "/product-entry?product=assets",
+            "/product-entry#top",
+            "/dom/product-entry",
+            "/blitz/product-entry",
+            "/assets/acme/product-entry",
+            "/holdings/acme/product-entry",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Nav,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/product-entry".to_owned())),
+            entry_for("acme", Some("/assets/acme".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/product-entry".to_owned())),
+            entry_for("acme", Some("/".to_owned()))
+        );
+        let record = entry_for("acme", Some("/assets/acme/asset/asset-1".to_owned()));
+        let product_entry = entry_for("acme", Some("/product-entry".to_owned()));
+        assert_eq!(follow(&record, &product_entry), Some((Screen::Home, None)));
+        assert_eq!(follow(&product_entry, &product_entry), None);
+        for raw in [
+            "/product-entry/",
+            "/product-entry/extra",
+            "/dom/product-entry/",
+            "/dom/product-entry/extra",
+            "/blitz/product-entry/",
+            "/blitz/product-entry/extra",
+            "/assets/other/product-entry",
+            "/assets/acme/product-entry/",
+            "/assets/acme/product-entry/extra",
+            "/holdings/other/product-entry",
+            "/holdings/acme/product-entry/",
+            "/holdings/acme/product-entry/extra",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/assets//product-entry".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("", Some("/holdings//product-entry".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            follow(
+                &record,
+                &entry_for("acme", Some("/holdings/other/product-entry".to_owned()))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn account_login_href_carries_only_validated_assets_returns() {
+        let origin = crate::select::ACCOUNT_ORIGIN;
+        assert_eq!(gate(None), Gate::SignInRequired);
+        assert_eq!(
+            account_login_href(Some("/assets/acme/asset/asset-1".to_owned())),
+            format!("{origin}/login?next=/assets/acme/asset/asset-1")
+        );
+        assert_eq!(
+            account_login_href(Some("/assets/acme/asset/asset-1?tab=parts".to_owned())),
+            format!("{origin}/login?next=/assets/acme/asset/asset-1%3Ftab%3Dparts")
+        );
+        assert_eq!(
+            account_login_href(login_next(Some(
+                "/login?next=%2Fassets%2Facme%2Fasset%2Fasset-1"
+            ))),
+            format!("{origin}/login?next=/assets/acme/asset/asset-1")
+        );
+        assert_eq!(
+            account_login_href(Some(
+                "/holdings/acme/services/assets/register/ast-1/overview".to_owned()
+            )),
+            format!("{origin}/login?next=/holdings/acme/services/assets/register/ast-1/overview")
+        );
+        for rejected in [
+            None,
+            Some(String::new()),
+            Some("https://evil.example/login".to_owned()),
+            Some("//evil.example/login".to_owned()),
+            Some("/login".to_owned()),
+            Some("/login?next=%2Fassets%2Facme".to_owned()),
+            Some("/sso/authorize".to_owned()),
+            Some("/api/auth/sign-in".to_owned()),
+            Some("/product-entry".to_owned()),
+            Some("/%6cogin".to_owned()),
+            Some("/login%2fextra".to_owned()),
+            Some("/%73so/authorize".to_owned()),
+            Some("/assets/acme/asset/asset-1?token=secret".to_owned()),
+            Some("/assets/acme/asset/asset-1?code=secret".to_owned()),
+            Some("/assets/acme/asset/asset-1?state=secret".to_owned()),
+            Some("/assets/acme/asset/asset-1?session_token=secret".to_owned()),
+            Some("/assets/acme/asset/asset-1?error=secret".to_owned()),
+            Some("/assets/acme/asset/asset-1?%74oken=secret".to_owned()),
+            Some("/assets/acme/asset/asset-1?Token=secret".to_owned()),
+            Some("/has space".to_owned()),
+            Some("relative/path".to_owned()),
+        ] {
+            assert_eq!(
+                account_login_href(rejected.clone()),
+                format!("{origin}/login"),
+                "{rejected:?}"
+            );
+        }
+        assert_eq!(
+            account_login_href(Some("/".to_owned())),
+            format!("{origin}/login?next=/")
+        );
+        assert_eq!(login_expired(Some("/login?reason=sign_in")), Some(true));
+        assert_eq!(login_expired(Some("/login?reason=other")), None);
+        let source = include_str!("assets.rs");
+        let start = source.find("pub fn AssetsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("return sign_in_required(raw);"));
+        assert!(source.contains("fn sign_in_required(raw: Option<String>)"));
+        assert!(source.contains("account_login_href(next)"));
+    }
+
+    #[test]
+    fn choose_work_role_deep_link_validates_company_and_slug_before_reads() {
+        let next = "%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister";
+        let role = Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/services/assets/register".to_owned(),
+            changed: false,
+        }));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/choose-work-role?companyId=co1&next=/holdings/acme/home".to_owned())
+            ),
+            Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+                company: "co1".to_owned(),
+                next: "/holdings/acme/home".to_owned(),
+                changed: false,
+            }))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/choose-work-role?companyId=co-acme&next={next}"))
+            ),
+            role.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/choose-work-role?companyId=co-acme&next={next}&notice=access-changed"
+                ))
+            ),
+            Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/services/assets/register".to_owned(),
+                changed: true,
+            }))
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some(
+                    "/choose-work-role?companyId=co-northstar&next=%2Fholdings%2Fnorthstar%2Fhome"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+                company: "co-northstar".to_owned(),
+                next: "/holdings/northstar/home".to_owned(),
+                changed: false,
+            }))
+        );
+        for raw in [
+            "/choose-work-role".to_owned(),
+            "/choose-work-role?companyId=co-acme".to_owned(),
+            "/choose-work-role?next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            format!("/choose-work-role/extra?companyId=co-acme&next={next}"),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co%20acme&next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fchoose-work-role".to_owned(),
+            "/holdings/other/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome"
+                .to_owned(),
+            format!("/holdings/acme/choose-work-role/extra?companyId=co-acme&next={next}"),
+            "/holdings/acme/choose-work-role".to_owned(),
+            format!("/assets/acme/choose-work-role?companyId=co-acme&next={next}"),
+            format!("/holdings/acme/branches/main/choose-work-role?companyId=co-acme&next={next}"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "foreign or malformed work role link must fail closed: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/choose-work-role?companyId=co-acme&next={next}&extra=1#frag"
+                ))
+            ),
+            role.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/choose-work-role?companyId=co-northstar&next=%2Fholdings%2Fnorthstar%2Fhome"
+                        .to_owned()
+                )
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &role),
+            Some((
+                Screen::RoleChoice,
+                Some(Link::RoleChoice(crate::role_choice::RoleEntry {
+                    company: "co-acme".to_owned(),
+                    next: "/holdings/acme/services/assets/register".to_owned(),
+                    changed: false,
+                }))
+            ))
+        );
+        assert_eq!(follow(&role, &role), None);
+        assert_eq!(pane_for(&role), None);
+        assert!(!Screen::all().contains(&Screen::RoleChoice));
+        assert_eq!(Screen::RoleChoice.key(), "ast-role-choice");
+        assert_eq!(Screen::RoleChoice.label(), "Work role");
+        let option = crate::role_choice::RoleOption {
+            id: "as-1".to_owned(),
+            version: 2,
+            label: "Owner".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        assert_ne!(
+            role_row_key("co-acme", &option),
+            role_row_key("co-other", &option)
+        );
+        let source = include_str!("assets.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("role_query(&format!(\"?{query}\"))"));
+        assert!(production.contains("role.next.split('/').nth(2) != Some(slug)"));
+        let start = source.find("pub fn AssetsStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("role.company == role_company"));
+        assert!(mount.contains("RoleChoiceView"));
+        assert!(mount.contains("HttpRolePort::new"));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let role_at = mount.find("role.company == role_company").expect("role gate");
+        assert!(gate_at < role_at);
+    }
+
+    #[test]
+    fn role_choice_change_within_mount_remounts_instead_of_reusing_pick_state() {
+        let first = Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/services/assets/register".to_owned(),
+            changed: false,
+        }));
+        let second_role = crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/home".to_owned(),
+            changed: false,
+        };
+        let second = Entry::Link(Link::RoleChoice(second_role.clone()));
+        assert_eq!(
+            follow(&first, &second),
+            Some((
+                Screen::RoleChoice,
+                Some(Link::RoleChoice(second_role))
+            ))
+        );
+        let source = include_str!("assets.rs");
+        let start = source.find("pub fn AssetsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains(
+            "key: \"{scope}-{Screen::RoleChoice.key()}-{role.company}-{role.next}-{role.changed}\""
+        ));
+    }
+
+    #[test]
+    fn shell_launch_opens_the_typed_assets_destination_in_scope() {
+        let register = "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1";
+        assert_eq!(
+            entry_for("acme", Some(register.to_owned())),
+            Entry::Link(Link::Register("ast-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some(register.to_owned())),
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/register/ast-1".to_owned())
+            )
+        );
+        assert_eq!(
+            entry_for("acme", Some("/dom/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fmaintenance%2Fwork-1".to_owned())),
+            Entry::Link(Link::Work("work-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/blitz/launch?companyId=co-acme&next=%2Fholdings%2Facme%2F%40record%2Fservices%2Fassets%2Fplans%2Fplan-1".to_owned())),
+            Entry::Link(Link::Plan("plan-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fdepartments%2Fops%2Fservices%2Fassets%2Faccounting%2Ffin-1".to_owned())),
+            Entry::Link(Link::FinancialAsset("fin-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3FrecordSection%3Doverview".to_owned())),
+            Entry::Link(Link::Register("ast-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fproduct-entry".to_owned())),
+            Entry::Nav
+        );
+        let first = entry_for("acme", Some("/holdings/acme/services/assets/register/ast-1".to_owned()));
+        let second = entry_for("acme", Some(register.to_owned()));
+        assert_eq!(follow(&first, &second), None);
+        let next_register = entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-2".to_owned()));
+        assert_eq!(
+            follow(&first, &next_register),
+            Some((Screen::Asset, Some(Link::Register("ast-2".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn shell_launch_into_role_choice_preserves_the_record_destination() {
+        let role = Entry::Link(Link::RoleChoice(crate::role_choice::RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/services/assets/register/ast-1/overview".to_owned(),
+            changed: true,
+        }));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Fassets%252Fregister%252Fast-1%252Foverview%26notice%3Daccess-changed".to_owned())
+            ),
+            role.clone()
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &role),
+            Some((
+                Screen::RoleChoice,
+                Some(Link::RoleChoice(crate::role_choice::RoleEntry {
+                    company: "co-acme".to_owned(),
+                    next: "/holdings/acme/services/assets/register/ast-1/overview".to_owned(),
+                    changed: true,
+                }))
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Fassets%252Fregister%252Fast-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Fassets%252Fregister%252Fast-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            launch_company(Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fhome")),
+            Some("co-acme".to_owned())
+        );
+    }
+
+    #[test]
+    fn shell_launch_fails_closed_on_unsafe_or_unscoped_redirection() {
+        for raw in [
+            "/launch",
+            "/launch?companyId=co-acme",
+            "/launch?next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co+acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co-acme&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co-acme&next=%2F",
+            "/launch?companyId=co-acme&next=https%3A%2F%2Fevil.example%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co-acme&next=%2F%2Fevil.example%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co-acme&next=%252Fholdings%252Facme%252Fservices%252Fassets%252Fregister",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%25252Fholdings%25252Facme%25252Fservices%25252Fassets%25252Fregister%25252Fast-1",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%5Cassets%2Fregister",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Fother%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Ffinance%2Fhome",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Flaunch",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Flaunch",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Fac2fe%2Fservices%2Fassets%2Fregister",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3Ftoken%3Dsecret",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3FcompanyId%3Dco-other",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3FcompanyId%3Dco-acme",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3F%63ompanyId%3Dco-other",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3FCOMPANYID%3Dco-other",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3Fx%3D1%26companyId%3Dco-other",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3FcompanyId",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2F%2e%2e",
+            "/launch/",
+            "/launch/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/dom/launch/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+            "/blitz/launch/?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let direct = entry_for(
+            "acme",
+            Some("/holdings/acme/services/assets/register/ast-1".to_owned()),
+        );
+        let wrapped = entry_for(
+            "acme",
+            Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%3FcompanyId%3Dco-other".to_owned()),
+        );
+        assert_eq!(wrapped, Entry::Unavailable);
+        assert_eq!(follow(&direct, &wrapped), None);
+        let long_company = "x".repeat(129);
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/launch?companyId={long_company}&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister"
+                ))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            launch_params(Some("companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister")),
+            Some((
+                "co-acme".to_owned(),
+                "/holdings/acme/services/assets/register".to_owned()
+            ))
+        );
+        assert_eq!(
+            launch_params(Some("companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister&next=%2Fholdings%2Facme%2Fhome")),
+            None
+        );
+        assert_eq!(
+            launch_company(Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister")),
+            Some("co-acme".to_owned())
+        );
+        assert_eq!(launch_company(Some("/dom/launch?companyId=co-acme&next=%2Fx")), Some("co-acme".to_owned()));
+        assert_eq!(launch_company(Some("/assets/acme/asset/asset-1")), None);
+        assert_eq!(launch_company(Some("/launch?next=%2Fx")), None);
+        assert_eq!(launch_company(None), None);
+    }
+
+    #[test]
+    fn shell_launch_keeps_company_scope_at_mount_behind_the_gate() {
+        let source = include_str!("assets.rs");
+        let start = source.find("pub fn AssetsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let company_at = mount
+            .find("launch_company(raw_route(&stand.slug).as_deref())")
+            .expect("launch company");
+        assert!(gate_at < company_at);
+        assert!(mount.contains("company.as_str() != role_company.as_str()"));
+        assert!(mount.contains("Entry::Unavailable"));
+        assert_eq!(
+            launch_company(Some("/launch?companyId=co-other&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister")),
+            Some("co-other".to_owned())
+        );
+        assert_ne!(
+            launch_company(Some("/launch?companyId=co-other&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister")),
+            Some("co-acme".to_owned())
+        );
+    }
+
+    #[test]
+    fn direct_record_link_company_scope_checked_at_mount_behind_gate() {
+        let base = "/holdings/acme/services/assets/register/ast-1";
+        assert!(link_company_ok(Some(base), "co-acme"));
+        assert!(link_company_ok(Some("/assets/acme/asset/ast-1"), "co-other"));
+        assert!(link_company_ok(None, "co-acme"));
+        assert!(link_company_ok(
+            Some("/holdings/acme/services/assets/register/ast-1?x=1#?companyId=co-other"),
+            "co-acme"
+        ));
+        assert!(link_company_ok(
+            Some("/holdings/acme/services/assets/register/ast-1?companyId=co-acme"),
+            "co-acme"
+        ));
+        assert!(link_company_ok(
+            Some("/holdings/acme/services/assets/register/ast-1?%63ompanyId=co-acme"),
+            "co-acme"
+        ));
+        for raw in [
+            "/holdings/acme/services/assets/register/ast-1?companyId=co-other",
+            "/holdings/acme/services/assets/register/ast-1?companyId=co-acme&companyId=co-acme",
+            "/holdings/acme/services/assets/register/ast-1?companyId=",
+            "/holdings/acme/services/assets/register/ast-1?companyId=co+acme",
+            "/holdings/acme/services/assets/register/ast-1?companyId=%zz",
+            "/assets/acme/asset/ast-1?companyId=co-other",
+            "/holdings/acme/services/assets/maintenance/work-1?companyId=co-other",
+            "/holdings/acme/services/assets/plans/plan-1?companyId=co-other",
+            "/holdings/acme/services/assets/accounting/fin-1?companyId=co-other",
+            "/holdings/acme/services/assets/register/ast-1?%63ompanyId=co-other",
+        ] {
+            assert!(!link_company_ok(Some(raw), "co-acme"), "{raw}");
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/assets/register/ast-1?companyId=co-other".to_owned())
+            ),
+            Entry::Link(Link::Register("ast-1".to_owned()))
+        );
+        let source = include_str!("assets.rs");
+        let start = source.find("pub fn AssetsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let launch_at = mount
+            .find("launch_company(raw_route(&stand.slug).as_deref())")
+            .expect("launch company");
+        let link_at = mount
+            .find("link_company_ok(raw_route(&stand.slug).as_deref(), &role_company)")
+            .expect("link company");
+        assert!(gate_at < launch_at && launch_at < link_at);
+        assert!(mount.contains("let record_link = matches!"));
     }
 
     #[test]
