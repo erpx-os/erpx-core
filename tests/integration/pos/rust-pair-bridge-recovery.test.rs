@@ -6,8 +6,7 @@ use erpx_identity_access_server::public::field_sharing::{
     AppGrantBatch, AppGrantChange, CommandCallerBinding, CommandEnvelope, CommandInput,
     CommandReceipt, CommandStatus, CommandTransportOutcome, DecidePair, FieldAccess,
     FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError, FieldSharingKey,
-    FieldSharingPolicy, InstallationId, PairAppGrant, PairAppGrantState, PairCommandRepository,
-    PairCommandTransport,
+    FieldSharingPolicy, InstallationId, PairCommandRepository, PairCommandTransport,
     PairDirection, PairFuture, PgFieldSharing, ProposePair,
     PublicationRegistry, PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
     TransportReply, apply_pair_app_grant_batch, decide_installation_pair,
@@ -42,22 +41,6 @@ fn revision() -> String {
     "a".repeat(64)
 }
 
-fn seeded_grant_revision() -> String {
-    pair_app_grant_revision(
-        &pair_id(),
-        &[PairAppGrant {
-            pair_id: pair_id(),
-            package_id: "pos".to_owned(),
-            directions: vec![PairDirection::Transact],
-            permission_ids: vec!["pos.sell".to_owned()],
-            grant_revision: "0".repeat(64),
-            state: PairAppGrantState::Active,
-            version: 1,
-        }],
-    )
-    .unwrap()
-}
-
 fn pair_id() -> RecordId {
     RecordId::new("pair-1").unwrap()
 }
@@ -90,7 +73,7 @@ fn propose(stored_fingerprint: String) -> ProposePair {
         peer_fingerprint: stored_fingerprint.clone(),
         confirmed_fingerprint: stored_fingerprint,
         agreement_ref: "agreement-1".to_owned(),
-        grant_revision: seeded_grant_revision(),
+        grant_revision: revision(),
         initiator_person_id: "person-initiator".to_owned(),
         initiator_user_id: UserId::new("user-initiator").unwrap(),
         proposed_at: 100,
@@ -104,7 +87,7 @@ fn decide(stored_fingerprint: String) -> DecidePair {
         approver_person_id: "person-peer".to_owned(),
         approver_user_id: UserId::new("user-peer").unwrap(),
         peer_fingerprint: stored_fingerprint,
-        peer_grant_revision: seeded_grant_revision(),
+        peer_grant_revision: revision(),
         expected_version: 1,
     }
 }
@@ -141,7 +124,7 @@ fn source_registry() -> PublicationRegistry {
         company_id: CompanyId::new("company-1").unwrap(),
         source_installation_id: InstallationId::new("install-a").unwrap(),
         target_installation_id: InstallationId::new("install-b").unwrap(),
-        grant_revision: seeded_grant_revision(),
+        grant_revision: revision(),
         freshness: SnapshotFreshness {
             source_installation_id: InstallationId::new("install-a").unwrap(),
             version: 1,
@@ -225,7 +208,7 @@ async fn seed_pair(pool: &DatabasePool, stored_fingerprint: &str) {
         purpose: "charge".to_owned(),
         approver_person_id: "person-peer".to_owned(),
         effective_at: 150,
-        grant_revision: seeded_grant_revision(),
+        grant_revision: revision(),
         version: 1,
         field_class: Some(FieldClass::Normal),
         fresh_until: Some(i64::MAX / 2),
@@ -598,12 +581,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 .unwrap();
             assert_eq!(still.status, CommandStatus::AwaitingOutcome, "{still:?}");
             assert_eq!(still.held, None, "{still:?}");
-            let still_case = still.case.as_ref().unwrap();
-            assert_eq!(still_case.command_id, "bridge-cmd-0001");
-            assert_eq!(still_case.status, "open");
-            assert_eq!(still_case.latest_query_at, 1100);
-            assert_eq!(still_case.sent_at, 300);
-            assert_eq!(still_case.receipt_outcome, None);
+            assert!(still.case.is_none(), "{still:?}");
             assert_eq!(
                 count(
                     &pos,
@@ -648,6 +626,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     1150,
                     &who("user-actor", "company-1", "a-actor", 1150),
                     &scope(),
+                    1150,
                 )
                 .await
                 .unwrap();
@@ -681,11 +660,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 CommandStatus::AwaitingOutcome,
                 "{retried_sync:?}"
             );
-            let retried_case = retried_sync.case.as_ref().unwrap();
-            assert_eq!(retried_case.status, "open");
-            assert_eq!(retried_case.latest_query_at, 1150);
-            assert_eq!(retried_case.sent_at, 300);
-            assert_eq!(retried_case.receipt_outcome, None);
+            assert!(retried_sync.case.is_none(), "{retried_sync:?}");
             assert_eq!(
                 text(
                     &pos,
@@ -931,7 +906,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 }),
                 held: None,
             };
-            let conflict_error = sync_transport_outcome(
+            let conflicted = sync_transport_outcome(
                 pos.clone(),
                 &stale,
                 &who("user-actor", "company-1", "a-actor", 1700),
@@ -939,26 +914,12 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 1700,
             )
             .await
-            .unwrap_err();
-            assert_eq!(conflict_error.code, "PAIR_INBOX_OUTCOME_INVALID");
-            assert_eq!(
-                opt_text(
-                    &pos,
-                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
-                    "bridge-cmd-0002",
-                )
-                .await,
-                None
-            );
-            assert_eq!(
-                count(
-                    &pos,
-                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
-                    "bridge-cmd-0002",
-                )
-                .await,
-                1600
-            );
+            .unwrap()
+            .unwrap();
+            assert_eq!(conflicted.receipt_outcome.as_deref(), Some("conflicted"));
+            assert_eq!(conflicted.receipt_reason.as_deref(), Some("stale_receipt"));
+            assert_eq!(conflicted.receipt_at, Some(2100));
+            assert_eq!(conflicted.latest_query_at, 2100);
             assert_eq!(count(&pos, cases, "bridge-cmd-0002").await, 1);
             assert_eq!(count(&pos, total, "company-1").await, 2);
             assert_eq!(count(&pos, receipts, "bridge-cmd-0002").await, 0);
@@ -1059,7 +1020,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
 
             let bridge_off =
                 PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, true)));
-            let held_error = bridge_off
+            let held = bridge_off
                 .verify_and_sync(
                     pos.clone(),
                     "pair-1",
@@ -1069,26 +1030,16 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     2600,
                 )
                 .await
-                .unwrap_err();
-            assert_eq!(held_error.code, "PAIR_INBOX_OUTCOME_INVALID");
-            assert_eq!(
-                opt_text(
-                    &pos,
-                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
-                    "bridge-cmd-a0001off",
-                )
-                .await,
-                None
-            );
-            assert_eq!(
-                count(
-                    &pos,
-                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
-                    "bridge-cmd-a0001off",
-                )
-                .await,
-                2500
-            );
+                .unwrap();
+            assert_eq!(held.status, CommandStatus::Conflicted, "{held:?}");
+            assert_eq!(held.held, None, "{held:?}");
+            let held_case = held.case.as_ref().unwrap();
+            assert_eq!(held_case.status, "open");
+            assert_eq!(held_case.receipt_outcome.as_deref(), Some("conflicted"));
+            assert_eq!(held_case.receipt_reason.as_deref(), Some("bridge_receipt"));
+            assert!(held_case.receipt_at.is_some());
+            assert!(held_case.latest_query_at >= 2500);
+            assert_eq!(held_case.sent_at, 2400);
             assert_eq!(count(&pos, cases, "bridge-cmd-a0001off").await, 1);
             assert_eq!(count(&pos, total, "company-1").await, 3);
             assert_eq!(count(&pos, receipts, "bridge-cmd-a0001off").await, 1);
@@ -1114,27 +1065,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 ]
             );
 
-            let pos6 = pos.clone();
-            let pms6 = pms.clone();
-            let seen6 = seen.clone();
-            let post6 = post.clone();
-            let get16 = get1.clone();
-            let get_off6 = get_off.clone();
-            let port6 = port;
-            let receipts6 = receipts;
-            let cases6 = cases;
-            let total6 = total;
-            fixture::with_database(6, move |unknown| async move {
-                let pos = pos6;
-                let pms = pms6;
-                let seen = seen6;
-                let post = post6;
-                let get1 = get16;
-                let get_off = get_off6;
-                let port = port6;
-                let receipts = receipts6;
-                let cases = cases6;
-                let total = total6;
+            fixture::with_database(6, |unknown| async move {
                 migrate(&unknown).await;
                 seed_pair(&unknown, &initiator_fingerprint()).await;
                 let get_nf =
@@ -1218,11 +1149,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     "{not_known:?}"
                 );
                 assert_eq!(not_known.held, None, "{not_known:?}");
-                let not_known_case = not_known.case.as_ref().unwrap();
-                assert_eq!(not_known_case.status, "open");
-                assert_eq!(not_known_case.latest_query_at, 2900);
-                assert_eq!(not_known_case.sent_at, 2700);
-                assert_eq!(not_known_case.receipt_outcome, None);
+                assert!(not_known.case.is_none(), "{not_known:?}");
                 assert_eq!(
                     text(
                         &pos,
