@@ -1,4 +1,4 @@
-use crate::agent_ai_transport::AiTransport;
+use crate::agent_ai_transport::{AiTransport, generate_json};
 use crate::agent_supplementary_menu::{
     ApprovedByScope, CONTEXT_COMPANY, CONTEXT_ROLES, CONTEXT_USER, MENU_MONEY_READ_PERMISSION,
     MENU_PUBLISH_PERMISSION, approved_for, parse_roles, permission_set, sanitize, single_header,
@@ -11,19 +11,27 @@ use erpx_agent_server::public::menu_generation::{
 use erpx_agent_server::public::menu_generation_http::{
     MenuGenerationContext, MenuGenerationHttpBackend, MenuGenerationHttpFuture,
     MenuGenerationHttpRequest, MenuGenerationHttpTarget, generate_http,
-    menu_generation_http_router,
+    generate_workspace_http, menu_generation_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
-    FieldAccess, MenuDefinition, MenuDefinitionState, MenuDraftRecord, MenuFieldKind,
-    MenuGenerationRecord, MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError,
-    SupplementaryMenuPorts, parse_menu_definition,
+    ApprovedFields, FieldAccess, MenuDefinition, MenuDefinitionState, MenuDraftRecord,
+    MenuFieldKind, MenuGenerationRecord, MenuPublishGate, PgSupplementaryMenu,
+    SupplementaryMenuError, SupplementaryMenuPorts, parse_menu_definition,
 };
-use erpx_agent_server::public::transport::{AiEndpoint, AiMessage, generate_provider_json};
+use erpx_agent_server::public::transport::{AiEndpoint, AiMessage};
+use erpx_agent_server::public::workspace_generation::{
+    PgWorkspaceGeneration, WORKSPACE_GENERATION_FEATURE, WorkspaceDraftRecord,
+    WorkspaceGenerationError, WorkspaceGenerationInput,
+    WorkspaceGenerationRecord, WorkspaceGenerationStore,
+};
+use erpx_agent_server::public::workspace_revision::{PgWorkspaceRevision, WorkspaceDocument};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
 fn unavailable() -> BusinessError {
@@ -54,7 +62,7 @@ impl MenuGenerationTransport for MenuTransport {
     ) -> MenuGenerationTransportFuture<'a> {
         Box::pin(async move {
             let mut transport = AiTransport::new(self.pool.clone()).map_err(|_| unavailable())?;
-            generate_provider_json(&mut transport, endpoint, messages, max_tokens)
+            generate_json(&mut transport, endpoint, messages, max_tokens)
                 .await
                 .map_err(into_business)
         })
@@ -211,32 +219,11 @@ fn effective_field_access(
     }
 }
 
-struct DeferredTx {
-    connection: sqlx::Transaction<'static, sqlx::Postgres>,
-}
-
-impl DeferredTx {
-    async fn begin(pool: &DatabasePool) -> Result<Self, SupplementaryMenuError> {
-        Ok(Self {
-            connection: pool.raw().begin().await?,
-        })
+fn generation_menu(mut source_menu: MenuDefinition) -> MenuDefinition {
+    for field in &mut source_menu.fields {
+        field.default = None;
     }
-
-    async fn finish<T>(
-        self,
-        result: Result<T, SupplementaryMenuError>,
-    ) -> Result<T, SupplementaryMenuError> {
-        match result {
-            Ok(value) => {
-                self.connection.commit().await?;
-                Ok(value)
-            }
-            Err(error) => {
-                let _ = self.connection.rollback().await;
-                Err(error)
-            }
-        }
-    }
+    source_menu
 }
 
 pub struct DeferredPgSupplementaryMenu {
@@ -257,12 +244,18 @@ impl SupplementaryMenuPorts for DeferredPgSupplementaryMenu {
         menu_id: &str,
         company_id: &str,
     ) -> Result<Option<MenuDefinition>, Self::Error> {
-        let mut tx = DeferredTx::begin(&self.pool).await?;
-        let result = {
-            let mut ports = PgSupplementaryMenu::new(&mut tx.connection);
-            ports.published(menu_id, company_id).await
-        };
-        tx.finish(result).await
+        let menu_id = menu_id.to_owned();
+        let company_id = company_id.to_owned();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let menu_id = menu_id.clone();
+                let company_id = company_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                    ports.published(&menu_id, &company_id).await
+                })
+            })
+            .await
     }
 
     async fn pending_review(
@@ -270,12 +263,18 @@ impl SupplementaryMenuPorts for DeferredPgSupplementaryMenu {
         menu_id: &str,
         company_id: &str,
     ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error> {
-        let mut tx = DeferredTx::begin(&self.pool).await?;
-        let result = {
-            let mut ports = PgSupplementaryMenu::new(&mut tx.connection);
-            ports.pending_review(menu_id, company_id).await
-        };
-        tx.finish(result).await
+        let menu_id = menu_id.to_owned();
+        let company_id = company_id.to_owned();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let menu_id = menu_id.clone();
+                let company_id = company_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                    ports.pending_review(&menu_id, &company_id).await
+                })
+            })
+            .await
     }
 
     async fn save_pending_review(
@@ -283,12 +282,18 @@ impl SupplementaryMenuPorts for DeferredPgSupplementaryMenu {
         draft: &MenuDefinition,
         gate: &MenuPublishGate,
     ) -> Result<(), Self::Error> {
-        let mut tx = DeferredTx::begin(&self.pool).await?;
-        let result = {
-            let mut ports = PgSupplementaryMenu::new(&mut tx.connection);
-            ports.save_pending_review(draft, gate).await
-        };
-        tx.finish(result).await
+        let draft = draft.clone();
+        let gate = gate.clone();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let draft = draft.clone();
+                let gate = gate.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                    ports.save_pending_review(&draft, &gate).await
+                })
+            })
+            .await
     }
 
     async fn save_published(
@@ -296,21 +301,31 @@ impl SupplementaryMenuPorts for DeferredPgSupplementaryMenu {
         definition: &MenuDefinition,
         gate: &MenuPublishGate,
     ) -> Result<(), Self::Error> {
-        let mut tx = DeferredTx::begin(&self.pool).await?;
-        let result = {
-            let mut ports = PgSupplementaryMenu::new(&mut tx.connection);
-            ports.save_published(definition, gate).await
-        };
-        tx.finish(result).await
+        let definition = definition.clone();
+        let gate = gate.clone();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let definition = definition.clone();
+                let gate = gate.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                    ports.save_published(&definition, &gate).await
+                })
+            })
+            .await
     }
 
     async fn save_draft(&mut self, draft: &MenuDraftRecord) -> Result<(), Self::Error> {
-        let mut tx = DeferredTx::begin(&self.pool).await?;
-        let result = {
-            let mut ports = PgSupplementaryMenu::new(&mut tx.connection);
-            ports.save_draft(draft).await
-        };
-        tx.finish(result).await
+        let draft = draft.clone();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let draft = draft.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                    ports.save_draft(&draft).await
+                })
+            })
+            .await
     }
 
     async fn load_draft(
@@ -318,12 +333,179 @@ impl SupplementaryMenuPorts for DeferredPgSupplementaryMenu {
         menu_id: &str,
         company_id: &str,
     ) -> Result<Option<MenuDraftRecord>, Self::Error> {
-        let mut tx = DeferredTx::begin(&self.pool).await?;
-        let result = {
-            let mut ports = PgSupplementaryMenu::new(&mut tx.connection);
-            ports.load_draft(menu_id, company_id).await
-        };
-        tx.finish(result).await
+        let menu_id = menu_id.to_owned();
+        let company_id = company_id.to_owned();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let menu_id = menu_id.clone();
+                let company_id = company_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                    ports.load_draft(&menu_id, &company_id).await
+                })
+            })
+            .await
+    }
+}
+
+async fn verified_field_access(
+    store: &mut DeferredPgSupplementaryMenu,
+    source: &Value,
+    approved: &BTreeSet<String>,
+    company_id: &str,
+    roles: &BTreeSet<String>,
+    money_read: bool,
+) -> Result<BTreeMap<String, FieldAccess>, BusinessError> {
+    let parsed_source = parse_menu_definition(source, approved).ok();
+    let published_access = match &parsed_source {
+        Some(parsed) => {
+            let stored = store
+                .published(&parsed.id, company_id)
+                .await
+                .map_err(into_business)?;
+            match stored {
+                Some(stored)
+                    if stored.id == parsed.id
+                        && stored.company_id == company_id
+                        && stored.state == MenuDefinitionState::Published =>
+                {
+                    Some(published_field_access(&stored, parsed, roles, money_read))
+                }
+                Some(_) => Some(BTreeMap::new()),
+                None => None,
+            }
+        }
+        None => None,
+    };
+    let client_access = generation_field_access(source, approved, company_id, roles, money_read);
+    Ok(effective_field_access(client_access, published_access))
+}
+
+fn workspace_revision_current(
+    stored: &WorkspaceDocument,
+    candidate: &WorkspaceDocument,
+    company_id: &str,
+    menu_id: &str,
+) -> bool {
+    stored.company_id == company_id
+        && candidate.company_id == company_id
+        && stored.menu_id == menu_id
+        && candidate.menu_id == menu_id
+        && stored.id == candidate.id
+        && stored.version == candidate.version
+        && stored.content_hash() == candidate.content_hash()
+}
+
+fn provenance_bounded(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= 180
+        && !value.chars().any(char::is_control)
+}
+
+fn workspace_draft_value(
+    draft: &WorkspaceDraftRecord,
+    menu_version: i64,
+) -> Result<Value, BusinessError> {
+    let provenance = &draft.provenance;
+    let connection_valid = match provenance.connection_id.as_deref() {
+        None => true,
+        Some(value) => provenance_bounded(value),
+    };
+    let valid = matches!(
+        provenance.funding.as_str(),
+        "erpx" | "byok" | "local" | "simulation"
+    ) && provenance_bounded(&provenance.snapshot_id)
+        && provenance_bounded(&provenance.provider)
+        && provenance_bounded(&provenance.model)
+        && provenance.feature == WORKSPACE_GENERATION_FEATURE
+        && provenance.source_version == draft.definition.version
+        && provenance.menu_version == menu_version
+        && connection_valid
+        && draft.definition.state == MenuDefinitionState::Draft;
+    if !valid {
+        return Err(unavailable());
+    }
+    let mut projected = serde_json::Map::new();
+    projected.insert(
+        "snapshotId".to_owned(),
+        Value::String(provenance.snapshot_id.clone()),
+    );
+    projected.insert(
+        "funding".to_owned(),
+        Value::String(provenance.funding.as_str().to_owned()),
+    );
+    projected.insert(
+        "provider".to_owned(),
+        Value::String(provenance.provider.clone()),
+    );
+    projected.insert("model".to_owned(), Value::String(provenance.model.clone()));
+    projected.insert(
+        "feature".to_owned(),
+        Value::String(provenance.feature.clone()),
+    );
+    projected.insert(
+        "connectionId".to_owned(),
+        match &provenance.connection_id {
+            Some(value) => Value::String(value.clone()),
+            None => Value::Null,
+        },
+    );
+    projected.insert("revision".to_owned(), Value::from(provenance.revision));
+    projected.insert(
+        "settingsVersion".to_owned(),
+        Value::from(provenance.settings_version),
+    );
+    projected.insert(
+        "sourceVersion".to_owned(),
+        Value::from(provenance.source_version),
+    );
+    projected.insert("menuVersion".to_owned(), Value::from(provenance.menu_version));
+    let mut root = serde_json::Map::new();
+    root.insert(
+        "definition".to_owned(),
+        serde_json::to_value(&draft.definition).map_err(|_| unavailable())?,
+    );
+    root.insert("provenance".to_owned(), Value::Object(projected));
+    Ok(Value::Object(root))
+}
+
+pub struct DeferredPgWorkspaceGeneration {
+    pool: DatabasePool,
+    actor_id: String,
+    money_read: bool,
+}
+
+impl DeferredPgWorkspaceGeneration {
+    pub fn new(pool: DatabasePool, actor_id: impl Into<String>, money_read: bool) -> Self {
+        Self {
+            pool,
+            actor_id: actor_id.into(),
+            money_read,
+        }
+    }
+}
+
+impl WorkspaceGenerationStore for DeferredPgWorkspaceGeneration {
+    type Error = WorkspaceGenerationError;
+
+    async fn save_workspace_draft(
+        &mut self,
+        draft: &WorkspaceDraftRecord,
+    ) -> Result<(), Self::Error> {
+        let draft = draft.clone();
+        let actor_id = self.actor_id.clone();
+        let money_read = self.money_read;
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let draft = draft.clone();
+                let actor_id = actor_id.clone();
+                Box::pin(async move {
+                    let mut ports =
+                        PgWorkspaceGeneration::new(&mut *connection, actor_id, money_read);
+                    ports.save_workspace_draft(&draft).await
+                })
+            })
+            .await
     }
 }
 
@@ -372,6 +554,74 @@ impl MenuGenerationHttpBackendImpl {
         self.transport = Some(transport);
         self
     }
+
+    pub async fn generate_workspace(
+        &self,
+        holding_slug: &str,
+        headers: &HeaderMap,
+        key: &str,
+        source_menu: MenuDefinition,
+        source_document: WorkspaceDocument,
+        instruction: String,
+        synthetic_row_count: usize,
+    ) -> Result<WorkspaceGenerationRecord, BusinessError> {
+        let verified = verified_generation_scope(headers)?;
+        let pool = self
+            .holdings
+            .get(holding_slug)
+            .ok_or_else(unavailable)?
+            .clone();
+        let company_id = verified.company_id.clone();
+        let permissions = permission_set(headers)?;
+        if !permissions.contains(MENU_PUBLISH_PERMISSION) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "MENU_GENERATION_PUBLISH_PERMISSION_REQUIRED",
+                "Generating a supplementary workspace draft requires menu publish permission.",
+            ));
+        }
+        let roles = parse_roles(single_header(headers, CONTEXT_ROLES)?)?;
+        let approved = approved_for(&self.approved_extension_fields, holding_slug, &company_id);
+        let money_read = generation_money_read(&permissions);
+        let source = serde_json::to_value(&source_menu).map_err(|_| unavailable())?;
+        let mut store = DeferredPgSupplementaryMenu::new(pool.clone());
+        let field_access = verified_field_access(
+            &mut store,
+            &source,
+            &approved,
+            &company_id,
+            &roles,
+            money_read,
+        )
+        .await?;
+        let source_menu = generation_menu(source_menu);
+        let input = WorkspaceGenerationInput {
+            holding_id: holding_id(&pool).await?,
+            company_id: company_id.clone(),
+            branch_id: verified.branch_id.clone(),
+            request_id: key.to_owned(),
+            source_menu,
+            source_document,
+            field_access,
+            money_read,
+            approved_extension_fields: approved,
+            instruction,
+            synthetic_row_count,
+        };
+        let mut generation = PgMenuGeneration::new(
+            pool.clone(),
+            company_id,
+            holding_slug.to_owned(),
+            self.env.clone(),
+            self.credential_keys.clone(),
+            Arc::new(MenuTransport { pool: pool.clone() }),
+        );
+        let mut workspace_store =
+            DeferredPgWorkspaceGeneration::new(pool, verified.actor_id.clone(), money_read);
+        generate_workspace_http(&mut generation, &mut workspace_store, &input)
+            .await
+            .map_err(into_business)
+    }
 }
 
 impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
@@ -396,35 +646,15 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
             );
             let money_read = generation_money_read(&permissions);
             let mut store = DeferredPgSupplementaryMenu::new(pool.clone());
-            let parsed_source = parse_menu_definition(&request.input.source, &approved).ok();
-            let published_access = match &parsed_source {
-                Some(source) => {
-                    let stored = store
-                        .published(&source.id, &company_id)
-                        .await
-                        .map_err(into_business)?;
-                    match stored {
-                        Some(stored)
-                            if stored.id == source.id
-                                && stored.company_id == company_id
-                                && stored.state == MenuDefinitionState::Published =>
-                        {
-                            Some(published_field_access(&stored, source, &roles, money_read))
-                        }
-                        Some(_) => Some(BTreeMap::new()),
-                        None => None,
-                    }
-                }
-                None => None,
-            };
-            let client_access = generation_field_access(
+            let field_access = verified_field_access(
+                &mut store,
                 &request.input.source,
                 &approved,
                 &company_id,
                 &roles,
                 money_read,
-            );
-            let field_access = effective_field_access(client_access, published_access);
+            )
+            .await?;
             let context = MenuGenerationContext {
                 actor_id: Some(verified.actor_id.clone()),
                 approved_extension_fields: approved.clone(),
@@ -451,6 +681,116 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 .map_err(into_business)
         })
     }
+
+    fn generate_workspace_draft<'a>(
+        &'a self,
+        request: MenuGenerationHttpRequest<'a>,
+        document: Value,
+    ) -> MenuGenerationHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let verified = verified_generation_scope(request.headers)?;
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let company_id = verified.company_id.clone();
+            let permissions = permission_set(request.headers)?;
+            if !permissions.contains(MENU_PUBLISH_PERMISSION) {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "MENU_GENERATION_PUBLISH_PERMISSION_REQUIRED",
+                    "Generating a supplementary workspace draft requires menu publish permission.",
+                ));
+            }
+            let approved = approved_for(
+                &self.approved_extension_fields,
+                request.holding_slug,
+                &company_id,
+            );
+            let wire_menu = parse_menu_definition(&request.input.source, &approved)?;
+            if wire_menu.company_id != company_id {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "MENU_GENERATION_REQUEST_COMPANY_MISMATCH",
+                    "The supplementary menu belongs to another Company scope.",
+                ));
+            }
+            let document = WorkspaceDocument::parse(&document)?;
+            if document.company_id != company_id || document.menu_id != wire_menu.id {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "MENU_GENERATION_REQUEST_COMPANY_MISMATCH",
+                    "The supplementary workspace belongs to another Company scope.",
+                ));
+            }
+            let mut store = DeferredPgSupplementaryMenu::new(pool.clone());
+            let stored_menu = store
+                .published(&wire_menu.id, &company_id)
+                .await
+                .map_err(into_business)?;
+            let stored_menu = stored_menu
+                .filter(|stored| {
+                    stored.id == wire_menu.id
+                        && stored.company_id == company_id
+                        && stored.version == wire_menu.version
+                        && stored.state == MenuDefinitionState::Published
+                })
+                .ok_or_else(|| {
+                    BusinessError::new(
+                        FailureKind::Forbidden,
+                        "MENU_GENERATION_WORKSPACE_MENU_NOT_PUBLISHED",
+                        "Generate a supplementary workspace draft only for the published menu revision.",
+                    )
+                })?;
+            let approved_fields =
+                ApprovedFields::new(approved.iter().cloned());
+            document.validate(&stored_menu, &approved_fields)?;
+            let workspace_id = document.id.clone();
+            let version = document.version;
+            let revision_company = company_id.clone();
+            let stored_revision = PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let company_id = revision_company.clone();
+                    let workspace_id = workspace_id.clone();
+                    Box::pin(async move {
+                        let mut revisions = PgWorkspaceRevision::new(&mut *connection);
+                        revisions
+                            .revision(&company_id, &workspace_id, version)
+                            .await
+                    })
+                })
+                .await
+                .map_err(into_business)?;
+            if let Some(stored_revision) = stored_revision {
+                if !workspace_revision_current(
+                    &stored_revision.document,
+                    &document,
+                    &company_id,
+                    &stored_menu.id,
+                ) {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "MENU_GENERATION_WORKSPACE_REVISION_STALE",
+                        "The supplementary workspace draft changed. Reload and review before generating.",
+                    ));
+                }
+            }
+            let menu_version = stored_menu.version;
+            let record = MenuGenerationHttpBackendImpl::generate_workspace(
+                self,
+                request.holding_slug,
+                request.headers,
+                request.key,
+                stored_menu,
+                document,
+                request.input.instruction.clone(),
+                request.input.synthetic_row_count,
+            )
+            .await?;
+            workspace_draft_value(&record.draft, menu_version)
+        })
+    }
 }
 
 pub fn supplementary_menu_generation_router(
@@ -473,14 +813,28 @@ pub fn supplementary_menu_generation_router(
 #[cfg(test)]
 mod tests {
     use super::{
-        MenuGenerationHttpBackendImpl, effective_field_access, generation_field_access,
-        generation_money_read, intersect_field_access, published_field_access,
-        verified_generation_scope,
+        MenuGenerationHttpBackendImpl, MenuGenerationTransport, MenuGenerationTransportFuture,
+        MenuTransport, PgMenuGeneration, effective_field_access, generation_field_access,
+        generation_menu, generation_money_read, intersect_field_access, published_field_access,
+        verified_generation_scope, workspace_draft_value, workspace_revision_current,
     };
     use crate::agent_supplementary_menu::sanitize;
-    use erpx_agent_server::public::supplementary_menu::{ApprovedFields, project_schema};
+    use erpx_agent_server::public::guided_intake_ports::AiProviderEnv;
+    use erpx_agent_server::public::providers::AiProtocol;
+    use erpx_agent_server::public::supplementary_menu::{
+        ApprovedFields, MenuGenerationPorts, project_schema,
+    };
+    use erpx_agent_server::public::transport::{
+        AiEndpoint, AiMessage, AiMessageContent, AiRole, GeneratedJson,
+    };
+    use erpx_agent_server::public::workspace_generation::{
+        WorkspaceGenerationInput, workspace_generation_messages_with_key,
+        workspace_generation_request_with_key,
+    };
+    use erpx_agent_server::public::workspace_revision::WorkspaceDocument;
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
 
     fn set(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
@@ -679,6 +1033,66 @@ mod tests {
     }
 
     #[test]
+    fn generation_menu_clears_stored_defaults_before_projection() {
+        use erpx_agent_server::public::supplementary_menu::parse_menu_definition;
+        let mut stored = source();
+        stored["state"] = json!("published");
+        stored["fields"][0]["default"] = json!("live-note-value-918273");
+        stored["fields"][2]["default"] = json!("live-audit-value-918273");
+        let stored_menu = parse_menu_definition(&stored, &approved()).unwrap();
+        assert!(stored_menu.fields.iter().any(|field| field.default.is_some()));
+        let generation = generation_menu(stored_menu.clone());
+        assert!(generation.fields.iter().all(|field| field.default.is_none()));
+        assert_eq!(generation.id, stored_menu.id);
+        assert_eq!(generation.company_id, stored_menu.company_id);
+        assert_eq!(generation.version, stored_menu.version);
+        assert_eq!(generation.state, stored_menu.state);
+        assert_eq!(
+            generation
+                .fields
+                .iter()
+                .map(|field| (field.name.as_str(), field.extension_field.as_str()))
+                .collect::<Vec<_>>(),
+            stored_menu
+                .fields
+                .iter()
+                .map(|field| (field.name.as_str(), field.extension_field.as_str()))
+                .collect::<Vec<_>>()
+        );
+        let approved_fields = ApprovedFields::new(approved());
+        let document = WorkspaceDocument::parse(&json!({
+            "id": "workspace-shift",
+            "companyId": "co-1",
+            "title": "Shift workspace",
+            "version": 1,
+            "state": "draft",
+            "menuId": "menu-shift",
+            "pages": [{
+                "id": "page-main",
+                "title": "Main",
+                "route": "ext/shift",
+                "children": [{
+                    "id": "node-bound",
+                    "component": "menu_field_value",
+                    "field": "note",
+                    "label": "Note",
+                    "props": {"field": "note", "label": "Note", "show_empty": false}
+                }]
+            }]
+        }))
+        .unwrap();
+        document.validate(&generation, &approved_fields).unwrap();
+        let access =
+            generation_field_access(&stored, &approved(), "co-1", &set(&["managers"]), true);
+        let projected = project_schema(&generation, &approved_fields, &access, true).unwrap();
+        assert!(projected.fields.iter().all(|field| field.default.is_none()));
+        let payload = serde_json::to_string(&projected).unwrap();
+        for forbidden in ["live-note-value-918273", "live-audit-value-918273"] {
+            assert!(!payload.contains(forbidden), "{forbidden} in {payload}");
+        }
+    }
+
+    #[test]
     fn published_access_ignores_client_audience_and_kind_tampering() {
         use erpx_agent_server::public::supplementary_menu::parse_menu_definition;
         let stored = parse_menu_definition(&source(), &approved()).unwrap();
@@ -856,5 +1270,413 @@ mod tests {
             backend.approved_extension_fields,
             BTreeMap::from([(("acme".to_owned(), "co-1".to_owned()), set(&["shift.note"]))])
         );
+    }
+
+    struct CapturingTransport {
+        seen: Arc<Mutex<Vec<(String, i64, String)>>>,
+    }
+
+    impl MenuGenerationTransport for CapturingTransport {
+        fn generate<'a>(
+            &'a self,
+            endpoint: &'a AiEndpoint,
+            messages: &'a [AiMessage],
+            max_tokens: i64,
+        ) -> MenuGenerationTransportFuture<'a> {
+            let user = messages
+                .iter()
+                .find_map(|message| match &message.content {
+                    AiMessageContent::Text(text) if message.role == AiRole::User => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            self.seen.lock().unwrap().push((
+                endpoint.protocol.as_str().to_owned(),
+                max_tokens,
+                user,
+            ));
+            Box::pin(async move {
+                Ok(GeneratedJson {
+                    result: json!({"ok": true}),
+                    input_tokens: 3,
+                    output_tokens: 2,
+                })
+            })
+        }
+    }
+
+    fn lazy_pool() -> erpx_platform_runtime_server::public::postgres::DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config =
+            DatabaseConfig::from_url("postgres://unused.invalid/agent_menu_generation_capture")
+                .unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn menu_transport_preserves_outbound_rejection() {
+        let transport = MenuTransport { pool: lazy_pool() };
+        let endpoint = AiEndpoint::new("http://127.0.0.1:9/v1", "fixture-model");
+        let messages = vec![AiMessage::user("Bearer abcdefghijklmnop")];
+        let error = transport
+            .generate(&endpoint, &messages, 1_000)
+            .await
+            .expect_err("guard rejection");
+        assert_eq!(error.code, "AI_OUTBOUND_REJECTED");
+    }
+
+    fn workspace_input() -> (WorkspaceGenerationInput, Vec<AiMessage>) {
+        use erpx_agent_server::public::supplementary_menu::parse_menu_definition;
+        let mut with_default = source();
+        with_default["fields"][0]["default"] = json!("live-note-value-918273");
+        let menu = parse_menu_definition(&with_default, &approved()).unwrap();
+        let approved_fields = ApprovedFields::new(approved());
+        let document = WorkspaceDocument::parse(&json!({
+            "id": "workspace-shift",
+            "companyId": "co-1",
+            "title": "Shift workspace",
+            "version": 1,
+            "state": "draft",
+            "menuId": "menu-shift",
+            "pages": [{
+                "id": "page-main",
+                "title": "Main",
+                "route": "ext/shift",
+                "children": [{
+                    "id": "node-bound",
+                    "component": "menu_field_value",
+                    "field": "note",
+                    "label": "Note",
+                    "props": {"field": "note", "label": "Note", "show_empty": false}
+                }]
+            }]
+        }))
+        .unwrap();
+        document.validate(&menu, &approved_fields).unwrap();
+        let access = generation_field_access(
+            &with_default,
+            &approved(),
+            "co-1",
+            &set(&["managers"]),
+            true,
+        );
+        let input = WorkspaceGenerationInput {
+            holding_id: "holding-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            request_id: "req-1".to_owned(),
+            source_menu: menu.clone(),
+            source_document: document,
+            field_access: access.clone(),
+            money_read: true,
+            approved_extension_fields: approved(),
+            instruction: "Add a compact cost summary section.".to_owned(),
+            synthetic_row_count: 0,
+        };
+        let projected = project_schema(&menu, &approved_fields, &access, true).unwrap();
+        let messages = workspace_generation_messages_with_key(&input, &projected, &[], None);
+        (input, messages)
+    }
+
+    #[tokio::test]
+    async fn workspace_schema_only_request_reaches_all_three_provider_adapters() {
+        let (input, messages) = workspace_input();
+        assert_eq!(input.company_id, "co-1");
+        for protocol in [
+            AiProtocol::ChatCompletions,
+            AiProtocol::Responses,
+            AiProtocol::Messages,
+        ] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut generation = PgMenuGeneration::new(
+                lazy_pool(),
+                "co-1",
+                "acme",
+                AiProviderEnv::default(),
+                None,
+                Arc::new(CapturingTransport { seen: seen.clone() }),
+            );
+            let mut endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+            endpoint.protocol = protocol;
+            let generated = generation.generate(&endpoint, &messages).await.unwrap();
+            assert_eq!(generated.result, json!({"ok": true}));
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let (captured_protocol, max_tokens, user) = &seen[0];
+            assert_eq!(captured_protocol, protocol.as_str());
+            assert_eq!(*max_tokens, 2_000);
+            let payload: Value = serde_json::from_str(user).unwrap();
+            assert_eq!(payload["workspaceId"], json!("workspace-shift"));
+            assert_eq!(payload["menuId"], json!("menu-shift"));
+            assert_eq!(payload["companyId"], json!("co-1"));
+            assert_eq!(payload["syntheticRows"], json!([]));
+            let names: BTreeSet<String> = payload["projectedSchema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field["name"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(names, set(&["cost", "note"]));
+            for forbidden in ["live-note-value-918273", "shift.audit", "\"audit\""] {
+                assert!(!user.contains(forbidden), "{forbidden} in {user}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_live_rows_are_rejected_before_provider_call() {
+        let (input, mut messages) = workspace_input();
+        let projected = project_schema(
+            &input.source_menu,
+            &ApprovedFields::new(approved()),
+            &input.field_access,
+            true,
+        )
+        .unwrap();
+        let mut payload = workspace_generation_request_with_key(&input, &projected, &[], None);
+        payload["syntheticRows"] = json!([{
+            "id": "live-918273",
+            "synthetic": false,
+            "values": {"note": "live-note-value-918273"}
+        }]);
+        messages[1] = AiMessage::user(payload.to_string());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut generation = PgMenuGeneration::new(
+            lazy_pool(),
+            "co-1",
+            "acme",
+            AiProviderEnv::default(),
+            None,
+            Arc::new(CapturingTransport { seen: seen.clone() }),
+        );
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        let error = generation.generate(&endpoint, &messages).await.unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deferred_store_uses_managed_transactions_not_raw_begin() {
+        let source = include_str!("agent_menu_generation.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("DeferredTx"));
+        for verb in ["BEGIN", "COMMIT", "ROLLBACK"] {
+            assert!(
+                !production.contains(&format!("sqlx::query(\"{verb}\")")),
+                "raw {verb} transaction handling returned"
+            );
+        }
+        assert_eq!(
+            production.matches("PgUnitOfWork::new(self.pool.clone())").count(),
+            7
+        );
+    }
+
+    #[test]
+    fn workspace_revision_binding_rejects_tampered_or_foreign_document() {
+        let stored = WorkspaceDocument::parse(&json!({
+            "id": "workspace-shift",
+            "companyId": "co-1",
+            "title": "Shift workspace",
+            "version": 1,
+            "state": "draft",
+            "menuId": "menu-shift",
+            "pages": [{
+                "id": "page-main",
+                "title": "Main",
+                "route": "ext/shift",
+                "children": [{
+                    "id": "node-bound",
+                    "component": "menu_field_value",
+                    "field": "note",
+                    "label": "Note",
+                    "props": {"field": "note", "label": "Note", "show_empty": false}
+                }]
+            }]
+        }))
+        .unwrap();
+        assert!(workspace_revision_current(
+            &stored,
+            &stored.clone(),
+            "co-1",
+            "menu-shift"
+        ));
+        let mut tampered = stored.clone();
+        tampered.title = "Tampered workspace".to_owned();
+        assert!(!workspace_revision_current(
+            &stored,
+            &tampered,
+            "co-1",
+            "menu-shift"
+        ));
+        let mut foreign = stored.clone();
+        foreign.menu_id = "menu-other".to_owned();
+        assert!(!workspace_revision_current(
+            &stored,
+            &foreign,
+            "co-1",
+            "menu-shift"
+        ));
+        assert!(!workspace_revision_current(
+            &stored,
+            &stored,
+            "co-2",
+            "menu-shift"
+        ));
+    }
+
+    #[test]
+    fn workspace_generation_uses_verified_scope_owner_draft_and_pg_store() {
+        let source = include_str!("agent_menu_generation.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("verified_generation_scope(headers)?"));
+        assert!(production.contains("verified_field_access("));
+        assert!(production.contains("PgWorkspaceGeneration::new(&mut *connection, actor_id, money_read)"));
+        assert!(production.contains("generate_workspace_http(&mut generation, &mut workspace_store, &input)"));
+        assert!(!production.contains("generate_workspace_draft(&mut generation, &mut workspace_store, &input)"));
+        assert!(production.contains("DeferredPgWorkspaceGeneration::new(pool, verified.actor_id.clone(), money_read)"));
+    }
+
+    #[test]
+    fn stored_workspace_generation_routes_through_fenced_entry() {
+        let source = include_str!("agent_menu_generation.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("generate_workspace_http, menu_generation_http_router"));
+        let inherent = production
+            .split("pub async fn generate_workspace(")
+            .nth(1)
+            .unwrap()
+            .split("impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl")
+            .next()
+            .unwrap();
+        assert!(inherent.contains("generate_workspace_http(&mut generation, &mut workspace_store, &input)"));
+        assert!(!inherent.contains("generate_workspace_draft(&mut generation"));
+        assert!(inherent.contains("let source_menu = generation_menu(source_menu);"));
+        assert!(inherent.contains("source_menu,"));
+        assert!(inherent.contains("field_access,"));
+    }
+
+    #[test]
+    fn workspace_http_backend_delegates_to_inherent_and_returns_approved_projection() {
+        let source = include_str!("agent_menu_generation.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("fn generate_workspace_draft<'a>("));
+        assert!(production.contains("MenuGenerationHttpBackendImpl::generate_workspace(\n                self,"));
+        assert!(production.contains("document.validate(&stored_menu, &approved_fields)?"));
+        assert!(production.contains("workspace_revision_current("));
+        assert!(production.contains("workspace_draft_value(&record.draft, menu_version)"));
+        assert!(!production.contains("serde_json::to_value(&record.draft.definition)"));
+        let workspace = production
+            .split("fn generate_workspace_draft<'a>(")
+            .last()
+            .unwrap();
+        assert!(workspace.contains("workspace_draft_value(&record.draft, menu_version)"));
+        assert!(!workspace.contains("save_published"));
+    }
+
+    #[test]
+    fn workspace_draft_projection_matches_dioxus_wire_contract() {
+        use erpx_agent_server::public::supplementary_menu::MenuGenerationFunding;
+        use erpx_agent_server::public::workspace_generation::{
+            WORKSPACE_GENERATION_FEATURE, WorkspaceDraftProvenance, WorkspaceDraftRecord,
+        };
+        let definition = WorkspaceDocument::parse(&json!({
+            "id": "workspace-shift",
+            "companyId": "co-1",
+            "title": "Shift workspace",
+            "version": 1,
+            "state": "draft",
+            "menuId": "menu-shift",
+            "pages": [{
+                "id": "page-main",
+                "title": "Main",
+                "route": "ext/shift",
+                "children": [{
+                    "id": "node-bound",
+                    "component": "menu_field_value",
+                    "field": "note",
+                    "label": "Note",
+                    "props": {"field": "note", "label": "Note", "show_empty": false}
+                }]
+            }]
+        }))
+        .unwrap();
+        let provenance = |mutate: &dyn Fn(&mut WorkspaceDraftProvenance)| {
+            let mut provenance = WorkspaceDraftProvenance {
+                snapshot_id: "snap-1".to_owned(),
+                funding: MenuGenerationFunding::Byok,
+                provider: "prov".to_owned(),
+                model: "m1".to_owned(),
+                feature: WORKSPACE_GENERATION_FEATURE.to_owned(),
+                connection_id: None,
+                revision: 3,
+                settings_version: 1,
+                source_version: 1,
+                menu_version: 1,
+            };
+            mutate(&mut provenance);
+            WorkspaceDraftRecord {
+                definition: definition.clone(),
+                provenance,
+            }
+        };
+        let projected = workspace_draft_value(&provenance(&|_| {}), 1).unwrap();
+        let root: BTreeSet<String> = projected.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(root, set(&["definition", "provenance"]));
+        let keys: BTreeSet<String> = projected["provenance"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            keys,
+            set(&[
+                "snapshotId",
+                "funding",
+                "provider",
+                "model",
+                "feature",
+                "connectionId",
+                "revision",
+                "settingsVersion",
+                "sourceVersion",
+                "menuVersion",
+            ])
+        );
+        assert_eq!(projected["provenance"]["funding"], json!("byok"));
+        assert_eq!(projected["provenance"]["feature"], json!("workspace-generation"));
+        assert_eq!(projected["provenance"]["sourceVersion"], json!(1));
+        assert_eq!(projected["provenance"]["menuVersion"], json!(1));
+        assert_eq!(projected["definition"]["id"], json!("workspace-shift"));
+        assert_eq!(projected["definition"]["menuId"], json!("menu-shift"));
+        let payload = projected.to_string();
+        for forbidden in ["requestId", "actorId", "holdingId", "instruction", "apiKey"] {
+            assert!(!payload.contains(forbidden), "{forbidden} in {payload}");
+        }
+        assert!(workspace_draft_value(&provenance(&|value| value.provider.clear()), 1).is_err());
+        assert!(workspace_draft_value(&provenance(&|value| value.model = " ".to_owned()), 1).is_err());
+        assert!(workspace_draft_value(
+            &provenance(&|value| value.feature = "menu-generation".to_owned()),
+            1
+        )
+        .is_err());
+        assert!(workspace_draft_value(
+            &provenance(&|value| value.snapshot_id = "s".repeat(181)),
+            1
+        )
+        .is_err());
+        assert!(workspace_draft_value(&provenance(&|value| value.source_version = 2), 1).is_err());
+        assert!(workspace_draft_value(&provenance(&|value| value.menu_version = 2), 1).is_err());
+        assert!(workspace_draft_value(
+            &provenance(&|value| value.connection_id = Some("c".repeat(181))),
+            1
+        )
+        .is_err());
+        assert!(workspace_draft_value(&provenance(&|_| {}), 2).is_err());
     }
 }

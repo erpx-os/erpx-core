@@ -2,6 +2,10 @@ use crate::application::supplementary_menu::{
     MenuGenerationInput, MenuGenerationPorts, MenuGenerationRecord, SupplementaryMenuPorts,
     generate_menu_draft, parse_menu_definition,
 };
+use crate::application::workspace_generation::{
+    WorkspaceGenerationInput, WorkspaceGenerationRecord, WorkspaceGenerationStore,
+    generate_workspace_draft,
+};
 use crate::domain::schema_projection::FieldAccess;
 use crate::domain::supplementary_menu::{MenuDefinition, MenuField, MenuFieldKind};
 use erpx_platform_runtime_server::public::http_support::{
@@ -58,6 +62,20 @@ pub trait MenuGenerationHttpBackend: Send + Sync {
         &'a self,
         request: MenuGenerationHttpRequest<'a>,
     ) -> MenuGenerationHttpFuture<'a, MenuGenerationRecord>;
+
+    fn generate_workspace_draft<'a>(
+        &'a self,
+        _request: MenuGenerationHttpRequest<'a>,
+        _document: serde_json::Value,
+    ) -> MenuGenerationHttpFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "MENU_GENERATION_WORKSPACE_UNAVAILABLE",
+                "Workspace menu generation is unavailable in this service.",
+            ))
+        })
+    }
 }
 
 pub struct MenuGenerationHttpTarget {
@@ -345,12 +363,26 @@ fn synthetic_payload_bounded(
     true
 }
 
+fn compact(value: &str) -> String {
+    lowered(value)
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .collect()
+}
+
+fn needle_hit(compacted: &str, needle: &str, min: usize) -> bool {
+    let needle = compact(needle);
+    needle.chars().count() >= min && compacted.contains(needle.as_str())
+}
+
 fn instruction_leak_free(
     source: &MenuDefinition,
     access: &BTreeMap<String, FieldAccess>,
     money_read: bool,
     instruction: &str,
 ) -> bool {
+    let instruction = lowered(instruction);
+    let compacted = compact(&instruction);
     for field in &source.fields {
         for tag in field
             .audience
@@ -358,28 +390,447 @@ fn instruction_leak_free(
             .chain(field.read_audience.iter())
             .chain(field.export_audience.iter())
         {
-            if tag.chars().count() >= 4 && instruction.contains(tag.as_str()) {
+            if needle_hit(&compacted, tag, 4) {
                 return false;
             }
         }
         if is_projected(field, access, money_read) {
             continue;
         }
-        if field.label.chars().count() >= 4 && instruction.contains(field.label.as_str()) {
-            return false;
-        }
-        if instruction.contains(field.extension_field.as_str()) {
-            return false;
-        }
-        if access
-            .get(&field.name)
-            .is_some_and(|grant| grant.locked)
-            && instruction.contains(field.name.as_str())
+        if needle_hit(&compacted, &field.label, 4)
+            || needle_hit(&compacted, &field.extension_field, 1)
+            || needle_hit(&compacted, &field.name, 4)
         {
             return false;
         }
     }
     true
+}
+
+fn hex_at(chars: &[char], start: usize, len: usize) -> Option<u32> {
+    if start + len > chars.len() {
+        return None;
+    }
+    let mut value = 0u32;
+    for &character in &chars[start..start + len] {
+        value = value.checked_mul(16)?.checked_add(character.to_digit(16)?)?;
+    }
+    Some(value)
+}
+
+fn unescaped_once(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let character = chars[index];
+        if character == '\\' && index + 1 < chars.len() {
+            let next = chars[index + 1];
+            if matches!(next, 'u' | 'U') {
+                if let Some(parsed) = hex_at(&chars, index + 2, 4).and_then(char::from_u32) {
+                    out.push(parsed);
+                    index += 6;
+                    continue;
+                }
+            }
+            if next == 'x' {
+                if let Some(parsed) = hex_at(&chars, index + 2, 2).and_then(char::from_u32) {
+                    out.push(parsed);
+                    index += 4;
+                    continue;
+                }
+            }
+            out.push(match next {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                other => other,
+            });
+            index += 2;
+            continue;
+        }
+        if character == '&' {
+            let span = 11.min(chars.len() - index);
+            if let Some(end) = chars[index..index + span].iter().position(|&c| c == ';') {
+                let body: String = chars[index + 1..index + end].iter().collect();
+                let parsed = body
+                    .strip_prefix("#x")
+                    .or_else(|| body.strip_prefix("#X"))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| body.strip_prefix('#').and_then(|dec| dec.parse::<u32>().ok()));
+                if let Some(parsed) = parsed.and_then(char::from_u32) {
+                    out.push(parsed);
+                    index += end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(character);
+        index += 1;
+    }
+    out
+}
+
+fn lowered(value: &str) -> String {
+    let mut text = value.to_owned();
+    for _ in 0..3 {
+        let decoded = unescaped_once(&pct_decode(&text));
+        if decoded == text {
+            break;
+        }
+        text = decoded;
+    }
+    let normalized: String = text
+        .chars()
+        .filter(|character| {
+            !matches!(
+                character,
+                '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{00ad}' | '\u{feff}'
+            )
+        })
+        .map(|character| {
+            if ('\u{ff01}'..='\u{ff5e}').contains(&character) {
+                char::from_u32(character as u32 - 0xfee0).unwrap_or(character)
+            } else if character == '\u{3000}' || (character.is_whitespace() && !character.is_ascii())
+            {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    normalized.to_lowercase()
+}
+
+fn handler_shaped(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    for start in 0..chars.len() {
+        if chars[start] != 'o' || chars.get(start + 1) != Some(&'n') {
+            continue;
+        }
+        let mut end = start + 2;
+        while chars.get(end).is_some_and(|c| c.is_ascii_lowercase()) {
+            end += 1;
+        }
+        if end > start + 2 && chars.get(end) == Some(&'=') {
+            return true;
+        }
+    }
+    false
+}
+
+fn executable_text(value: &str) -> bool {
+    let text = lowered(value);
+    let stripped: String = text
+        .chars()
+        .filter(|character| !character.is_whitespace() && !character.is_control())
+        .collect();
+    [
+        "<script",
+        "<iframe",
+        "<svg",
+        "<math",
+        "<object",
+        "<embed",
+        "<form",
+        "<img",
+        "javascript:",
+        "vbscript:",
+        "data:text/html",
+        "data:image/svg",
+        "expression(",
+        "onerror=",
+        "onload=",
+        "onclick=",
+        "onchange=",
+        "oninput=",
+        "onsubmit=",
+        "onmouseover=",
+        "onfocus=",
+        "onanimationstart=",
+        "onpointerdown=",
+        "ontoggle=",
+        "onbegin=",
+        "onfocusin=",
+        "onwheel=",
+        "<details",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern) || stripped.contains(pattern))
+        || handler_shaped(&stripped)
+}
+
+fn credential_shaped(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if lower.contains("bearer ")
+        || lower.contains("bearer\t")
+        || lower.contains("bearer\n")
+        || lower.contains("bearer\r")
+        || lower.contains("-----begin")
+        || [
+            "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-",
+            "xoxr-",
+        ]
+        .iter()
+        .any(|prefix| lower.contains(prefix))
+    {
+        return true;
+    }
+    let mut from = 0;
+    while from < lower.len() {
+        let start = match (
+            lower[from..].find("sk-").map(|at| from + at),
+            lower[from..].find("sk_").map(|at| from + at),
+        ) {
+            (Some(dash), Some(under)) => dash.min(under),
+            (Some(start), None) | (None, Some(start)) => start,
+            (None, None) => break,
+        };
+        let tail = lower[start + 3..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .filter(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 16 {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("akia") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+        from = start + 4;
+    }
+    let mut from = 0;
+    while let Some(scheme) = lower[from..].find("://") {
+        let start = from + scheme;
+        let rest = &lower[start + 3..];
+        let end = rest.find('/').unwrap_or(rest.len());
+        if rest[..end].contains('@') {
+            return true;
+        }
+        from = start + 3;
+    }
+    fn segment(text: &str) -> usize {
+        text.bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+            .count()
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("eyj") {
+        let start = from + at;
+        let first = segment(&lower[start..]);
+        let mut pos = start + first;
+        let mut shaped = first >= 8;
+        for _ in 0..2 {
+            if !shaped || lower.as_bytes().get(pos) != Some(&b'.') {
+                shaped = false;
+                break;
+            }
+            let len = segment(&lower[pos + 1..]);
+            shaped = len >= 8;
+            pos += 1 + len;
+        }
+        if shaped {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("aiza") {
+        let start = from + at + 4;
+        if segment(&lower[start..]) >= 35 {
+            return true;
+        }
+        from = start;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("basic ") {
+        let start = from + at + "basic ".len();
+        let rest = &lower[start..];
+        let token: String = rest
+            .chars()
+            .take_while(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')
+            })
+            .collect();
+        if token.len() >= 16
+            && token
+                .chars()
+                .any(|c| c.is_ascii_digit() || matches!(c, '+' | '/' | '='))
+        {
+            return true;
+        }
+        from = start;
+    }
+    const KEYS: [&str; 38] = [
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "api.key",
+        "api key",
+        "apikey",
+        "access_token",
+        "access-token",
+        "access.token",
+        "access token",
+        "accesskey",
+        "access.key",
+        "access key",
+        "accesskeyid",
+        "auth_token",
+        "auth.token",
+        "auth token",
+        "secret_key",
+        "secret-key",
+        "secret.key",
+        "secret key",
+        "secretkey",
+        "client_secret",
+        "client.secret",
+        "client secret",
+        "private_key",
+        "private.key",
+        "private key",
+        "privatekey",
+        "connectionstring",
+        "connection_string",
+        "dsn",
+        "token",
+        "secret",
+        "authorization",
+        "credential",
+        "credentials",
+    ];
+    KEYS.iter().any(|key| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let after_key = &lower[from + at + key.len()..];
+            let suffix_len = after_key
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                .count();
+            let mut rest = after_key[suffix_len..].trim_start();
+            let quoted_start = rest.starts_with(['"', '\'', '`']);
+            if quoted_start {
+                rest = rest[1..].trim_start();
+            }
+            if rest.starts_with('=') || rest.starts_with(':') {
+                return true;
+            }
+            let value = rest;
+            let token: String = value
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(c, ',' | ';' | '"' | '\''))
+                .collect();
+            let shaped = token.len() >= 24
+                || (token.len() >= 8
+                    && token
+                        .chars()
+                        .any(|c| c.is_ascii_digit() || "-_./+=".contains(c)));
+            let quoted = quoted_start
+                && value
+                    .chars()
+                    .take_while(|c| *c != '"' && *c != '\'' && *c != '`')
+                    .count()
+                    >= 8;
+            if shaped || quoted {
+                return true;
+            }
+            from += at + key.len();
+        }
+        false
+    })
+}
+
+fn row_sample_text(value: &str) -> bool {
+    let lower = lowered(value);
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("synthetic-") {
+        let start = from + at + "synthetic-".len();
+        let run = lower[start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if run >= 4 {
+            return true;
+        }
+        from = start;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("synthetic ") {
+        let start = from + at + "synthetic ".len();
+        let rest = lower[start..].as_bytes();
+        let name = rest
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+            .count();
+        if name > 0
+            && rest.get(name) == Some(&b' ')
+            && rest[name + 1..]
+                .iter()
+                .next()
+                .is_some_and(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+        from = start;
+    }
+    for key in [
+        "\"values\"",
+        "\"rows\"",
+        "\"records\"",
+        "\"submissions\"",
+        "\"syntheticrows\"",
+        "\"samplerows\"",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let mut rest = lower[from + at + key.len()..].trim_start();
+            if rest.starts_with('"') {
+                rest = rest[1..].trim_start();
+            }
+            if rest.starts_with(':') {
+                return true;
+            }
+            from += at + key.len();
+        }
+    }
+    false
+}
+
+fn text_clean(value: &str) -> bool {
+    !executable_text(value)
+        && !credential_shaped(value)
+        && !credential_shaped(&lowered(value))
+        && !row_sample_text(value)
+}
+
+fn input_clean(source: &MenuDefinition, instruction: &str) -> bool {
+    text_clean(instruction)
+        && text_clean(&source.id)
+        && text_clean(&source.company_id)
+        && text_clean(&source.title)
+        && text_clean(&source.storage.collection)
+        && source.fields.iter().all(|field| {
+            text_clean(&field.name)
+                && text_clean(&field.label)
+                && text_clean(&field.extension_field)
+                && field
+                    .audience
+                    .iter()
+                    .chain(field.read_audience.iter())
+                    .chain(field.export_audience.iter())
+                    .all(|tag| text_clean(tag))
+        })
 }
 
 fn parse_generation_input(body: &Value) -> Result<MenuGenerationHttpInput, BusinessError> {
@@ -424,6 +875,25 @@ fn parse_generation_input(body: &Value) -> Result<MenuGenerationHttpInput, Busin
     })
 }
 
+fn parse_generate_body(
+    body: &Value,
+) -> Result<(MenuGenerationHttpInput, Option<Value>), BusinessError> {
+    let object = body.as_object().ok_or_else(invalid)?;
+    let workspace = match object.get("workspaceDraft") {
+        None => None,
+        Some(document) if document.is_object() && source_bounded(document) => {
+            Some(document.clone())
+        }
+        Some(_) => return Err(invalid()),
+    };
+    if workspace.is_some() {
+        let mut stripped = object.clone();
+        stripped.remove("workspaceDraft");
+        return parse_generation_input(&Value::Object(stripped)).map(|input| (input, workspace));
+    }
+    parse_generation_input(body).map(|input| (input, None))
+}
+
 fn require_actor<S: SupplementaryMenuPorts>(
     context: &MenuGenerationContext,
 ) -> Result<(), S::Error> {
@@ -465,6 +935,7 @@ pub async fn generate_http<M: MenuGenerationPorts, S: SupplementaryMenuPorts>(
     }
     if !defaults_free(&source)
         || !core_free(&source)
+        || !input_clean(&source, &input.instruction)
         || !synthetic_payload_bounded(&source, &context.field_access, input.synthetic_row_count)
         || !instruction_leak_free(
             &source,
@@ -491,6 +962,49 @@ pub async fn generate_http<M: MenuGenerationPorts, S: SupplementaryMenuPorts>(
         synthetic_row_count: input.synthetic_row_count,
     };
     generate_menu_draft(generation, store, &generation_input).await
+}
+
+fn workspace_fences_valid(
+    source: &MenuDefinition,
+    field_access: &BTreeMap<String, FieldAccess>,
+    money_read: bool,
+    instruction: &str,
+    synthetic_row_count: usize,
+) -> Result<(), BusinessError> {
+    if !valid_instruction(instruction) || !valid_rows(synthetic_row_count) {
+        return Err(invalid());
+    }
+    if !synthetic_bounds_valid(source, field_access) {
+        return Err(invalid());
+    }
+    if !defaults_free(source)
+        || !core_free(source)
+        || !input_clean(source, instruction)
+        || !synthetic_payload_bounded(source, field_access, synthetic_row_count)
+        || !instruction_leak_free(source, field_access, money_read, instruction)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn workspace_wire_fences_valid(source: &MenuDefinition, instruction: &str) -> bool {
+    defaults_free(source) && core_free(source) && input_clean(source, instruction)
+}
+
+pub async fn generate_workspace_http<G: MenuGenerationPorts, S: WorkspaceGenerationStore>(
+    generation: &mut G,
+    store: &mut S,
+    input: &WorkspaceGenerationInput,
+) -> Result<WorkspaceGenerationRecord, S::Error> {
+    workspace_fences_valid(
+        &input.source_menu,
+        &input.field_access,
+        input.money_read,
+        &input.instruction,
+        input.synthetic_row_count,
+    )?;
+    generate_workspace_draft(generation, store, input).await
 }
 
 pub fn menu_generation_http_router(
@@ -521,7 +1035,9 @@ pub fn menu_generation_http_router(
         })))
 }
 
-async fn decode_generate(request: Request) -> Result<MenuGenerationHttpInput, BusinessError> {
+async fn decode_generate(
+    request: Request,
+) -> Result<(MenuGenerationHttpInput, Option<Value>), BusinessError> {
     if request.uri().query().is_some() {
         return Err(invalid());
     }
@@ -529,7 +1045,7 @@ async fn decode_generate(request: Request) -> Result<MenuGenerationHttpInput, Bu
         .await
         .map_err(|_| invalid())?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    parse_generation_input(&body)
+    parse_generate_body(&body)
 }
 
 fn record_value(record: &MenuGenerationRecord) -> Result<Value, BusinessError> {
@@ -554,18 +1070,31 @@ async fn generate(
         let key = unique_header(&headers, KEY_HEADER)?
             .and_then(|value| CommandKey::new(&value).ok())
             .ok_or_else(invalid)?;
-        let input = decode_generate(request).await?;
-        let record = target
-            .backend
-            .generate(MenuGenerationHttpRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                key: key.as_str(),
-                input,
-            })
-            .await?;
-        Ok(serde_json::json!({"data": record_value(&record)?}))
+        let (input, workspace) = decode_generate(request).await?;
+        let wire_invalid = workspace.is_some()
+            && MenuDefinition::parse(&input.source).is_ok_and(|source| {
+                !workspace_wire_fences_valid(&source, &input.instruction)
+            });
+        let request = MenuGenerationHttpRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            key: key.as_str(),
+            input,
+        };
+        if let Some(document) = workspace {
+            if wire_invalid {
+                return Err(invalid());
+            }
+            let draft = target
+                .backend
+                .generate_workspace_draft(request, document)
+                .await?;
+            Ok(serde_json::json!({"data": {"workspaceDraft": draft}}))
+        } else {
+            let record = target.backend.generate(request).await?;
+            Ok(serde_json::json!({"data": record_value(&record)?}))
+        }
     }
     .await;
     match result {
@@ -648,6 +1177,22 @@ mod tests {
         }
     }
 
+    struct FakeWorkspaceStore {
+        saved: Option<crate::application::workspace_generation::WorkspaceDraftRecord>,
+    }
+
+    impl WorkspaceGenerationStore for FakeWorkspaceStore {
+        type Error = BusinessError;
+
+        async fn save_workspace_draft(
+            &mut self,
+            draft: &crate::application::workspace_generation::WorkspaceDraftRecord,
+        ) -> Result<(), BusinessError> {
+            self.saved = Some(draft.clone());
+            Ok(())
+        }
+    }
+
     struct FakeGeneration {
         resolved: MenuResolvedEndpoint,
         resolve_calls: usize,
@@ -691,6 +1236,7 @@ mod tests {
         store: Arc<tokio::sync::Mutex<FakeStore>>,
         context: Arc<tokio::sync::Mutex<MenuGenerationContext>>,
         keys: Arc<Mutex<Vec<String>>>,
+        workspace_docs: Arc<Mutex<Vec<Value>>>,
     }
 
     impl MenuGenerationHttpBackend for Backend {
@@ -704,6 +1250,95 @@ mod tests {
                 let mut generation = self.generation.lock().await;
                 let mut store = self.store.lock().await;
                 generate_http(&mut *generation, &mut *store, &context, &request.input).await
+            })
+        }
+
+        fn generate_workspace_draft<'a>(
+            &'a self,
+            request: MenuGenerationHttpRequest<'a>,
+            document: serde_json::Value,
+        ) -> MenuGenerationHttpFuture<'a, serde_json::Value> {
+            Box::pin(async move {
+                let context = self.context.lock().await.clone();
+                let source = MenuDefinition::parse(&request.input.source)?;
+                workspace_fences_valid(
+                    &source,
+                    &context.field_access,
+                    context.money_read,
+                    &request.input.instruction,
+                    request.input.synthetic_row_count,
+                )?;
+                self.keys.lock().unwrap().push(request.key.to_owned());
+                self.workspace_docs.lock().unwrap().push(document.clone());
+                Ok(serde_json::json!({
+                    "id": "workspace-draft-1",
+                    "state": "draft",
+                    "document": document,
+                }))
+            })
+        }
+    }
+
+    struct PlainBackend(Backend);
+
+    impl MenuGenerationHttpBackend for PlainBackend {
+        fn generate<'a>(
+            &'a self,
+            request: MenuGenerationHttpRequest<'a>,
+        ) -> MenuGenerationHttpFuture<'a, MenuGenerationRecord> {
+            MenuGenerationHttpBackend::generate(&self.0, request)
+        }
+    }
+
+    struct DelegatingBackend(Backend);
+
+    impl MenuGenerationHttpBackend for DelegatingBackend {
+        fn generate<'a>(
+            &'a self,
+            request: MenuGenerationHttpRequest<'a>,
+        ) -> MenuGenerationHttpFuture<'a, MenuGenerationRecord> {
+            MenuGenerationHttpBackend::generate(&self.0, request)
+        }
+
+        fn generate_workspace_draft<'a>(
+            &'a self,
+            request: MenuGenerationHttpRequest<'a>,
+            document: serde_json::Value,
+        ) -> MenuGenerationHttpFuture<'a, serde_json::Value> {
+            MenuGenerationHttpBackend::generate_workspace_draft(&self.0, request, document)
+        }
+    }
+
+    struct CountingBackend {
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl MenuGenerationHttpBackend for CountingBackend {
+        fn generate<'a>(
+            &'a self,
+            _request: MenuGenerationHttpRequest<'a>,
+        ) -> MenuGenerationHttpFuture<'a, MenuGenerationRecord> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "MENU_GENERATION_WORKSPACE_UNAVAILABLE",
+                    "Workspace menu generation is unavailable in this service.",
+                ))
+            })
+        }
+
+        fn generate_workspace_draft<'a>(
+            &'a self,
+            _request: MenuGenerationHttpRequest<'a>,
+            document: serde_json::Value,
+        ) -> MenuGenerationHttpFuture<'a, serde_json::Value> {
+            Box::pin(async move {
+                *self.calls.lock().unwrap() += 1;
+                Ok(serde_json::json!({
+                    "id": "workspace-draft-1",
+                    "state": "draft",
+                    "document": document,
+                }))
             })
         }
     }
@@ -796,6 +1431,58 @@ mod tests {
         })
     }
 
+    fn workspace_draft_value() -> Value {
+        serde_json::json!({
+            "id": "workspace-shift",
+            "companyId": "company",
+            "title": "Shift workspace",
+            "version": 2,
+            "state": "draft",
+            "menuId": "menu-shift-record",
+            "pages": [{
+                "id": "page-main",
+                "title": "Main",
+                "route": "ext/shift-record",
+                "children": [{
+                    "id": "node-main",
+                    "component": "section",
+                    "children": [{
+                        "id": "node-bound",
+                        "component": "menu_field_value",
+                        "field": "note",
+                        "label": "Note",
+                        "props": {"field": "note", "label": "Note", "show_empty": false}
+                    }]
+                }]
+            }]
+        })
+    }
+
+    fn workspace_input(
+        ctx: &MenuGenerationContext,
+        source_value: Value,
+        instruction: &str,
+        synthetic_row_count: usize,
+    ) -> WorkspaceGenerationInput {
+        WorkspaceGenerationInput {
+            holding_id: ctx.holding_id.clone(),
+            company_id: ctx.company_id.clone(),
+            branch_id: ctx.branch_id.clone(),
+            request_id: ctx.request_id.clone(),
+            source_menu: parse_menu_definition(&source_value, &ctx.approved_extension_fields)
+                .unwrap(),
+            source_document: crate::domain::workspace_document::WorkspaceDocument::parse(
+                &workspace_draft_value(),
+            )
+            .unwrap(),
+            field_access: ctx.field_access.clone(),
+            money_read: ctx.money_read,
+            approved_extension_fields: ctx.approved_extension_fields.clone(),
+            instruction: instruction.to_owned(),
+            synthetic_row_count,
+        }
+    }
+
     fn generate_body(source: Value) -> String {
         serde_json::json!({
             "source": source,
@@ -868,6 +1555,7 @@ mod tests {
             store,
             context,
             keys,
+            workspace_docs: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -1702,6 +2390,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generate_http_rejects_case_and_encoded_unprojected_identifiers_in_instruction_before_generation_ports() {
+        let mut ctx = context();
+        ctx.field_access.insert(
+            "locked_note".to_owned(),
+            FieldAccess {
+                locked: true,
+                readable: true,
+            },
+        );
+        let mut locked_source = source();
+        locked_source["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "locked_note",
+            "label": "Locked Secret Label",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.locked"
+        }));
+        locked_source["fields"][0]["audience"] =
+            Value::Array(vec![serde_json::json!("Managers")]);
+        for instruction in [
+            "Draft the SHIFT.LOCKED menu".to_owned(),
+            "Draft the %73hift.locked menu".to_owned(),
+            "Draft the \u{ff53}\u{ff48}\u{ff49}\u{ff46}\u{ff54}.locked menu".to_owned(),
+            "Draft the locked secret label menu".to_owned(),
+            "Draft the LOCKED_NOTE menu".to_owned(),
+            "Draft a menu for MANAGERS".to_owned(),
+            "Draft the shift . locked menu".to_owned(),
+            "Draft the shift.\tlocked menu".to_owned(),
+            "Draft the locked\nsecret label menu".to_owned(),
+            "Draft the locked  secret  label menu".to_owned(),
+            "Draft the locked _note menu".to_owned(),
+        ] {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: locked_source.clone(),
+                instruction,
+                synthetic_row_count: 2,
+            };
+            let error = generate_http(&mut generation, &mut store, &ctx, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.draft.is_none());
+        }
+        let mut salary_ctx = ctx.clone();
+        salary_ctx
+            .approved_extension_fields
+            .insert("shift.salary_band".to_owned());
+        let mut salary_source = source();
+        salary_source["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "salary_band",
+            "label": "Compensation",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.salary_band"
+        }));
+        for instruction in [
+            "include salary_band",
+            "include salary band",
+            "include salary-band",
+            "include salary.band",
+            "INCLUDE SALARY BAND",
+        ] {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: salary_source.clone(),
+                instruction: instruction.to_owned(),
+                synthetic_row_count: 2,
+            };
+            let error = generate_http(&mut generation, &mut store, &salary_ctx, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.draft.is_none());
+        }
+        let mut generation = fake_generation();
+        let mut store = FakeStore { draft: None };
+        let input = MenuGenerationHttpInput {
+            source: locked_source,
+            instruction: "Draft a shift record menu".to_owned(),
+            synthetic_row_count: 2,
+        };
+        let record = generate_http(&mut generation, &mut store, &ctx, &input)
+            .await
+            .unwrap();
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(generation.resolve_calls, 1);
+        assert_eq!(generation.generate_calls, 1);
+        assert!(store.draft.is_some());
+    }
+
+    #[tokio::test]
     async fn http_generate_rejects_provider_and_record_claims_before_generation_ports() {
         let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
         let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
@@ -1773,5 +2559,706 @@ mod tests {
         assert_eq!(calls(&generation).await, (0, 0));
         assert!(reread_draft(&store).await.is_none());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn generate_http_rejects_executable_secret_and_core_text_before_generation_ports() {
+        let ctx = context();
+        let script_instruction = source();
+        let mut script_label = source();
+        script_label["fields"][0]["label"] = serde_json::json!("<img src=x onerror=alert(1)>");
+        let mut secret_label = source();
+        secret_label["fields"][0]["label"] = serde_json::json!("api_key=prod-value");
+        let mut script_title = source();
+        script_title["title"] = serde_json::json!("javascript:alert(1)");
+        let mut synthetic_label = source();
+        synthetic_label["fields"][0]["label"] = serde_json::json!("synthetic note 1");
+        let cases: Vec<(Value, String)> = vec![
+            (script_instruction.clone(), "<script>alert(1)</script> draft".to_owned()),
+            (source(), "Draft javascript:alert(1) menu".to_owned()),
+            (source(), "%3Cscript%3Ealert(1)".to_owned()),
+            (source(), "Use Bearer abcdefghijklmnop".to_owned()),
+            (source(), "Draft with api_key=prod-value-123456".to_owned()),
+            (source(), "-----BEGIN PRIVATE KEY----- abc".to_owned()),
+            (source(), "Draft api%5fkey%3dprod-value menu".to_owned()),
+            (source(), "Bearer%20abcdefghijklmnop".to_owned()),
+            (source(), "%62earer abcdefghijklmnop".to_owned()),
+            (
+                source(),
+                "Draft \u{ff41}\u{ff50}\u{ff49}\u{ff3f}\u{ff4b}\u{ff45}\u{ff59}\u{ff1d}prod-value menu"
+                    .to_owned(),
+            ),
+            (source(), "Draft <details open ontoggle=alert(1)> menu".to_owned()),
+            (source(), "Draft menu onerror =alert(1)".to_owned()),
+            (source(), "Draft java\tscript:alert(1) menu".to_owned()),
+            (script_label, "Draft a shift record menu".to_owned()),
+            (secret_label, "Draft a shift record menu".to_owned()),
+            (script_title, "Draft a shift record menu".to_owned()),
+            (synthetic_label, "Draft a shift record menu".to_owned()),
+            (
+                source(),
+                "Draft with accessKeyId=prod-value-918273 menu".to_owned(),
+            ),
+            (
+                source(),
+                "Draft with passwordHash=prod-value-918273 menu".to_owned(),
+            ),
+            (source(), "Draft api.key=prod-value menu".to_owned()),
+            (
+                source(),
+                "Draft password \"correct horse battery\" menu".to_owned(),
+            ),
+            (
+                source(),
+                "Draft password prod-value-918273 menu".to_owned(),
+            ),
+            (
+                source(),
+                "Draft pass\u{200b}word=prod-value menu".to_owned(),
+            ),
+            (
+                source(),
+                "Draft \\u0070assword=prod-value menu".to_owned(),
+            ),
+            (
+                source(),
+                "Draft pass&#119;ord=prod-value menu".to_owned(),
+            ),
+            (
+                source(),
+                "Draft eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart918273 menu"
+                    .to_owned(),
+            ),
+            (
+                source(),
+                "Draft rows \"values\":{\"note\":\"PRODUCTION-RECORD-918273\"} menu".to_owned(),
+            ),
+        ];
+        for (value, instruction) in cases {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: value,
+                instruction,
+                synthetic_row_count: 2,
+            };
+            let error = generate_http(&mut generation, &mut store, &ctx, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.draft.is_none());
+        }
+        let mut plain = source();
+        plain["fields"][0]["label"] = serde_json::json!("Token count");
+        let mut generation = fake_generation();
+        let mut store = FakeStore { draft: None };
+        let input = MenuGenerationHttpInput {
+            source: plain,
+            instruction: "Draft a password policy token count menu".to_owned(),
+            synthetic_row_count: 2,
+        };
+        let record = generate_http(&mut generation, &mut store, &ctx, &input)
+            .await
+            .unwrap();
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(generation.resolve_calls, 1);
+        assert_eq!(generation.generate_calls, 1);
+        assert!(store.draft.is_some());
+        let mut core_title = source();
+        core_title["title"] = serde_json::json!("Core payroll");
+        let mut core_label = source();
+        core_label["fields"][0]["label"] = serde_json::json!("Core note");
+        let mut fullwidth_label = source();
+        fullwidth_label["fields"][0]["label"] =
+            serde_json::json!("\u{ff43}\u{ff4f}\u{ff52}\u{ff45} note");
+        for (value, instruction) in [
+            (source(), "Update the core payroll table".to_owned()),
+            (core_title, "Draft a shift record menu".to_owned()),
+            (core_label, "Draft a shift record menu".to_owned()),
+            (fullwidth_label, "Draft a shift record menu".to_owned()),
+        ] {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: value,
+                instruction,
+                synthetic_row_count: 2,
+            };
+            let record = generate_http(&mut generation, &mut store, &ctx, &input)
+                .await
+                .unwrap();
+            assert_eq!(record.draft.definition.version, 2);
+            assert_eq!(generation.resolve_calls, 1);
+            assert_eq!(generation.generate_calls, 1);
+            assert!(store.draft.is_some());
+        }
+    }
+
+    #[test]
+    fn parse_generate_body_selects_only_object_workspace_draft() {
+        let base = serde_json::json!({
+            "source": source(),
+            "instruction": "Draft a shift record menu",
+            "syntheticRowCount": 2
+        });
+        let (input, workspace) = parse_generate_body(&base).unwrap();
+        assert!(workspace.is_none());
+        assert_eq!(input.source, source());
+        let document = serde_json::json!({"menuId": "menu-shift-record", "pages": []});
+        let mut with_draft = base.clone();
+        with_draft["workspaceDraft"] = document.clone();
+        let (input, workspace) = parse_generate_body(&with_draft).unwrap();
+        assert_eq!(workspace.unwrap(), document);
+        assert_eq!(input.source, source());
+        assert_eq!(input.instruction, "Draft a shift record menu");
+        for bad in [
+            serde_json::json!("draft"),
+            serde_json::json!([]),
+            serde_json::json!(null),
+            serde_json::json!(42),
+        ] {
+            let mut claimed = base.clone();
+            claimed["workspaceDraft"] = bad;
+            assert!(parse_generate_body(&claimed).is_err());
+        }
+        let mut extra = with_draft.clone();
+        extra["provider"] = serde_json::json!("evil.example");
+        assert!(parse_generate_body(&extra).is_err());
+        let mut missing_source = with_draft.clone();
+        missing_source.as_object_mut().unwrap().remove("source");
+        assert!(parse_generate_body(&missing_source).is_err());
+        let mut oversize = base.clone();
+        oversize["workspaceDraft"] =
+            serde_json::json!({"blob": "a".repeat(BODY_LIMIT + 1)});
+        assert!(parse_generate_body(&oversize).is_err());
+    }
+
+    #[tokio::test]
+    async fn http_generate_workspace_routes_object_draft_and_rejects_malformed() {
+        let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
+        let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let router = menu_generation_http_router(vec![target(backend(
+            generation.clone(),
+            store.clone(),
+            ctx.clone(),
+            keys.clone(),
+        ))])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        let document = serde_json::json!({
+            "menuId": "menu-shift-record",
+            "pages": [{"id": "page-1", "children": []}]
+        });
+        let mut workspace_body = serde_json::from_str::<Value>(&generate_body(source())).unwrap();
+        workspace_body["workspaceDraft"] = document.clone();
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-workspace", &workspace_body.to_string()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(response["data"]["workspaceDraft"]["id"], "workspace-draft-1");
+        assert_eq!(response["data"]["workspaceDraft"]["state"], "draft");
+        assert_eq!(response["data"]["workspaceDraft"]["document"], document);
+        assert_eq!(calls(&generation).await, (0, 0));
+        assert!(reread_draft(&store).await.is_none());
+        assert_eq!(keys.lock().unwrap().len(), 1);
+        for bad in [
+            serde_json::json!("draft"),
+            serde_json::json!(null),
+            serde_json::json!([]),
+        ] {
+            let mut claimed = workspace_body.clone();
+            claimed["workspaceDraft"] = bad;
+            let (status, response) = http(
+                addr,
+                post(path, "menu-gen-key-workspace-bad", &claimed.to_string()),
+            )
+            .await;
+            assert_eq!(status, 422);
+            assert_eq!(
+                response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID"
+            );
+        }
+        let mut extra = workspace_body.clone();
+        extra["provider"] = serde_json::json!("evil.example");
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-workspace-extra", &extra.to_string()),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID"
+        );
+        let mut missing_instruction = workspace_body.clone();
+        missing_instruction
+            .as_object_mut()
+            .unwrap()
+            .remove("instruction");
+        let (status, response) = http(
+            addr,
+            post(
+                path,
+                "menu-gen-key-workspace-missing",
+                &missing_instruction.to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID"
+        );
+        assert_eq!(calls(&generation).await, (0, 0));
+        assert_eq!(keys.lock().unwrap().len(), 1);
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-normal", &generate_body(source())),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(response["data"]["draft"]["definition"]["version"], 2);
+        assert_eq!(calls(&generation).await, (1, 1));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_generate_workspace_fails_closed_without_backend_override() {
+        let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
+        let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let plain: Arc<dyn MenuGenerationHttpBackend> = Arc::new(PlainBackend(Backend {
+            generation: generation.clone(),
+            store: store.clone(),
+            context: ctx.clone(),
+            keys: keys.clone(),
+            workspace_docs: Arc::new(Mutex::new(Vec::new())),
+        }));
+        let router = menu_generation_http_router(vec![target(plain)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        let mut workspace_body = serde_json::from_str::<Value>(&generate_body(source())).unwrap();
+        workspace_body["workspaceDraft"] =
+            serde_json::json!({"menuId": "menu-shift-record", "pages": []});
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-workspace", &workspace_body.to_string()),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            response["error"]["code"],
+            "MENU_GENERATION_WORKSPACE_UNAVAILABLE"
+        );
+        assert_eq!(calls(&generation).await, (0, 0));
+        assert!(keys.lock().unwrap().is_empty());
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-normal", &generate_body(source())),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(response["data"]["draft"]["definition"]["version"], 2);
+        assert_eq!(calls(&generation).await, (1, 1));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_generate_workspace_reaches_override_through_delegating_wrapper() {
+        let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
+        let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let workspace_docs = Arc::new(Mutex::new(Vec::new()));
+        let delegating: Arc<dyn MenuGenerationHttpBackend> = Arc::new(DelegatingBackend(Backend {
+            generation: generation.clone(),
+            store: store.clone(),
+            context: ctx.clone(),
+            keys: keys.clone(),
+            workspace_docs: workspace_docs.clone(),
+        }));
+        let router = menu_generation_http_router(vec![target(delegating)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        let document = serde_json::json!({
+            "menuId": "menu-shift-record",
+            "pages": [{"id": "page-1", "children": []}]
+        });
+        let mut workspace_body = serde_json::from_str::<Value>(&generate_body(source())).unwrap();
+        workspace_body["workspaceDraft"] = document.clone();
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-workspace", &workspace_body.to_string()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(response["data"]["workspaceDraft"]["id"], "workspace-draft-1");
+        assert_eq!(response["data"]["workspaceDraft"]["document"], document);
+        assert_eq!(workspace_docs.lock().unwrap().len(), 1);
+        assert_eq!(keys.lock().unwrap().len(), 1);
+        assert_eq!(calls(&generation).await, (0, 0));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn generate_workspace_http_applies_leak_and_synthetic_fences_before_generation_ports() {
+        let ctx = context();
+        for min_length in [MAX_SYNTHETIC_MIN_LENGTH + 1, 100_000_000] {
+            let mut bomb = source();
+            bomb["fields"][0]["validation"] = serde_json::json!({"minLength": min_length});
+            let mut generation = fake_generation();
+            generation.result = workspace_draft_value();
+            let mut store = FakeWorkspaceStore { saved: None };
+            let input = workspace_input(&ctx, bomb, "Add a compact hours summary section.", 2);
+            let error = generate_workspace_http(&mut generation, &mut store, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.saved.is_none());
+        }
+        let mut label_named_bomb = source();
+        label_named_bomb["fields"][0]["label"] = serde_json::json!("note");
+        label_named_bomb["fields"][0]["validation"] =
+            serde_json::json!({"minLength": 100_000_000});
+        let mut generation = fake_generation();
+        generation.result = workspace_draft_value();
+        let mut store = FakeWorkspaceStore { saved: None };
+        let input = workspace_input(
+            &ctx,
+            label_named_bomb,
+            "Add a compact hours summary section.",
+            2,
+        );
+        let error = generate_workspace_http(&mut generation, &mut store, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+        assert_eq!(generation.resolve_calls, 0);
+        assert_eq!(generation.generate_calls, 0);
+        assert!(store.saved.is_none());
+        let mut salary_ctx = ctx.clone();
+        salary_ctx
+            .approved_extension_fields
+            .insert("shift.salary_band".to_owned());
+        let mut salary_source = source();
+        salary_source["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "salary_band",
+            "label": "Compensation",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.salary_band"
+        }));
+        for instruction in [
+            "include salary_band",
+            "include salary band",
+            "include salary-band",
+            "include salary.band",
+            "INCLUDE SALARY BAND",
+        ] {
+            let mut generation = fake_generation();
+            generation.result = workspace_draft_value();
+            let mut store = FakeWorkspaceStore { saved: None };
+            let input = workspace_input(&salary_ctx, salary_source.clone(), instruction, 2);
+            let error = generate_workspace_http(&mut generation, &mut store, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID", "{instruction}");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.saved.is_none());
+        }
+        let mut generation = fake_generation();
+        generation.result = workspace_draft_value();
+        let mut store = FakeWorkspaceStore { saved: None };
+        let input = workspace_input(&ctx, source(), "Add a compact hours summary section.", 2);
+        let record = generate_workspace_http(&mut generation, &mut store, &input)
+            .await
+            .unwrap();
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(generation.resolve_calls, 1);
+        assert_eq!(generation.generate_calls, 1);
+        assert!(store.saved.is_some());
+        let mut boundary = source();
+        boundary["fields"][0]["validation"] =
+            serde_json::json!({"minLength": MAX_SYNTHETIC_MIN_LENGTH});
+        let mut generation = fake_generation();
+        generation.result = workspace_draft_value();
+        let mut store = FakeWorkspaceStore { saved: None };
+        let input = workspace_input(&ctx, boundary, "Draft a shift workspace", 2);
+        let record = generate_workspace_http(&mut generation, &mut store, &input)
+            .await
+            .unwrap();
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(generation.resolve_calls, 1);
+        assert_eq!(generation.generate_calls, 1);
+        assert!(store.saved.is_some());
+        let mut locked_ctx = ctx.clone();
+        locked_ctx.field_access.insert(
+            "locked_note".to_owned(),
+            FieldAccess {
+                locked: true,
+                readable: true,
+            },
+        );
+        let mut locked_source = source();
+        locked_source["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "locked_note",
+            "label": "Locked note",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.locked",
+            "validation": {"minLength": MAX_SYNTHETIC_MIN_LENGTH + 1}
+        }));
+        let mut generation = fake_generation();
+        generation.result = workspace_draft_value();
+        let mut store = FakeWorkspaceStore { saved: None };
+        let input = workspace_input(
+            &locked_ctx,
+            locked_source,
+            "Add a compact hours summary section.",
+            2,
+        );
+        let record = generate_workspace_http(&mut generation, &mut store, &input)
+            .await
+            .unwrap();
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(generation.resolve_calls, 1);
+        assert_eq!(generation.generate_calls, 1);
+        assert!(store.saved.is_some());
+    }
+
+    #[tokio::test]
+    async fn http_generate_workspace_applies_leak_and_synthetic_fences_before_backend() {
+        let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
+        let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let workspace_docs = Arc::new(Mutex::new(Vec::new()));
+        ctx.lock()
+            .await
+            .approved_extension_fields
+            .insert("shift.salary_band".to_owned());
+        let backend: Arc<dyn MenuGenerationHttpBackend> = Arc::new(Backend {
+            generation: generation.clone(),
+            store: store.clone(),
+            context: ctx.clone(),
+            keys: keys.clone(),
+            workspace_docs: workspace_docs.clone(),
+        });
+        let router = menu_generation_http_router(vec![target(backend)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        let document = serde_json::json!({
+            "menuId": "menu-shift-record",
+            "pages": [{"id": "page-1", "children": []}]
+        });
+        let mut salary_source = source();
+        salary_source["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "salary_band",
+            "label": "Compensation",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.salary_band"
+        }));
+        for instruction in ["include salary band", "include salary-band", "INCLUDE SALARY BAND"] {
+            let body = serde_json::json!({
+                "source": salary_source,
+                "instruction": instruction,
+                "syntheticRowCount": 2,
+                "workspaceDraft": document
+            });
+            let (status, response) = http(
+                addr,
+                post(path, "menu-gen-key-workspace-leak", &body.to_string()),
+            )
+            .await;
+            assert_eq!(status, 422, "{instruction}");
+            assert_eq!(
+                response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID",
+                "{instruction}"
+            );
+            assert!(workspace_docs.lock().unwrap().is_empty());
+            assert!(keys.lock().unwrap().is_empty());
+            assert_eq!(calls(&generation).await, (0, 0));
+        }
+        let mut bomb = source();
+        bomb["fields"][0]["validation"] = serde_json::json!({"minLength": 100_000_000});
+        let body = serde_json::json!({
+            "source": bomb,
+            "instruction": "Draft a shift workspace",
+            "syntheticRowCount": 2,
+            "workspaceDraft": document
+        });
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-workspace-bomb", &body.to_string()),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID"
+        );
+        assert!(workspace_docs.lock().unwrap().is_empty());
+        assert!(keys.lock().unwrap().is_empty());
+        assert_eq!(calls(&generation).await, (0, 0));
+        let body = serde_json::json!({
+            "source": source(),
+            "instruction": "Add a compact hours summary section.",
+            "syntheticRowCount": 2,
+            "workspaceDraft": document
+        });
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-workspace-ok", &body.to_string()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(response["data"]["workspaceDraft"]["id"], "workspace-draft-1");
+        assert_eq!(workspace_docs.lock().unwrap().len(), 1);
+        assert_eq!(keys.lock().unwrap().len(), 1);
+        assert_eq!(calls(&generation).await, (0, 0));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_workspace_wire_fence_keeps_defaults_and_defers_synthetic_bounds_to_backend() {
+        let calls = Arc::new(Mutex::new(0usize));
+        let backend: Arc<dyn MenuGenerationHttpBackend> = Arc::new(CountingBackend {
+            calls: calls.clone(),
+        });
+        let router = menu_generation_http_router(vec![target(backend)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        let document = serde_json::json!({
+            "menuId": "menu-shift-record",
+            "pages": [{"id": "page-1", "children": []}]
+        });
+        let mut with_default = source();
+        with_default["fields"][0]["default"] = serde_json::json!("note default");
+        let body = serde_json::json!({
+            "source": with_default,
+            "instruction": "Draft a shift workspace",
+            "syntheticRowCount": 2,
+            "workspaceDraft": document
+        });
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-wire-default", &body.to_string()),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID"
+        );
+        assert_eq!(*calls.lock().unwrap(), 0);
+        let mut bomb = source();
+        bomb["fields"][0]["validation"] = serde_json::json!({"minLength": 100_000_000});
+        let mut locked_wire = source();
+        locked_wire["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "locked_note",
+            "label": "Locked note",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.locked",
+            "validation": {"minLength": MAX_SYNTHETIC_MIN_LENGTH + 1}
+        }));
+        for (key, wire) in [
+            ("menu-gen-key-wire-bomb", bomb),
+            ("menu-gen-key-wire-locked-bomb", locked_wire),
+        ] {
+            let body = serde_json::json!({
+                "source": wire,
+                "instruction": "Draft a shift workspace",
+                "syntheticRowCount": 2,
+                "workspaceDraft": document
+            });
+            let (status, response) = http(addr, post(path, key, &body.to_string())).await;
+            assert_eq!(status, 200, "{key}");
+            assert_eq!(
+                response["data"]["workspaceDraft"]["id"],
+                "workspace-draft-1",
+                "{key}"
+            );
+        }
+        assert_eq!(*calls.lock().unwrap(), 2);
+        let body = serde_json::json!({
+            "source": source(),
+            "instruction": "Add a compact hours summary section.",
+            "syntheticRowCount": 2,
+            "workspaceDraft": document
+        });
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-wire-ok", &body.to_string()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(response["data"]["workspaceDraft"]["id"], "workspace-draft-1");
+        assert_eq!(*calls.lock().unwrap(), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn generate_workspace_http_rejects_defaults_core_and_unclean_input() {
+        let ctx = context();
+        let mut with_default = source();
+        with_default["fields"][0]["default"] = serde_json::json!("note default");
+        let mut core = workspace_input(&ctx, source(), "Add a compact hours summary section.", 2);
+        core.source_menu.id = "core-menu".to_owned();
+        let inputs = [
+            workspace_input(
+                &ctx,
+                with_default,
+                "Add a compact hours summary section.",
+                2,
+            ),
+            core,
+            workspace_input(&ctx, source(), "Draft with api_key = abcdefgh12345678", 2),
+        ];
+        for input in inputs {
+            let mut generation = fake_generation();
+            generation.result = workspace_draft_value();
+            let mut store = FakeWorkspaceStore { saved: None };
+            let error = generate_workspace_http(&mut generation, &mut store, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.saved.is_none());
+        }
     }
 }

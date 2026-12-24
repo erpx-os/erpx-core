@@ -10624,6 +10624,37 @@ fn supplementary_menu_stamp(
     Ok(())
 }
 
+use erpx_agent_server::public::menu_generation_http::MenuGenerationHttpBackend as _;
+
+struct WorkspaceGenerationBackend {
+    inner: Arc<crate::agent_menu_generation::MenuGenerationHttpBackendImpl>,
+}
+
+impl erpx_agent_server::public::menu_generation_http::MenuGenerationHttpBackend
+    for WorkspaceGenerationBackend
+{
+    fn generate<'a>(
+        &'a self,
+        request: erpx_agent_server::public::menu_generation_http::MenuGenerationHttpRequest<'a>,
+    ) -> erpx_agent_server::public::menu_generation_http::MenuGenerationHttpFuture<
+        'a,
+        erpx_agent_server::public::supplementary_menu::MenuGenerationRecord,
+    > {
+        self.inner.generate(request)
+    }
+
+    fn generate_workspace_draft<'a>(
+        &'a self,
+        request: erpx_agent_server::public::menu_generation_http::MenuGenerationHttpRequest<'a>,
+        document: serde_json::Value,
+    ) -> erpx_agent_server::public::menu_generation_http::MenuGenerationHttpFuture<
+        'a,
+        serde_json::Value,
+    > {
+        self.inner.generate_workspace_draft(request, document)
+    }
+}
+
 #[cfg(feature = "existing-business")]
 type SupplementaryMenuGates = Arc<BTreeMap<(String, String), Arc<SupplementaryMenuGate>>>;
 
@@ -24997,6 +25028,11 @@ if !finance_payment_export_stub_targets.is_empty() {
                     config.supplementary_menu_approved(),
                 ),
             );
+            let generation_backend: Arc<
+                dyn erpx_agent_server::public::menu_generation_http::MenuGenerationHttpBackend,
+            > = Arc::new(WorkspaceGenerationBackend {
+                inner: generation_backend,
+            });
             let generation_router =
                 crate::agent_menu_generation::supplementary_menu_generation_router(
                     generation_backend,
@@ -41718,6 +41754,130 @@ mod supplementary_menu_gate_tests {
             &target,
             &[("northstar.example.test".to_owned(), "northstar".to_owned())]
         ));
+    }
+
+    #[tokio::test]
+    async fn workspace_generation_backend_rejects_incomplete_stamp_and_mismatch() {
+        use erpx_agent_server::public::menu_generation_http::{
+            MenuGenerationHttpBackend as _, MenuGenerationHttpInput, MenuGenerationHttpRequest,
+        };
+        use erpx_platform_runtime_server::public::http_support::{
+            HeaderMap, HeaderName, HeaderValue,
+        };
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+        let pool = connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap();
+        let backend = super::WorkspaceGenerationBackend {
+            inner: std::sync::Arc::new(
+                crate::agent_menu_generation::MenuGenerationHttpBackendImpl::new(
+                    [("acme".to_owned(), pool)],
+                    erpx_agent_server::public::guided_intake_ports::AiProviderEnv::default(),
+                    None,
+                    BTreeMap::from([(
+                        ("acme".to_owned(), "co-1".to_owned()),
+                        BTreeSet::from(["shift.note".to_owned()]),
+                    )]),
+                ),
+            ),
+        };
+        let source = |company_id: &str| {
+            serde_json::json!({
+                "id": "menu-shift",
+                "companyId": company_id,
+                "title": "Shift",
+                "version": 1,
+                "state": "draft",
+                "storage": {"collection": "ext_shift"},
+                "fields": [
+                    {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+                ]
+            })
+        };
+        let document = serde_json::json!({"id": "workspace-1"});
+        fn stamped(pairs: &[(&str, &str)]) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.append(
+                    HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    HeaderValue::from_str(value).unwrap(),
+                );
+            }
+            headers
+        }
+        let complete = [
+            ("x-erpx-context-user", "editor-1"),
+            ("x-erpx-context-company", "co-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment-version", "3"),
+        ];
+        let mut published = complete.to_vec();
+        published.push((
+            "x-erpx-context-permissions",
+            "agent.menu.publish",
+        ));
+        let cases: Vec<(HeaderMap, &str, &str)> = vec![
+            (HeaderMap::new(), "co-1", "WORK_CONTEXT_CHANGED"),
+            (
+                stamped(&[("x-erpx-context-company", "co-1")]),
+                "co-2",
+                "WORK_CONTEXT_CHANGED",
+            ),
+            (
+                stamped(&complete),
+                "co-1",
+                "MENU_GENERATION_PUBLISH_PERMISSION_REQUIRED",
+            ),
+            (
+                stamped(&published),
+                "co-2",
+                "MENU_GENERATION_REQUEST_COMPANY_MISMATCH",
+            ),
+        ];
+        for (headers, company, code) in cases {
+            let error = backend
+                .generate_workspace_draft(
+                    MenuGenerationHttpRequest {
+                        host: "acme.example.test",
+                        holding_slug: "acme",
+                        headers: &headers,
+                        key: "menu-gen-key-1",
+                        input: MenuGenerationHttpInput {
+                            source: source(company),
+                            instruction: "Draft a workspace".to_owned(),
+                            synthetic_row_count: 2,
+                        },
+                    },
+                    document.clone(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code);
+        }
+    }
+
+    #[test]
+    fn workspace_generation_backend_delegates_to_gated_inner_trait() {
+        let source = include_str!("private_development_api.rs");
+        let mounted = source
+            .split("struct WorkspaceGenerationBackend")
+            .nth(1)
+            .unwrap()
+            .split("type SupplementaryMenuGates")
+            .next()
+            .unwrap();
+        assert!(mounted.contains("self.inner.generate_workspace_draft(request, document)"));
+        assert!(!mounted.contains("generate_workspace("));
+        assert!(!mounted.contains("parse_menu_definition"));
+        assert!(!mounted.contains("approved_for"));
+        let duplicate = concat!("fn workspace_draft", "_value(");
+        assert!(!source.contains(duplicate));
     }
 }
 
