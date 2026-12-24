@@ -438,8 +438,8 @@ async fn matrix_setup(system: review::account::System) -> (review::Prepared, std
     .await;
     seed_org(&p).await;
     let addr = serve(router(&p)).await;
-    let maker = p.maker_token.expose();
-    let reviewer = p.reviewer_token.expose();
+    let maker = p.maker_token.expose().to_owned();
+    let reviewer = p.reviewer_token.expose().to_owned();
     (p, addr, maker, reviewer)
 }
 
