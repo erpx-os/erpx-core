@@ -709,6 +709,12 @@ pub fn guard_focus_script(id: &str) -> String {
     format!("document.getElementById({id:?})?.focus();")
 }
 
+pub fn guard_keep_focus_script(id: &str) -> String {
+    format!(
+        "(document.getElementById({id:?})||document.getElementById(\"frm-load-error\")||document.getElementById(\"frm-loading\"))?.focus();"
+    )
+}
+
 pub fn leave_text() -> &'static str {
     "Your newer details have not been submitted. A request with an uncertain result keeps its original body and key while this form stays open."
 }
@@ -1048,25 +1054,40 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         let mut r = loaded;
         r.restart();
     });
+    let on_keep = Callback::new(move |_: ()| {
+        leave_dest.set(None);
+        guard_js(guard_keep_script());
+        guard_js(&guard_keep_focus_script(*last_focus.read()));
+    });
+    let on_leave = Callback::new(move |_: ()| {
+        let destination = leave_dest.read().clone().unwrap_or_default();
+        leave_dest.set(None);
+        guard_js(&guard_go_script(&destination));
+    });
     let got = loaded.read();
     let got = loaded_for_port(*load_gen.read(), &port, &config, (*got).as_ref());
     match got {
-        None => rsx! {
-            div { class: "frm-root",
-                style { "{CSS}" }
-                main { class: "frm-card", aria_label: "Public form",
-                    p { class: "frm-muted", role: "status", "Loading form…" }
-                }
-            }
-        },
-        Some(Err(error)) => {
-            let text = error.message().to_owned();
-            let can_retry = error.load_retryable();
+        None => {
+            let dest = leave_dest.read().clone();
             rsx! {
                 div { class: "frm-root",
                     style { "{CSS}" }
                     main { class: "frm-card", aria_label: "Public form",
-                        div { class: "frm-load-error", role: "alert",
+                        p { class: "frm-muted", id: "frm-loading", tabindex: "-1", role: "status", "Loading form…" }
+                        {leave_dialog(dest, on_keep, on_leave, leave_focus)}
+                    }
+                }
+            }
+        }
+        Some(Err(error)) => {
+            let text = error.message().to_owned();
+            let can_retry = error.load_retryable();
+            let dest = leave_dest.read().clone();
+            rsx! {
+                div { class: "frm-root",
+                    style { "{CSS}" }
+                    main { class: "frm-card", aria_label: "Public form",
+                        div { class: "frm-load-error", id: "frm-load-error", tabindex: "-1", role: "alert",
                             p { class: "frm-error", "{text}" }
                             if can_retry {
                                 button {
@@ -1077,6 +1098,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                                 }
                             }
                         }
+                        {leave_dialog(dest, on_keep, on_leave, leave_focus)}
                     }
                 }
             }
@@ -1320,16 +1342,6 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 s.restart();
                 s.clear();
             });
-            let on_keep = Callback::new(move |_: ()| {
-                leave_dest.set(None);
-                guard_js(guard_keep_script());
-                guard_js(&guard_focus_script(*last_focus.read()));
-            });
-            let on_leave = Callback::new(move |_: ()| {
-                let destination = leave_dest.read().clone().unwrap_or_default();
-                leave_dest.set(None);
-                guard_js(&guard_go_script(&destination));
-            });
             form_element(
                 &presentation,
                 &config,
@@ -1454,6 +1466,62 @@ fn unavailable_key() -> FormError {
     )
 }
 
+fn leave_dialog(
+    dest: Option<String>,
+    on_keep: Callback<()>,
+    on_leave: Callback<()>,
+    mut leave_focus_sig: Signal<usize>,
+) -> Element {
+    if dest.is_none() {
+        return rsx! {
+            span {}
+        };
+    }
+    let keep_escape = on_keep;
+    rsx! {
+        div { class: "frm-leave", id: "frm-leave", role: "dialog", aria_modal: "true", aria_label: "Leave this request?",
+            onkeydown: move |event| {
+                if event.key() == Key::Named(NamedKey::Escape) {
+                    keep_escape.call(());
+                } else if event.key() == Key::Named(NamedKey::Tab) {
+                    event.prevent_default();
+                    let targets = ["frm-leave-keep", "frm-leave-leave"];
+                    let next = leave_trap(
+                        *leave_focus_sig.read(),
+                        targets.len(),
+                        event.modifiers().contains(Modifiers::SHIFT),
+                    );
+                    leave_focus_sig.set(next);
+                    if let Some(id) = targets.get(next) {
+                        guard_js(&guard_focus_script(id));
+                    }
+                }
+            },
+            h2 { "Leave this request?" }
+            p { class: "frm-muted", "{leave_text()}" }
+            div {
+                button {
+                    class: "frm-btn",
+                    id: "frm-leave-keep",
+                    type: "button",
+                    autofocus: true,
+                    onfocus: move |_| leave_focus_sig.set(0),
+                    onclick: move |_| on_keep.call(()),
+                    "Keep editing"
+                }
+                button {
+                    class: "frm-btn frm-btn-danger",
+                    id: "frm-leave-leave",
+                    type: "button",
+                    onfocus: move |_| leave_focus_sig.set(1),
+                    onclick: move |_| on_leave.call(()),
+                    "Leave this form"
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn form_element(
     presentation: &Presentation,
@@ -1479,7 +1547,7 @@ fn form_element(
     leave_dest: Option<String>,
     on_keep: Callback<()>,
     on_leave: Callback<()>,
-    mut leave_focus_sig: Signal<usize>,
+    leave_focus_sig: Signal<usize>,
     mut last_focus_sig: Signal<&'static str>,
 ) -> Element {
     if let View::Recorded(receipt, true) = view {
@@ -1532,7 +1600,6 @@ fn form_element(
     let detail_by = if bad.detail { "frm-form-error" } else { "" };
     let brief_by = if bad.brief { "frm-form-error" } else { "" };
     let consent_by = if bad.consent { "frm-form-error" } else { "" };
-    let keep_escape = on_keep;
     rsx! {
         div { class: "frm-root",
             style { "{CSS}" }
@@ -1705,48 +1772,7 @@ fn form_element(
                         p { id: "frm-form-error", class: "frm-error", tabindex: "-1", role: "alert", "{error.message()}" }
                     }
                 }
-                if leave_dest.is_some() {
-                    div { class: "frm-leave", id: "frm-leave", role: "dialog", aria_modal: "true", aria_label: "Leave this request?",
-                        onkeydown: move |event| {
-                            if event.key() == Key::Named(NamedKey::Escape) {
-                                keep_escape.call(());
-                            } else if event.key() == Key::Named(NamedKey::Tab) {
-                                event.prevent_default();
-                                let targets = ["frm-leave-keep", "frm-leave-leave"];
-                                let next = leave_trap(
-                                    *leave_focus_sig.read(),
-                                    targets.len(),
-                                    event.modifiers().contains(Modifiers::SHIFT),
-                                );
-                                leave_focus_sig.set(next);
-                                if let Some(id) = targets.get(next) {
-                                    guard_js(&guard_focus_script(id));
-                                }
-                            }
-                        },
-                        h2 { "Leave this request?" }
-                        p { class: "frm-muted", "{leave_text()}" }
-                        div {
-                            button {
-                                class: "frm-btn",
-                                id: "frm-leave-keep",
-                                type: "button",
-                                autofocus: true,
-                                onfocus: move |_| leave_focus_sig.set(0),
-                                onclick: move |_| on_keep.call(()),
-                                "Keep editing"
-                            }
-                            button {
-                                class: "frm-btn frm-btn-danger",
-                                id: "frm-leave-leave",
-                                type: "button",
-                                onfocus: move |_| leave_focus_sig.set(1),
-                                onclick: move |_| on_leave.call(()),
-                                "Leave this form"
-                            }
-                        }
-                    }
-                }
+                {leave_dialog(leave_dest, on_keep, on_leave, leave_focus_sig)}
             }
         }
     }
@@ -1759,7 +1785,8 @@ mod tests {
         can_send_another,
         effective_view,
         error_focus, fail_campaign, fail_hint, fail_reload,
-        guard_focus_script, guard_go_script, guard_install_script, guard_keep_script,
+        guard_focus_script, guard_go_script, guard_install_script, guard_keep_focus_script,
+        guard_keep_script,
         guard_remove_script, guard_script, held_attempt, held_draft, held_draft_for, intro_text,
         leave_click,
         leave_guard, leave_pop, leave_text, leave_trap, leave_trav, loaded_for, loaded_for_port,
@@ -2686,6 +2713,10 @@ mod tests {
         assert_eq!(leave_trap(9, 2, true), 1);
         assert_eq!(guard_focus_script("frm-leave-keep"), "document.getElementById(\"frm-leave-keep\")?.focus();");
         assert_eq!(guard_focus_script("frm-brief"), "document.getElementById(\"frm-brief\")?.focus();");
+        assert_eq!(
+            guard_keep_focus_script("frm-name"),
+            "(document.getElementById(\"frm-name\")||document.getElementById(\"frm-load-error\")||document.getElementById(\"frm-loading\"))?.focus();"
+        );
     }
 
     #[test]
@@ -2921,6 +2952,30 @@ mod tests {
             Callback::new(move |_: ()| leave_hits.lock().unwrap().push("leave".to_owned())),
             leave_focus,
             last_focus,
+        )
+    }
+
+    #[derive(Clone)]
+    struct DialogProps {
+        dest: Option<String>,
+        hits: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PartialEq for DialogProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.dest == other.dest
+        }
+    }
+
+    fn dialog_root(props: DialogProps) -> Element {
+        let leave_focus = use_signal(|| 0usize);
+        let keep_hits = props.hits.clone();
+        let leave_hits = props.hits.clone();
+        super::leave_dialog(
+            props.dest.clone(),
+            Callback::new(move |_: ()| keep_hits.lock().unwrap().push("keep".to_owned())),
+            Callback::new(move |_: ()| leave_hits.lock().unwrap().push("leave".to_owned())),
+            leave_focus,
         )
     }
 
@@ -3580,6 +3635,25 @@ mod tests {
                         dest,
                         hits,
                     },
+                ),
+                tree: Tree::new(),
+                texts: Vec::new(),
+                slot: None,
+                port_slot: None,
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.collect(&mutations);
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn start_dialog(hits: Arc<Mutex<Vec<String>>>, dest: Option<String>) -> Self {
+            install_converter();
+            let mut live = Self {
+                dom: VirtualDom::new_with_props(
+                    dialog_root,
+                    DialogProps { dest, hits },
                 ),
                 tree: Tree::new(),
                 texts: Vec::new(),
@@ -4372,6 +4446,28 @@ mod tests {
     }
 
     #[test]
+    fn live_reload_denied_load_after_rejected_write_is_terminal() {
+        let fake = Fake::new(
+            vec![
+                Ok(ready()),
+                Err(FormError::Denied("Use the form website.".into())),
+            ],
+            vec![Err(FormError::Gone("Form not found.".into()))],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert!(live.showing("Reload form"), "{:?}", live.texts);
+        live.click_button("Reload form");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert!(live.showing("Use the form website."), "{:?}", live.texts);
+        assert!(!live.showing("Send request"), "{:?}", live.texts);
+        assert!(!live.showing("Try again"), "{:?}", live.texts);
+        assert_eq!(fake.sent().len(), 1);
+    }
+
+    #[test]
     fn live_presentation_invalid_submit_reload_recovers_with_new_version() {
         let mut next = ready();
         next.version = 3;
@@ -4986,6 +5082,49 @@ mod tests {
         let live = Live::start_leave(hits, None);
         assert!(!live.showing("Leave this request?"), "{:?}", live.texts);
         assert!(!live.showing("Keep editing"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_leave_dialog_from_load_state_offers_keep_and_leave() {
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let mut live = Live::start_dialog(
+            hits.clone(),
+            Some("https://acme.example.test/next".to_owned()),
+        );
+        assert!(live.showing("Leave this request?"), "{:?}", live.texts);
+        assert!(live.showing(leave_text()), "{:?}", live.texts);
+        live.click_button("Leave this form");
+        assert_eq!(*hits.lock().unwrap(), vec!["leave".to_owned()]);
+
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let mut live = Live::start_dialog(
+            hits.clone(),
+            Some("https://acme.example.test/next".to_owned()),
+        );
+        live.click_button("Keep editing");
+        assert_eq!(*hits.lock().unwrap(), vec!["keep".to_owned()]);
+
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let live = Live::start_dialog(hits, None);
+        assert!(!live.showing("Leave this request?"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_load_error_container_is_a_focus_target_after_keep() {
+        let fake = Fake::new(
+            vec![Err(FormError::Denied("Use the form website.".into()))],
+            vec![],
+        );
+        let loaded = live(fake);
+        assert!(loaded.has("Use the form website."), "{:?}", loaded.texts);
+        assert_eq!(
+            loaded.attr("frm-load-error", "tabindex").as_deref(),
+            Some("-1")
+        );
+        assert_eq!(
+            loaded.attr("frm-load-error", "role").as_deref(),
+            Some("alert")
+        );
     }
 
     #[test]

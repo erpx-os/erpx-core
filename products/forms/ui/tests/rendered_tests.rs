@@ -1726,6 +1726,140 @@ fn exit_next_switch_denied_clears_sensitive_details() {
 }
 
 #[test]
+fn exit_next_switch_unavailable_then_retry_recovers_clean_form2() {
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Ok((503, err_body("UNAVAILABLE", "Down."))),
+        Ok((200, other_ready_body())),
+        Ok((201, receipt_body("lead-2"))),
+    ]);
+    let mut live = Live::start_switch(rec.clone(), config());
+    assert!(live.showing("Approved hi"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Send request"), "{}", live.tree.text_of(0));
+    fill(&mut live);
+    live.click_field("frm-consent");
+    assert_eq!(
+        live.attr("frm-brief", "value").as_deref(),
+        Some("Please help with delivery")
+    );
+    let seen_at = live.seen.len();
+    live.switch_to(
+        Config::new("https://acme.example.test", "acme", "form-2")
+            .with_origin("https://acme.example.test"),
+    );
+    for needle in [
+        "Approved hi",
+        "Approved sum",
+        "Ada Lovelace",
+        "ada@example.invalid",
+        "Please help with delivery",
+    ] {
+        assert!(
+            !live.seen[seen_at..]
+                .iter()
+                .any(|text| text.contains(needle)),
+            "{needle} in {:?}",
+            &live.seen[seen_at..]
+        );
+        assert!(!live.showing(needle), "{}", live.tree.text_of(0));
+    }
+    assert!(live.showing("Down."), "{}", live.tree.text_of(0));
+    assert!(live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Loading form…"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Contact"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Send request"), "{}", live.tree.text_of(0));
+    let tags: Vec<String> = live
+        .tree
+        .live()
+        .iter()
+        .map(|idx| live.tree.els[*idx].tag.clone())
+        .collect();
+    for tag in ["form", "input", "textarea", "img"] {
+        assert!(!tags.iter().any(|found| found == tag), "{tags:?}");
+    }
+    assert!(
+        live.tree
+            .live()
+            .iter()
+            .all(|idx| live.tree.attr(*idx, "id") != Some("frm-brief")),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
+    assert_eq!(calls[1].method, "GET");
+    assert_eq!(
+        calls[1].url,
+        "https://acme.example.test/api/public/marketing/acme/form-2"
+    );
+    live.click_button("Try again");
+    assert!(live.showing("Pickup"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Pickup hi"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Send request"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Down."), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert_eq!(live.attr("frm-name", "value").as_deref(), Some(""));
+    assert_eq!(live.attr("frm-detail", "value").as_deref(), Some(""));
+    assert_eq!(live.attr("frm-brief", "value").as_deref(), Some(""));
+    assert_ne!(live.attr("frm-consent", "checked").as_deref(), Some("true"));
+    live.type_in("frm-name", "Sam Pickup");
+    live.type_in("frm-detail", "sam@pickup.invalid");
+    live.type_in("frm-brief", "Pickup vans on Friday");
+    live.click_field("frm-consent");
+    live.submit();
+    assert!(live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert!(live.showing("lead-2"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Send another request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[2].method, "GET");
+    assert_eq!(
+        calls[2].url,
+        "https://acme.example.test/api/public/marketing/acme/form-2"
+    );
+    assert_eq!(calls[3].method, "POST");
+    assert_eq!(
+        calls[3].url,
+        "https://acme.example.test/api/public/marketing/acme/form-2"
+    );
+    assert!(
+        calls[3].body.contains("\"brief\":\"Pickup vans on Friday\""),
+        "{}",
+        calls[3].body
+    );
+    assert!(
+        calls[3].body.contains("\"formVersion\":5"),
+        "{}",
+        calls[3].body
+    );
+    assert!(
+        calls[3].body.contains("\"consentAccepted\":true"),
+        "{}",
+        calls[3].body
+    );
+    assert!(!calls[3].body.contains("Ada Lovelace"), "{}", calls[3].body);
+    assert!(
+        !calls[3].body.contains("Please help with delivery"),
+        "{}",
+        calls[3].body
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.method != "POST"
+                || call.url != FORM_URL),
+        "{:?}",
+        calls.iter().map(|call| call.url.as_str()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn port_swap_with_submit_in_flight_never_presents_old_receipt_and_new_submit_uses_new_scope() {
     let rec_old = Rec::new(vec![
         Ok((200, ready_body())),

@@ -7,7 +7,8 @@ use erpx_forms_product_ui::port::{
 };
 use erpx_forms_product_ui::screens::{
     Attempt, AttemptPlan, Draft, EntryView, Invalid, View, attempt_plan, can_send_another,
-    effective_view, entry_text, entry_view, error_focus, fail_reload, held_attempt, held_draft,
+    effective_view, entry_text, entry_view, error_focus, fail_reload, guard_focus_script,
+    guard_keep_focus_script, held_attempt, held_draft,
     intro_text,
     invalid_fields, leave_guard, media_url, route_config, route_config_from_query, route_live,
     same_form, show_approved, stash_held, submit_for, unstash_held, view_for,
@@ -1639,4 +1640,24 @@ fn stale_receipt_after_edit_is_not_disclosed_as_recorded() {
     };
     assert_eq!(held_draft(&stale, &draft), Some(draft));
     assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn guard_keep_focus_falls_back_when_the_last_field_is_absent_from_the_load_branch() {
+    assert_eq!(
+        guard_keep_focus_script("frm-name"),
+        "(document.getElementById(\"frm-name\")||document.getElementById(\"frm-load-error\")||document.getElementById(\"frm-loading\"))?.focus();"
+    );
+    for stale in ["frm-name", "frm-gone"] {
+        let script = guard_keep_focus_script(stale);
+        let primary = script.find(&format!("getElementById({stale:?})")).unwrap();
+        let load_error = script.find("frm-load-error").unwrap();
+        let loading = script.find("frm-loading").unwrap();
+        assert!(primary < load_error && load_error < loading, "{script}");
+        assert!(script.ends_with("?.focus();"), "{script}");
+        assert!(
+            !guard_focus_script(stale).contains("frm-load-error"),
+            "{stale}"
+        );
+    }
 }

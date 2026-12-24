@@ -143,12 +143,10 @@ impl Config {
                         "Form holding link does not match.".into(),
                     ));
                 }
-                erpx_client::slug_for_host(authority)
-                    .is_none_or(|want| want == self.holding_slug)
+                slug_admits(authority, &self.holding_slug)
             }
             None => authority_of(&base)
-                .and_then(erpx_client::slug_for_host)
-                .is_none_or(|want| want == self.holding_slug),
+                .is_none_or(|authority| slug_admits(authority, &self.holding_slug)),
         };
         if !scoped {
             return Err(FormError::Invalid(
@@ -220,6 +218,21 @@ fn authority_of(origin: &str) -> Option<&str> {
     })?;
     let authority = authority.split('/').next()?;
     (!authority.is_empty()).then_some(authority)
+}
+
+fn host_only(authority: &str) -> &str {
+    if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    }
+}
+
+fn slug_admits(authority: &str, holding_slug: &str) -> bool {
+    match erpx_client::slug_for_host(host_only(authority)) {
+        Some("local") | None => true,
+        Some(want) => want == holding_slug,
+    }
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -2022,5 +2035,36 @@ mod tests {
             header_values(&calls[1], "origin"),
             vec!["https://acme.jesadakorn.com".to_owned()]
         );
+    }
+
+    #[test]
+    fn explicit_8443_registered_host_requires_exact_holding() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let capture = Capture {
+            sent: sent.clone(),
+            get_body: presentation_body(
+                json!({"id":"content-1","version":3,"headline":"Approved hi"}),
+            ),
+            post_body: String::new(),
+        };
+        let port = HttpFormPort::new(capture);
+        for config in [
+            Config::new("https://acme.jesadakorn.com:8443", "acme", "form-1"),
+            Config::new("", "acme", "form-1").with_origin("https://acme.jesadakorn.com:8443"),
+            Config::new("http://127.0.0.1:3100", "acme", "form-1"),
+        ] {
+            port.load(&config).unwrap();
+        }
+        assert_eq!(sent.lock().unwrap().len(), 3);
+        for config in [
+            Config::new("https://acme.jesadakorn.com:8443", "northstar", "form-1"),
+            Config::new("", "northstar", "form-1")
+                .with_origin("https://acme.jesadakorn.com:8443"),
+            Config::new("https://northstar.jesadakorn.com:8443", "acme", "form-1"),
+        ] {
+            let error = port.load(&config).unwrap_err();
+            assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+        }
+        assert_eq!(sent.lock().unwrap().len(), 3);
     }
 }
