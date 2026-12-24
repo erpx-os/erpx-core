@@ -148,6 +148,7 @@ struct Effects {
     now: i64,
     retained: Option<RetainedFieldException>,
     notice: Option<RetainedOperationsNotification>,
+    replayed: bool,
 }
 impl PgOwnerCommandEffects for Effects {
     async fn lock_sources(
@@ -354,6 +355,7 @@ impl<C: Clock + Sync + Send, I: IdentifierSource + Send> FieldExceptionUnit for 
             now: self.target.clock.now().get(),
             retained: None,
             notice: None,
+            replayed: false,
         };
         let mut ledger = PgCommandLedger::new(
             self.target.company.clone(),
@@ -369,6 +371,7 @@ impl<C: Clock + Sync + Send, I: IdentifierSource + Send> FieldExceptionUnit for 
         if outcome.result != expected {
             return Err(changed());
         }
+        effects.replayed = outcome.replayed;
         self.retained = Some(effects);
         Ok(())
     }
@@ -410,18 +413,27 @@ impl<C: Clock + Sync + Send, I: IdentifierSource + Send> FieldExceptionUnit for 
             .require_current(self.c, self.target.clock.now())
             .await?;
         let retained = self.retained.as_ref().ok_or_else(changed)?;
-        retained
-            .retained
-            .as_ref()
-            .ok_or_else(changed)?
-            .require_current(self.c)
-            .await?;
-        retained
-            .notice
-            .as_ref()
-            .ok_or_else(changed)?
-            .require_current(self.c)
-            .await?;
+        if retained.replayed {
+            retained
+                .record
+                .as_ref()
+                .ok_or_else(changed)?
+                .require_current(self.c)
+                .await?;
+        } else {
+            retained
+                .retained
+                .as_ref()
+                .ok_or_else(changed)?
+                .require_current(self.c)
+                .await?;
+            retained
+                .notice
+                .as_ref()
+                .ok_or_else(changed)?
+                .require_current(self.c)
+                .await?;
+        }
         require_selected_actor_current(self.c, self.current, self.target.clock.now().get()).await?;
         Ok(())
     }
@@ -629,6 +641,7 @@ async fn execute<C: Clock + Sync + Send>(
         now: target.clock.now().get(),
         retained: None,
         notice: None,
+        replayed: false,
     };
     let prior = PgCommandLedger::new(
         target.company.clone(),

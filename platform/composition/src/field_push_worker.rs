@@ -109,7 +109,7 @@ pub async fn run_once(
         tx.commit().await?;
         let status = match request {
             Ok(request) => provider.send(request).await.ok(),
-            Err(_) => Some(400),
+            Err(_) => fail_status(),
         };
         // The clock is sampled after network I/O so an expired lease cannot be
         // acknowledged merely because the worker began sending before expiry.
@@ -119,6 +119,10 @@ pub async fn run_once(
         tx.commit().await?;
     }
     Ok(PushTurn::Enabled)
+}
+
+fn fail_status() -> Option<u16> {
+    None
 }
 
 /// Partial/invalid provider configuration is an explicit startup error. Completely
@@ -140,4 +144,49 @@ pub fn configured_provider() -> Result<Option<NativePushProvider>, &'static str>
     NativePushProvider::new(&public, &private, &subject, &data)
         .map(Some)
         .map_err(|_| "FIELD_PUSH_CONFIGURATION_INVALID")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::TimestampMillis;
+
+    struct C;
+    impl Clock for C {
+        fn now(&self) -> TimestampMillis {
+            TimestampMillis::new(1_700_000_000_000)
+        }
+    }
+
+    fn target() -> FieldPushTarget {
+        let pool = || {
+            sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://127.0.0.1:1/erpx_field_push_test")
+                .expect("lazy pool")
+        };
+        FieldPushTarget {
+            control: pool(),
+            holding: pool(),
+            audience: "holding:test:test".into(),
+            origin: "https://example.invalid".into(),
+            environment: "test".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_retains_jobs() {
+        assert_eq!(
+            run_once(&target(), None, &C).await.unwrap(),
+            PushTurn::Disabled
+        );
+    }
+
+    #[test]
+    fn prepare_failure_retries_then_dead() {
+        assert_eq!(
+            queue::retry(1, fail_status(), 1_700_000_000_000),
+            queue::PushRetry::RetryAt(1_700_000_002_000)
+        );
+        assert_eq!(queue::retry(5, fail_status(), 0), queue::PushRetry::Dead);
+    }
 }

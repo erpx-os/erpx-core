@@ -70,6 +70,14 @@ impl PreparedFieldExecutiveRead {
         Ok(())
     }
 }
+fn exact(mut q: FieldExecutiveQuery, id: Option<&str>) -> FieldExecutiveQuery {
+    if id.is_some() {
+        q.before_at = None;
+        q.before_id = None;
+        q.query.clear();
+    }
+    q
+}
 fn invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -94,6 +102,7 @@ pub(crate) async fn prepare_read<C: Clock + Send + Sync>(
         )
         .into());
     }
+    let query = exact(query, record_id);
     query.validate()?;
     if query.access_only {
         use erpx_commercial_server::public::purchases::{
@@ -318,4 +327,38 @@ where
             },
         )
         .await
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn q() -> FieldExecutiveQuery {
+        FieldExecutiveQuery {
+            access_only: false,
+            metric: FieldMetric::Completion,
+            breakdown: FieldBreakdown::Default,
+            from_at: 0,
+            to_at: 86_400_000,
+            query: "job".into(),
+            before_at: Some(1),
+            before_id: Some("job0".into()),
+            evidence_limit: Some(1),
+        }
+    }
+    #[test]
+    fn exact_record_drops_cursor_and_search_only() {
+        let got = exact(q(), Some("job1"));
+        assert_eq!(got.before_at, None);
+        assert_eq!(got.before_id, None);
+        assert_eq!(got.query, "");
+        assert_eq!(got.metric, FieldMetric::Completion);
+        assert_eq!((got.from_at, got.to_at, got.evidence_limit), (0, 86_400_000, Some(1)));
+        assert!(got.validate().is_ok());
+    }
+    #[test]
+    fn collection_keeps_cursor_and_search() {
+        let got = exact(q(), None);
+        assert_eq!(got.before_at, Some(1));
+        assert_eq!(got.before_id.as_deref(), Some("job0"));
+        assert_eq!(got.query, "job");
+    }
 }
