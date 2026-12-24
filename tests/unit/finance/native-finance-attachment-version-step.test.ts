@@ -13,6 +13,7 @@ const ownerWrite = src("modules/finance/server/src/adapters/native-finance-owner
 const financeFacts = src("modules/finance/server/src/adapters/attachments-finance-facts.ts");
 const application = src("modules/files/server/src/application/attachments/service.ts");
 const mounts = src("platform/composition/src/native_lane_mounts.rs");
+const privateApi = src("platform/composition/src/private_development_api.rs");
 const composition = src("platform/composition/src/finance_attachment_binding.rs");
 
 const KEY = "ERPX_NATIVE_FINANCE_OWNER_WRITE_CONFIG";
@@ -27,6 +28,9 @@ describe("native Finance attachment binding cutover", () => {
       "'x-erpx-context-company': actor.companyId",
       "'x-erpx-context-user': actor.userId",
       "'x-erpx-context-assignment': actor.assignmentId",
+      "'x-erpx-context-role': actor.role",
+      "'x-erpx-context-scope-kind': actor.assignmentScope",
+      "'x-erpx-context-permissions': permissions.join(',')",
     ]) expect(transport).toContain(header);
     for (const field of [
       "targetType: input.targetType",
@@ -72,10 +76,22 @@ describe("native Finance attachment binding cutover", () => {
   it("retires the separate guard/step HTTP backend and its mount", () => {
     expect(mounts).not.toContain("attachment_version_router");
     expect(mounts).not.toContain("PgAttachmentVersionBackend");
+    expect(privateApi).not.toContain("attachment_version_router");
+    expect(privateApi).not.toContain("PgAttachmentVersionBackend");
+    expect(privateApi).toMatch(/router = router\.merge\(\s*crate::finance_attachment_binding::mounted_router\(/);
     expect(composition).toContain("FinanceVersionPort");
-    expect(composition).toContain("execute_on_unit(connection, &port, &command)");
+    expect(composition).toContain("bind_finance_attachment(connection, &port, &command).await");
     expect(composition).toContain("assert_attachment_version(");
     expect(composition).toContain("bump_attachment_version(");
+  });
+
+  it("propagates retryable Persistence errors through the unit without flattening", () => {
+    expect(composition).toContain("bind_finance_attachment(connection, &port, &command).await");
+    expect(composition).not.toContain("execute_on_unit");
+    expect(composition).not.toContain("unit_error");
+    expect(composition).toContain("PgTransactionError::Business(error) => error");
+    expect(composition).toContain("PgTransactionError::Persistence(error)");
+    expect(composition).toMatch(/PgTransactionError::Persistence\(error\) => \{[\s\S]*?unavailable\(\)\s*\}/);
   });
 });
 
