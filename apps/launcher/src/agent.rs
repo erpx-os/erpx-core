@@ -34,13 +34,60 @@ fn with_selector_header(
 }
 
 fn scope_key(context: &erpx_client::Context) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        context.company(),
-        context.assignment(),
-        context.revision(),
-        context.assignment_version()
-    )
+    fn push(out: &mut String, value: &str) {
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+        out.push(';');
+    }
+    let mut out = String::new();
+    push(&mut out, context.company());
+    push(&mut out, context.assignment());
+    push(&mut out, &context.revision().to_string());
+    push(&mut out, &context.assignment_version().to_string());
+    out
+}
+
+fn route_key(scope: &Scope, tick: u64) -> String {
+    fn push(out: &mut String, value: &str) {
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+        out.push(';');
+    }
+    fn push_opt(out: &mut String, value: Option<&str>) {
+        match value {
+            Some(value) => push(out, value),
+            None => out.push_str("-;"),
+        }
+    }
+    fn push_digest(out: &mut String, value: &str) {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in value.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        out.push_str(&format!("{hash:016x};"));
+    }
+    let mut out = String::new();
+    push(&mut out, &tick.to_string());
+    push(&mut out, &scope.base);
+    push(&mut out, &scope.slug);
+    push_opt(&mut out, scope.user.as_deref());
+    push_opt(&mut out, scope.context.branch());
+    push_opt(&mut out, scope.context.department());
+    push_opt(&mut out, scope.context.module());
+    push_opt(&mut out, scope.context.destination());
+    push(&mut out, &scope.headers.len().to_string());
+    for (name, value) in &scope.headers {
+        push(&mut out, name);
+        push(&mut out, value);
+    }
+    match scope.context.proof() {
+        Some(proof) => push_digest(&mut out, proof),
+        None => out.push_str("-;"),
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +116,9 @@ fn port_scope(
 }
 
 fn workspace_actor(scope: &Scope) -> Option<(&erpx_client::Context, &str)> {
-    let actor = scope.user.as_deref().filter(|actor| !actor.trim().is_empty())?;
+    let actor = scope.user.as_deref().filter(|actor| {
+        !actor.trim().is_empty() && actor.trim() == *actor && actor.len() <= 256
+    })?;
     Some((&scope.context, actor))
 }
 
@@ -86,6 +135,7 @@ pub fn AgentStandalone() -> Element {
     let held_context = crate::select::resolve_context(live, fallback, denied)
         .ok()
         .flatten();
+    let route_tick = crate::select::use_route_tick();
     let opened = gate(held_context);
     let scoped = match &opened {
         Gate::Open(context) => Some(port_scope(
@@ -132,7 +182,7 @@ pub fn AgentStandalone() -> Element {
     }
     let port = memo.read().clone().1.expect("memoized agent port");
     let slug = stand.slug;
-    let key = scope_key(&context);
+    let key = format!("{}|{}", scope_key(&context), route_key(&scope, route_tick));
     rsx! {
         EditorView { key: "{key}", port: Port(port), slug: slug }
     }
@@ -140,7 +190,7 @@ pub fn AgentStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gate, gate, port_scope, scope_key, with_selector_header, workspace_actor};
+    use super::{Gate, gate, port_scope, route_key, scope_key, with_selector_header, workspace_actor};
 
     #[test]
     fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
@@ -391,7 +441,7 @@ mod tests {
                 .expect("context")
         };
         let base = ctx("co-acme", "as-7", 4, 2);
-        assert_eq!(scope_key(&base), "co-acme|as-7|4|2");
+        assert_eq!(scope_key(&base), "7:co-acme;4:as-7;1:4;1:2;");
         assert_eq!(scope_key(&base), scope_key(&ctx("co-acme", "as-7", 4, 2)));
         assert_ne!(scope_key(&base), scope_key(&ctx("co-other", "as-7", 4, 2)));
         assert_ne!(scope_key(&base), scope_key(&ctx("co-acme", "as-9", 4, 2)));
@@ -555,6 +605,35 @@ mod tests {
             assert_eq!(workspace_actor(&unbound), None);
             assert_ne!(scoped, unbound);
         }
+        for padded in [" u-1", "u-1 ", "u-1\t"] {
+            let unbound = port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &context,
+                Some(padded),
+            );
+            assert_eq!(workspace_actor(&unbound), None);
+            assert_ne!(scoped, unbound);
+        }
+        let oversized = "u".repeat(257);
+        let unbound = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &context,
+            Some(oversized.as_str()),
+        );
+        assert_eq!(workspace_actor(&unbound), None);
+        let exact_limit = "u".repeat(256);
+        let bounded = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &context,
+            Some(exact_limit.as_str()),
+        );
+        assert_eq!(workspace_actor(&bounded).expect("actor").1, exact_limit.as_str());
         let switched = port_scope(
             "http://127.0.0.1:3100",
             "acme",
@@ -601,5 +680,157 @@ mod tests {
         assert!(helper_body.contains("scope.user.as_deref()"));
         assert!(helper_body.contains("&scope.context"));
         assert!(helper_body.contains("!actor.trim().is_empty()"));
+    }
+
+    #[test]
+    fn route_tick_and_screen_change_invalidate_detail_state() {
+        let ctx = |branch: Option<&str>| {
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                branch.map(str::to_owned),
+                Some("ops".to_owned()),
+            )
+            .expect("context")
+        };
+        let headers = vec![(
+            "x-erpx-requested-company".to_owned(),
+            "co-acme".to_owned(),
+        )];
+        let main = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &ctx(Some("main")),
+            Some("u-1"),
+        );
+        assert_eq!(route_key(&main, 3), route_key(&main, 3));
+        assert_ne!(route_key(&main, 3), route_key(&main, 4));
+        let east = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &ctx(Some("east")),
+            Some("u-1"),
+        );
+        assert_eq!(scope_key(&main.context), scope_key(&east.context));
+        assert_ne!(route_key(&main, 3), route_key(&east, 3));
+        let other_user = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &ctx(Some("main")),
+            Some("u-2"),
+        );
+        assert_ne!(route_key(&main, 3), route_key(&other_user, 3));
+        let module = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &ctx(Some("main")).with_module("sales"),
+            Some("u-1"),
+        );
+        assert_ne!(route_key(&main, 3), route_key(&module, 3));
+        let source = include_str!("agent.rs");
+        let start = source.find("pub fn AgentStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert_eq!(mount.matches("crate::select::use_route_tick()").count(), 1);
+        let tick_at = mount
+            .find("crate::select::use_route_tick()")
+            .expect("route tick");
+        let gate_return_at = mount
+            .find("let Gate::Open(context) = opened else")
+            .expect("denied return");
+        let port_at = mount.find("HttpMenuEditorPort::new").expect("port");
+        assert!(tick_at < gate_return_at && gate_return_at < port_at);
+        assert!(mount.contains("route_key(&scope, route_tick)"));
+        assert!(mount.contains("key: \"{key}\""));
+    }
+
+    #[test]
+    fn company_change_keys_never_collide_across_pipe_boundaries() {
+        let first_context = erpx_client::Context::new(
+            "a|b",
+            "c",
+            4,
+            2,
+            Some("x".to_owned()),
+            None,
+        )
+        .expect("context");
+        let second_context = erpx_client::Context::new(
+            "a",
+            "b|c",
+            4,
+            2,
+            Some("b".to_owned()),
+            Some("x".to_owned()),
+        )
+        .expect("context");
+        assert_ne!(
+            scope_key(&first_context),
+            scope_key(&second_context)
+        );
+        let headers = vec![(
+            "x-erpx-requested-company".to_owned(),
+            "a|b".to_owned(),
+        )];
+        let first = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &first_context,
+            Some("u-1"),
+        );
+        let second_headers = vec![(
+            "x-erpx-requested-company".to_owned(),
+            "a".to_owned(),
+        )];
+        let second = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &second_headers,
+            &second_context.clone(),
+            Some("u-1"),
+        );
+        assert_ne!(route_key(&first, 3), route_key(&second, 3));
+        let reproofed = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &first_context.clone().with_proof("proof-b"),
+            Some("u-1"),
+        );
+        let proved = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &first_context.with_proof("proof-a"),
+            Some("u-1"),
+        );
+        assert_ne!(route_key(&proved, 3), route_key(&reproofed, 3));
+        let other_headers = vec![("cookie".to_owned(), "bb".to_owned())];
+        let cookie_first = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &other_headers,
+            &second_context,
+            Some("u-1"),
+        );
+        let cookie_second = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &vec![("cookie".to_owned(), "aa".to_owned())],
+            &second_context,
+            Some("u-1"),
+        );
+        assert_ne!(
+            route_key(&cookie_first, 3),
+            route_key(&cookie_second, 3)
+        );
     }
 }
