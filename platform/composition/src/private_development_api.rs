@@ -153,10 +153,10 @@ use erpx_identity_access_server::public::{
     command_metadata::project_queued_command_iam, work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::{
-    BillingEvidence, ClientSchema, EnvHealthSource, HealthSource, JobsHeartbeat, PoolSchemaTrack,
-    PreviewRaw, ScannerRaw, foundation_router, foundation_router_with_health,
-    foundation_router_without_ready, foundation_router_without_ready_with_health,
-    pool_billing_evidence, pool_client_schema, pool_jobs_heartbeat, pool_pending_holdings,
+    BillingEvidence, ClientSchema, EnvHealthSource, HealthSource, JobsHeartbeat, PreviewRaw,
+    ScannerRaw, foundation_router, foundation_router_with_health, foundation_router_without_ready,
+    foundation_router_without_ready_with_health, pool_billing_evidence, pool_jobs_heartbeat,
+    pool_pending_holdings,
     postgres::{
         DatabaseConfig, DatabasePool, LeasedDevelopmentDatabase, MigrationFile, MigrationTrack,
         PersistenceError, PgRequestLease,
@@ -5916,16 +5916,60 @@ async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result
     Ok(())
 }
 
+fn local_schema_tracks<T: Clone>(
+    control: T,
+    control_read: Option<T>,
+    holding_writes: Vec<T>,
+    product_writes: Vec<T>,
+    holding_reads: Vec<T>,
+    projections: Vec<T>,
+) -> Vec<(MigrationTrack, Vec<T>)> {
+    let mut tracks = vec![(MigrationTrack::Control, vec![control])];
+    if let Some(pool) = control_read {
+        tracks.push((MigrationTrack::ControlRead, vec![pool]));
+    }
+    let mut writes = holding_writes;
+    writes.extend(product_writes);
+    if !writes.is_empty() {
+        tracks.push((MigrationTrack::HoldingWrite, writes));
+    }
+    let mut reads = holding_reads;
+    reads.extend(projections);
+    if !reads.is_empty() {
+        tracks.push((MigrationTrack::HoldingRead, reads));
+    }
+    tracks
+}
+
+fn exact_client_schema(probe: &[(MigrationTrack, usize, bool)]) -> ClientSchema {
+    let mut total = 0i64;
+    let mut applied = 0i64;
+    let mut ready = !probe.is_empty();
+    for (_, files, verified) in probe {
+        let files = *files as i64;
+        total = total.saturating_add(files);
+        if *verified && files > 0 {
+            applied = applied.saturating_add(files);
+        } else {
+            ready = false;
+        }
+    }
+    ClientSchema {
+        schema_version: applied,
+        schema_min: total,
+        schema_max: total,
+        ready,
+    }
+}
+
 struct LocalHealthSource {
     env: EnvHealthSource,
     control: DatabasePool,
     holding_writes: Vec<DatabasePool>,
+    product_writes: Vec<DatabasePool>,
     control_read: Option<DatabasePool>,
     holding_reads: Vec<DatabasePool>,
-    control_database: Option<String>,
-    holding_databases: Vec<Option<String>>,
-    control_read_database: Option<String>,
-    holding_read_databases: Vec<Option<String>>,
+    projections: Vec<DatabasePool>,
     control_files: Arc<Vec<MigrationFile>>,
     control_read_files: Arc<Vec<MigrationFile>>,
     holding_write_files: Arc<Vec<MigrationFile>>,
@@ -5978,44 +6022,40 @@ impl HealthSource for LocalHealthSource {
     fn client_schema(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ClientSchema> + Send + '_>> {
-        let control = self.control.clone();
-        let control_database = self.control_database.clone();
-        let control_read = self.control_read.clone();
-        let control_read_database = self.control_read_database.clone();
-        let holding_writes = self.holding_writes.clone();
-        let holding_databases = self.holding_databases.clone();
-        let holding_reads = self.holding_reads.clone();
-        let holding_read_databases = self.holding_read_databases.clone();
+        let tracks = local_schema_tracks(
+            self.control.clone(),
+            self.control_read.clone(),
+            self.holding_writes.clone(),
+            self.product_writes.clone(),
+            self.holding_reads.clone(),
+            self.projections.clone(),
+        );
         let control_files = self.control_files.clone();
         let control_read_files = self.control_read_files.clone();
         let holding_write_files = self.holding_write_files.clone();
         let holding_read_files = self.holding_read_files.clone();
         Box::pin(async move {
-            let tracks = vec![
-                PoolSchemaTrack {
-                    track: MigrationTrack::Control,
-                    files: control_files.as_slice(),
-                    pools: vec![(control, control_database)],
-                },
-                PoolSchemaTrack {
-                    track: MigrationTrack::ControlRead,
-                    files: control_read_files.as_slice(),
-                    pools: control_read
-                        .map(|pool| vec![(pool, control_read_database)])
-                        .unwrap_or_default(),
-                },
-                PoolSchemaTrack {
-                    track: MigrationTrack::HoldingWrite,
-                    files: holding_write_files.as_slice(),
-                    pools: holding_writes.into_iter().zip(holding_databases).collect(),
-                },
-                PoolSchemaTrack {
-                    track: MigrationTrack::HoldingRead,
-                    files: holding_read_files.as_slice(),
-                    pools: holding_reads.into_iter().zip(holding_read_databases).collect(),
-                },
-            ];
-            pool_client_schema(&tracks).await
+            let mut probe = Vec::with_capacity(tracks.len());
+            for (track, pools) in &tracks {
+                let files: &[MigrationFile] = match track {
+                    MigrationTrack::Control => &control_files,
+                    MigrationTrack::ControlRead => &control_read_files,
+                    MigrationTrack::HoldingWrite => &holding_write_files,
+                    MigrationTrack::HoldingRead => &holding_read_files,
+                };
+                let mut verified = !files.is_empty();
+                for pool in pools {
+                    if verify_current_migration_inventory(pool, *track, files)
+                        .await
+                        .is_err()
+                    {
+                        verified = false;
+                        break;
+                    }
+                }
+                probe.push((*track, files.len(), verified));
+            }
+            exact_client_schema(&probe)
         })
     }
     fn restore_barrier_pending(&self) -> bool {
@@ -8799,6 +8839,36 @@ async fn restore_barrier_gate(
             Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
         )
             .into_response();
+    }
+    next.run(request).await
+}
+
+fn gate_inside_boundary(
+    router: Router,
+    state: Arc<Boundary>,
+    schema_gate: Option<Arc<dyn HealthSource>>,
+) -> Router {
+    let router = match schema_gate {
+        Some(source) => router.layer(middleware::from_fn_with_state(source, local_schema_gate)),
+        None => router,
+    };
+    router.layer(middleware::from_fn_with_state(state, boundary))
+}
+
+async fn local_schema_gate(
+    State(source): State<Arc<dyn HealthSource>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let write = !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    );
+    if write && !source.client_schema().await.ready {
+        return private(rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PRIVATE_API_SCHEMA_MISMATCH",
+        ));
     }
     next.run(request).await
 }
@@ -12925,6 +12995,7 @@ async fn assemble_checked(
     let directory_sign_in_mounted = directory_sign_in.is_some();
     let directory_source_mounted = directory_source.is_some();
     let directory_connection_mounted = directory_connection.is_some();
+    let mut schema_gate: Option<Arc<dyn HealthSource>> = None;
     let operator_data_dir = std::env::var_os("ERPX_DATA_DIR")
         .map(std::path::PathBuf::from)
         .filter(|data_dir| data_dir.is_absolute());
@@ -12938,55 +13009,39 @@ async fn assemble_checked(
         let holding_read_files = load_migrations(&root, MigrationTrack::HoldingRead)
             .await
             .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
-        let holding_databases = config
+        let holding_read_pools: Vec<DatabasePool> = config
             .holdings
             .iter()
-            .map(|holding| {
-                holding
-                    .database
-                    .durable_identity()
-                    .map(|(database, _)| database.clone())
-            })
-            .collect::<Vec<_>>();
-        let (holding_read_pools, holding_read_databases): (
-            Vec<DatabasePool>,
-            Vec<Option<String>>,
-        ) = config
-            .holdings
-            .iter()
-            .filter_map(|holding| {
-                let pool = holding_reads.get(&holding.registration.slug)?;
-                let name = holding
-                    .read_database
-                    .as_ref()
-                    .and_then(|database| database.durable_identity())
-                    .map(|(database, _)| database.clone());
-                Some((pool.clone(), name))
-            })
-            .unzip();
+            .filter_map(|holding| holding_reads.get(&holding.registration.slug).cloned())
+            .collect();
         let source = LocalHealthSource {
             env: EnvHealthSource::default(),
             control: pools[0].clone(),
             holding_writes: pools[1..].to_vec(),
+            product_writes: holding_product_pools.values().cloned().collect(),
             control_read: control_read.cloned(),
             holding_reads: holding_read_pools,
-            control_database: config
-                .control
-                .durable_identity()
-                .map(|(database, _)| database.clone()),
-            holding_databases,
-            control_read_database: config
-                .control_read
-                .as_ref()
-                .and_then(|database| database.durable_identity())
-                .map(|(database, _)| database.clone()),
-            holding_read_databases,
+            projections: holding_projections.values().cloned().collect(),
             control_files: Arc::new(control_files.clone()),
             control_read_files: Arc::new(control_read_files),
             holding_write_files: Arc::new(holding_files.clone()),
             holding_read_files: Arc::new(holding_read_files),
             restore_barrier: restore_gate.clone(),
         };
+        schema_gate = Some(Arc::new(LocalHealthSource {
+            env: source.env.clone(),
+            control: source.control.clone(),
+            holding_writes: source.holding_writes.clone(),
+            product_writes: source.product_writes.clone(),
+            control_read: source.control_read.clone(),
+            holding_reads: source.holding_reads.clone(),
+            projections: source.projections.clone(),
+            control_files: source.control_files.clone(),
+            control_read_files: source.control_read_files.clone(),
+            holding_write_files: source.holding_write_files.clone(),
+            holding_read_files: source.holding_read_files.clone(),
+            restore_barrier: source.restore_barrier.clone(),
+        }));
         if operator_data_dir.is_some() {
             foundation_router_without_ready_with_health(source)
         } else {
@@ -30905,8 +30960,9 @@ if !finance_payment_export_stub_targets.is_empty() {
     let router =
         crate::native_lane_mounts::mount(router, config, pools, holding_product_pools)?;
     let pms_night_worker = pms_night_jobs::register(pms_night_targets);
+    let router = gate_inside_boundary(router, state, schema_gate);
     Ok(CheckedAssembly {
-        router: router.layer(middleware::from_fn_with_state(state, boundary)),
+        router,
         pair_worker,
         pms_night_worker,
         #[cfg(feature = "files-scan-worker")]
@@ -45762,5 +45818,488 @@ mod local_lan_router_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let _ = fs::remove_file(&path);
+    }
+}
+#[cfg(test)]
+mod local_schema_gate_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    struct FixedSchema {
+        schema: ClientSchema,
+        probes: Arc<AtomicUsize>,
+        delay: Duration,
+    }
+
+    impl HealthSource for FixedSchema {
+        fn enabled(&self) -> bool {
+            false
+        }
+        fn upload_frozen(&self) -> bool {
+            false
+        }
+        fn app_probes(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (ScannerRaw, PreviewRaw)> + Send + '_>>
+        {
+            Box::pin(async {
+                (
+                    ScannerRaw {
+                        enabled: false,
+                        ready: false,
+                        engine: None,
+                        definition_updated_at: None,
+                        error: None,
+                    },
+                    PreviewRaw {
+                        ready: false,
+                        error: None,
+                    },
+                )
+            })
+        }
+        fn billing_evidence(
+            &self,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>,
+        > {
+            Box::pin(async {
+                Ok(BillingEvidence {
+                    ready: false,
+                    scan_ready: false,
+                    reconciliation_ready: false,
+                    pending: 0,
+                    sealed_malware: 0,
+                    reconciled_at: None,
+                })
+            })
+        }
+        fn pending_holdings(
+            &self,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<i64, PersistenceError>> + Send + '_>,
+        > {
+            Box::pin(async { Ok(0) })
+        }
+        fn jobs_heartbeat(
+            &self,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+        fn client_schema(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ClientSchema> + Send + '_>> {
+            let schema = self.schema;
+            let probes = self.probes.clone();
+            let delay = self.delay;
+            Box::pin(async move {
+                probes.fetch_add(1, Ordering::SeqCst);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                schema
+            })
+        }
+    }
+
+    async fn counted(State(calls): State<Arc<AtomicUsize>>) -> StatusCode {
+        calls.fetch_add(1, Ordering::SeqCst);
+        StatusCode::OK
+    }
+
+    fn fixed(
+        schema: ClientSchema,
+        probes: Arc<AtomicUsize>,
+        delay: Duration,
+    ) -> Arc<dyn HealthSource> {
+        Arc::new(FixedSchema {
+            schema,
+            probes,
+            delay,
+        })
+    }
+
+    fn guarded_router(schema: ClientSchema, calls: Arc<AtomicUsize>) -> Router {
+        let source = fixed(schema, Arc::new(AtomicUsize::new(0)), Duration::ZERO);
+        Router::new()
+            .route("/command", axum::routing::get(counted).post(counted))
+            .with_state(calls)
+            .layer(middleware::from_fn_with_state(source, local_schema_gate))
+    }
+
+    fn policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: vec![ProductOrigin {
+                origin: "https://pms.example.test".into(),
+                host: "pms.example.test".into(),
+                audience: "pms".into(),
+                holding_id: HoldingId::new("h001").unwrap(),
+            }],
+        }
+    }
+
+    fn test_boundary(permits: usize, timeout: Duration) -> Arc<Boundary> {
+        Arc::new(Boundary {
+            service_package_provider_host: None,
+            account_mfa: false,
+            policy: Arc::new(policy()),
+            sso_product_hosts: BTreeSet::from(["pms.example.test".to_owned()]),
+            test_profile: true,
+            oasis_demo_staging: false,
+            holding_browser_selection: false,
+            loopback: "127.0.0.1:3100".into(),
+            permits: Arc::new(Semaphore::new(permits)),
+            timeout,
+            finance_targets: BTreeSet::new(),
+            finance_service_invoice_targets: BTreeSet::new(),
+            finance_service_invoice_post_targets: BTreeSet::new(),
+            finance_service_receipt_targets: BTreeSet::new(),
+            finance_post_targets: BTreeSet::new(),
+            finance_create_targets: BTreeSet::new(),
+            finance_edit_targets: BTreeSet::new(),
+            finance_reversal_targets: BTreeSet::new(),
+            pos_targets: BTreeSet::new(),
+            operations_targets: BTreeSet::new(),
+            platform_targets: BTreeSet::new(),
+            holding_targets: BTreeSet::new(),
+            crm_targets: BTreeSet::new(),
+            crm_command_targets: BTreeSet::new(),
+            crm_identity_targets: BTreeSet::new(),
+            crm_intake_targets: BTreeSet::new(),
+            crm_activity_command_targets: BTreeSet::new(),
+            crm_activity_workspace_targets: BTreeSet::new(),
+            quality_work_context_targets: BTreeSet::new(),
+            marketing_command_targets: BTreeSet::new(),
+            brand_targets: BTreeSet::new(),
+            branding_targets: BTreeSet::new(),
+            bank_targets: BTreeSet::new(),
+            generic_payment_targets: BTreeSet::new(),
+            due_draft_targets: BTreeSet::new(),
+            bank_workspace_targets: BTreeSet::new(),
+            service_read_targets: BTreeSet::new(),
+            work_role_targets: BTreeSet::new(),
+            service_workspace_targets: BTreeSet::new(),
+            service_parts_posting_targets: BTreeSet::new(),
+            service_parts_prerequisite_targets: BTreeSet::new(),
+            service_stock_setup_targets: BTreeSet::new(),
+            service_parts_posting_read_targets: BTreeSet::new(),
+            service_parts_prerequisite_read_targets: BTreeSet::new(),
+            service_stock_read_targets: BTreeSet::new(),
+            service_initial_count_targets: BTreeSet::new(),
+            field_files_targets: BTreeSet::new(),
+            generic_attachment_targets: BTreeSet::new(),
+            withdrawal_targets: BTreeSet::new(),
+            field_attachment_targets: BTreeSet::new(),
+            field_attachment_bind_targets: BTreeSet::new(),
+            service_work_targets: BTreeSet::new(),
+            service_source_record_targets: BTreeSet::new(),
+            service_detail_targets: BTreeSet::new(),
+            service_reservation_targets: BTreeSet::new(),
+            service_issue_targets: BTreeSet::new(),
+            service_request_targets: BTreeSet::new(),
+            service_order_create_targets: BTreeSet::new(),
+            service_visit_targets: BTreeSet::new(),
+            service_billing_targets: BTreeSet::new(),
+            service_agreement_review_targets: BTreeSet::new(),
+            service_agreement_create_targets: BTreeSet::new(),
+            support_ticket_targets: BTreeSet::new(),
+            support_incident_targets: BTreeSet::new(),
+            support_session_targets: BTreeSet::new(),
+            support_sla_targets: BTreeSet::new(),
+            support_evidence_targets: BTreeSet::new(),
+            support_ticket_portal_targets: BTreeSet::new(),
+            workspace_submission_targets: BTreeSet::new(),
+            inventory_availability_targets: BTreeSet::new(),
+            inventory_stock_targets: BTreeSet::new(),
+            stock_count_targets: BTreeSet::new(),
+            organization_targets: BTreeSet::new(),
+            authority_flow_preview_targets: BTreeSet::new(),
+            authority_catch_all_targets: BTreeSet::new(),
+            account_bootstrap: true,
+            directory_sign_in: false,
+            directory_source: false,
+            directory_connection: false,
+        })
+    }
+
+    fn inside_router(
+        schema: ClientSchema,
+        probes: Arc<AtomicUsize>,
+        delay: Duration,
+        calls: Arc<AtomicUsize>,
+        permits: usize,
+        timeout: Duration,
+    ) -> Router {
+        let base = Router::new()
+            .route("/command", axum::routing::get(counted).post(counted))
+            .with_state(calls);
+        gate_inside_boundary(
+            base,
+            test_boundary(permits, timeout),
+            Some(fixed(schema, probes, delay)),
+        )
+    }
+
+    async fn post_host(router: &Router, host: &str) -> (StatusCode, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/command")
+                    .header(axum::http::header::HOST, host)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn send(router: &Router, method: &str) -> (StatusCode, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri("/command")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn mismatched_schema_refuses_command_before_handler() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let router = guarded_router(ClientSchema::unready(), calls.clone());
+        let (status, body) = send(&router, "POST").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("PRIVATE_API_SCHEMA_MISMATCH"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (status, _) = send(&router, "GET").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn matched_schema_admits_command() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let ready = ClientSchema {
+            schema_version: 3,
+            schema_min: 3,
+            schema_max: 3,
+            ready: true,
+        };
+        let router = guarded_router(ready, calls.clone());
+        let (status, _) = send(&router, "POST").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn boundary_denial_skips_schema_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = inside_router(
+            ClientSchema::unready(),
+            probes.clone(),
+            Duration::ZERO,
+            calls.clone(),
+            4,
+            Duration::from_secs(5),
+        );
+        let (status, _) = post_host(&router, "unknown.example.test").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+
+    #[test]
+    fn entry_paths_admit_registered_hosts_and_deny_unknown_hosts() {
+        let state = test_boundary(4, Duration::from_secs(5));
+        let request = |method: &str, host: &str, uri: &str| {
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(axum::http::header::HOST, host)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        for (method, host, uri) in [
+            ("GET", "acme.example.test", "/sso/start?next=%2F"),
+            ("GET", "pms.example.test", "/sso/start?next=%2F"),
+            ("GET", "acme.example.test", "/account/continue?next=%2F"),
+            ("GET", "pms.example.test", "/account/continue?next=%2F"),
+            ("GET", "acme.example.test", "/launch?companyId=co1&next=%2Fhome"),
+            ("GET", "pms.example.test", "/launch?companyId=co1&next=%2Fhome"),
+            ("POST", "acme.example.test", "/launch"),
+            ("POST", "pms.example.test", "/launch"),
+        ] {
+            assert!(
+                validate_request(&state, &request(method, host, uri)).is_ok(),
+                "{method} {host} {uri}"
+            );
+        }
+        for (method, host, uri) in [
+            ("GET", "account.example.test", "/sso/start?next=%2F"),
+            ("GET", "acme.example.test", "/sso/authorize"),
+            ("GET", "unknown.example.test", "/sso/start?next=%2F"),
+            ("GET", "unknown.example.test", "/account/continue?next=%2F"),
+            ("GET", "unknown.example.test", "/launch?companyId=co1&next=%2Fhome"),
+            ("POST", "unknown.example.test", "/launch"),
+        ] {
+            assert!(
+                matches!(
+                    validate_request(&state, &request(method, host, uri)),
+                    Err(BoundaryDenial::NotFound)
+                ),
+                "{method} {host} {uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn exhausted_permit_skips_schema_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = inside_router(
+            ClientSchema::unready(),
+            probes.clone(),
+            Duration::ZERO,
+            calls.clone(),
+            0,
+            Duration::from_secs(5),
+        );
+        let (status, body) = post_host(&router, "acme.example.test").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("PRIVATE_API_BUSY"), "{body}");
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn boundary_timeout_bounds_schema_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = inside_router(
+            ClientSchema::unready(),
+            probes.clone(),
+            Duration::from_millis(200),
+            calls.clone(),
+            4,
+            Duration::from_millis(5),
+        );
+        let (status, body) = post_host(&router, "acme.example.test").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("PRIVATE_API_REQUEST_TIMEOUT"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn matched_schema_admits_command_inside_boundary() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let ready = ClientSchema {
+            schema_version: 3,
+            schema_min: 3,
+            schema_max: 3,
+            ready: true,
+        };
+        let router = inside_router(
+            ready,
+            probes.clone(),
+            Duration::ZERO,
+            calls.clone(),
+            4,
+            Duration::from_secs(5),
+        );
+        let (status, _) = post_host(&router, "acme.example.test").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn tracks_include_product_writes_and_projections() {
+        let tracks = local_schema_tracks(0, Some(1), vec![2, 3], vec![4], vec![5], vec![6]);
+        assert_eq!(
+            tracks,
+            vec![
+                (MigrationTrack::Control, vec![0]),
+                (MigrationTrack::ControlRead, vec![1]),
+                (MigrationTrack::HoldingWrite, vec![2, 3, 4]),
+                (MigrationTrack::HoldingRead, vec![5, 6]),
+            ]
+        );
+        let bare = local_schema_tracks(0, None, vec![], vec![], vec![], vec![]);
+        assert_eq!(bare, vec![(MigrationTrack::Control, vec![0])]);
+        let products_only = local_schema_tracks(0, None, vec![], vec![4], vec![], vec![6]);
+        assert_eq!(
+            products_only,
+            vec![
+                (MigrationTrack::Control, vec![0]),
+                (MigrationTrack::HoldingWrite, vec![4]),
+                (MigrationTrack::HoldingRead, vec![6]),
+            ]
+        );
+    }
+
+    #[test]
+    fn exact_schema_requires_every_track_verified() {
+        let ready = exact_client_schema(&[
+            (MigrationTrack::Control, 3, true),
+            (MigrationTrack::HoldingWrite, 5, true),
+            (MigrationTrack::HoldingRead, 2, true),
+        ]);
+        assert_eq!(
+            ready,
+            ClientSchema {
+                schema_version: 10,
+                schema_min: 10,
+                schema_max: 10,
+                ready: true,
+            }
+        );
+        for rejected in [
+            exact_client_schema(&[
+                (MigrationTrack::Control, 3, true),
+                (MigrationTrack::HoldingWrite, 5, false),
+            ]),
+            exact_client_schema(&[(MigrationTrack::Control, 0, true)]),
+            exact_client_schema(&[]),
+        ] {
+            assert!(!rejected.ready);
+        }
+        let drifted = exact_client_schema(&[
+            (MigrationTrack::Control, 3, true),
+            (MigrationTrack::HoldingWrite, 5, false),
+        ]);
+        assert_eq!(drifted.schema_version, 3);
+        assert_eq!(drifted.schema_min, 8);
+        assert_eq!(drifted.schema_max, 8);
     }
 }
