@@ -1,3 +1,7 @@
+use crate::agent_supplementary_menu::ApprovedByScope;
+use crate::pos_events::SettledSaleEvent;
+use crate::vip_reward::grant_authorized_vip_reward;
+use erpx_crm_server::public::vip_reward::{RewardError, RewardGrant};
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_identity_access_server::public::work_context::assignment_applies;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
@@ -385,8 +389,149 @@ impl TrustedAuthority {
         Ok(decided)
     }
 
+    pub fn approved_step_evidence(
+        &self,
+        state: &ApprovalState,
+        tenant_id: &str,
+        run_id: &str,
+        approval_id: &str,
+        manager_id: &str,
+        now: i64,
+    ) -> Result<ApprovedStepEvidence, BusinessError> {
+        let scope = state.scope();
+        let (Some(approval), Some(manager), Some(decided_at)) =
+            (state.decision_key(), state.decided_by(), state.decided_at())
+        else {
+            return Err(not_current());
+        };
+        if !self.facts.current(now)
+            || decided_at > now
+            || now >= state.expires_at()
+            || state.revision() == 0
+            || scope.tenant_id() != tenant_id
+            || scope.run_id() != run_id
+            || state.status() != ApprovalStatus::Approved
+            || state.decision() != Some(ApprovalDecision::Approve)
+            || approval != approval_id
+            || manager != manager_id
+            || !self.facts.recorded(state, manager_id)
+        {
+            return Err(not_current());
+        }
+        state.resume()?;
+        Ok(ApprovedStepEvidence {
+            tenant_id: scope.tenant_id().to_owned(),
+            run_id: scope.run_id().to_owned(),
+            node_id: scope.node_id().to_owned(),
+            iteration: scope.iteration(),
+            approval_id: approval.to_owned(),
+            manager_id: manager.to_owned(),
+            decided_at,
+            revision: state.revision(),
+        })
+    }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovedStepEvidence {
+    pub tenant_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub iteration: u32,
+    pub approval_id: String,
+    pub manager_id: String,
+    pub decided_at: i64,
+    pub revision: u64,
+}
+
+fn approved_vip_reward(
+    evidence: &ApprovedStepEvidence,
+    settled: &SettledSaleEvent,
+    rule_id: &str,
+    rule_revision: i64,
+) -> Result<RewardGrant, RewardError> {
+    let party_id = settled.party_id.clone().ok_or(RewardError::Denied)?;
+    if evidence.tenant_id != settled.company_id
+        || evidence.run_id.trim().is_empty()
+        || evidence.approval_id.trim().is_empty()
+        || evidence.manager_id.trim().is_empty()
+        || party_id.trim().is_empty()
+    {
+        return Err(RewardError::Denied);
+    }
+    let reward = RewardGrant {
+        company_id: evidence.tenant_id.clone(),
+        branch_id: settled.branch_id.clone(),
+        sale_id: settled.sale_id.clone(),
+        party_id,
+        rule_id: rule_id.to_owned(),
+        graph_run_id: evidence.run_id.clone(),
+        approval_id: evidence.approval_id.clone(),
+        manager_id: evidence.manager_id.clone(),
+        currency: settled.currency.clone(),
+        sale_version: settled.version,
+        rule_revision,
+        total_minor: settled.total_minor,
+    };
+    reward.validate().map_err(|_| RewardError::Denied)?;
+    Ok(reward)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn grant_approved_vip_reward(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    pool: DatabasePool,
+    holding_slug: String,
+    menu_id: String,
+    workspace_id: String,
+    approved: ApprovedByScope,
+    rule_branch_id: Option<String>,
+    rule_id: &str,
+    rule_revision: i64,
+    min_total_minor: i64,
+    settled: SettledSaleEvent,
+    approval: &ApprovalState,
+    now: i64,
+) -> Result<bool, RewardError> {
+    let (Some(approval_id), Some(manager_id)) =
+        (approval.decision_key(), approval.decided_by())
+    else {
+        return Err(RewardError::Denied);
+    };
+    if current.user_id().as_str() != manager_id {
+        return Err(RewardError::Denied);
+    }
+    let evidence = TrustedAuthority::from_context(current)
+        .approved_step_evidence(
+            approval,
+            &settled.company_id,
+            approval.scope().run_id(),
+            approval_id,
+            manager_id,
+            now,
+        )
+        .map_err(|_| RewardError::Denied)?;
+    let reward = approved_vip_reward(&evidence, &settled, rule_id, rule_revision)?;
+    let currency = settled.currency.clone();
+    grant_authorized_vip_reward(
+        connection,
+        current,
+        pool,
+        holding_slug,
+        menu_id,
+        workspace_id,
+        approved,
+        rule_branch_id,
+        rule_id,
+        &currency,
+        min_total_minor,
+        settled,
+        approval.clone(),
+        &reward,
+    )
+    .await
+}
 
 impl AuthorityPort for TrustedAuthority {
     fn current<'a>(
@@ -3452,7 +3597,205 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn approved_step_evidence_requires_exact_approved_current_manager() {
+        let mut port = trusted("approver-1");
+        let applied = decide(
+            &mut port,
+            &suspended(),
+            DecideArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                decider: "approver-1",
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            port.approved_step_evidence(&applied, "tenant-1", "run-1", "k1", "approver-1", 150)
+                .unwrap(),
+            ApprovedStepEvidence {
+                tenant_id: "tenant-1".to_owned(),
+                run_id: "run-1".to_owned(),
+                node_id: "a".to_owned(),
+                iteration: 0,
+                approval_id: "k1".to_owned(),
+                manager_id: "approver-1".to_owned(),
+                decided_at: 150,
+                revision: 1,
+            }
+        );
+        assert_eq!(applied.status(), ApprovalStatus::Approved);
+        for (tenant, run, approval, manager) in [
+            ("tenant-2", "run-1", "k1", "approver-1"),
+            ("tenant-1", "run-2", "k1", "approver-1"),
+            ("tenant-1", "run-1", "k2", "approver-1"),
+            ("tenant-1", "run-1", "k1", "pool-1"),
+            ("tenant-1", "run-1", "k1", "approver-2"),
+        ] {
+            assert_eq!(
+                code(port.approved_step_evidence(&applied, tenant, run, approval, manager, 150)),
+                "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+            );
+        }
+        assert_eq!(
+            code(port.approved_step_evidence(&suspended(), "tenant-1", "run-1", "k1", "approver-1", 150)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let rejected = decide(
+            &mut port,
+            &suspended(),
+            DecideArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                decider: "approver-1",
+                action: ApprovalDecision::Reject,
+                note: "needs fixes",
+                key: "k1",
+                now: 150,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            code(port.approved_step_evidence(&rejected, "tenant-1", "run-1", "k1", "approver-1", 150)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let revoked = TrustedAuthority::new(facts(
+            &["approver-1"],
+            "tenant-1",
+            "approver-1",
+            true,
+        ));
+        assert_eq!(
+            code(revoked.approved_step_evidence(&applied, "tenant-1", "run-1", "k1", "approver-1", 150)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let foreign = TrustedAuthority::new(facts(
+            &["approver-1"],
+            "tenant-2",
+            "approver-1",
+            false,
+        ));
+        assert_eq!(
+            code(foreign.approved_step_evidence(&applied, "tenant-1", "run-1", "k1", "approver-1", 150)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let mut stale_facts = facts(&["approver-1"], "tenant-1", "approver-1", false);
+        stale_facts.expires_at = 150;
+        let stale = TrustedAuthority::new(stale_facts);
+        assert_eq!(
+            code(stale.approved_step_evidence(&applied, "tenant-1", "run-1", "k1", "approver-1", 150)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let mut pooled = trusted("pool-2");
+        let pooled_applied = decide(
+            &mut pooled,
+            &suspended(),
+            DecideArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                decider: "pool-2",
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            pooled
+                .approved_step_evidence(&pooled_applied, "tenant-1", "run-1", "k1", "pool-2", 150)
+                .unwrap()
+                .manager_id,
+            "pool-2"
+        );
+    }
 
+    #[tokio::test]
+    async fn approved_step_evidence_rejects_future_stale_and_revisionless_decisions() {
+        let mut port = trusted("approver-1");
+        let applied = decide(
+            &mut port,
+            &suspended(),
+            DecideArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                decider: "approver-1",
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied.decided_at(), Some(150));
+        assert_eq!(applied.revision(), 1);
+        assert!(
+            port.approved_step_evidence(&applied, "tenant-1", "run-1", "k1", "approver-1", 150)
+                .is_ok()
+        );
+        assert!(
+            port.approved_step_evidence(&applied, "tenant-1", "run-1", "k1", "approver-1", 199)
+                .is_ok()
+        );
+        for now in [149, 200, 201] {
+            assert_eq!(
+                code(port.approved_step_evidence(
+                    &applied,
+                    "tenant-1",
+                    "run-1",
+                    "k1",
+                    "approver-1",
+                    now
+                )),
+                "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+            );
+        }
+        let forged = ApprovalState::parse(
+            &applied
+                .encode()
+                .unwrap()
+                .replace("\"revision\":1", "\"revision\":0"),
+        )
+        .unwrap();
+        assert_eq!(forged.status(), ApprovalStatus::Approved);
+        assert_eq!(forged.revision(), 0);
+        assert_eq!(
+            code(port.approved_step_evidence(
+                &forged,
+                "tenant-1",
+                "run-1",
+                "k1",
+                "approver-1",
+                150
+            )),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let revoked = TrustedAuthority::new(facts(
+            &["approver-1"],
+            "tenant-1",
+            "approver-1",
+            true,
+        ));
+        assert_eq!(
+            code(revoked.approved_step_evidence(
+                &applied,
+                "tenant-1",
+                "run-1",
+                "k1",
+                "approver-1",
+                150
+            )),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+    }
 
     #[tokio::test]
     async fn not_yet_valid_assignment_denied_on_fresh_resume_replay_and_evidence() {
@@ -3525,9 +3868,395 @@ mod tests {
             ),
             "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
+        assert_eq!(
+            code(future.approved_step_evidence(
+                &applied.approval,
+                "tenant-1",
+                "run-1",
+                "k1",
+                "approver-1",
+                150
+            )),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        assert!(boundary
+            .approved_step_evidence(&applied.approval, "tenant-1", "run-1", "k1", "approver-1", 150)
+            .is_ok());
         assert_eq!(applied.checkpoint.revision(), 2);
     }
 
+    #[tokio::test]
+    async fn approved_step_evidence_revalidates_current_role_scope_and_reassignment() {
+        let running = waiting().acquire_lease(0, &cp_scope()).unwrap();
+        let mut named = trusted("approver-1");
+        let applied = decide(
+            &mut named,
+            &suspended(),
+            DecideArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                decider: "approver-1",
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "k1",
+                now: 150,
+            },
+        )
+        .await
+        .unwrap();
+        let evidence = |port: &TrustedAuthority| {
+            code(port.approved_step_evidence(
+                &applied,
+                "tenant-1",
+                "run-1",
+                "k1",
+                "approver-1",
+                150,
+            ))
+        };
+        assert!(trusted("approver-1")
+            .approved_step_evidence(&applied, "tenant-1", "run-1", "k1", "approver-1", 150)
+            .is_ok());
+        let mut roleless = facts(&["approver-1"], "tenant-1", "approver-1", false);
+        roleless.assignment_role = String::new();
+        assert_eq!(
+            evidence(&TrustedAuthority::new(roleless)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let mut unscoped = facts(&["approver-1"], "tenant-1", "approver-1", false);
+        unscoped.assignment_applies = false;
+        assert_eq!(
+            evidence(&TrustedAuthority::new(unscoped)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let mut mismatched = facts(&["approver-1"], "tenant-1", "approver-1", false);
+        mismatched.assignment_company_id = "tenant-2".to_owned();
+        assert_eq!(
+            evidence(&TrustedAuthority::new(mismatched)),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        assert_eq!(
+            evidence(&TrustedAuthority::new(facts(
+                &["approver-1"],
+                "tenant-1",
+                "approver-9",
+                false
+            ))),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        let mut alias_merged =
+            TrustedAuthority::new(facts(&["approver-1", "assignee-1"], "tenant-1", "approver-1", false));
+        assert_eq!(
+            evidence(&alias_merged),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        assert_eq!(
+            code(
+                alias_merged
+                    .decide_and_resume(
+                        &applied,
+                        DecideArgs {
+                            expected_revision: 0,
+                            scope: &scope(),
+                            decider: "approver-1",
+                            action: ApprovalDecision::Approve,
+                            note: "",
+                            key: "k1",
+                            now: 150
+                        },
+                        ResumeArgs {
+                            checkpoint: &running,
+                            checkpoint_revision: 1,
+                            checkpoint_scope: &cp_scope(),
+                            lease_generation: 1,
+                            step_key: "step-k",
+                            next_node: Some("e")
+                        }
+                    )
+                    .await
+            ),
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
+        );
+        assert!(!running.is_completed("a"));
+        assert_eq!(applied.status(), ApprovalStatus::Approved);
+    }
+
+    use crate::pos_events::SettledSaleEvent;
+    use crate::vip_reward::{
+        QualifiedVipRule, VipActor, VipQualificationFuture, VipRewardAuthorizer,
+        VipRewardQualificationPort, VipWorkspaceFuture, VipWorkspaceGrantPort, VipWorkspaceGrants,
+    };
+    use erpx_crm_server::public::vip_reward::{RewardAuthorizer, RewardError, RewardGrant};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct VipFakeWorkspace {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl VipWorkspaceGrantPort for VipFakeWorkspace {
+        fn grants<'a>(
+            &'a mut self,
+            _actor: &'a VipActor,
+            _reward: &'a RewardGrant,
+        ) -> VipWorkspaceFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(VipWorkspaceGrants {
+                    menu_granted: true,
+                    record_granted: true,
+                    field_granted: true,
+                })
+            })
+        }
+    }
+
+    struct VipFakeQualification {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl VipRewardQualificationPort for VipFakeQualification {
+        fn qualify<'a>(
+            &'a mut self,
+            _actor: &'a VipActor,
+            _reward: &'a RewardGrant,
+        ) -> VipQualificationFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(Some(QualifiedVipRule {
+                    rule_id: "rule-1".to_owned(),
+                    rule_revision: 1,
+                }))
+            })
+        }
+    }
+
+    fn vip_reward() -> RewardGrant {
+        RewardGrant {
+            company_id: "tenant-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            sale_id: "sale-1".to_owned(),
+            party_id: "party-1".to_owned(),
+            rule_id: "rule-1".to_owned(),
+            graph_run_id: "run-1".to_owned(),
+            approval_id: "k1".to_owned(),
+            manager_id: "approver-1".to_owned(),
+            currency: "THB".to_owned(),
+            sale_version: 1,
+            rule_revision: 1,
+            total_minor: 12_500,
+        }
+    }
+
+    fn vip_authorizer(
+        approval: ApprovalState,
+        workspace_calls: Arc<AtomicUsize>,
+        qualification_calls: Arc<AtomicUsize>,
+    ) -> VipRewardAuthorizer<VipFakeWorkspace, VipFakeQualification> {
+        VipRewardAuthorizer::new(
+            VipActor {
+                user_id: "approver-1".to_owned(),
+                company_id: "tenant-1".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                org_wide: false,
+            },
+            SettledSaleEvent {
+                sale_id: "sale-1".to_owned(),
+                company_id: "tenant-1".to_owned(),
+                number: "S-1".to_owned(),
+                branch_id: "branch-1".to_owned(),
+                business_date: "2026-12-22".to_owned(),
+                currency: "THB".to_owned(),
+                total_minor: 12_500,
+                party_id: Some("party-1".to_owned()),
+                version: 1,
+            },
+            approval,
+            VipFakeWorkspace {
+                calls: workspace_calls,
+            },
+            VipFakeQualification {
+                calls: qualification_calls,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn real_trusted_transition_feeds_vip_reward_manager_decision() {
+        let mut port = trusted("approver-1");
+        let step_scope = scope();
+        let args = || DecideArgs {
+            expected_revision: 0,
+            scope: &step_scope,
+            decider: "approver-1",
+            action: ApprovalDecision::Approve,
+            note: "",
+            key: "k1",
+            now: 150,
+        };
+        let applied = port.decide(&suspended(), args()).await.unwrap();
+        assert_eq!(applied.status(), ApprovalStatus::Approved);
+        assert_eq!(applied.decision_key(), Some("k1"));
+        let replayed = port.decide(&applied, args()).await.unwrap();
+        assert_eq!(replayed, applied);
+        assert_eq!(replayed.decision_key(), Some("k1"));
+        assert_eq!(
+            port.approved_step_evidence(&replayed, "tenant-1", "run-1", "k1", "approver-1", 150)
+                .unwrap(),
+            ApprovedStepEvidence {
+                tenant_id: "tenant-1".to_owned(),
+                run_id: "run-1".to_owned(),
+                node_id: "a".to_owned(),
+                iteration: 0,
+                approval_id: "k1".to_owned(),
+                manager_id: "approver-1".to_owned(),
+                decided_at: 150,
+                revision: 1,
+            }
+        );
+        let reward = vip_reward();
+        let workspace_calls = Arc::new(AtomicUsize::new(0));
+        let qualification_calls = Arc::new(AtomicUsize::new(0));
+        let mut authorizer = vip_authorizer(
+            replayed.clone(),
+            workspace_calls.clone(),
+            qualification_calls.clone(),
+        );
+        let evidence = authorizer.authorize(&reward).await.unwrap();
+        assert!(evidence.manager_approved);
+        assert_eq!(evidence.require(&reward), Ok(()));
+        assert_eq!(workspace_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(qualification_calls.load(Ordering::SeqCst), 1);
+        let mut rebound_run = reward.clone();
+        rebound_run.graph_run_id = "run-2".to_owned();
+        let workspace_calls = Arc::new(AtomicUsize::new(0));
+        let qualification_calls = Arc::new(AtomicUsize::new(0));
+        let mut authorizer = vip_authorizer(
+            replayed.clone(),
+            workspace_calls.clone(),
+            qualification_calls.clone(),
+        );
+        let evidence = authorizer.authorize(&rebound_run).await.unwrap();
+        assert!(!evidence.manager_approved);
+        assert_eq!(evidence.require(&rebound_run), Err(RewardError::Denied));
+        assert_eq!(workspace_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(qualification_calls.load(Ordering::SeqCst), 0);
+        let mut rebound_tenant = reward.clone();
+        rebound_tenant.company_id = "tenant-2".to_owned();
+        let workspace_calls = Arc::new(AtomicUsize::new(0));
+        let mut authorizer = vip_authorizer(
+            replayed.clone(),
+            workspace_calls.clone(),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let evidence = authorizer.authorize(&rebound_tenant).await.unwrap();
+        assert!(!evidence.manager_approved);
+        assert_eq!(evidence.require(&rebound_tenant), Err(RewardError::Denied));
+        assert_eq!(workspace_calls.load(Ordering::SeqCst), 0);
+        let mut rebound_approval = reward.clone();
+        rebound_approval.approval_id = "k2".to_owned();
+        let workspace_calls = Arc::new(AtomicUsize::new(0));
+        let qualification_calls = Arc::new(AtomicUsize::new(0));
+        let mut authorizer = vip_authorizer(
+            replayed,
+            workspace_calls.clone(),
+            qualification_calls.clone(),
+        );
+        let evidence = authorizer.authorize(&rebound_approval).await.unwrap();
+        assert!(!evidence.manager_approved);
+        assert_eq!(
+            evidence.require(&rebound_approval),
+            Err(RewardError::Denied)
+        );
+        assert_eq!(workspace_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(qualification_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn approved_vip_reward_derives_identity_from_evidence_and_settled_sale() {
+        let evidence = ApprovedStepEvidence {
+            tenant_id: "tenant-1".to_owned(),
+            run_id: "run-1".to_owned(),
+            node_id: "a".to_owned(),
+            iteration: 0,
+            approval_id: "k1".to_owned(),
+            manager_id: "approver-1".to_owned(),
+            decided_at: 150,
+            revision: 1,
+        };
+        let settled = SettledSaleEvent {
+            sale_id: "sale-1".to_owned(),
+            company_id: "tenant-1".to_owned(),
+            number: "S-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            business_date: "2026-12-22".to_owned(),
+            currency: "THB".to_owned(),
+            total_minor: 12_500,
+            party_id: Some("party-1".to_owned()),
+            version: 1,
+        };
+        assert_eq!(
+            approved_vip_reward(&evidence, &settled, "rule-1", 1).unwrap(),
+            vip_reward()
+        );
+        let mut foreign = settled.clone();
+        foreign.company_id = "tenant-2".to_owned();
+        assert_eq!(
+            approved_vip_reward(&evidence, &foreign, "rule-1", 1),
+            Err(RewardError::Denied)
+        );
+        for invalid in [
+            {
+                let mut e = settled.clone();
+                e.party_id = Some(" party-1".to_owned());
+                e
+            },
+            {
+                let mut e = settled.clone();
+                e.branch_id = String::new();
+                e
+            },
+            {
+                let mut e = settled.clone();
+                e.sale_id = String::new();
+                e
+            },
+            {
+                let mut e = settled.clone();
+                e.currency = String::new();
+                e
+            },
+            {
+                let mut e = settled.clone();
+                e.version = 0;
+                e
+            },
+            {
+                let mut e = settled.clone();
+                e.total_minor = 0;
+                e
+            },
+        ] {
+            assert_eq!(
+                approved_vip_reward(&evidence, &invalid, "rule-1", 1),
+                Err(RewardError::Denied)
+            );
+        }
+        assert_eq!(
+            approved_vip_reward(&evidence, &settled, " ", 1),
+            Err(RewardError::Denied)
+        );
+        assert_eq!(
+            approved_vip_reward(&evidence, &settled, "rule-1", 0),
+            Err(RewardError::Denied)
+        );
+        let mut no_party = settled;
+        no_party.party_id = None;
+        assert_eq!(
+            approved_vip_reward(&evidence, &no_party, "rule-1", 1),
+            Err(RewardError::Denied)
+        );
+    }
 
     #[test]
     fn persisted_scope_requires_tenant_and_run_key_match() {

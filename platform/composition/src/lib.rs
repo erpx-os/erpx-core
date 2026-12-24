@@ -122,6 +122,10 @@ pub use files_object_store::{HoldingOriginalStore, local_holding_original_store}
 
 #[cfg(feature = "existing-business")]
 pub mod approval_oversight;
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+mod approval_open_policy;
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+mod approval_decision_policy;
 mod asset_command_wire;
 pub mod asset_http;
 pub mod native_work_snapshot;
@@ -751,6 +755,14 @@ pub mod workspace_submission;
 pub mod workspace_submission_http;
 #[cfg(feature = "existing-business")]
 pub mod workspace_event_bridge;
+#[cfg(feature = "existing-business")]
+pub(crate) mod vip_qualification;
+#[cfg(feature = "existing-business")]
+pub(crate) mod vip_reward;
+#[cfg(feature = "existing-business")]
+pub(crate) mod vip_workspace_grants;
+#[cfg(feature = "existing-business")]
+pub(crate) mod workspace_revision_lookup;
 #[cfg(feature = "existing-business")]
 pub mod workspace_trigger;
 pub mod module_assembly;
