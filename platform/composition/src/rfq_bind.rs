@@ -28,7 +28,7 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind,
 use erpx_procurement_server::public::native_r3_rfq::{
     RfqActor, RfqFuture, RfqHttpRequest, RfqNoticePort,
 };
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -380,7 +380,7 @@ impl RfqNoticePort for RfqNoticeAdapter {
 /// binding fields 1:1 to the Files mirror type and delegates on the
 /// caller's connection, converting the normalized binding back.
 pub struct RfqEvidenceAdapter(
-    erpx_files_server::public::rfq_evidence_binding::PgRfqEvidenceBinding,
+    erpx_files_server::public::generic_descriptor_policy::GenericDescriptorActor,
 );
 
 fn rfq_evidence_mirror(
@@ -407,6 +407,48 @@ fn rfq_evidence_unmirror(
     }
 }
 
+async fn rfq_owner_facts(
+    connection: &mut PgConnection,
+    company_id: &str,
+    target_id: &str,
+) -> Result<
+    Option<erpx_files_server::public::generic_descriptor_policy::GenericDescriptorFacts>,
+    Error,
+> {
+    let row = sqlx::query(
+        "SELECT company_id,branch_id,department_id,version FROM procurement_rfqs \
+         WHERE id=$1 AND company_id=$2",
+    )
+    .bind(target_id)
+    .bind(company_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(|row| {
+        Ok(erpx_files_server::public::generic_descriptor_policy::GenericDescriptorFacts {
+            company_id: row.try_get("company_id")?,
+            branch_id: row.try_get("branch_id")?,
+            department_id: row.try_get("department_id")?,
+            version: row.try_get("version")?,
+        })
+    })
+    .transpose()
+}
+
+async fn rfq_evidence_binder(
+    actor: &erpx_files_server::public::generic_descriptor_policy::GenericDescriptorActor,
+    connection: &mut PgConnection,
+    target_id: &str,
+) -> Result<erpx_files_server::public::rfq_evidence_binding::PgRfqEvidenceBinding, Error> {
+    let facts = rfq_owner_facts(connection, &actor.company_id, target_id).await?;
+    Ok(
+        erpx_files_server::public::rfq_evidence_binding::PgRfqEvidenceBinding::new_independent(
+            actor.clone(),
+            target_id,
+            facts,
+        ),
+    )
+}
+
 impl erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBindingPort
     for RfqEvidenceAdapter
 {
@@ -420,8 +462,8 @@ impl erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBindingPort
         Error,
     > {
         Box::pin(async move {
-            let prepared = self
-                .0
+            let binder = rfq_evidence_binder(&self.0, connection, &binding.target_id).await?;
+            let prepared = binder
                 .prepare_evidence_on(connection, &rfq_evidence_mirror(binding))
                 .await?;
             Ok(rfq_evidence_unmirror(prepared))
@@ -434,7 +476,8 @@ impl erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBindingPort
         binding: &'a erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBinding,
     ) -> RfqFuture<'a, (), Error> {
         Box::pin(async move {
-            self.0
+            let binder = rfq_evidence_binder(&self.0, connection, &binding.target_id).await?;
+            binder
                 .stage_evidence_guards_on(connection, &rfq_evidence_mirror(binding))
                 .await
         })
@@ -446,7 +489,13 @@ impl erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBindingPort
         binding: &'a erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBinding,
     ) -> RfqFuture<'a, (), Error> {
         Box::pin(async move {
-            self.0
+            let binder =
+                erpx_files_server::public::rfq_evidence_binding::PgRfqEvidenceBinding::new_independent(
+                    self.0.clone(),
+                    &binding.target_id,
+                    None,
+                );
+            binder
                 .stage_evidence_steps_on(connection, &rfq_evidence_mirror(binding))
                 .await
         })
@@ -454,24 +503,27 @@ impl erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBindingPort
 }
 
 /// Per-actor evidence port factory for
-/// `pg_rfq_http_backend_with_staging`: builds the Files binder with
-/// the request actor's descriptor facts.
+/// `pg_rfq_http_backend_with_staging`: builds the Files independent
+/// binder per binding call from the RFQ row re-read on the caller's
+/// connection with the request actor's descriptor facts.
 pub fn rfq_evidence_port(
     actor: &RfqActor,
 ) -> Arc<
     dyn erpx_procurement_server::public::native_r3_rfq::RfqEvidenceBindingPort,
 > {
-    Arc::new(RfqEvidenceAdapter(
-        erpx_files_server::public::rfq_evidence_binding::PgRfqEvidenceBinding::new(
-            erpx_files_server::public::generic_descriptor_policy::GenericDescriptorActor {
-                user_id: actor.user_id.clone(),
-                company_id: actor.company_id.as_str().to_owned(),
-                branch_id: actor.branch_id.clone(),
-                department_id: actor.department_id.clone(),
-                permissions: actor.permissions.clone(),
-            },
-        ),
-    ))
+    Arc::new(RfqEvidenceAdapter(descriptor_actor(actor)))
+}
+
+fn descriptor_actor(
+    actor: &RfqActor,
+) -> erpx_files_server::public::generic_descriptor_policy::GenericDescriptorActor {
+    erpx_files_server::public::generic_descriptor_policy::GenericDescriptorActor {
+        user_id: actor.user_id.clone(),
+        company_id: actor.company_id.as_str().to_owned(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        permissions: actor.permissions.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -691,5 +743,33 @@ mod tests {
         let mut spoofed_permission = actor.clone();
         spoofed_permission.permissions.push("commerce.approve".to_owned());
         assert!(!same_actor(&actor, &spoofed_permission));
+    }
+
+    #[test]
+    fn rfq_evidence_actor_carries_scope_and_permissions() {
+        let actor = RfqActor {
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: Some("branch-1".into()),
+            department_id: Some("dept-1".into()),
+            revision: 2,
+            assignment_version: 3,
+            permissions: vec!["commerce.purchase".into()],
+            expires_at: 9_999_999_999_999,
+        };
+        let descriptor = descriptor_actor(&actor);
+        assert_eq!(descriptor.user_id, "user-1");
+        assert_eq!(descriptor.company_id, "company-1");
+        assert_eq!(descriptor.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(descriptor.department_id.as_deref(), Some("dept-1"));
+        assert_eq!(descriptor.permissions.len(), 1);
+        assert_eq!(descriptor.permissions[0], "commerce.purchase");
+        let mut unscoped = actor;
+        unscoped.branch_id = None;
+        unscoped.department_id = None;
+        let descriptor = descriptor_actor(&unscoped);
+        assert_eq!(descriptor.branch_id, None);
+        assert_eq!(descriptor.department_id, None);
     }
 }

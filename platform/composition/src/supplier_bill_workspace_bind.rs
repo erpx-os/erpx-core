@@ -48,6 +48,8 @@ const CONTEXT_EXPIRES_AT: HeaderName = HeaderName::from_static("x-erpx-context-e
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch-id");
 const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department-id");
 
+const READ_PERMISSION: &str = "finance.read";
+
 /// Retained bill foundations, mirroring `procurement.rs` capture admission.
 const BILL_FOUNDATIONS: [&str; 3] = [
     "supply.purchasing",
@@ -256,7 +258,7 @@ impl SupplierBillWorkspaceActorPortImpl {
                 inbound.into_proof(),
                 move || captured.resolve_rendered_read(),
                 WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::Exact("commerce.read".into()),
+                    permission: WorkPermissionRequirement::Exact(READ_PERMISSION.into()),
                     module: Some("procurement".into()),
                     destination: "procurement/supplier-bill-workspace".into(),
                     api: true,
@@ -368,6 +370,11 @@ mod tests {
             ("x-erpx-context-branch-id", "-"),
             ("x-erpx-context-department-id", "dept-1"),
         ])
+    }
+
+    #[test]
+    fn session_read_permission_matches_owner_gate() {
+        assert_eq!(READ_PERMISSION, "finance.read");
     }
 
     #[test]
