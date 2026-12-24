@@ -4,7 +4,8 @@ use erpx_collaboration_server::public::pair_outcome_inbox::{
 };
 use erpx_identity_access_server::public::field_sharing::{
     CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
-    FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy, InstallationPair, PairAppGrant,
+    FieldClass, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy, InstallationPair,
+    PairAppGrant,
     PairAppGrantState, PairCommandRepository, PairDirection, PgFieldSharing, ProjectedField,
     RevocationScope, SharingDisposition, transport_command_not_found,
     validate_revocation_tombstones,
@@ -19,7 +20,7 @@ use erpx_identity_access_server::public::pair_inbox_sync::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, UserId};
 use std::sync::Arc;
 
 const PAYLOAD_MAX: usize = 65_536;
@@ -169,6 +170,29 @@ fn receipt_matches(case: &Case, record: &RecordPlan) -> bool {
         && case.receipt_at == Some(record.at)
 }
 
+fn settled_repeat(case: &Case, record: &RecordPlan) -> bool {
+    let Some(outcome) = case.receipt_outcome.as_deref() else {
+        return false;
+    };
+    let Some(at) = case.receipt_at else {
+        return false;
+    };
+    (outcome == record.outcome && case.receipt_reason.as_deref() == record.reason.as_deref())
+        || (outcome == "confirmed" && record.at < at)
+}
+
+fn closes_conflicted(case: &Case, record: &RecordPlan) -> bool {
+    case.receipt_outcome.as_deref() == Some("conflicted")
+        && record.outcome == "confirmed"
+        && case.receipt_at.is_some_and(|at| record.at >= at)
+}
+
+fn settled_conflict(case: &Case, record: &RecordPlan) -> bool {
+    case.receipt_outcome.is_some()
+        && (closes_conflicted(case, record)
+            || (!receipt_matches(case, record) && !settled_repeat(case, record)))
+}
+
 fn same_case(case: &Case, intent: &CommandIntent, text: &str) -> bool {
     case.command_id == intent.command_id
         && case.company_id == intent.company_id.as_str()
@@ -176,6 +200,10 @@ fn same_case(case: &Case, intent: &CommandIntent, text: &str) -> bool {
         && case.package_id == intent.package_id
         && case.kind == intent.kind
         && case.payload == text
+}
+
+fn scope_matches(scope: &CaseScope, case: &Case) -> bool {
+    case.branch_id == scope.branch_id && case.assignee == scope.assignee.as_str()
 }
 
 fn may_touch(plan: &Plan, case: &Case, actor: &Actor, intent: &CommandIntent) -> bool {
@@ -233,6 +261,21 @@ struct LiveOutcome {
     facts: Option<OfflineSyncFacts>,
     facts_code: Option<&'static str>,
     case: Option<Case>,
+    opened: bool,
+}
+
+fn opened_case(opened: bool, case: Option<Case>) -> Option<Case> {
+    if opened { case } else { None }
+}
+
+fn recorded_first(plan: &Plan, case: &Case) -> bool {
+    plan.record.is_some() && case.receipt_outcome.is_none()
+}
+
+fn held_escalates(plan: &Plan, case: &Case) -> bool {
+    plan.held_confirmed
+        && (case.receipt_outcome.is_none()
+            || case.receipt_outcome.as_deref() == Some("confirmed"))
 }
 
 fn offline_facts(
@@ -325,17 +368,20 @@ fn offline_facts(
                 current.max(policy.effective_at)
             }));
         }
+        let publishable = matches!(policy.field_class, Some(FieldClass::Normal));
         let current = same_revision
             && pair_ok
             && policy.effective_at <= now
             && policy.fresh_until.is_some_and(|value| now < value)
+            && publishable
             && policy.sharing != SharingDisposition::NotShareable
             && policy.purpose == intent.purpose;
         all_current = all_current && current;
         if !current {
             let instant = if !same_revision {
                 Some(policy.effective_at)
-            } else if policy.sharing == SharingDisposition::NotShareable
+            } else if !publishable
+                || policy.sharing == SharingDisposition::NotShareable
                 || policy.purpose != intent.purpose
             {
                 Some(policy.effective_at)
@@ -358,6 +404,7 @@ fn offline_facts(
         && pair.peer_company_id == pair.company_id
         && matched.iter().all(|policy| {
             policy.grant_revision == intent.grant_revision
+                && matches!(policy.field_class, Some(FieldClass::Normal))
                 && policy.sharing != SharingDisposition::NotShareable
                 && policy.purpose == intent.purpose
                 && policy.effective_at <= intent.prepared_at
@@ -568,6 +615,7 @@ async fn sync_outcome_offline(
                         facts: None,
                         facts_code: Some(facts_invalid().code),
                         case: None,
+                        opened: false,
                     });
                 };
                 let facts =
@@ -578,6 +626,7 @@ async fn sync_outcome_offline(
                                 facts: None,
                                 facts_code: Some(error.code),
                                 case: None,
+                                opened: false,
                             });
                         }
                     };
@@ -586,6 +635,7 @@ async fn sync_outcome_offline(
                         facts: Some(facts),
                         facts_code: None,
                         case: None,
+                        opened: false,
                     });
                 }
                 let plan = plan(&intent, status, receipt.as_ref(), held.as_deref())?;
@@ -596,18 +646,28 @@ async fn sync_outcome_offline(
                     if !same_case(&current, &intent, &text) {
                         return Err(case_conflict().into());
                     }
+                    if !scope_matches(&scope, &current) {
+                        return Ok(LiveOutcome {
+                            facts: Some(facts.clone()),
+                            facts_code: None,
+                            case: None,
+                            opened: false,
+                        });
+                    }
                     let mut current = current;
                     if let Some(record) = &plan.record {
+                        if settled_conflict(&current, record) {
+                            return Err(receipt_conflict().into());
+                        }
                         if current.receipt_outcome.is_some() {
-                            if !receipt_matches(&current, record) {
-                                return Err(receipt_conflict().into());
-                            }
                             return Ok(LiveOutcome {
                                 facts: Some(facts.clone()),
                                 facts_code: None,
                                 case: retry_case(&plan, &current, &actor, &intent),
+                                opened: false,
                             });
                         }
+                        let opened = recorded_first(&plan, &current);
                         current = record_receipt(
                             &mut *connection,
                             &actor,
@@ -621,6 +681,7 @@ async fn sync_outcome_offline(
                             facts: Some(facts.clone()),
                             facts_code: None,
                             case: Some(current),
+                            opened,
                         });
                     }
                     if !may_touch(&plan, &current, &actor, &intent) {
@@ -628,8 +689,10 @@ async fn sync_outcome_offline(
                             facts: Some(facts.clone()),
                             facts_code: None,
                             case: None,
+                            opened: false,
                         });
                     }
+                    let opened = held_escalates(&plan, &current);
                     {
                         let assignee = match UserId::new(current.assignee.clone()) {
                             Ok(user) => user,
@@ -652,6 +715,7 @@ async fn sync_outcome_offline(
                         facts: Some(facts.clone()),
                         facts_code: None,
                         case: Some(current),
+                        opened,
                     });
                 }
                 if !plan.open {
@@ -659,6 +723,7 @@ async fn sync_outcome_offline(
                         facts: Some(facts.clone()),
                         facts_code: None,
                         case: None,
+                        opened: false,
                     });
                 }
                 let open = OpenCase {
@@ -687,12 +752,14 @@ async fn sync_outcome_offline(
                         facts: Some(facts.clone()),
                         facts_code: None,
                         case: Some(case),
+                        opened: true,
                     });
                 }
                 Ok(LiveOutcome {
                     facts: Some(facts),
                     facts_code: None,
                     case: Some(case),
+                    opened: true,
                 })
             })
         })
@@ -749,7 +816,7 @@ async fn sync_outcome(
             return Err(error);
         }
     }
-    Ok(live.case)
+    Ok(opened_case(live.opened, live.case))
 }
 
 pub async fn sync_transport_outcome(
@@ -839,7 +906,7 @@ pub async fn sync_replay_report(
                         }
                     }
                 }
-                live.case
+                opened_case(live.opened, live.case)
             }
             Err(error) => {
                 if held_unknown(outcome) {
@@ -902,7 +969,7 @@ impl PairInboxBridge {
                 return Err(error);
             }
         }
-        let case = live.case;
+        let case = opened_case(live.opened, live.case);
         Ok(PairInboxSync {
             command_id: outcome.command_id,
             status: outcome.status,
@@ -939,7 +1006,7 @@ impl PairInboxBridge {
         .await
         {
             Ok(live) => {
-                let case_opened = live.case.is_some();
+                let case_opened = live.opened && live.case.is_some();
                 match (live.facts, live.facts_code) {
                     (_, Some(code)) => {
                         InboxSyncOutcome::skipped_facts_unavailable(&outcome.command_id, code)
@@ -985,10 +1052,11 @@ impl PairInboxBridge {
 mod tests {
     use super::*;
     use erpx_identity_access_server::public::field_sharing::{
-        CentralCopyRetention, FieldSharingKey, InstallationId, PairAppGrant, PairAppGrantState,
-        PairDirection, PairState, ReceiptOutcome, RevocationScope, SharingDisposition,
+        CentralCopyRetention, FieldClass, FieldSharingKey, InstallationId, PairAppGrant,
+        PairAppGrantState, PairDirection, PairState, ReceiptOutcome, RevocationScope,
+        SharingDecision, SharingDisposition, decide_field_sharing,
     };
-    use erpx_platform_shared_server::public::{AssignmentId, HoldingId, RecordId};
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, RecordId};
 
     fn key() -> FieldSharingKey {
         FieldSharingKey {
@@ -1357,7 +1425,7 @@ mod tests {
             effective_at,
             grant_revision: revision.to_owned(),
             version,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: Some(fresh_until),
         }
     }
@@ -1413,6 +1481,46 @@ mod tests {
         assert_eq!(mapped.known_current_from, Some(50));
         assert_eq!(mapped.revocation, None);
         assert_eq!(offline_disposition(&mapped), OfflineDisposition::Preserve);
+    }
+
+    #[test]
+    fn unclassified_or_protected_policy_never_shares_but_normal_does() {
+        let revision = "b".repeat(64);
+        for class in [None, Some(FieldClass::Core), Some(FieldClass::Private)] {
+            let mut row = policy(50, 500, 2, &revision);
+            row.field_class = class;
+            let error = decide_field_sharing(&pair(), &[row], &key(), "charge", &revision, 300)
+                .unwrap_err();
+            assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        }
+        let row = policy(50, 500, 2, &revision);
+        assert_eq!(row.field_class, Some(FieldClass::Normal));
+        assert_eq!(
+            decide_field_sharing(&pair(), &[row], &key(), "charge", &revision, 300).unwrap(),
+            SharingDecision::Share
+        );
+    }
+
+    #[test]
+    fn offline_facts_isolate_non_publishable_class_instead_of_preserving() {
+        let revision = "b".repeat(64);
+        for class in [None, Some(FieldClass::Core), Some(FieldClass::Private)] {
+            for sharing in [
+                SharingDisposition::Shareable,
+                SharingDisposition::ShareableMasked,
+            ] {
+                let mut row = policy(50, 500, 2, &revision);
+                row.field_class = class;
+                row.sharing = sharing;
+                let mapped = facts(&[row], &[grant(&revision)], &[], 300);
+                assert!(!mapped.current_allows);
+                assert_eq!(mapped.known_current_from, Some(100));
+                assert_eq!(
+                    offline_disposition(&mapped),
+                    OfflineDisposition::IsolateConflict
+                );
+            }
+        }
     }
 
     #[test]
@@ -1895,6 +2003,270 @@ mod tests {
     }
 
     #[test]
+    fn scope_change_cannot_touch_or_resolve_other_owner_case() {
+        let case = stored_case();
+        let owner_scope = CaseScope {
+            branch_id: Some("branch-1".to_owned()),
+            assignee: UserId::new("user-actor").unwrap(),
+        };
+        assert!(scope_matches(&owner_scope, &case));
+        let mut changed_branch = owner_scope.clone();
+        changed_branch.branch_id = Some("branch-2".to_owned());
+        assert!(!scope_matches(&changed_branch, &case));
+        let mut changed_assignee = owner_scope.clone();
+        changed_assignee.assignee = UserId::new("user-other").unwrap();
+        assert!(!scope_matches(&changed_assignee, &case));
+        let mut no_branch = owner_scope;
+        no_branch.branch_id = None;
+        assert!(!scope_matches(&no_branch, &case));
+        let mut pending = case.clone();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(!scope_matches(&changed_branch, &pending));
+        assert!(!scope_matches(&changed_assignee, &pending));
+    }
+
+    #[test]
+    fn repeated_unknown_outcome_escalates_only_on_first_open() {
+        let owner = intent();
+        let unknown = plan(&owner, CommandStatus::AwaitingOutcome, None, None).unwrap();
+        let mut pending = stored_case();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(may_touch(&unknown, &pending, &actor("company-1"), &owner));
+        let first = opened_case(true, Some(pending.clone())).unwrap();
+        assert_eq!(first.command_id, "cmd-1");
+        assert!(opened_case(false, Some(pending)).is_none());
+        assert!(opened_case(false, Some(stored_case())).is_none());
+        assert!(opened_case(true, None).is_none());
+        assert!(opened_case(false, None).is_none());
+    }
+
+    #[test]
+    fn repeated_unresolved_delivery_dedupes_but_first_receipt_escalates() {
+        let owner = intent();
+        let text = payload(&owner).unwrap();
+        let mut pending = stored_case();
+        pending.payload = text.clone();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        let unknown = plan(&owner, CommandStatus::AwaitingOutcome, None, None).unwrap();
+        assert!(same_case(&pending, &owner, &text));
+        assert!(may_touch(&unknown, &pending, &actor("company-1"), &owner));
+        assert!(opened_case(false, Some(pending.clone())).is_none());
+        assert!(!may_touch(&unknown, &pending, &actor("company-2"), &owner));
+        assert!(check_company(&actor("company-2"), &owner).is_err());
+        let planned = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            None,
+        )
+        .unwrap();
+        assert!(recorded_first(&planned, &pending));
+        assert!(!recorded_first(&unknown, &pending));
+        let mut resolved = pending.clone();
+        resolved.receipt_outcome = Some("confirmed".to_owned());
+        resolved.receipt_reason = Some("peer_receipt".to_owned());
+        resolved.receipt_at = Some(200);
+        assert!(!recorded_first(&planned, &resolved));
+        assert!(opened_case(recorded_first(&planned, &pending), Some(resolved.clone())).is_some());
+        assert!(opened_case(recorded_first(&planned, &resolved), Some(resolved.clone())).is_none());
+        assert!(retry_case(&planned, &resolved, &actor("company-1"), &owner).is_none());
+        assert!(retry_case(&planned, &resolved, &actor("company-2"), &owner).is_none());
+    }
+
+    #[test]
+    fn conflicted_receipt_on_pending_case_surfaces_on_first_open() {
+        let owner = intent();
+        let text = payload(&owner).unwrap();
+        let mut pending = stored_case();
+        pending.payload = text.clone();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        let conflicted = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Denied)),
+            None,
+        )
+        .unwrap();
+        assert!(conflicted.open);
+        assert_eq!(conflicted.record.as_ref().unwrap().outcome, "conflicted");
+        assert!(same_case(&pending, &owner, &text));
+        assert!(recorded_first(&conflicted, &pending));
+        assert!(opened_case(recorded_first(&conflicted, &pending), Some(pending.clone())).is_some());
+        let mut settled = pending.clone();
+        settled.receipt_outcome = Some("conflicted".to_owned());
+        assert!(!recorded_first(&conflicted, &settled));
+        assert!(opened_case(recorded_first(&conflicted, &settled), Some(settled)).is_none());
+        let resolved = plan(
+            &owner,
+            CommandStatus::Denied,
+            Some(&receipt(ReceiptOutcome::Denied)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolved.record.as_ref().unwrap().outcome, "denied");
+        assert!(recorded_first(&resolved, &pending));
+        assert!(opened_case(recorded_first(&resolved, &pending), Some(pending)).is_some());
+    }
+
+    #[test]
+    fn settled_case_dedupes_repeated_and_stale_receipts() {
+        let owner = intent();
+        let case = stored_case();
+        assert_eq!(case.receipt_outcome.as_deref(), Some("confirmed"));
+        assert_eq!(case.receipt_at, Some(200));
+        let mut refreshed = receipt(ReceiptOutcome::Confirmed);
+        refreshed.checked_at = 250;
+        let planned = plan(&owner, CommandStatus::Confirmed, Some(&refreshed), None).unwrap();
+        let record = planned.record.as_ref().unwrap();
+        assert_eq!(record.at, 250);
+        assert!(!receipt_matches(&case, record));
+        assert!(settled_repeat(&case, record));
+        assert!(!recorded_first(&planned, &case));
+        assert!(retry_case(&planned, &case, &actor("company-1"), &owner).is_none());
+        let stale = RecordPlan {
+            outcome: "confirmed",
+            reason: Some("peer_receipt".to_owned()),
+            at: 150,
+        };
+        assert!(settled_repeat(&case, &stale));
+        let stale_denied = RecordPlan {
+            outcome: "denied",
+            reason: Some("peer_receipt".to_owned()),
+            at: 150,
+        };
+        assert!(settled_repeat(&case, &stale_denied));
+        for settled in ["denied", "partial", "conflicted"] {
+            let mut non_confirmed = stored_case();
+            non_confirmed.receipt_outcome = Some(settled.to_owned());
+            assert!(!settled_repeat(&non_confirmed, &stale));
+            let stale_same = RecordPlan {
+                outcome: settled,
+                reason: Some("peer_receipt".to_owned()),
+                at: 150,
+            };
+            assert!(settled_repeat(&non_confirmed, &stale_same));
+        }
+        let newer_denied = RecordPlan {
+            outcome: "denied",
+            reason: Some("peer_receipt".to_owned()),
+            at: 250,
+        };
+        assert!(!settled_repeat(&case, &newer_denied));
+        let mut same_instant_denied = newer_denied;
+        same_instant_denied.at = 200;
+        assert!(!settled_repeat(&case, &same_instant_denied));
+        let mut pending = stored_case();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(!settled_repeat(&pending, record));
+        assert!(!settled_repeat(&pending, &stale));
+    }
+
+    #[test]
+    fn late_confirmed_against_conflicted_case_conflicts_instead_of_dropping() {
+        let owner = intent();
+        let mismatched = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Denied)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(mismatched.record.as_ref().unwrap().outcome, "conflicted");
+        let mut conflicted = stored_case();
+        conflicted.receipt_outcome = Some("conflicted".to_owned());
+        conflicted.receipt_at = Some(200);
+        let mut late = receipt(ReceiptOutcome::Confirmed);
+        late.recorded_at = 250;
+        late.checked_at = 250;
+        let planned = plan(&owner, CommandStatus::Confirmed, Some(&late), None).unwrap();
+        assert!(!planned.open);
+        let record = planned.record.as_ref().unwrap();
+        assert_eq!(record.outcome, "confirmed");
+        assert_eq!(record.at, 250);
+        assert!(!receipt_matches(&conflicted, record));
+        assert!(!settled_repeat(&conflicted, record));
+        assert!(closes_conflicted(&conflicted, record));
+        assert!(settled_conflict(&conflicted, record));
+        assert!(!settled_conflict(&stored_case(), record));
+        assert_eq!(receipt_conflict().code, "PAIR_OUTCOME_RECEIPT_CONFLICT");
+        assert!(!recorded_first(&planned, &conflicted));
+        assert!(retry_case(&planned, &conflicted, &actor("company-1"), &owner).is_none());
+        assert!(
+            opened_case(
+                recorded_first(&planned, &conflicted),
+                Some(conflicted.clone())
+            )
+            .is_none()
+        );
+        let mut same_instant = receipt(ReceiptOutcome::Confirmed);
+        let planned_same = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&same_instant),
+            None,
+        )
+        .unwrap();
+        assert!(closes_conflicted(
+            &conflicted,
+            planned_same.record.as_ref().unwrap()
+        ));
+        same_instant.recorded_at = 150;
+        same_instant.checked_at = 150;
+        let planned_stale = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&same_instant),
+            None,
+        )
+        .unwrap();
+        assert!(!closes_conflicted(
+            &conflicted,
+            planned_stale.record.as_ref().unwrap()
+        ));
+        assert!(settled_conflict(
+            &conflicted,
+            planned_stale.record.as_ref().unwrap()
+        ));
+        for outcome in [ReceiptOutcome::Denied, ReceiptOutcome::Partial] {
+            let mut newer = receipt(outcome);
+            newer.recorded_at = 250;
+            newer.checked_at = 250;
+            let planned_newer = plan(
+                &owner,
+                outcome.status(),
+                Some(&newer),
+                None,
+            )
+            .unwrap();
+            assert!(!closes_conflicted(
+                &conflicted,
+                planned_newer.record.as_ref().unwrap()
+            ));
+            assert!(settled_conflict(
+                &conflicted,
+                planned_newer.record.as_ref().unwrap()
+            ));
+        }
+        assert!(!closes_conflicted(&stored_case(), record));
+        let mut pending = conflicted.clone();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(!closes_conflicted(&pending, record));
+        assert!(!settled_conflict(&pending, record));
+    }
+
+    #[test]
     fn disposition_error_names_isolated_facts_and_passes_preserved() {
         let revision = "b".repeat(64);
         let preserved = facts(
@@ -1965,6 +2337,48 @@ mod tests {
     }
 
     #[test]
+    fn held_confirmed_touch_on_existing_case_escalates_without_recording() {
+        let owner = intent();
+        let held = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            Some("FIELD_SHARING_REVOKED"),
+        )
+        .unwrap();
+        assert!(held.held_confirmed);
+        assert!(held.record.is_none());
+        let mut pending = stored_case();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(held_escalates(&held, &pending));
+        assert!(opened_case(held_escalates(&held, &pending), Some(pending.clone())).is_some());
+        let resolved = stored_case();
+        assert_eq!(resolved.receipt_outcome.as_deref(), Some("confirmed"));
+        assert!(held_escalates(&held, &resolved));
+        assert!(opened_case(held_escalates(&held, &resolved), Some(resolved.clone())).is_some());
+        for outcome in ["denied", "partial", "conflicted"] {
+            let mut settled = stored_case();
+            settled.receipt_outcome = Some(outcome.to_owned());
+            assert!(!held_escalates(&held, &settled));
+            assert!(opened_case(held_escalates(&held, &settled), Some(settled)).is_none());
+        }
+        let unknown = plan(&owner, CommandStatus::AwaitingOutcome, None, None).unwrap();
+        assert!(!unknown.held_confirmed);
+        assert!(!held_escalates(&unknown, &pending));
+        assert!(opened_case(held_escalates(&unknown, &pending), Some(pending)).is_none());
+        let unheld = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            None,
+        )
+        .unwrap();
+        assert!(!held_escalates(&unheld, &resolved));
+    }
+
+    #[test]
     fn held_unknown_outcome_requires_inbox_sync() {
         let mut outcome = QueuedReplayOutcome {
             command_id: "cmd-1".to_owned(),
@@ -1985,5 +2399,57 @@ mod tests {
         outcome.status = CommandStatus::AwaitingOutcome;
         outcome.receipt = Some(receipt(ReceiptOutcome::Confirmed));
         assert!(!held_unknown(&outcome));
+    }
+
+    #[test]
+    fn pending_unknown_outcomes_open_case_even_when_current_rights_deny() {
+        let revision = "b".repeat(64);
+        let owner = intent();
+        let pending = plan(&owner, CommandStatus::AwaitingOutcome, None, None).unwrap();
+        let conflicted_pending = plan(&owner, CommandStatus::Conflicted, None, None).unwrap();
+        for pending in [&pending, &conflicted_pending] {
+            assert!(pending.open);
+            assert!(pending.record.is_none());
+            assert!(!pending.held_confirmed);
+        }
+        let expired = facts(&[policy(50, 500, 2, &revision)], &[grant(&revision)], &[], 600);
+        assert!(!expired.current_allows);
+        assert_eq!(offline_disposition(&expired), OfflineDisposition::Preserve);
+        let current = facts(&[policy(50, 500, 2, &revision)], &[grant(&revision)], &[], 300);
+        assert!(current.current_allows);
+        assert_eq!(offline_disposition(&current), OfflineDisposition::Preserve);
+        let mut revoked_pair = pair();
+        revoked_pair.state = PairState::Revoked;
+        revoked_pair.terminal_at = Some(300);
+        let revoked = offline_facts(
+            &intent(),
+            &revoked_pair,
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            400,
+        )
+        .unwrap();
+        assert!(!revoked.current_allows);
+        assert_eq!(offline_disposition(&revoked), OfflineDisposition::Preserve);
+        let historical = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            None,
+        )
+        .unwrap();
+        assert!(!historical.open);
+        assert!(historical.record.is_some());
+        let held = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            Some("FIELD_SHARING_REVOKED"),
+        )
+        .unwrap();
+        assert!(held.open);
+        assert!(held.record.is_none());
+        assert!(held.held_confirmed);
     }
 }
