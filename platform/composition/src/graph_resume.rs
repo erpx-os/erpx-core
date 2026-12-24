@@ -4656,237 +4656,6 @@ mod tests {
     }
 
     #[test]
-    fn approved_vip_executor_rejects_unsupported_actions_and_foreign_steps() {
-        use erpx_workflow_server::public::graph_approval::ApprovalScope;
-        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
-
-        assert!(vip_action_supported(APPROVED_VIP_ACTION));
-        assert!(!vip_action_supported("none"));
-        assert!(!vip_action_supported(""));
-        assert_eq!(vip_action_denied().code, "GRAPH_RESUME_VIP_ACTION_UNSUPPORTED");
-
-        let checkpoint = crashed();
-        let approval = suspend(EnterArgs {
-            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
-            checkpoint: &checkpoint,
-            approver_user_id: "approver-1",
-            approver_pool: &[],
-            requester_user_id: "requester-1",
-            assignee_user_id: None,
-            phase: "start",
-            suspended_at: 100,
-            expires_at: 200,
-        })
-        .unwrap();
-        let run = run_of(crashed());
-        let step = node_step(&run, &scope(), "t");
-        assert!(vip_step_matches(&step, &approval));
-
-        let mut foreign_node = step.clone();
-        foreign_node.node_id = "e".to_owned();
-        assert!(!vip_step_matches(&foreign_node, &approval));
-
-        let mut foreign_run = step.clone();
-        foreign_run.scope.run_key = "run-2".to_owned();
-        assert!(!vip_step_matches(&foreign_run, &approval));
-
-        let mut foreign_tenant = step.clone();
-        foreign_tenant.scope.company = CompanyId::new("company-2").unwrap();
-        assert!(!vip_step_matches(&foreign_tenant, &approval));
-
-        let mut foreign_key = step;
-        foreign_key.step_key = "grs:forged".to_owned();
-        assert!(!vip_step_matches(&foreign_key, &approval));
-
-        let branch = branch_resume_step(
-            &run,
-            &scope(),
-            "j",
-            0,
-            "a",
-            1,
-            "t",
-            &[("a".to_owned(), "out-a".to_owned())],
-        );
-        assert_eq!(branch.branch.as_ref().unwrap().seq, 2);
-        assert!(vip_step_matches(&branch, &approval));
-
-        let mut foreign_branch = branch.clone();
-        foreign_branch.branch.as_mut().unwrap().seq = 1;
-        assert!(!vip_step_matches(&foreign_branch, &approval));
-
-        let mut foreign_join = branch.clone();
-        foreign_join.branch.as_mut().unwrap().join_id = "k".to_owned();
-        assert!(!vip_step_matches(&foreign_join, &approval));
-
-        let mut foreign_branch_tenant = branch;
-        foreign_branch_tenant.scope.company = CompanyId::new("company-2").unwrap();
-        assert!(!vip_step_matches(&foreign_branch_tenant, &approval));
-
-        assert_eq!(vip_successor(&document(), "t").unwrap(), Some("e".to_owned()));
-        assert_eq!(vip_successor(&document(), "e").unwrap(), None);
-        assert!(vip_successor(&document(), "missing").is_err());
-        assert!(vip_successor(&split_document(), "sp").is_err());
-
-        assert!(executor_denied(&vip_denied()));
-        assert!(!executor_denied(&vip_unavailable()));
-    }
-
-    #[test]
-    fn dispatch_routes_only_the_approved_vip_node() {
-        use erpx_workflow_server::public::graph_approval::ApprovalScope;
-        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
-
-        let checkpoint = crashed();
-        let approval = suspend(EnterArgs {
-            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
-            checkpoint: &checkpoint,
-            approver_user_id: "approver-1",
-            approver_pool: &[],
-            requester_user_id: "requester-1",
-            assignee_user_id: None,
-            phase: "start",
-            suspended_at: 100,
-            expires_at: 200,
-        })
-        .unwrap();
-        let run = run_of(crashed());
-        let step = node_step(&run, &scope(), "t");
-        assert!(vip_routes(&step, &approval));
-
-        let mut forged_key = step.clone();
-        forged_key.step_key = "grs:forged".to_owned();
-        assert!(vip_routes(&forged_key, &approval));
-
-        let mut foreign_node = step.clone();
-        foreign_node.node_id = "e".to_owned();
-        assert!(!vip_routes(&foreign_node, &approval));
-
-        let mut foreign_run = step.clone();
-        foreign_run.scope.run_key = "run-2".to_owned();
-        assert!(!vip_routes(&foreign_run, &approval));
-
-        let mut foreign_tenant = step;
-        foreign_tenant.scope.company = CompanyId::new("company-2").unwrap();
-        assert!(!vip_routes(&foreign_tenant, &approval));
-    }
-
-    #[test]
-    fn approved_vip_grant_must_match_the_resume_scope() {
-        use erpx_workflow_server::public::graph_approval::ApprovalScope;
-        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
-
-        let checkpoint = crashed();
-        let approval = suspend(EnterArgs {
-            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
-            checkpoint: &checkpoint,
-            approver_user_id: "approver-1",
-            approver_pool: &[],
-            requester_user_id: "requester-1",
-            assignee_user_id: None,
-            phase: "start",
-            suspended_at: 100,
-            expires_at: 200,
-        })
-        .unwrap();
-        assert!(vip_grant_matches_scope(&scope(), &approval));
-        let mut foreign_tenant = scope();
-        foreign_tenant.company = CompanyId::new("company-2").unwrap();
-        assert!(!vip_grant_matches_scope(&foreign_tenant, &approval));
-        let mut foreign_run = scope();
-        foreign_run.run_key = "run-2".into();
-        assert!(!vip_grant_matches_scope(&foreign_run, &approval));
-    }
-
-    #[test]
-    fn approved_vip_document_must_equal_the_pinned_revision() {
-        use erpx_platform_shared_server::public::UserId;
-
-        let run = run_of(crashed());
-        let pinned_doc = document();
-        let revision = GraphRevision {
-            company: CompanyId::new("company-1").unwrap(),
-            product: "finance".into(),
-            workflow: "approve".into(),
-            version: 1,
-            document: pinned_doc.clone(),
-            created_by: UserId::new("user-1").unwrap(),
-            created_at: 1,
-        };
-        assert!(!vip_document_mismatch(
-            &scope(),
-            Some(&run),
-            Some(&revision),
-            &pinned_doc
-        ));
-
-        let mut caller = document();
-        caller
-            .edges
-            .iter_mut()
-            .find(|entry| entry.id == "e2")
-            .unwrap()
-            .to = "s".into();
-        assert_eq!(vip_successor(&caller, "t").unwrap(), Some("s".to_owned()));
-        assert!(vip_document_mismatch(
-            &scope(),
-            Some(&run),
-            Some(&revision),
-            &caller
-        ));
-        assert_eq!(
-            vip_pinned_successor(&run, Some(&revision), "t").unwrap(),
-            Some("e".to_owned())
-        );
-        assert!(vip_pinned_successor(&run, None, "t").is_err());
-
-        assert!(vip_document_mismatch(
-            &scope(),
-            Some(&run),
-            None,
-            &pinned_doc
-        ));
-        assert!(!vip_document_mismatch(
-            &scope(),
-            None,
-            None,
-            &pinned_doc
-        ));
-        let mut terminal = run.clone();
-        terminal.status = "completed".into();
-        assert!(!vip_document_mismatch(
-            &scope(),
-            Some(&terminal),
-            None,
-            &pinned_doc
-        ));
-    }
-
-    #[tokio::test]
-    async fn dispatch_without_grant_delegates_to_inner_executor() {
-        let run = run_of(crashed());
-        let scripted = ScriptedExecutor {
-            effects: VecDeque::from(vec![Ok(StepEffect::Done {
-                output: "out-t".into(),
-                next_node: Some("e".into()),
-            })]),
-            seen: Vec::new(),
-        };
-        let mut dispatch = DispatchNodeExecutor::new(scripted, None);
-        let step = node_step(&run, &scope(), "t");
-        let effect = dispatch.execute(&step).await.unwrap();
-        assert_eq!(
-            effect,
-            StepEffect::Done {
-                output: "out-t".to_owned(),
-                next_node: Some("e".to_owned()),
-            }
-        );
-        assert_eq!(dispatch.delegated.seen.len(), 1);
-        assert_eq!(dispatch.delegated.seen[0].node_id, "t");
-    }
-
-    #[test]
     fn config_bounds_token_span_budget_and_limit() {
         assert!(config().validate().is_ok());
         assert_eq!(config().lease_until(1_000).unwrap(), 601_000);
@@ -5295,6 +5064,104 @@ mod tests {
     }
 
     #[test]
+    fn isolated_malformed_codes_never_claim_systemic_or_resumed() {
+        assert!(isolated_code("GRAPH_RUN_SOURCE_INVALID"));
+        assert!(isolated_code("GRAPH_RESUME_SOURCE_INVALID"));
+        assert!(isolated_code("GRAPH_CHECKPOINT_PIN_MISMATCH"));
+        assert!(!isolated_code("GRAPH_RUN_LEASE_HELD"));
+        assert!(!isolated_code("GRAPH_RUN_LEASE_STALE"));
+        assert!(!isolated_code("GRAPH_RUN_STEP_CONFLICT"));
+        assert!(!isolated_code("GRAPH_RESUME_INVALID"));
+        assert!(!isolated_code("GRAPH_RESUME_CONTEXT_EXPIRED"));
+        assert!(!isolated_code("GRAPH_RESUME_PERMISSION_REQUIRED"));
+        let mut run = run_of(crashed());
+        run.run_key = "run-2".into();
+        let error = plan(&run, &document()).unwrap_err();
+        assert_eq!(error.code, "GRAPH_RESUME_SOURCE_INVALID");
+        assert!(isolated_code(error.code));
+        assert_ne!(ResumeKind::Invalid, ResumeKind::Completed);
+        assert_ne!(ResumeKind::Invalid, ResumeKind::Advanced);
+    }
+
+    #[test]
+    fn authoritative_clock_scale_lease_window_and_expiry() {
+        let now = 1_700_000_000_000;
+        let until = config().lease_until(now).unwrap();
+        assert_eq!(until - now, 600_000);
+        assert!((1..=MAX_SPAN_MS).contains(&(until - now)));
+        let mut auth = authority();
+        auth.expires_at = now + 1_000;
+        assert!(authorize_execution(&auth, &scope(), now).is_ok());
+        assert!(execution_current(&auth, &scope(), now + 999));
+        assert_eq!(
+            code(authorize_execution(&auth, &scope(), now + 1_000)),
+            "GRAPH_RESUME_CONTEXT_EXPIRED"
+        );
+    }
+
+    #[test]
+    fn expired_lease_or_authority_blocks_node_dispatch_after_restart() {
+        let mut run = run_of(crashed());
+        assert_eq!(
+            plan(&run, &document()).unwrap(),
+            Plan::Execute("t".to_owned())
+        );
+        run.lease_token = Some(config().owner_token);
+        run.lease_until = Some(3_000);
+        assert!(lease_fresh(&run, &config(), 1_000));
+        assert!(execution_current(&authority(), &scope(), 1_000));
+        assert!(!lease_fresh(&run, &config(), 3_000));
+        assert!(!lease_fresh(&run, &config(), 0));
+        run.lease_until = None;
+        assert!(!lease_fresh(&run, &config(), 1_000));
+        run.lease_until = Some(3_000);
+        run.lease_token = Some("owner-2-token-0002".into());
+        assert!(!lease_fresh(&run, &config(), 1_000));
+        run.lease_token = Some(config().owner_token);
+        assert!(lease_fresh(&run, &config(), 2_000));
+        assert!(!execution_current(&authority(), &scope(), 2_000));
+    }
+
+    #[test]
+    fn stale_lease_rejection_preserves_prior_checkpoints() {
+        let mut run = run_of(crashed());
+        let steps_before: Vec<(String, String)> = run
+            .checkpoint
+            .steps()
+            .iter()
+            .map(|step| (step.node_id().to_owned(), step.output().to_owned()))
+            .collect();
+        let revision_before = run.checkpoint.revision();
+        run.lease_until = Some(3_000);
+        run.lease_token = None;
+        assert!(!lease_fresh(&run, &config(), 1_000));
+        run.lease_token = Some(String::new());
+        assert!(!lease_fresh(&run, &config(), 1_000));
+        run.lease_token = Some("owner-2-token-0002".into());
+        assert!(!lease_fresh(&run, &config(), 1_000));
+        run.lease_token = Some(config().owner_token);
+        assert!(lease_fresh(&run, &config(), 1_000));
+        run.lease_token = None;
+        run.lease_until = None;
+        assert_eq!(
+            plan(&run, &document()).unwrap(),
+            Plan::Execute("t".to_owned())
+        );
+        let step = node_step(&run, &scope(), "t");
+        assert_eq!(step.prior_outputs, steps_before);
+        assert_eq!(step.revision, revision_before);
+        assert_eq!(
+            run.checkpoint
+                .steps()
+                .iter()
+                .map(|step| step.node_id())
+                .collect::<Vec<_>>(),
+            vec!["s"]
+        );
+        assert_eq!(run.checkpoint.revision(), revision_before);
+    }
+
+    #[test]
     fn replayed_step_restores_verified_lease_and_resumes_at_the_next_node() {
         let mut run = run_of(crashed());
         run.lease_token = None;
@@ -5486,6 +5353,191 @@ mod tests {
         }));
     }
 
+    struct ScriptedExecutor {
+        effects: VecDeque<Result<StepEffect, BusinessError>>,
+        seen: Vec<NodeStep>,
+    }
+
+    impl NodeExecutor for ScriptedExecutor {
+        fn execute<'a>(&'a mut self, step: &'a NodeStep) -> StepFuture<'a> {
+            Box::pin(async move {
+                self.seen.push(step.clone());
+                self.effects.pop_front().expect("scripted effect")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_receives_the_deterministic_key_and_committed_outputs_only() {
+        let run = run_of(crashed());
+        let mut executor = ScriptedExecutor {
+            effects: VecDeque::from(vec![Ok(StepEffect::Done {
+                output: "out-t".into(),
+                next_node: Some("e".into()),
+            })]),
+            seen: Vec::new(),
+        };
+        let step = node_step(&run, &scope(), "t");
+        let effect = executor.execute(&step).await.unwrap();
+        assert_eq!(
+            effect,
+            StepEffect::Done {
+                output: "out-t".to_owned(),
+                next_node: Some("e".to_owned()),
+            }
+        );
+        assert_eq!(executor.seen.len(), 1);
+        assert_eq!(executor.seen[0].node_id, "t");
+        assert_eq!(executor.seen[0].step_key, step_key(&scope(), "t", 1));
+        assert_eq!(
+            executor.seen[0].prior_outputs,
+            vec![("s".to_owned(), "out-s".to_owned())]
+        );
+    }
+
+    #[test]
+    fn approved_vip_executor_rejects_unsupported_actions_and_foreign_steps() {
+        use erpx_workflow_server::public::graph_approval::ApprovalScope;
+        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
+
+        assert!(vip_action_supported(APPROVED_VIP_ACTION));
+        assert!(!vip_action_supported("none"));
+        assert!(!vip_action_supported(""));
+        assert_eq!(vip_action_denied().code, "GRAPH_RESUME_VIP_ACTION_UNSUPPORTED");
+
+        let checkpoint = crashed();
+        let approval = suspend(EnterArgs {
+            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        let run = run_of(crashed());
+        let step = node_step(&run, &scope(), "t");
+        assert!(vip_step_matches(&step, &approval));
+
+        let mut foreign_node = step.clone();
+        foreign_node.node_id = "e".to_owned();
+        assert!(!vip_step_matches(&foreign_node, &approval));
+
+        let mut foreign_run = step.clone();
+        foreign_run.scope.run_key = "run-2".to_owned();
+        assert!(!vip_step_matches(&foreign_run, &approval));
+
+        let mut foreign_tenant = step.clone();
+        foreign_tenant.scope.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_step_matches(&foreign_tenant, &approval));
+
+        let mut foreign_key = step;
+        foreign_key.step_key = "grs:forged".to_owned();
+        assert!(!vip_step_matches(&foreign_key, &approval));
+
+        let branch = branch_resume_step(
+            &run,
+            &scope(),
+            "j",
+            0,
+            "a",
+            1,
+            "t",
+            &[("a".to_owned(), "out-a".to_owned())],
+        );
+        assert_eq!(branch.branch.as_ref().unwrap().seq, 2);
+        assert!(vip_step_matches(&branch, &approval));
+
+        let mut foreign_branch = branch.clone();
+        foreign_branch.branch.as_mut().unwrap().seq = 1;
+        assert!(!vip_step_matches(&foreign_branch, &approval));
+
+        let mut foreign_join = branch.clone();
+        foreign_join.branch.as_mut().unwrap().join_id = "k".to_owned();
+        assert!(!vip_step_matches(&foreign_join, &approval));
+
+        let mut foreign_branch_tenant = branch;
+        foreign_branch_tenant.scope.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_step_matches(&foreign_branch_tenant, &approval));
+
+        assert_eq!(vip_successor(&document(), "t").unwrap(), Some("e".to_owned()));
+        assert_eq!(vip_successor(&document(), "e").unwrap(), None);
+        assert!(vip_successor(&document(), "missing").is_err());
+        assert!(vip_successor(&split_document(), "sp").is_err());
+
+        assert!(executor_denied(&vip_denied()));
+        assert!(!executor_denied(&vip_unavailable()));
+    }
+
+    #[test]
+    fn dispatch_routes_only_the_approved_vip_node() {
+        use erpx_workflow_server::public::graph_approval::ApprovalScope;
+        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
+
+        let checkpoint = crashed();
+        let approval = suspend(EnterArgs {
+            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        let run = run_of(crashed());
+        let step = node_step(&run, &scope(), "t");
+        assert!(vip_routes(&step, &approval));
+
+        let mut forged_key = step.clone();
+        forged_key.step_key = "grs:forged".to_owned();
+        assert!(vip_routes(&forged_key, &approval));
+
+        let mut foreign_node = step.clone();
+        foreign_node.node_id = "e".to_owned();
+        assert!(!vip_routes(&foreign_node, &approval));
+
+        let mut foreign_run = step.clone();
+        foreign_run.scope.run_key = "run-2".to_owned();
+        assert!(!vip_routes(&foreign_run, &approval));
+
+        let mut foreign_tenant = step;
+        foreign_tenant.scope.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_routes(&foreign_tenant, &approval));
+    }
+
+    #[test]
+    fn approved_vip_grant_must_match_the_resume_scope() {
+        use erpx_workflow_server::public::graph_approval::ApprovalScope;
+        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
+
+        let checkpoint = crashed();
+        let approval = suspend(EnterArgs {
+            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        assert!(vip_grant_matches_scope(&scope(), &approval));
+        let mut foreign_tenant = scope();
+        foreign_tenant.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_grant_matches_scope(&foreign_tenant, &approval));
+        let mut foreign_run = scope();
+        foreign_run.run_key = "run-2".into();
+        assert!(!vip_grant_matches_scope(&foreign_run, &approval));
+    }
+
     fn approval_document() -> GraphDocument {
         GraphDocument::new(
             vec![
@@ -5644,129 +5696,82 @@ mod tests {
     }
 
     #[test]
-    fn isolated_malformed_codes_never_claim_systemic_or_resumed() {
-        assert!(isolated_code("GRAPH_RUN_SOURCE_INVALID"));
-        assert!(isolated_code("GRAPH_RESUME_SOURCE_INVALID"));
-        assert!(isolated_code("GRAPH_CHECKPOINT_PIN_MISMATCH"));
-        assert!(!isolated_code("GRAPH_RUN_LEASE_HELD"));
-        assert!(!isolated_code("GRAPH_RUN_LEASE_STALE"));
-        assert!(!isolated_code("GRAPH_RUN_STEP_CONFLICT"));
-        assert!(!isolated_code("GRAPH_RESUME_INVALID"));
-        assert!(!isolated_code("GRAPH_RESUME_CONTEXT_EXPIRED"));
-        assert!(!isolated_code("GRAPH_RESUME_PERMISSION_REQUIRED"));
-        let mut run = run_of(crashed());
-        run.run_key = "run-2".into();
-        let error = plan(&run, &document()).unwrap_err();
-        assert_eq!(error.code, "GRAPH_RESUME_SOURCE_INVALID");
-        assert!(isolated_code(error.code));
-        assert_ne!(ResumeKind::Invalid, ResumeKind::Completed);
-        assert_ne!(ResumeKind::Invalid, ResumeKind::Advanced);
-    }
+    fn approved_vip_document_must_equal_the_pinned_revision() {
+        use erpx_platform_shared_server::public::UserId;
 
-    #[test]
-    fn authoritative_clock_scale_lease_window_and_expiry() {
-        let now = 1_700_000_000_000;
-        let until = config().lease_until(now).unwrap();
-        assert_eq!(until - now, 600_000);
-        assert!((1..=MAX_SPAN_MS).contains(&(until - now)));
-        let mut auth = authority();
-        auth.expires_at = now + 1_000;
-        assert!(authorize_execution(&auth, &scope(), now).is_ok());
-        assert!(execution_current(&auth, &scope(), now + 999));
+        let run = run_of(crashed());
+        let pinned_doc = document();
+        let revision = GraphRevision {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            version: 1,
+            document: pinned_doc.clone(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 1,
+        };
+        assert!(!vip_document_mismatch(
+            &scope(),
+            Some(&run),
+            Some(&revision),
+            &pinned_doc
+        ));
+
+        let mut caller = document();
+        caller
+            .edges
+            .iter_mut()
+            .find(|entry| entry.id == "e2")
+            .unwrap()
+            .to = "s".into();
+        assert_eq!(vip_successor(&caller, "t").unwrap(), Some("s".to_owned()));
+        assert!(vip_document_mismatch(
+            &scope(),
+            Some(&run),
+            Some(&revision),
+            &caller
+        ));
         assert_eq!(
-            code(authorize_execution(&auth, &scope(), now + 1_000)),
-            "GRAPH_RESUME_CONTEXT_EXPIRED"
+            vip_pinned_successor(&run, Some(&revision), "t").unwrap(),
+            Some("e".to_owned())
         );
-    }
+        assert!(vip_pinned_successor(&run, None, "t").is_err());
 
-    #[test]
-    fn expired_lease_or_authority_blocks_node_dispatch_after_restart() {
-        let mut run = run_of(crashed());
-        assert_eq!(
-            plan(&run, &document()).unwrap(),
-            Plan::Execute("t".to_owned())
-        );
-        run.lease_token = Some(config().owner_token);
-        run.lease_until = Some(3_000);
-        assert!(lease_fresh(&run, &config(), 1_000));
-        assert!(execution_current(&authority(), &scope(), 1_000));
-        assert!(!lease_fresh(&run, &config(), 3_000));
-        assert!(!lease_fresh(&run, &config(), 0));
-        run.lease_until = None;
-        assert!(!lease_fresh(&run, &config(), 1_000));
-        run.lease_until = Some(3_000);
-        run.lease_token = Some("owner-2-token-0002".into());
-        assert!(!lease_fresh(&run, &config(), 1_000));
-        run.lease_token = Some(config().owner_token);
-        assert!(lease_fresh(&run, &config(), 2_000));
-        assert!(!execution_current(&authority(), &scope(), 2_000));
-    }
-
-    #[test]
-    fn stale_lease_rejection_preserves_prior_checkpoints() {
-        let mut run = run_of(crashed());
-        let steps_before: Vec<(String, String)> = run
-            .checkpoint
-            .steps()
-            .iter()
-            .map(|step| (step.node_id().to_owned(), step.output().to_owned()))
-            .collect();
-        let revision_before = run.checkpoint.revision();
-        run.lease_until = Some(3_000);
-        run.lease_token = None;
-        assert!(!lease_fresh(&run, &config(), 1_000));
-        run.lease_token = Some(String::new());
-        assert!(!lease_fresh(&run, &config(), 1_000));
-        run.lease_token = Some("owner-2-token-0002".into());
-        assert!(!lease_fresh(&run, &config(), 1_000));
-        run.lease_token = Some(config().owner_token);
-        assert!(lease_fresh(&run, &config(), 1_000));
-        run.lease_token = None;
-        run.lease_until = None;
-        assert_eq!(
-            plan(&run, &document()).unwrap(),
-            Plan::Execute("t".to_owned())
-        );
-        let step = node_step(&run, &scope(), "t");
-        assert_eq!(step.prior_outputs, steps_before);
-        assert_eq!(step.revision, revision_before);
-        assert_eq!(
-            run.checkpoint
-                .steps()
-                .iter()
-                .map(|step| step.node_id())
-                .collect::<Vec<_>>(),
-            vec!["s"]
-        );
-        assert_eq!(run.checkpoint.revision(), revision_before);
-    }
-
-    struct ScriptedExecutor {
-        effects: VecDeque<Result<StepEffect, BusinessError>>,
-        seen: Vec<NodeStep>,
-    }
-
-    impl NodeExecutor for ScriptedExecutor {
-        fn execute<'a>(&'a mut self, step: &'a NodeStep) -> StepFuture<'a> {
-            Box::pin(async move {
-                self.seen.push(step.clone());
-                self.effects.pop_front().expect("scripted effect")
-            })
-        }
+        assert!(vip_document_mismatch(
+            &scope(),
+            Some(&run),
+            None,
+            &pinned_doc
+        ));
+        assert!(!vip_document_mismatch(
+            &scope(),
+            None,
+            None,
+            &pinned_doc
+        ));
+        let mut terminal = run.clone();
+        terminal.status = "completed".into();
+        assert!(!vip_document_mismatch(
+            &scope(),
+            Some(&terminal),
+            None,
+            &pinned_doc
+        ));
     }
 
     #[tokio::test]
-    async fn executor_receives_the_deterministic_key_and_committed_outputs_only() {
+    async fn dispatch_without_grant_delegates_to_inner_executor() {
         let run = run_of(crashed());
-        let mut executor = ScriptedExecutor {
+        let scripted = ScriptedExecutor {
             effects: VecDeque::from(vec![Ok(StepEffect::Done {
                 output: "out-t".into(),
                 next_node: Some("e".into()),
             })]),
             seen: Vec::new(),
         };
+        let mut dispatch = DispatchNodeExecutor::new(scripted, None);
         let step = node_step(&run, &scope(), "t");
-        let effect = executor.execute(&step).await.unwrap();
+        let effect = dispatch.execute(&step).await.unwrap();
         assert_eq!(
             effect,
             StepEffect::Done {
@@ -5774,13 +5779,8 @@ mod tests {
                 next_node: Some("e".to_owned()),
             }
         );
-        assert_eq!(executor.seen.len(), 1);
-        assert_eq!(executor.seen[0].node_id, "t");
-        assert_eq!(executor.seen[0].step_key, step_key(&scope(), "t", 1));
-        assert_eq!(
-            executor.seen[0].prior_outputs,
-            vec![("s".to_owned(), "out-s".to_owned())]
-        );
+        assert_eq!(dispatch.delegated.seen.len(), 1);
+        assert_eq!(dispatch.delegated.seen[0].node_id, "t");
     }
 
     fn node_cfg(id: &str, kind: NodeKind, config: Option<serde_json::Value>) -> GraphNode {
