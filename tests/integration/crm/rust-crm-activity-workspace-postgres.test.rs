@@ -19,7 +19,7 @@ use erpx_crm_server::public::crm_work::{CrmSalesPurchase, PgCrmWork, crm_work};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 
 async fn setup(pool: &DatabasePool) {
     let root =
@@ -516,6 +516,242 @@ async fn detail_by_id_foreign_opportunity_stays_hidden_via_collaboration_fallbac
             .unwrap()
             .unwrap();
         assert_eq!(row.stage.as_deref(), Some("negotiation"));
+        connection.rollback().await.unwrap();
+    })
+    .await;
+}
+
+fn assert_business_code<T>(result: &Result<T, PgTransactionError<BusinessError>>, code: &str) {
+    match result {
+        Err(PgTransactionError::Business(error)) => assert_eq!(error.code, code),
+        Err(PgTransactionError::Persistence(_)) => panic!("expected business error {code}"),
+        Ok(_) => panic!("expected business error {code}"),
+    }
+}
+
+#[tokio::test]
+async fn timeline_and_by_id_reads_hide_other_holding_after_access_change() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
+             ('foreign-company','company','foreign-company','Foreign Company',NULL,'foreign-company',NULL,'active',1),\
+             ('foreign-branch','branch','foreign-branch','Foreign Branch','foreign-company','foreign-company',NULL,'active',1);\
+             INSERT INTO crm_leads(id,company_id,branch_id,department_id,title,contact_name,contact_detail,source,brief,owner_id,due_date,status,version,created_by,created_at,updated_at) VALUES \
+             ('lead-iso','company','branch',NULL,'Iso lead','Customer','Contact','Staff','Brief','owner','2026-12-01','open',1,'maker',1,1),\
+             ('lead-iso-foreign','foreign-company','foreign-branch',NULL,'Foreign lead','Customer','Contact','Staff','Brief','foreign-owner','2026-12-01','open',1,'maker',1,1);\
+             INSERT INTO crm_lead_activities(id,company_id,lead_id,activity_type,subject,details,owner_id,due_date,status,outcome,version,created_by,created_at,updated_at) VALUES \
+             ('iso-a','company','lead-iso','call','Iso A','Discuss A','owner','2026-11-20','open',NULL,1,'owner',1,2),\
+             ('iso-b','company','lead-iso','call','Iso B','Discuss B','owner','2026-11-19','open',NULL,1,'owner',5,6),\
+             ('iso-c','company','lead-iso','email','Iso C','Discuss C','owner','2026-11-20','open',NULL,1,'owner',3,4),\
+             ('iso-foreign','foreign-company','lead-iso-foreign','call','Foreign secret call','Secret','foreign-owner','2026-11-20','open',NULL,1,'foreign-owner',1,2);\
+             INSERT INTO crm_lead_activity_events(id,activity_id,version,action,actor_id,owner_id,due_date,note,snapshot_json,created_at) VALUES \
+             ('ev-a1','iso-a',1,'create','owner','owner','2026-11-20','Created','{}',10),\
+             ('ev-a2','iso-a',2,'complete','owner','owner','2026-11-20','Done','{}',30),\
+             ('ev-b1','iso-b',1,'create','owner','owner','2026-11-19','Created','{}',20),\
+             ('ev-foreign','iso-foreign',1,'create','foreign-owner','foreign-owner','2026-11-20','Created','{}',40);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        let mut rows_connection = pool.raw().begin().await.unwrap();
+        let mut directory_connection = pool.raw().begin().await.unwrap();
+        for connection in [&mut rows_connection, &mut directory_connection] {
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut **connection)
+                .await
+                .unwrap();
+        }
+        let own = actor();
+        let mut repository = PgActivityWorkspace::new(&mut rows_connection);
+        let mut directory = PgActivityDirectory::new(&mut directory_connection);
+
+        let lead = repository.lead(&own, "lead-iso").await.unwrap().unwrap();
+        assert_eq!(lead.title, "Iso lead");
+        let activities = repository.activities(&own, "lead-iso").await.unwrap();
+        assert_eq!(
+            activities
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["iso-b", "iso-a", "iso-c"]
+        );
+        let history = repository.history(&own, "lead-iso").await.unwrap();
+        assert_eq!(
+            history.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["ev-a2", "ev-b1", "ev-a1"]
+        );
+        let data = activity_workspace(&own, "lead-iso", &mut repository, &mut directory)
+            .await
+            .unwrap();
+        assert_eq!(data.view.items.len(), 3);
+        assert_eq!(data.history.len(), 3);
+        let text = serde_json::to_value(&data).unwrap().to_string();
+        assert!(!text.contains("Foreign secret"));
+        assert!(!text.contains("iso-foreign"));
+        let rows = repository.work_rows(&own).await.unwrap();
+        let work_ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert!(work_ids.contains(&"iso-a"));
+        assert!(work_ids.contains(&"iso-b"));
+        assert!(work_ids.contains(&"iso-c"));
+        assert!(!work_ids.contains(&"iso-foreign"));
+
+        let mut branch_other = own.clone();
+        branch_other.branch_id = Some("other".into());
+        assert!(
+            repository
+                .lead(&branch_other, "lead-iso")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repository
+                .activities(&branch_other, "lead-iso")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(repository.work_rows(&branch_other).await.unwrap().is_empty());
+        let denied =
+            activity_workspace(&branch_other, "lead-iso", &mut repository, &mut directory).await;
+        assert_business_code(&denied, "CRM_LEAD_NOT_FOUND");
+
+        let mut department = own.clone();
+        department.branch_id = None;
+        department.department_id = Some("dept".into());
+        assert!(
+            repository
+                .lead(&department, "lead-iso")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repository
+                .activities(&department, "lead-iso")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let denied =
+            activity_workspace(&department, "lead-iso", &mut repository, &mut directory).await;
+        assert_business_code(&denied, "CRM_LEAD_NOT_FOUND");
+
+        let mut foreign = own.clone();
+        foreign.company_id = "foreign-company".into();
+        foreign.branch_id = Some("foreign-branch".into());
+        assert!(repository.lead(&foreign, "lead-iso").await.unwrap().is_none());
+        assert!(
+            repository
+                .activities(&foreign, "lead-iso")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            repository
+                .history(&foreign, "lead-iso")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let foreign_rows = repository.work_rows(&foreign).await.unwrap();
+        assert!(
+            foreign_rows
+                .iter()
+                .all(|row| row.id != "iso-a" && row.id != "iso-b" && row.id != "iso-c")
+        );
+        let denied =
+            activity_workspace(&foreign, "lead-iso", &mut repository, &mut directory).await;
+        assert_business_code(&denied, "CRM_LEAD_NOT_FOUND");
+        let foreign_data =
+            activity_workspace(&foreign, "lead-iso-foreign", &mut repository, &mut directory)
+                .await
+                .unwrap();
+        assert_eq!(foreign_data.view.items.len(), 1);
+        assert_eq!(foreign_data.view.items[0].row.id, "iso-foreign");
+
+        let mut no_read = own.clone();
+        no_read.has_read = false;
+        let denied = activity_workspace(&no_read, "lead-iso", &mut repository, &mut directory).await;
+        assert_business_code(&denied, "CRM_ACTIVITY_READ_REQUIRED");
+        assert!(
+            activity_work(&no_read, &mut repository)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        drop(repository);
+        drop(directory);
+        rows_connection.rollback().await.unwrap();
+        directory_connection.rollback().await.unwrap();
+
+        let mut connection = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let now = TimestampMillis::new(100);
+        let collab = |company: &str| CollaborationLeadActor {
+            user_id: "owner".into(),
+            company_id: CompanyId::new(company).unwrap(),
+            permissions: vec!["commerce.read".into()],
+            modules: vec!["crm".into()],
+            expires_at: 500,
+        };
+        let own_collab = collab("company");
+        let hit = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&own_collab, "iso-a", &mut repo, now)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(hit.lead_id, "lead-iso");
+        let foreign_collab = collab("foreign-company");
+        let miss = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&foreign_collab, "iso-a", &mut repo, now)
+                .await
+                .unwrap()
+        };
+        assert!(miss.is_none());
+        let hit = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&foreign_collab, "iso-foreign", &mut repo, now)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(hit.lead_id, "lead-iso-foreign");
+        let mut revoked = own_collab.clone();
+        revoked.permissions = vec!["commerce.sales".into()];
+        let denied = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&revoked, "iso-a", &mut repo, now).await
+        };
+        assert_business_code(&denied, "CRM_PERMISSION_REQUIRED");
+        let mut moduleless = own_collab.clone();
+        moduleless.modules = vec!["marketing".into()];
+        let denied = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&moduleless, "iso-a", &mut repo, now).await
+        };
+        assert_business_code(&denied, "CRM_MODULE_FORBIDDEN");
+        let denied = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(
+                &own_collab,
+                "iso-a",
+                &mut repo,
+                TimestampMillis::new(500),
+            )
+            .await
+        };
+        assert_business_code(&denied, "WORK_CONTEXT_CHANGED");
         connection.rollback().await.unwrap();
     })
     .await;

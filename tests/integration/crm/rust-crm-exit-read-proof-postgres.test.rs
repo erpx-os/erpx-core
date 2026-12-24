@@ -1186,6 +1186,13 @@ fn activity_workspace_read_allowed_denied_missing_and_reread() {
                 FailureKind::NotFound,
                 "CRM_LEAD_NOT_FOUND",
             );
+            denied(
+                activities(&pool, granted.clone(), "lead-foreign")
+                    .await
+                    .unwrap_err(),
+                FailureKind::NotFound,
+                "CRM_LEAD_NOT_FOUND",
+            );
             let foreign_own = activities(&pool, foreign, "lead-foreign").await.unwrap();
             let foreign_value = serde_json::to_value(&foreign_own).unwrap();
             assert_eq!(foreign_value["lead"]["id"], "lead-foreign");
