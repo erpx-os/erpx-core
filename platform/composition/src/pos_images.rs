@@ -2125,3 +2125,47 @@ impl<C: Clock + Send + Sync + 'static> PosImagesHttpBackend for PosImagesBackend
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn webp(kind: &[u8; 4], size: u32, body: &[u8]) -> Vec<u8> {
+        let mut bytes = b"RIFF\x00\x00\x00\x00WEBP".to_vec();
+        bytes.extend_from_slice(kind);
+        bytes.extend_from_slice(&size.to_le_bytes());
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    #[test]
+    fn truncated_webp_chunks_are_format_errors() {
+        for bytes in [
+            webp(b"VP8X", 10, &[]),
+            webp(b"VP8X", 10, &[0, 0, 0, 1]),
+            webp(b"VP8L", 5, &[0x2f]),
+            webp(b"VP8L", 5, &[0x2f, 0, 0]),
+            webp(b"VP8 ", 10, &[0, 0, 0]),
+            webp(b"VP8 ", 10, &[0, 0, 0, 0x9d, 0x01, 0x2a, 1]),
+        ] {
+            assert_eq!(
+                image_metadata(&bytes).unwrap_err().code,
+                "POS_IMAGE_FORMAT"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_webp_chunks_keep_dimensions() {
+        let vp8x = image_metadata(&webp(b"VP8X", 10, &[0, 0, 0, 0, 2, 0, 0, 1, 0, 0])).unwrap();
+        assert_eq!((vp8x.width, vp8x.height), (Some(3), Some(2)));
+        let v = 4u32 | (3 << 14);
+        let mut body = vec![0x2f];
+        body.extend_from_slice(&v.to_le_bytes());
+        let vp8l = image_metadata(&webp(b"VP8L", 5, &body)).unwrap();
+        assert_eq!((vp8l.width, vp8l.height), (Some(5), Some(4)));
+        let vp8 =
+            image_metadata(&webp(b"VP8 ", 10, &[0, 0, 0, 0x9d, 0x01, 0x2a, 7, 0, 9, 0])).unwrap();
+        assert_eq!((vp8.width, vp8.height), (Some(7), Some(9)));
+    }
+}
