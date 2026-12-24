@@ -112,7 +112,7 @@ fn other() -> OrganizationCommandActor {
 
 fn other_tenant() -> OrganizationCommandActor {
     scoped(
-        "other",
+        "other-tenant",
         "person-other-tenant",
         &["organization.manage"],
         "assignment-other-tenant",
@@ -243,16 +243,16 @@ async fn seed(pool: &DatabasePool) {
          INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) \
          VALUES('person-owner','owner','company','Owner','TH','active',1,'fixture',0,0), \
                ('person-other','other','company','Other','TH','active',1,'fixture',0,0), \
-               ('person-other-tenant','other','other-company','Other','TH','active',1,'fixture',0,0);\
+               ('person-other-tenant','other-tenant','other-company','Other','TH','active',1,'fixture',0,0);\
          INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) \
          VALUES('company','owner','local:owner','person-owner','active','local',1), \
                ('company','other','local:other','person-other','active','local',1), \
-               ('other-company','other','local:other','person-other-tenant','active','local',1);\
+               ('other-company','other-tenant','local:other-tenant','person-other-tenant','active','local',1);\
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
          VALUES('assignment-owner','owner','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
                ('assignment-limited','owner','custom_people_only','[\"people\"]','company',0,9999999999999,1,'holding'), \
                ('assignment-other','other','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
-               ('assignment-other-tenant','other','custom_organization','[\"people\"]','other-company',0,9999999999999,1,'holding');",
+               ('assignment-other-tenant','other-tenant','custom_organization','[\"people\"]','other-company',0,9999999999999,1,'holding');",
     )
     .execute(pool.raw())
     .await
