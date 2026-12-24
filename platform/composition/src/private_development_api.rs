@@ -123,6 +123,12 @@ use erpx_identity_access_server::public::{
     PostgresAccountRepository, PostgresInvitationCredentialAuthority, ProductOrigin,
     SystemAccountClock, SystemAuthenticationSecrets, account_auth_router,
     account_credentials_router,
+    account_entry_http::{
+        AccountIamBackend, AccountIamRequest, AccountIamTarget, AccountLaunchBackend,
+        AccountLaunchTarget,
+        PgAccountIamBackend,
+        PgIamSessionPort, account_iam_router, account_launch_router,
+    },
     account_holding_bindings::{
         ConfiguredAccountHolding, ConfiguredHoldingRegistry, lock_holding_binding_sources,
     },
@@ -147,7 +153,7 @@ use erpx_identity_access_server::public::{
         SessionPreferenceResult, SessionPreferenceTarget, assert_session_preference_authority,
         session_preference_command_router,
     },
-    provider_context::{ProviderContextPort, ProviderContextTarget, provider_context_router},
+    provider_context::{ProviderContextTarget, provider_context_router},
 };
 use erpx_identity_access_server::public::{
     command_metadata::project_queued_command_iam, work_context::HoldingWorkspaceRequest,
@@ -7354,6 +7360,232 @@ impl erpx_collaboration_server::public::notification_statement_http::StatementBa
     }
 }
 
+fn iam_host_without_port(host: &str) -> &str {
+    let Some((name, port)) = host.rsplit_once(':') else {
+        return host;
+    };
+    if name.is_empty()
+        || name.contains(':')
+        || port.is_empty()
+        || port.len() > 5
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || !port.parse::<u16>().is_ok_and(|value| value > 0)
+    {
+        return host;
+    }
+    name
+}
+
+struct IamPortedHostBackend {
+    inner: Arc<dyn AccountIamBackend>,
+    hosts: std::collections::BTreeMap<String, String>,
+}
+
+impl AccountIamBackend for IamPortedHostBackend {
+    fn execute<'a>(
+        &'a self,
+        request: AccountIamRequest<'a>,
+    ) -> erpx_identity_access_server::public::account_entry_http::AccountEntryFuture<
+        'a,
+        serde_json::Value,
+    > {
+        let AccountIamRequest {
+            host,
+            headers,
+            command,
+        } = request;
+        let ported = self.hosts.get(host).and_then(|ported| {
+            HeaderValue::from_str(ported)
+                .ok()
+                .map(|value| (ported.clone(), value))
+        });
+        let mut values = headers.get_all(header::HOST).iter();
+        let single = matches!((values.next(), values.next()), (Some(_), None));
+        match (ported, single) {
+            (Some((ported, value)), true) => {
+                let mut headers = headers.clone();
+                headers.insert(header::HOST, value);
+                let inner = self.inner.clone();
+                Box::pin(async move {
+                    inner
+                        .execute(AccountIamRequest {
+                            host: &ported,
+                            headers: &headers,
+                            command,
+                        })
+                        .await
+                })
+            }
+            _ => self.inner.execute(AccountIamRequest {
+                host,
+                headers,
+                command,
+            }),
+        }
+    }
+}
+
+fn account_iam_targets(
+    policy: &AccountPolicy,
+    backend: Arc<dyn AccountIamBackend>,
+) -> Vec<AccountIamTarget> {
+    let mut hosts = std::collections::BTreeMap::new();
+    let mut entries = vec![(
+        policy.account_host.clone(),
+        policy.account_origin.clone(),
+        true,
+    )];
+    entries.extend(
+        policy
+            .holdings
+            .iter()
+            .map(|holding| (holding.host.clone(), holding.origin.clone(), false)),
+    );
+    entries.extend(
+        policy
+            .products
+            .iter()
+            .map(|product| (product.host.clone(), product.origin.clone(), false)),
+    );
+    for (host, _, _) in &entries {
+        let bare = iam_host_without_port(host);
+        if bare != host.as_str() {
+            hosts.insert(bare.to_owned(), host.clone());
+        }
+    }
+    let backend: Arc<dyn AccountIamBackend> = if hosts.is_empty() {
+        backend
+    } else {
+        Arc::new(IamPortedHostBackend {
+            inner: backend,
+            hosts,
+        })
+    };
+    entries
+        .into_iter()
+        .map(|(host, origin, account_audience)| AccountIamTarget {
+            host: iam_host_without_port(&host).to_owned(),
+            origin,
+            account_audience,
+            backend: backend.clone(),
+        })
+        .collect()
+}
+
+struct AccountIamHttpState {
+    hosts: std::collections::BTreeMap<String, String>,
+}
+
+const ACCOUNT_IAM_BODY_LIMIT: usize = 256 * 1024;
+
+async fn account_iam_http_guard(
+    State(state): State<Arc<AccountIamHttpState>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let host = {
+        let mut values = request.headers().get_all(header::HOST).iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) => value
+                .to_str()
+                .ok()
+                .and_then(|host| state.hosts.get(host)),
+            _ => None,
+        }
+    };
+    if let Some(host) = host
+        && let Ok(value) = HeaderValue::from_str(host)
+    {
+        request.headers_mut().insert(header::HOST, value);
+    }
+    let path = request
+        .uri()
+        .path()
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    let emergency_write = request.method() == axum::http::Method::POST
+        && matches!(
+            path.as_str(),
+            "api/v1/account/iam/emergency/activate" | "api/v1/account/iam/emergency/revoke"
+        );
+    let oversized = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .is_some_and(|length| length > ACCOUNT_IAM_BODY_LIMIT);
+    let mut response = next.run(request).await;
+    if emergency_write && response.status() == StatusCode::INTERNAL_SERVER_ERROR {
+        let (mut parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap_or_default();
+        let internal = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .and_then(|error| error.get("code"))
+                    .and_then(|code| code.as_str())
+                    .map(|code| code == "INTERNAL_ERROR")
+            })
+            .unwrap_or(false);
+        if internal {
+            let (code, status) = if oversized {
+                ("REQUEST_BODY_TOO_LARGE", StatusCode::PAYLOAD_TOO_LARGE)
+            } else {
+                ("INVALID_REQUEST_BODY", StatusCode::UNPROCESSABLE_ENTITY)
+            };
+            parts.status = status;
+            parts.headers.remove(header::CONTENT_LENGTH);
+            let body = serde_json::json!({"error": {"code": code, "message": "The Account request is invalid."}});
+            response = Response::from_parts(
+                parts,
+                axum::body::Body::from(serde_json::to_vec(&body).unwrap_or_default()),
+            );
+        } else {
+            response = Response::from_parts(parts, axum::body::Body::from(bytes));
+        }
+    }
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Origin, Cookie"));
+    response
+}
+
+fn account_iam_http_router(
+    policy: &AccountPolicy,
+    backend: Arc<dyn AccountIamBackend>,
+) -> Result<Router, BusinessError> {
+    let mut hosts = std::collections::BTreeMap::new();
+    for host in std::iter::once(&policy.account_host)
+        .chain(policy.holdings.iter().map(|holding| &holding.host))
+        .chain(policy.products.iter().map(|product| &product.host))
+    {
+        let bare = iam_host_without_port(host);
+        if bare != host.as_str() {
+            hosts.insert(host.clone(), bare.to_owned());
+        }
+    }
+    account_iam_router(account_iam_targets(policy, backend)).map(|router| {
+        router.layer(middleware::from_fn_with_state(
+            Arc::new(AccountIamHttpState { hosts }),
+            account_iam_http_guard,
+        ))
+    })
+}
+
 fn finance_review_admission(
     config: &DevelopmentApiConfiguration,
     company: &CompanyId,
@@ -12862,6 +13094,23 @@ async fn assemble_checked(
         .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
     for pool in &pools[1..] {
         verify_current_migration_inventory(pool, MigrationTrack::HoldingWrite, &holding_files)
+fn account_launch_mount(
+    origin: &str,
+    host: &str,
+    backend: Arc<dyn AccountLaunchBackend>,
+) -> Result<Option<Router>, &'static str> {
+    if origin != format!("https://{}", host) || host.contains(':') {
+        return Ok(None);
+    }
+    account_launch_router(vec![AccountLaunchTarget {
+        host: host.to_owned(),
+        origin: origin.to_owned(),
+        backend,
+    }])
+    .map(Some)
+    .map_err(|_| "PRIVATE_API_ACCOUNT_LAUNCH_CONFIGURATION_INVALID")
+}
+
             .await
             .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
     }
@@ -13123,7 +13372,7 @@ async fn assemble_checked(
     }
     if let Some(keys) = &config.account_security_keys {
         use erpx_identity_access_server::public::{
-            account_security::*, account_security_http::account_security_router,
+            account_security::*, account_security_http::account_security_only_router,
         };
         let mfa = PostgresAccountMfa::new(
             pools[0].clone(),
@@ -13142,20 +13391,24 @@ async fn assemble_checked(
             config.holdings_registry.clone(),
         )
         .map_err(|_| "PRIVATE_API_ACCOUNT_SECURITY_CONFIGURATION_INVALID")?;
-        let security = AccountSecurity::new(
-            (*config.policy).clone(),
-            Arc::new(mfa),
-            Arc::new(repository),
-            secrets.clone(),
-        )
-        .map_err(|_| "PRIVATE_API_ACCOUNT_SECURITY_CONFIGURATION_INVALID")?;
-        router = router.merge(account_security_router(Arc::new(security)));
-
-        use erpx_identity_access_server::public::{
-            recovery::{
-                EmergencyAccess, PgRecoveryCommands, PgRecoveryRegistry, RecoveryCommands, target,
-            },
-            recovery_http::recovery_router,
+        let security = Arc::new(
+            AccountSecurity::new(
+                (*config.policy).clone(),
+                Arc::new(mfa),
+                Arc::new(repository),
+                secrets.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_ACCOUNT_SECURITY_CONFIGURATION_INVALID")?,
+        );
+        router = router.merge(account_security_only_router(security.clone()));
+        let session_port = Arc::new(PgIamSessionPort::new(
+            pools[0].clone(),
+            config.policy.clone(),
+            config.holdings_registry.clone(),
+            clock.clone(),
+        ));
+        use erpx_identity_access_server::public::recovery::{
+            EmergencyAccess, PgRecoveryCommands, PgRecoveryRegistry, RecoveryCommands, target,
         };
         let commands = |pool: DatabasePool| -> Arc<dyn RecoveryCommands> {
             Arc::new(PgRecoveryCommands::new(
@@ -13187,12 +13440,31 @@ async fn assemble_checked(
             ),
             holdings,
         ));
-        router = router.merge(recovery_router(Arc::new(EmergencyAccess::new(
+        let emergency = Arc::new(EmergencyAccess::new(
             (*config.policy).clone(),
             secrets.clone(),
             registry,
             clock.clone(),
-        ))));
+        ));
+        let iam_backend: Arc<dyn AccountIamBackend> = Arc::new(
+            PgAccountIamBackend::with_sessions(security, emergency, session_port),
+        );
+        router = router.merge(
+            account_iam_http_router(&config.policy, iam_backend)
+                .map_err(|_| "PRIVATE_API_ACCOUNT_IAM_CONFIGURATION_INVALID")?,
+        );
+    }
+    if let Some(launch) = account_launch_mount(
+        &config.policy.account_origin,
+        config.account_host(),
+        Arc::new(PgIamSessionPort::new(
+            pools[0].clone(),
+            config.policy.clone(),
+            config.holdings_registry.clone(),
+            clock.clone(),
+        )),
+    )? {
+        router = router.merge(launch);
     }
 
     let invitation_authority = Arc::new(PostgresInvitationCredentialAuthority::new(
@@ -46217,6 +46489,624 @@ mod local_lan_router_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let _ = fs::remove_file(&path);
+    }
+}
+#[cfg(test)]
+mod account_launch_session_tests {
+    use super::*;
+    use erpx_identity_access_server::public::account_entry_http::{
+        AccountEntryFuture, AccountLaunchBackend, AccountLaunchRequest,
+    };
+    use tower::ServiceExt;
+
+    struct FakeLaunch {
+        result: Result<(), BusinessError>,
+    }
+
+    impl AccountLaunchBackend for FakeLaunch {
+        fn execute<'a>(
+            &'a self,
+            _request: AccountLaunchRequest<'a>,
+        ) -> AccountEntryFuture<'a, ()> {
+            Box::pin(async move { self.result.clone() })
+        }
+    }
+
+    fn backend(result: Result<(), BusinessError>) -> FakeLaunch {
+        FakeLaunch { result }
+    }
+
+    fn target(backend: FakeLaunch) -> AccountLaunchTarget {
+        AccountLaunchTarget {
+            host: "account.example.test".to_owned(),
+            origin: "https://account.example.test".to_owned(),
+            backend: Arc::new(backend),
+        }
+    }
+
+    fn admitted() -> Result<(), BusinessError> {
+        Ok(())
+    }
+
+    fn router(result: Result<(), BusinessError>) -> Router {
+        account_launch_router(vec![target(backend(result))]).expect("valid launch target")
+    }
+
+    fn launch_request(host: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .uri("/account/launch?next=%2Fmy-access")
+            .header(header::HOST, host)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn launch_router_admits_verified_and_denies_unverified_sessions() {
+        let verified = router(admitted())
+            .oneshot(launch_request("account.example.test"))
+            .await
+            .unwrap();
+        assert_eq!(verified.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            verified.headers().get(header::LOCATION).unwrap(),
+            "https://account.example.test/my-access"
+        );
+
+        let foreign = router(admitted())
+            .oneshot(launch_request("evil.example.test"))
+            .await
+            .unwrap();
+        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        assert!(foreign.headers().get(header::LOCATION).is_none());
+
+        let unauthenticated = router(Err(BusinessError::new(
+            FailureKind::Unauthenticated,
+            "UNAUTHENTICATED",
+            "Sign in to continue.",
+        )))
+        .oneshot(launch_request("account.example.test"))
+        .await
+        .unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            unauthenticated.headers().get(header::LOCATION).unwrap(),
+            "https://account.example.test/login?next=%2Faccount%2Flaunch%3Fnext%3D%252Fmy-access"
+        );
+
+        let denied = router(Err(BusinessError::new(
+            FailureKind::NotFound,
+            "NOT_FOUND",
+            "Not found.",
+        )))
+        .oneshot(launch_request("account.example.test"))
+        .await
+        .unwrap();
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        assert!(denied.headers().get(header::LOCATION).is_none());
+    }
+
+    #[test]
+    fn launch_router_rejects_duplicate_hosts_and_foreign_origins() {
+        assert!(account_launch_router(vec![target(backend(admitted()))]).is_ok());
+        assert!(account_launch_router(vec![
+            target(backend(admitted())),
+            target(backend(admitted())),
+        ])
+        .is_err());
+        let mut foreign = target(backend(admitted()));
+        foreign.origin = "https://evil.example.test".to_owned();
+        assert!(account_launch_router(vec![foreign]).is_err());
+    }
+
+    #[tokio::test]
+    async fn launch_mount_serves_without_security_keys_and_keeps_https_gate() {
+        let mounted = account_launch_mount(
+            "https://account.example.test",
+            "account.example.test",
+            Arc::new(backend(admitted())),
+        )
+        .expect("launch mount builds")
+        .expect("https account origin mounts launch");
+        let launched = mounted
+            .oneshot(launch_request("account.example.test"))
+            .await
+            .unwrap();
+        assert_eq!(launched.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            launched.headers().get(header::LOCATION).unwrap(),
+            "https://account.example.test/my-access"
+        );
+        assert!(
+            account_launch_mount(
+                "http://account.example.test",
+                "account.example.test",
+                Arc::new(backend(admitted())),
+            )
+            .expect("non-https origin resolves")
+            .is_none()
+        );
+        assert!(
+            account_launch_mount(
+                "https://account.erpx.localhost:3443",
+                "account.erpx.localhost:3443",
+                Arc::new(backend(admitted())),
+            )
+            .expect("port-bearing host resolves")
+            .is_none()
+        );
+    }
+}
+#[cfg(test)]
+mod account_iam_composition_tests {
+    use super::*;
+    use erpx_identity_access_server::public::account_entry_http::{
+        AccountEntryFuture, AccountIamBackend, AccountIamCommand, AccountIamRequest,
+        AccountLaunchBackend, AccountLaunchRequest,
+    };
+    use std::sync::Mutex;
+    use tower::ServiceExt;
+
+    struct FakeIam {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AccountIamBackend for FakeIam {
+        fn execute<'a>(
+            &'a self,
+            request: AccountIamRequest<'a>,
+        ) -> AccountEntryFuture<'a, serde_json::Value> {
+            let label = match &request.command {
+                AccountIamCommand::MfaForward { path, .. } => format!("mfa:{path}"),
+                AccountIamCommand::EmergencyActive => "emergency/active".to_owned(),
+                AccountIamCommand::SecuritySeed => "seed".to_owned(),
+                AccountIamCommand::EmergencyActivate { .. } => "emergency/activate".to_owned(),
+                AccountIamCommand::EmergencyRevoke { .. } => "emergency/revoke".to_owned(),
+                AccountIamCommand::SessionsRevoke { id } => format!("sessions/revoke:{id}"),
+            };
+            let header_host = request
+                .headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("{}|{}:{label}", request.host, header_host));
+            Box::pin(async move { Ok(serde_json::json!({"ok": true})) })
+        }
+    }
+
+    struct FakeLaunch;
+
+    impl AccountLaunchBackend for FakeLaunch {
+        fn execute<'a>(
+            &'a self,
+            _request: AccountLaunchRequest<'a>,
+        ) -> AccountEntryFuture<'a, ()> {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    fn policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: vec![ProductOrigin {
+                origin: "https://pms.example.test".into(),
+                host: "pms.example.test".into(),
+                audience: "pms".into(),
+                holding_id: HoldingId::new("h001").unwrap(),
+            }],
+        }
+    }
+
+    fn ported_policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "http://account.erpxbrowser.test:3102".into(),
+            account_host: "account.erpxbrowser.test:3102".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: "http://acme.erpxbrowser.test:3102".into(),
+                host: "acme.erpxbrowser.test:3102".into(),
+                audience: "holding:development:h001:acme.erpxbrowser.test:3102".into(),
+            }],
+            products: vec![],
+        }
+    }
+
+    fn backend(seen: Arc<Mutex<Vec<String>>>) -> Arc<dyn AccountIamBackend> {
+        Arc::new(FakeIam { seen })
+    }
+
+    fn router(seen: Arc<Mutex<Vec<String>>>) -> Router {
+        account_iam_http_router(&policy(), backend(seen)).expect("valid iam targets")
+    }
+
+    fn request(
+        method: &str,
+        uri: &str,
+        host: &str,
+        body: &str,
+    ) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::ORIGIN, format!("https://{host}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    #[test]
+    fn iam_targets_cover_registered_hosts_once_with_account_audience_only_on_account() {
+        let targets = account_iam_targets(&policy(), backend(Arc::new(Mutex::new(Vec::new()))));
+        let hosts: Vec<(&str, &str, bool)> = targets
+            .iter()
+            .map(|target| {
+                (
+                    target.host.as_str(),
+                    target.origin.as_str(),
+                    target.account_audience,
+                )
+            })
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![
+                (
+                    "account.example.test",
+                    "https://account.example.test",
+                    true
+                ),
+                ("acme.example.test", "https://acme.example.test", false),
+                ("pms.example.test", "https://pms.example.test", false),
+            ]
+        );
+        assert!(account_iam_router(account_iam_targets(
+            &policy(),
+            backend(Arc::new(Mutex::new(Vec::new())))
+        ))
+        .is_ok());
+        let mut duplicate = account_iam_targets(
+            &policy(),
+            backend(Arc::new(Mutex::new(Vec::new()))),
+        );
+        duplicate.push(AccountIamTarget {
+            host: "account.example.test".into(),
+            origin: "https://account.example.test".into(),
+            account_audience: true,
+            backend: backend(Arc::new(Mutex::new(Vec::new()))),
+        });
+        assert!(account_iam_router(duplicate).is_err());
+        let mut foreign = account_iam_targets(
+            &policy(),
+            backend(Arc::new(Mutex::new(Vec::new()))),
+        );
+        foreign[0].origin = "https://evil.example.test".into();
+        assert!(account_iam_router(foreign).is_err());
+    }
+
+    #[tokio::test]
+    async fn iam_seed_and_sessions_revoke_dispatch_only_on_account_host() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let app = router(seen.clone());
+        let seed = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/account/iam",
+                "account.example.test",
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(seed.status(), StatusCode::OK);
+        let holding_seed = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/account/iam",
+                "acme.example.test",
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(holding_seed.status(), StatusCode::NOT_FOUND);
+        let foreign_seed = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/account/iam",
+                "evil.example.test",
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(foreign_seed.status(), StatusCode::NOT_FOUND);
+        let revoke = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/v1/account/iam/sessions/revoke",
+                "account.example.test",
+                r#"{"id":"fam-1"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(revoke.status(), StatusCode::OK);
+        let holding_revoke = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/v1/account/iam/sessions/revoke",
+                "acme.example.test",
+                r#"{"id":"fam-1"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(holding_revoke.status(), StatusCode::NOT_FOUND);
+        let holding_mfa = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/v1/account/iam/mfa/enroll",
+                "acme.example.test",
+                "{}",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(holding_mfa.status(), StatusCode::OK);
+        let product_emergency = app
+            .oneshot(request(
+                "GET",
+                "/api/v1/account/iam/emergency/active",
+                "pms.example.test",
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(product_emergency.status(), StatusCode::OK);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[
+                "account.example.test|account.example.test:seed".to_owned(),
+                "account.example.test|account.example.test:sessions/revoke:fam-1".to_owned(),
+                "acme.example.test|acme.example.test:mfa:mfa/enroll".to_owned(),
+                "pms.example.test|pms.example.test:emergency/active".to_owned(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn iam_router_merges_with_launch_router_without_overlap() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let launch = account_launch_router(vec![AccountLaunchTarget {
+            host: "account.example.test".into(),
+            origin: "https://account.example.test".into(),
+            backend: Arc::new(FakeLaunch),
+        }])
+        .expect("valid launch target");
+        let app = router(seen.clone()).merge(launch);
+        let launched = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/account/launch?next=%2Fmy-access",
+                "account.example.test",
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(launched.status(), StatusCode::SEE_OTHER);
+        let seed = app
+            .oneshot(request(
+                "GET",
+                "/api/v1/account/iam",
+                "account.example.test",
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(seed.status(), StatusCode::OK);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["account.example.test|account.example.test:seed".to_owned()]
+        );
+    }
+
+    async fn exchange(
+        app: Router,
+        method: &str,
+        uri: &str,
+        host: &str,
+        origin: &str,
+        body: String,
+        content_length: Option<usize>,
+    ) -> (StatusCode, axum::http::HeaderMap, String) {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::ORIGIN, origin)
+            .header("content-type", "application/json");
+        if let Some(length) = content_length {
+            builder = builder.header(header::CONTENT_LENGTH, length.to_string());
+        }
+        let request = builder.body(axum::body::Body::from(body)).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            headers,
+            String::from_utf8(bytes.to_vec()).unwrap(),
+        )
+    }
+
+    fn assert_private_headers(headers: &axum::http::HeaderMap) {
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::VARY], "Origin, Cookie");
+    }
+
+    #[tokio::test]
+    async fn iam_responses_carry_private_headers_on_success_and_error() {
+        let app = router(Arc::new(Mutex::new(Vec::new())));
+        let (status, headers, _) = exchange(
+            app.clone(),
+            "POST",
+            "/api/v1/account/iam/mfa/enroll",
+            "account.example.test",
+            "https://account.example.test",
+            "{}".to_owned(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_private_headers(&headers);
+        let (status, headers, _) = exchange(
+            app,
+            "GET",
+            "/api/v1/account/iam",
+            "acme.example.test",
+            "https://acme.example.test",
+            String::new(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_private_headers(&headers);
+    }
+
+    #[tokio::test]
+    async fn iam_ported_loopback_hosts_mount_and_dispatch_with_ported_backend_host() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let ported = ported_policy();
+        let app = account_iam_http_router(&ported, backend(seen.clone()))
+            .expect("ported iam targets mount");
+        let (status, headers, _) = exchange(
+            app.clone(),
+            "GET",
+            "/api/v1/account/iam/emergency/active",
+            "acme.erpxbrowser.test:3102",
+            "http://acme.erpxbrowser.test:3102",
+            String::new(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_private_headers(&headers);
+        let (status, _, _) = exchange(
+            app,
+            "GET",
+            "/api/v1/account/iam",
+            "account.erpxbrowser.test:3102",
+            "http://account.erpxbrowser.test:3102",
+            String::new(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[
+                "acme.erpxbrowser.test:3102|acme.erpxbrowser.test:3102:emergency/active".to_owned(),
+                "account.erpxbrowser.test:3102|account.erpxbrowser.test:3102:seed".to_owned(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn iam_malformed_emergency_body_is_422_and_oversized_is_413() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let app = router(seen.clone());
+        let (status, headers, body) = exchange(
+            app.clone(),
+            "POST",
+            "/api/v1/account/iam/emergency/activate",
+            "account.example.test",
+            "https://account.example.test",
+            "not-json".to_owned(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_private_headers(&headers);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"INVALID_REQUEST_BODY","message":"The Account request is invalid."}}"#
+        );
+        let (status, _, body) = exchange(
+            app,
+            "POST",
+            "/api/v1/account/iam/emergency/revoke",
+            "account.example.test",
+            "https://account.example.test",
+            "a".repeat(ACCOUNT_IAM_BODY_LIMIT + 1),
+            Some(ACCOUNT_IAM_BODY_LIMIT + 1),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"REQUEST_BODY_TOO_LARGE","message":"The Account request is invalid."}}"#
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn iam_duplicate_ported_host_header_is_rejected_not_collapsed() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let app = account_iam_http_router(&ported_policy(), backend(seen.clone()))
+            .expect("ported iam targets mount");
+        let request = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/v1/account/iam")
+            .header(header::HOST, "account.erpxbrowser.test:3102")
+            .header(header::HOST, "account.erpxbrowser.test:3102")
+            .header(header::ORIGIN, "http://account.erpxbrowser.test:3102")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn iam_emergency_trailing_slash_malformed_body_is_422() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let app = router(seen.clone());
+        let (status, headers, body) = exchange(
+            app,
+            "POST",
+            "/api/v1/account/iam/emergency/activate/",
+            "account.example.test",
+            "https://account.example.test",
+            "not-json".to_owned(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_private_headers(&headers);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"INVALID_REQUEST_BODY","message":"The Account request is invalid."}}"#
+        );
+        assert!(seen.lock().unwrap().is_empty());
     }
 }
 #[cfg(test)]
