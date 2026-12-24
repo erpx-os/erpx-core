@@ -1056,3 +1056,430 @@ async fn crm_route_command_http_gates_postgres() {
     })
     .await;
 }
+#[tokio::test]
+async fn crm_journey_workspace_detail_and_identity_write_postgres() {
+    async fn exercise(p: review::Prepared, addr: std::net::SocketAddr) {
+        let maker = p.maker_token.expose().to_owned();
+        let db = p.system.holdings[0].raw();
+        let account_key = "crmjour621-account-1";
+        let account_id = "account-crmjour621-account-1";
+        let account =
+            r#"{"action":"create-account","kind":"business","name":"Journey621 Account"}"#;
+        let account_changed =
+            r#"{"action":"create-account","kind":"business","name":"Journey621 Changed"}"#;
+
+        let (status, created) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                &maker,
+                "crm-fixture-a",
+                Some("crmjour621-create-1"),
+                Some(LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let lead = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["data"]["version"], 1);
+        assert_eq!(counts(db, &lead, "crmjour621-create-1").await, (1, 1, 1, 1));
+
+        let (status, detail) = call(
+            addr,
+            request(
+                "GET",
+                &format!("/api/v1/holdings/acme/crm/workspace/{lead}"),
+                &maker,
+                "crm-fixture-a",
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(detail["data"]["row"]["id"], lead.as_str());
+        assert_eq!(detail["context"]["userId"], "fixture-a");
+
+        let (status, drawer) = call(
+            addr,
+            request(
+                "GET",
+                &format!("/api/v1/holdings/acme/crm/workspace/{lead}?support=0"),
+                &maker,
+                "crm-fixture-a",
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(drawer["data"]["row"]["id"], lead.as_str());
+
+        let (status, absent) = call(
+            addr,
+            request(
+                "GET",
+                "/api/v1/holdings/acme/crm/workspace/lead-jour621-absent",
+                &maker,
+                "crm-fixture-a",
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(absent["error"]["code"], "CRM_LEAD_NOT_FOUND");
+
+        let (status, workspace) = call(
+            addr,
+            request(
+                "GET",
+                "/api/v1/holdings/acme/crm/workspace",
+                &maker,
+                "crm-fixture-a",
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(has_lead(&workspace, &lead));
+
+        let identity_path = "/api/v1/holdings/acme/crm/identity/changes";
+        let (status, made) = call(
+            addr,
+            request(
+                "POST",
+                identity_path,
+                &maker,
+                "crm-fixture-a",
+                Some(account_key),
+                Some(account),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(made["data"]["id"], account_id);
+        assert_eq!(made["data"]["version"], 1);
+        assert_eq!(made["context"]["userId"], "fixture-a");
+
+        let (status, replayed) = call(
+            addr,
+            request(
+                "POST",
+                identity_path,
+                &maker,
+                "crm-fixture-a",
+                Some(account_key),
+                Some(account),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(replayed["data"]["id"], account_id);
+        assert_eq!(replayed["data"]["version"], 1);
+        let accounts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_accounts WHERE id=$1 AND company_id='company'",
+        )
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(accounts, 1);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(account_key)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(receipts, 1);
+
+        let (status, changed) = call(
+            addr,
+            request(
+                "POST",
+                identity_path,
+                &maker,
+                "crm-fixture-a",
+                Some(account_key),
+                Some(account_changed),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409);
+        let accounts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_accounts WHERE id=$1 AND company_id='company'",
+        )
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(accounts, 1);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(account_key)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(receipts, 1);
+
+        let (status, identities) = call(
+            addr,
+            request(
+                "GET",
+                "/api/v1/holdings/acme/crm/identities",
+                &maker,
+                "crm-fixture-a",
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            identities["data"]["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == account_id)
+        );
+
+        let stored: (String, String, String, i64) = sqlx::query_as(
+            "SELECT kind,name,created_by,version FROM crm_accounts WHERE id=$1 AND company_id='company'",
+        )
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                "business".to_owned(),
+                "Journey621 Account".to_owned(),
+                "fixture-a".to_owned(),
+                1
+            )
+        );
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
+        document["crmCompanies"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        document["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        let runtime = assemble_development_api(
+            configuration,
+            p.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = runtime.router();
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let outcome = tokio::spawn(exercise(p, addr)).await;
+        server.shutdown().await;
+        runtime.close().await;
+        outcome.unwrap();
+    })
+    .await;
+}
+#[tokio::test]
+async fn crm_get_denial_http_gates_postgres() {
+    async fn exercise(p: review::Prepared, addr: std::net::SocketAddr) {
+        assert!(
+            std::env::var("ERPX_TEST_ADMIN_URL").is_ok_and(|value| !value.is_empty()),
+            "ERPX_TEST_ADMIN_URL must be set for real PG gates"
+        );
+        let maker = p.maker_token.expose().to_owned();
+        let reviewer = p.reviewer_token.expose().to_owned();
+        let db = p.system.holdings[0].raw();
+        let list = "/api/v1/holdings/acme/crm/leads";
+        let now = p.system.scenario.clock.now().get();
+        let expires = now + 3_600_000;
+
+        let (status, created) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                &maker,
+                "crm-fixture-a",
+                Some("crmget587-create-1"),
+                Some(LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let lead = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(counts(db, &lead, "crmget587-create-1").await, (1, 1, 1, 1));
+
+        let (status, maker_list) = call(
+            addr,
+            request("GET", list, &maker, "crm-fixture-a", None, None),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(has_lead(&maker_list, &lead));
+
+        cprep566_reviewer(db).await;
+        cprep566_assign(
+            db,
+            "crm-fixture-b-manager",
+            "custom_crm_manager",
+            now,
+            expires,
+        )
+        .await;
+        let (status, manager_list) = call(
+            addr,
+            request("GET", list, &reviewer, "crm-fixture-b-manager", None, None),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(has_lead(&manager_list, &lead));
+
+        cprep566_assign(
+            db,
+            "crm-fixture-b-noread",
+            "custom_crm_noread",
+            now,
+            expires,
+        )
+        .await;
+        let (status, denied_read) = call(
+            addr,
+            request("GET", list, &reviewer, "crm-fixture-b-noread", None, None),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(denied_read["error"]["code"], "PERMISSION_REQUIRED");
+        assert!(!has_lead(&denied_read, &lead));
+        assert!(denied_read["data"].is_null());
+        assert!(!denied_read.to_string().contains(&lead));
+        assert!(!denied_read.to_string().contains("CRM live round trip"));
+
+        cprep566_assign(
+            db,
+            "crm-fixture-b-nomodule",
+            "custom_crm_nomodule",
+            now,
+            expires,
+        )
+        .await;
+        let (status, denied_module) = call(
+            addr,
+            request("GET", list, &reviewer, "crm-fixture-b-nomodule", None, None),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(denied_module["error"]["code"], "MODULE_UNAVAILABLE");
+        assert!(!has_lead(&denied_module, &lead));
+        assert!(denied_module["data"].is_null());
+        assert!(!denied_module.to_string().contains(&lead));
+        assert!(!denied_module.to_string().contains("CRM live round trip"));
+
+        cprep566_select(db, "crm-fixture-b-manager", now, expires).await;
+        let mut lapse = db.begin().await.unwrap();
+        let lapsed = sqlx::query(
+            "UPDATE company_package_grants SET state='inactive',version=version+1,updated_at=$1 WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(now + 1)
+        .execute(&mut *lapse)
+        .await
+        .unwrap();
+        assert_eq!(lapsed.rows_affected(), 1);
+        sqlx::query(
+            "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT 'crmget598-lapse-grant','company',package_id,'crm-fixture-b-manager','crmget598-lapse-grant',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),$1 FROM company_package_grants WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(now + 1)
+        .execute(&mut *lapse)
+        .await
+        .unwrap();
+        lapse.commit().await.unwrap();
+        let (status, denied_package) = call(
+            addr,
+            request("GET", list, &reviewer, "crm-fixture-b-manager", None, None),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(denied_package["error"]["code"], "PACKAGE_REQUIRED");
+        assert!(!has_lead(&denied_package, &lead));
+        assert!(denied_package["data"].is_null());
+        assert!(!denied_package.to_string().contains(&lead));
+        assert!(!denied_package.to_string().contains("CRM live round trip"));
+
+        let mut restore = db.begin().await.unwrap();
+        let restored = sqlx::query(
+            "UPDATE company_package_grants SET state='active',ends_at=$1,version=version+1,updated_at=$2 WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(expires)
+        .bind(now + 2)
+        .execute(&mut *restore)
+        .await
+        .unwrap();
+        assert_eq!(restored.rows_affected(), 1);
+        sqlx::query(
+            "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT 'crmget598-restore-grant','company',package_id,'crm-fixture-b-manager','crmget598-restore-grant',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),$1 FROM company_package_grants WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(now + 2)
+        .execute(&mut *restore)
+        .await
+        .unwrap();
+        restore.commit().await.unwrap();
+        let (status, restored_list) = call(
+            addr,
+            request("GET", list, &reviewer, "crm-fixture-b-manager", None, None),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(has_lead(&restored_list, &lead));
+
+        assert_eq!(counts(db, &lead, "crmget587-create-1").await, (1, 1, 1, 1));
+        let stored: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM crm_leads WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(stored, ("open".to_owned(), 1));
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
+        document["crmCompanies"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        document["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        let runtime = assemble_development_api(
+            configuration,
+            p.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = runtime.router();
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let outcome = tokio::spawn(exercise(p, addr)).await;
+        server.shutdown().await;
+        runtime.close().await;
+        outcome.unwrap();
+    })
+    .await;
+}
