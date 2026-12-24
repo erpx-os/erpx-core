@@ -1054,6 +1054,7 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             || row.get::<String, _>("link_state") != "draft"
             || row.get::<Option<String>, _>("linked_source").is_some()
             || row.get::<i64, _>("owner_version") != expected
+            || before.version != expected
             || row.get::<String, _>("link_creator") != user
         {
             return Err(conflict(
@@ -1341,9 +1342,17 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter> PortalAt
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+    };
     use sha2::{Digest, Sha256};
+    use std::sync::{Arc, Mutex};
 
     fn work() -> PortalAttachmentWorkActor {
         PortalAttachmentWorkActor {
@@ -1423,5 +1432,157 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    struct DriftAuthority;
+
+    impl PortalAttachmentAuthority for DriftAuthority {
+        fn authorize_read<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a PortalAttachmentTargetFacts<'a>,
+        ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+            Box::pin(async move {
+                AttachmentTargetScope::new(
+                    CompanyId::new("company-1").unwrap(),
+                    None,
+                    None,
+                    4,
+                )
+                .map_err(
+                    erpx_platform_runtime_server::public::postgres::PgTransactionError::Business,
+                )
+            })
+        }
+
+        fn authorize_write<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a PortalAttachmentTargetFacts<'a>,
+        ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+            Box::pin(async move {
+                AttachmentTargetScope::new(
+                    CompanyId::new("company-1").unwrap(),
+                    None,
+                    None,
+                    4,
+                )
+                .map_err(
+                    erpx_platform_runtime_server::public::postgres::PgTransactionError::Business,
+                )
+            })
+        }
+
+        fn authorize_withdraw<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a PortalWithdrawFacts<'a>,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            Box::pin(async move { Ok(()) })
+        }
+
+        fn intake_readiness<'a>(
+            &'a self,
+            _: bool,
+        ) -> PgWorkFuture<'a, AttachmentIntakeReadiness, BusinessError> {
+            Box::pin(async move {
+                Ok(AttachmentIntakeReadiness {
+                    enabled: true,
+                    ready: true,
+                    preview_ready: true,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingWriter {
+        puts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PortalAttachmentQuarantineWriter for RecordingWriter {
+        fn put_once<'a>(
+            &'a self,
+            key: &'a str,
+            _: &'a [u8],
+            _: &'a str,
+            _: &'a str,
+            _: i64,
+        ) -> PortalAttachmentCommandsFuture<'a, PortalAttachmentPutOutcome> {
+            Box::pin(async move {
+                self.puts.lock().unwrap().push(key.to_owned());
+                Ok(PortalAttachmentPutOutcome::Stored)
+            })
+        }
+    }
+
+    async fn migrate(pool: &DatabasePool) {
+        let migrations = load_migrations(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres"),
+            MigrationTrack::HoldingWrite,
+        )
+        .await
+        .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn upload_refuses_binding_version_drift_before_any_write() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            migrate(&pool).await;
+            let mut connection = pool.raw().acquire().await.unwrap();
+            sqlx::query("INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,bound_at,bound_command_id,created_by,created_at,updated_at) VALUES('set-drift','company-1','branch',NULL,'customer_access_binding','binding-1','action','legacy-upload-adapter','customer_support_evidence',3,1,'internal','{}',1,10,'draft',NULL,NULL,'customer-1',1000,1000)")
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO attachment_links(id,set_id,state,withdrawn_by,withdrawal_reason,withdrawn_at,bound_at,binding_type,binding_id,created_by,created_at,expires_at) VALUES('link-drift','set-drift','draft',NULL,NULL,NULL,NULL,NULL,NULL,'customer-1',1000,10000)")
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,quarantine_key,status,created_by,expires_at,created_at,updated_at,owner_version,attachment_set_id,attachment_link_id,company_id) VALUES('upload-drift','customer_access_binding','binding-1','customer_support_evidence','receipt.csv','text/csv',8,'holding-1/quarantine/upload-drift/original','holding-1/quarantine/upload-drift/original','pending','customer-1',10000,1000,1000,3,'set-drift','link-drift','company-1')")
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE attachment_links SET upload_intent_id='upload-drift' WHERE id='link-drift'")
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            drop(connection);
+            let writer = RecordingWriter::default();
+            let commands = PgPortalAttachmentCommands::new(
+                pool.raw().clone(),
+                DriftAuthority,
+                writer.clone(),
+                "holding-1",
+                AttachmentCreateSetEnvironment {
+                    v2_enabled: true,
+                    v2_read_only: false,
+                    uploads_frozen: false,
+                },
+            )
+            .with_clock(Arc::new(|| 2_000));
+            let error = commands
+                .upload(&work(), "upload-drift", Some("text/csv"), b"a,b\n1,2\n")
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "ATTACHMENT_TARGET_CHANGED");
+            assert!(writer.puts.lock().unwrap().is_empty());
+            let status: String = sqlx::query_scalar("SELECT status FROM upload_intents WHERE id='upload-drift'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(status, "pending");
+            let sources: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments WHERE id='attachment-upload-drift'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(sources, 0);
+        })
+        .await;
     }
 }

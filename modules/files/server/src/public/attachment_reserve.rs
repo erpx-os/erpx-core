@@ -6,7 +6,9 @@
 //! runs `reserve_attachment_file` on its serializable unit through
 //! `PostgresAttachmentReserve`, and mounts the result behind the transport
 //! `reserve_file` seam.
-pub use crate::adapters::attachment_reserve_postgres::PostgresAttachmentReserve;
+pub use crate::adapters::attachment_reserve_postgres::{
+    PostgresAttachmentReserve, StoragePolicySnapshot,
+};
 pub use crate::adapters::attachment_reserve_use_cases::{
     AttachmentReserveEnvironment, AttachmentReservePorts, InsertDraftLinkFacts,
     InsertReservedEventFacts, InsertUploadIntentFacts, reserve_attachment_file,

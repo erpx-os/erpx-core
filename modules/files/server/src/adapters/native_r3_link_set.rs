@@ -167,7 +167,7 @@ FROM (
 "#;
 
 const SET_EXISTS_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM attachment_sets WHERE id=$1 AND company_id=$2)";
+    "SELECT EXISTS(SELECT 1 FROM attachment_sets WHERE id=$1 AND company_id=$2 AND state='bound')";
 
 /// Files-owned PostgreSQL reader for the generic links-by-set projection.
 #[derive(Clone)]
@@ -655,6 +655,17 @@ mod tests {
         assert!(!valid_set_id("bad/set"));
         assert!(handle(Vec::new()).is_ok());
         assert!(handle((0..MAX_LINKS + 1).map(|i| row(&i.to_string())).collect()).is_err());
+    }
+
+    #[test]
+    fn cross_tenant_reassignment_guards_are_exact() {
+        assert!(SET_EXISTS_SQL.contains("company_id=$2"));
+        assert!(SET_EXISTS_SQL.contains("state='bound'"));
+        assert!(LINKS_BY_SET_SQL.contains("s.company_id=$2"));
+        assert!(LINKS_BY_SET_SQL.contains("a.company_id=s.company_id"));
+        assert!(LINKS_BY_SET_SQL.contains("u.company_id=s.company_id"));
+        assert!(LINKS_BY_SET_SQL.contains("(l.attachment_id IS NULL OR a.id IS NOT NULL)"));
+        assert!(LINKS_BY_SET_SQL.contains("(l.upload_intent_id IS NULL OR u.id IS NOT NULL)"));
     }
 
     struct FakeExecutor {

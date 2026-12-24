@@ -1,10 +1,10 @@
 //! Current Field visit link status under a same-unit owner authority witness.
-use crate::public::field_visit_intake::{FieldIntakeAuthority, prepare_field_intake};
+use crate::public::field_visit_intake::{FieldIntakeAuthority, FieldIntakeScope, prepare_field_intake};
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::PgConnection;
-const STATUS_SQL: &str = "SELECT CASE WHEN octet_length(image::text)<=65536 THEN image END FROM (SELECT jsonb_build_object('id',l.id,'setId',l.set_id,'creator',l.created_by,'linkState',l.state,'expiresAt',l.expires_at,'boundAt',l.bound_at,'withdrawnAt',l.withdrawn_at,'targetType',s.target_type,'targetId',s.target_id,'componentKind',s.component_kind,'purposeKey',s.purpose_key,'expectedVersion',s.expected_target_version,'sourceId',a.id,'sourceState',a.source_state,'previewAvailable',a.preview_object_key IS NOT NULL,'attempts',COALESCE(j.attempt,0),'lastResult',j.state,'lastError',j.error_code,'signature',j.scanner_signature,'definitionUpdatedAt',j.scanner_definition_at,'scannedAt',j.completed_at) image FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id LEFT JOIN LATERAL (SELECT attempt,state,error_code,scanner_signature,scanner_definition_at,completed_at FROM attachment_scan_attempts WHERE attachment_id=a.id ORDER BY attempt DESC LIMIT 1) j ON true WHERE l.id=$1 AND s.company_id=$2 AND (l.attachment_id IS NULL OR a.id IS NOT NULL)) bounded";
+const STATUS_SQL: &str = "SELECT CASE WHEN octet_length(image::text)<=65536 THEN image END FROM (SELECT jsonb_build_object('id',l.id,'setId',l.set_id,'creator',l.created_by,'linkState',l.state,'expiresAt',l.expires_at,'boundAt',l.bound_at,'withdrawnAt',l.withdrawn_at,'targetType',s.target_type,'targetId',s.target_id,'componentKind',s.component_kind,'purposeKey',s.purpose_key,'branchId',s.branch_id,'departmentId',s.department_id,'expectedVersion',s.expected_target_version,'sourceId',a.id,'sourceState',a.source_state,'previewAvailable',a.preview_object_key IS NOT NULL,'attempts',COALESCE(j.attempt,0),'lastResult',j.state,'lastError',j.error_code,'signature',j.scanner_signature,'definitionUpdatedAt',j.scanner_definition_at,'scannedAt',j.completed_at) image FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id LEFT JOIN LATERAL (SELECT attempt,state,error_code,scanner_signature,scanner_definition_at,completed_at FROM attachment_scan_attempts WHERE attachment_id=a.id ORDER BY attempt DESC LIMIT 1) j ON true WHERE l.id=$1 AND s.company_id=$2 AND (l.attachment_id IS NULL OR a.id IS NOT NULL)) bounded";
 type Error = PgTransactionError<BusinessError>;
 fn missing() -> Error {
     BusinessError::new(
@@ -21,6 +21,16 @@ fn changed() -> Error {
         "The original Service visit or selected role changed before its evidence committed.",
     )
     .into()
+}
+fn scoped(row: &serde_json::Value, scope: &FieldIntakeScope) -> bool {
+    fn exact(expected: &Option<String>, actual: Option<&serde_json::Value>) -> bool {
+        match (expected.as_deref(), actual) {
+            (None, Some(serde_json::Value::Null)) => true,
+            (Some(expected), Some(serde_json::Value::String(actual))) => expected == actual.as_str(),
+            _ => false,
+        }
+    }
+    exact(&scope.branch_id, row.get("branchId")) && exact(&scope.department_id, row.get("departmentId"))
 }
 /// Caller supplies an authorized actor and a SERIALIZABLE unit, never identity hints.
 pub async fn read_field_link_status<A: FieldIntakeAuthority>(
@@ -58,6 +68,9 @@ pub async fn read_field_link_status<A: FieldIntakeAuthority>(
         return Err(missing());
     }
     let guard = prepare_field_intake(c, authority, actor, target, false, now).await?;
+    if !scoped(&row, guard.scope()) {
+        return Err(missing());
+    }
     let expected = row["expectedVersion"].as_i64().ok_or_else(changed)?;
     let event_id = row["sourceId"]
         .as_str()
@@ -84,4 +97,29 @@ pub async fn read_field_link_status<A: FieldIntakeAuthority>(
     Ok(
         serde_json::json!({"linkId":row["id"],"setId":row["setId"],"sourceId":row["sourceId"],"sourceState":row["sourceState"],"linkState":row["linkState"],"scan":{"attempts":row["attempts"],"lastResult":row["lastResult"],"lastError":row["lastError"],"signature":row["signature"],"definitionUpdatedAt":row["definitionUpdatedAt"],"scannedAt":row["scannedAt"]},"previewAvailable":row["previewAvailable"],"bindable":row["sourceState"]=="available"&&state=="draft"&&guard.scope().version==expected,"expiresAt":row["expiresAt"],"boundAt":row["boundAt"],"withdrawnAt":row["withdrawnAt"]}),
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn scope(branch: Option<&str>, department: Option<&str>) -> FieldIntakeScope {
+        FieldIntakeScope {
+            company_id: erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+            branch_id: branch.map(str::to_owned),
+            department_id: department.map(str::to_owned),
+            version: 3,
+        }
+    }
+    fn row(branch: Option<&str>, department: Option<&str>) -> serde_json::Value {
+        serde_json::json!({"branchId": branch, "departmentId": department})
+    }
+    #[test]
+    fn poll_scope_requires_exact_branch_and_department() {
+        assert!(scoped(&row(Some("branch-a"), Some("dept-a")), &scope(Some("branch-a"), Some("dept-a"))));
+        assert!(scoped(&row(None, None), &scope(None, None)));
+        assert!(!scoped(&row(Some("branch-b"), Some("dept-a")), &scope(Some("branch-a"), Some("dept-a"))));
+        assert!(!scoped(&row(Some("branch-a"), Some("dept-b")), &scope(Some("branch-a"), Some("dept-a"))));
+        assert!(!scoped(&row(None, None), &scope(Some("branch-a"), None)));
+        assert!(!scoped(&row(Some("branch-a"), None), &scope(None, None)));
+        assert!(!scoped(&serde_json::json!({"departmentId": null}), &scope(None, None)));
+    }
 }

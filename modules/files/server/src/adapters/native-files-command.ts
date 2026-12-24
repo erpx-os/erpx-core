@@ -381,6 +381,15 @@ export async function nativeFinanceAttachmentBinding(
     : config.holdings.find(h => h.companyId === actor.companyId);
   if (!holding || !/^[a-zA-Z0-9:_.-]{8,180}$/.test(key))
     throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Finance attachment binding key is invalid.');
+  const rawPermissions = actor.iam?.permissions;
+  const rawCount = Array.isArray(rawPermissions) ? rawPermissions.length : 0;
+  const permissions = (Array.isArray(rawPermissions) ? rawPermissions : []).filter(
+    p => typeof p === 'string' && p.length >= 1 && p.length <= 128 && /^[A-Za-z0-9._-]+$/.test(p),
+  );
+  const permissionsValid =
+    rawCount >= 1 && rawCount <= 512 &&
+    permissions.length >= 1 && permissions.length <= 512 &&
+    permissions.join(',').length <= 8192;
   if (
     !/^[a-z0-9_]{1,96}$/.test(input.targetType) ||
     !/^[A-Za-z0-9:._-]{1,400}$/.test(input.targetId) ||
@@ -388,7 +397,8 @@ export async function nativeFinanceAttachmentBinding(
     !Number.isSafeInteger(input.now) || input.now <= 0 ||
     !Array.isArray(input.linkIds) || input.linkIds.length < 1 || input.linkIds.length > 100 ||
     !input.linkIds.every(id => typeof id === 'string' && /^[A-Za-z0-9:._-]{1,400}$/.test(id)) ||
-    !actor.userId || !actor.assignmentId || !actor.role || !actor.assignmentScope
+    !actor.userId || !actor.assignmentId || !actor.role || !actor.assignmentScope ||
+    !permissionsValid
   )
     throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Finance attachment binding is invalid.');
   const headers: Record<string, string> = {
@@ -398,6 +408,9 @@ export async function nativeFinanceAttachmentBinding(
     'x-erpx-context-company': actor.companyId,
     'x-erpx-context-user': actor.userId,
     'x-erpx-context-assignment': actor.assignmentId,
+    'x-erpx-context-role': actor.role,
+    'x-erpx-context-scope-kind': actor.assignmentScope,
+    'x-erpx-context-permissions': permissions.join(','),
   };
   const body = JSON.stringify({
     targetType: input.targetType,
@@ -422,12 +435,13 @@ export async function nativeFinanceAttachmentBinding(
     throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files service is unavailable.');
   }
   const payload = response.value as {
+    ok?: unknown;
     data?: Record<string, unknown>;
     error?: { code?: string; message?: string };
   } | null;
   const data = response.status === 200 ? payload?.data : undefined;
   if (
-    !data || data.ok !== true ||
+    !data || payload?.ok !== true ||
     typeof data.setId !== 'string' || !data.setId ||
     !Array.isArray(data.linkIds) || !data.linkIds.every(id => typeof id === 'string') ||
     typeof data.targetType !== 'string' || typeof data.targetId !== 'string' ||

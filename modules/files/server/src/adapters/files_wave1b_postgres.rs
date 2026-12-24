@@ -88,27 +88,16 @@ pub fn plan(
     if input.company_id != company.as_str() {
         return Err(context_mismatch());
     }
-    if let Some(guard) = crate::domain::files_wave1b::guard_statement(&input.kind) {
-        let operation = input.operation.as_deref().ok_or_else(invalid)?;
-        if input.values.len() != guard.bind_count {
-            return Err(invalid());
-        }
-        if !actor_id_valid(user_id) || !actor_id_valid(assignment_id) {
-            return Err(invalid());
-        }
-        let indexes = company_bind_indexes(guard.condition);
-        if !company_binds_match(&input.values, &indexes, company.as_str()) {
-            return Err(context_mismatch());
-        }
-        let mut resolved = input.values.clone();
-        resolve_company_binds(&mut resolved, &indexes, company.as_str());
+    if crate::domain::files_wave1b::guard_statement(&input.kind).is_some() {
+        let (condition, operation, resolved) =
+            guard_values(input, company, user_id, assignment_id)?;
         let statement = format!(
             "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
-            guard.condition
+            condition
         );
         let mut values = vec![
             serde_json::Value::String(key.to_owned()),
-            serde_json::Value::String(operation.to_owned()),
+            serde_json::Value::String(operation),
         ];
         values.extend(resolved.iter().cloned());
         return Ok(vec![PlannedStatement {
@@ -117,35 +106,10 @@ pub fn plan(
         }]);
     }
     if input.kind == RD_FILES_ORPHAN_REFERENCE {
-        if input.has_envelope() || input.values.len() != 3 {
-            return Err(invalid());
-        }
-        let table = input.values[0].as_str().ok_or_else(invalid)?;
-        let column = input.values[1].as_str().ok_or_else(invalid)?;
-        let keys = input.values[2].as_str().ok_or_else(invalid)?;
-        let statement =
-            orphan_reference_sql(table, column, company.as_str()).ok_or_else(invalid)?;
-        let (statement, values) = question_placeholders(
-            &statement,
-            &[
-                Value::String(keys.to_owned()),
-                Value::String(company.as_str().to_owned()),
-            ],
-        )?;
-        return Ok(vec![PlannedStatement {
-            sql: statement,
-            values,
-        }]);
+        return Ok(vec![orphan_statement(input, company)?]);
     }
-    validate(input)?;
-    let statement = sql(&input.kind).ok_or_else(invalid)?;
-    let indexes = company_bind_indexes(statement);
-    if !company_binds_match(&input.values, &indexes, company.as_str()) {
-        return Err(context_mismatch());
-    }
-    let mut resolved_values = input.values.clone();
-    resolve_company_binds(&mut resolved_values, &indexes, company.as_str());
-    let (statement, statement_values) = question_placeholders(statement, &resolved_values)?;
+    let (statement, statement_values, resolved_values) =
+        resolved_owner_statement(input, company)?;
     // Read kinds carry no write ledger: the statement is executed on the
     // caller's already-open unit, whose read scope is the authority. Returning
     // receipt/audit/outbox here would turn a pure read into a write.
@@ -345,6 +309,114 @@ fn plan_envelope(
     ])
 }
 
+fn guard_values(
+    input: &FilesCommandInput,
+    company: &CompanyId,
+    user_id: &str,
+    assignment_id: &str,
+) -> Result<(String, String, Vec<Value>), BusinessError> {
+    let guard = crate::domain::files_wave1b::guard_statement(&input.kind).ok_or_else(invalid)?;
+    let operation = input.operation.as_deref().ok_or_else(invalid)?;
+    if input.values.len() != guard.bind_count {
+        return Err(invalid());
+    }
+    if !actor_id_valid(user_id) || !actor_id_valid(assignment_id) {
+        return Err(invalid());
+    }
+    let indexes = company_bind_indexes(guard.condition);
+    if !company_binds_match(&input.values, &indexes, company.as_str()) {
+        return Err(context_mismatch());
+    }
+    let mut resolved = input.values.clone();
+    resolve_company_binds(&mut resolved, &indexes, company.as_str());
+    Ok((guard.condition.to_owned(), operation.to_owned(), resolved))
+}
+
+fn orphan_statement(
+    input: &FilesCommandInput,
+    company: &CompanyId,
+) -> Result<PlannedStatement, BusinessError> {
+    if input.has_envelope() || input.values.len() != 3 {
+        return Err(invalid());
+    }
+    let table = input.values[0].as_str().ok_or_else(invalid)?;
+    let column = input.values[1].as_str().ok_or_else(invalid)?;
+    let keys = input.values[2].as_str().ok_or_else(invalid)?;
+    let statement = orphan_reference_sql(table, column, company.as_str()).ok_or_else(invalid)?;
+    let (statement, values) = question_placeholders(
+        &statement,
+        &[
+            Value::String(keys.to_owned()),
+            Value::String(company.as_str().to_owned()),
+        ],
+    )?;
+    Ok(PlannedStatement { sql: statement, values })
+}
+
+fn resolved_owner_statement(
+    input: &FilesCommandInput,
+    company: &CompanyId,
+) -> Result<(String, Vec<Value>, Vec<Value>), BusinessError> {
+    validate(input)?;
+    let statement = sql(&input.kind).ok_or_else(invalid)?;
+    let indexes = company_bind_indexes(statement);
+    if !company_binds_match(&input.values, &indexes, company.as_str()) {
+        return Err(context_mismatch());
+    }
+    let mut resolved_values = input.values.clone();
+    resolve_company_binds(&mut resolved_values, &indexes, company.as_str());
+    let (statement, statement_values) = question_placeholders(statement, &resolved_values)?;
+    Ok((statement, statement_values, resolved_values))
+}
+
+pub fn plan_independent(
+    company: &CompanyId,
+    user_id: &str,
+    assignment_id: &str,
+    _key: &str,
+    input: &FilesCommandInput,
+) -> Result<Vec<PlannedStatement>, BusinessError> {
+    if input.company_id != company.as_str() {
+        return Err(context_mismatch());
+    }
+    if crate::domain::files_wave1b::guard_statement(&input.kind).is_some() {
+        let (condition, _operation, resolved) =
+            guard_values(input, company, user_id, assignment_id)?;
+        return Ok(vec![PlannedStatement {
+            sql: format!("SELECT CASE WHEN ({}) THEN 1 ELSE 0 END", condition),
+            values: resolved,
+        }]);
+    }
+    if input.kind == RD_FILES_ORPHAN_REFERENCE {
+        return Ok(vec![orphan_statement(input, company)?]);
+    }
+    let (statement, statement_values, _resolved) = resolved_owner_statement(input, company)?;
+    if crate::domain::files_wave1b::is_read(&input.kind) {
+        return Ok(vec![PlannedStatement {
+            sql: statement,
+            values: statement_values,
+        }]);
+    }
+    if !actor_id_valid(user_id) || !actor_id_valid(assignment_id) {
+        return Err(invalid());
+    }
+    if input.has_envelope() {
+        let receipt = envelope(input)?;
+        if let Some(authority_company) = receipt
+            .authority
+            .get("companyId")
+            .and_then(Value::as_str)
+            && authority_company != company.as_str()
+        {
+            return Err(context_mismatch());
+        }
+    }
+    Ok(vec![PlannedStatement {
+        sql: statement,
+        values: statement_values,
+    }])
+}
+
 pub struct PostgresFilesCommandPort;
 
 impl PostgresFilesCommandPort {
@@ -465,7 +537,7 @@ impl PostgresFilesCommandPort {
         };
         // Receipt, audit and outbox are part of the same caller-owned unit.
         let id = format!("files-{}", key);
-        sqlx::query(
+        let receipt = sqlx::query(
             "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
              VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb) ON CONFLICT(command_id) DO NOTHING",
         )
@@ -479,7 +551,8 @@ impl PostgresFilesCommandPort {
         .bind(sqlx::types::Json(serde_json::json!({})))
         .execute(&mut *connection)
         .await?;
-        sqlx::query(
+        ledger_inserted(receipt.rows_affected())?;
+        let audit = sqlx::query(
             "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
              VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,(SELECT authority_json FROM command_receipts WHERE command_id=$11)) \
              ON CONFLICT(id) DO NOTHING",
@@ -497,7 +570,8 @@ impl PostgresFilesCommandPort {
         .bind(&id)
         .execute(&mut *connection)
         .await?;
-        sqlx::query(
+        ledger_inserted(audit.rows_affected())?;
+        let outbox = sqlx::query(
             "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) \
              VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8) ON CONFLICT(id) DO NOTHING",
         )
@@ -511,12 +585,21 @@ impl PostgresFilesCommandPort {
         .bind(now)
         .execute(&mut *connection)
         .await?;
+        ledger_inserted(outbox.rows_affected())?;
         Ok(CommandResult {
             rows,
             row,
             rows_affected: Some(rows),
             batch,
         })
+    }
+}
+
+fn ledger_inserted(rows_affected: u64) -> Result<(), Error> {
+    if rows_affected == 1 {
+        Ok(())
+    } else {
+        Err(PgTransactionError::Business(idempotency_conflict()))
     }
 }
 
@@ -599,6 +682,19 @@ mod tests {
         assert_eq!(expanded, vec![value(10), value(3), value(10)]);
     }
 
+    #[test]
+    fn ledger_inserted_requires_the_local_row() {
+        assert!(ledger_inserted(1).is_ok());
+        for rows in [0, 2] {
+            match ledger_inserted(rows) {
+                Err(PgTransactionError::Business(error)) => {
+                    assert_eq!(error.code, "IDEMPOTENCY_CONFLICT")
+                }
+                other => panic!("expected idempotency conflict for {rows} rows, got {other:?}"),
+            }
+        }
+    }
+
     fn input(kind: &str, values: Vec<Value>) -> FilesCommandInput {
         FilesCommandInput {
             kind: kind.into(),
@@ -670,6 +766,153 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn assert_no_shared_ledger(statements: &[PlannedStatement]) {
+        for statement in statements {
+            for table in [
+                "command_assertions",
+                "command_receipts",
+                "audit_events",
+                "outbox_events",
+            ] {
+                assert!(!statement.sql.contains(table), "{}", statement.sql);
+            }
+        }
+    }
+
+    #[test]
+    fn independent_write_plan_keeps_owner_statement_without_shared_ledger() {
+        let company = CompanyId::new("company").unwrap();
+        let write = input(
+            crate::domain::files_wave1b::SR_020,
+            vec![
+                value(1),
+                Value::String("cmd-1".into()),
+                value(1),
+                Value::String("set-1".into()),
+                Value::String("company".into()),
+            ],
+        );
+        let shared = plan(&company, "user", "assignment", "key-1", &write).unwrap();
+        assert_eq!(shared.len(), 5);
+        assert!(shared[0].sql.contains("INSERT INTO command_assertions"));
+        assert!(shared[2].sql.contains("INSERT INTO command_receipts"));
+        assert!(shared[3].sql.contains("INSERT INTO audit_events"));
+        let local = plan_independent(&company, "user", "assignment", "key-1", &write).unwrap();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].sql, shared[1].sql);
+        assert_eq!(local[0].values, shared[1].values);
+        assert_no_shared_ledger(&local);
+    }
+
+    #[test]
+    fn independent_guard_plan_evaluates_condition_without_assertion_write() {
+        let company = CompanyId::new("company").unwrap();
+        let mut guard = input(
+            crate::domain::files_wave1b::FILES_GUARD_LEAVE_REQUIRED_COUNT,
+            vec![
+                Value::String("target-1".into()),
+                Value::String("company".into()),
+                Value::String("purpose".into()),
+                value(1),
+            ],
+        );
+        guard.operation = Some("files.guard.test".into());
+        let shared = plan(&company, "user", "assignment", "key-1", &guard).unwrap();
+        assert_eq!(shared.len(), 1);
+        assert!(shared[0].sql.contains("INSERT INTO command_assertions"));
+        let local = plan_independent(&company, "user", "assignment", "key-1", &guard).unwrap();
+        assert_eq!(local.len(), 1);
+        assert!(local[0].sql.starts_with("SELECT CASE WHEN ("));
+        assert!(local[0].sql.ends_with(") THEN 1 ELSE 0 END"));
+        assert_eq!(local[0].values.len(), 4);
+        assert_eq!(local[0].values[0], Value::String("target-1".into()));
+        assert_no_shared_ledger(&local);
+    }
+
+    #[test]
+    fn independent_envelope_plan_keeps_owner_statement_without_receipt_write() {
+        let company = CompanyId::new("company").unwrap();
+        let mut receipt = input(
+            crate::domain::files_wave1b::COMMAND_RECEIPT_KIND,
+            vec![
+                Value::String("expense.document.render".into()),
+                Value::String("expense-1".into()),
+                Value::String("a".repeat(64)),
+                Value::String(r#"{"id":"d","page":1}"#.into()),
+                Value::String(r#"{"companyId":"company"}"#.into()),
+                Value::String("1".into()),
+                Value::String("user".into()),
+                Value::String("key-1".into()),
+            ],
+        );
+        receipt.operation = Some("expense.document.render".into());
+        receipt.record_id = Some("expense-1".into());
+        receipt.request_hash = Some("a".repeat(64));
+        receipt.result = Some(serde_json::json!({"id": "d", "page": 1}));
+        receipt.authority = Some(serde_json::json!({"companyId": "company"}));
+        let shared = plan(&company, "user", "assignment", "key-1", &receipt).unwrap();
+        assert_eq!(shared.len(), 5);
+        let local = plan_independent(&company, "user", "assignment", "key-1", &receipt).unwrap();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].sql, shared[1].sql);
+        assert_eq!(local[0].values, shared[1].values);
+        assert_no_shared_ledger(&local);
+        let mut foreign = receipt.clone();
+        foreign.authority = Some(serde_json::json!({"companyId": "other-company"}));
+        let error =
+            plan_independent(&company, "user", "assignment", "key-1", &foreign).unwrap_err();
+        assert_eq!(error.code, "FILES_COMMAND_CONTEXT_MISMATCH");
+    }
+
+    #[test]
+    fn independent_read_and_orphan_plans_match_shared_plan() {
+        let company = CompanyId::new("company").unwrap();
+        let read = input(
+            crate::domain::files_wave1b::RD_FILES_BETA_MANAGEMENT_STORAGE,
+            vec![serde_json::json!("company"); 6],
+        );
+        let shared_read = plan(&company, "user", "assignment", "read-1", &read).unwrap();
+        let local_read =
+            plan_independent(&company, "user", "assignment", "read-1", &read).unwrap();
+        assert_eq!(local_read.len(), shared_read.len());
+        assert_eq!(local_read[0].sql, shared_read[0].sql);
+        assert_eq!(local_read[0].values, shared_read[0].values);
+        let orphan = input(
+            RD_FILES_ORPHAN_REFERENCE,
+            vec![
+                Value::String("attachments".into()),
+                Value::String("object_key".into()),
+                Value::String("[\"key\"]".into()),
+            ],
+        );
+        let shared_orphan = plan(&company, "user", "assignment", "orphan", &orphan).unwrap();
+        let local_orphan =
+            plan_independent(&company, "user", "assignment", "orphan", &orphan).unwrap();
+        assert_eq!(local_orphan.len(), shared_orphan.len());
+        assert_eq!(local_orphan[0].sql, shared_orphan[0].sql);
+        assert_eq!(local_orphan[0].values, shared_orphan[0].values);
+    }
+
+    #[test]
+    fn independent_plan_rejects_company_mismatch_and_invalid_actor() {
+        let company = CompanyId::new("company").unwrap();
+        let write = input(
+            crate::domain::files_wave1b::SR_020,
+            vec![
+                value(1),
+                Value::String("cmd-1".into()),
+                value(1),
+                Value::String("set-1".into()),
+                Value::String("company".into()),
+            ],
+        );
+        let other = CompanyId::new("other-company").unwrap();
+        let error = plan_independent(&other, "user", "assignment", "key-1", &write).unwrap_err();
+        assert_eq!(error.code, "FILES_COMMAND_CONTEXT_MISMATCH");
+        let error = plan_independent(&company, "", "assignment", "key-1", &write).unwrap_err();
+        assert_eq!(error.code, "FILES_COMMAND_INVALID");
     }
 
     #[test]

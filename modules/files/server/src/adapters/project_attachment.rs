@@ -12,6 +12,7 @@ use erpx_projects_server::public::project_attachment::{
     ProjectAttachmentBindingReceipt, ProjectAttachmentFactsRepository, ProjectAttachmentFilesPort,
     ProjectAttachmentFuture, ProjectAttachmentGrant, ProjectAttachmentReadAuthority,
     ProjectAttachmentTargetFacts, ProjectAttachmentTargetType,
+    advance_project_attachment_target_with_connection,
     authorize_project_attachment_read_with_connection, bind_project_attachment,
 };
 use serde::{Deserialize, Serialize};
@@ -1349,33 +1350,9 @@ impl ProjectAttachmentFilesPort for PgProjectAttachmentFiles<'_> {
                 return Err(attachment_invalid().into());
             }
             serializable(&mut *self.connection).await?;
-            let updated = sqlx::query(
-                "UPDATE staff_projects SET version=version+1,updated_at=$1 \
-                 WHERE id=$2 AND company_id=$3 AND version=$4 AND lifecycle_status='active' \
-                 AND iam_same_person(owner_user_id,$5,company_id)",
-            )
-            .bind(now)
-            .bind(&grant.target_id)
-            .bind(grant.company_id.as_str())
-            .bind(grant.expected_version)
-            .bind(&grant.actor_id)
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
-            if updated != 1 {
-                return Err(attachment_changed().into());
-            }
-            let version: i64 = sqlx::query_scalar(
-                "SELECT version FROM staff_projects WHERE id=$1 AND company_id=$2",
-            )
-            .bind(&grant.target_id)
-            .bind(grant.company_id.as_str())
-            .fetch_one(&mut *self.connection)
-            .await?;
-            if version != grant.expected_version + 1 {
-                return Err(attachment_changed().into());
-            }
-            Ok(version)
+            advance_project_attachment_target_with_connection(&mut *self.connection, grant, now)
+                .await
+                .map_err(Into::into)
         })
     }
 }

@@ -10,19 +10,49 @@ use crate::public::{
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
-type RecordedReservation = (
-    String,
-    String,
-    String,
-    String,
-    i64,
-    Option<String>,
-    Option<String>,
-    i64,
-);
+struct RecordedReservation {
+    attachment_set_id: String,
+    attachment_link_id: String,
+    original_name: String,
+    media_type: String,
+    declared_bytes: i64,
+    caption: Option<String>,
+    supersedes_link_id: Option<String>,
+    expires_at: i64,
+    owner_type: String,
+    owner_id: String,
+    purpose: String,
+    owner_version: Option<i64>,
+    quarantine_key: Option<String>,
+    staging_key: String,
+    link_set_id: String,
+    created_by: String,
+    upload_intent_id: Option<String>,
+}
+fn recorded_row(row: &sqlx::postgres::PgRow) -> Result<RecordedReservation, Error> {
+    Ok(RecordedReservation {
+        attachment_set_id: row.try_get("attachment_set_id")?,
+        attachment_link_id: row.try_get("attachment_link_id")?,
+        original_name: row.try_get("original_name")?,
+        media_type: row.try_get("media_type")?,
+        declared_bytes: row.try_get("declared_bytes")?,
+        caption: row.try_get("caption")?,
+        supersedes_link_id: row.try_get("supersedes_link_id")?,
+        expires_at: row.try_get("expires_at")?,
+        owner_type: row.try_get("owner_type")?,
+        owner_id: row.try_get("owner_id")?,
+        purpose: row.try_get("purpose")?,
+        owner_version: row.try_get("owner_version")?,
+        quarantine_key: row.try_get("quarantine_key")?,
+        staging_key: row.try_get("staging_key")?,
+        link_set_id: row.try_get("set_id")?,
+        created_by: row.try_get("created_by")?,
+        upload_intent_id: row.try_get("upload_intent_id")?,
+    })
+}
 /// Trusted ManageERPX composition port; this uses the same database transaction.
 pub trait FieldStorageQuota {
     fn storage_limit<'a>(
@@ -54,6 +84,38 @@ fn changed() -> Error {
         "ATTACHMENT_TARGET_CHANGED",
         "The record changed. Create a new file set for its current version.",
     )
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Recorded and current owner, link and object bindings are all required"
+)]
+fn replay_binds(
+    owner_type: &str,
+    owner_id: &str,
+    purpose: &str,
+    owner_version: Option<i64>,
+    quarantine_key: Option<&str>,
+    staging_key: &str,
+    link_set: &str,
+    link_creator: &str,
+    link_intent: Option<&str>,
+    target_type: &str,
+    target_id: &str,
+    purpose_key: &str,
+    expected: i64,
+    set_id: &str,
+    user: &str,
+    upload: &str,
+    object_key: &str,
+) -> bool {
+    owner_type == target_type
+        && owner_id == target_id
+        && purpose == purpose_key
+        && owner_version == Some(expected)
+        && link_set == set_id
+        && link_creator == user
+        && link_intent == Some(upload)
+        && quarantine_key.unwrap_or(staging_key) == object_key
 }
 /// Caller owns the SERIALIZABLE unit and source/receipt lock order. This port
 /// never begins or commits a transaction and cannot accept HTTP claims as proof.
@@ -87,6 +149,7 @@ pub async fn reserve_field_file<A: FieldIntakeAuthority, Q: FieldStorageQuota>(
     let user = actor.user_id().as_str();
     let upload = field_upload_id(company, user, key);
     let link = field_upload_link_id(&upload).ok_or_else(changed)?;
+    let object_key = format!("{}/quarantine/{upload}/original", holding.as_str());
     // The retained lock name and order serialize storage accounting with TS peers.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("attachment-reserve:{company}"))
@@ -111,30 +174,39 @@ pub async fn reserve_field_file<A: FieldIntakeAuthority, Q: FieldStorageQuota>(
             "This file purpose is not registered for the selected record and context.",
         ));
     }
-    let recorded:Option<RecordedReservation>=sqlx::query_as("SELECT u.attachment_set_id,u.attachment_link_id,u.original_name,u.media_type,u.declared_bytes,l.caption,l.supersedes_link_id,u.expires_at FROM upload_intents u JOIN attachment_links l ON l.id=u.attachment_link_id WHERE u.id=$1 AND u.company_id=$2 AND u.created_by=$3").bind(&upload).bind(company).bind(user).fetch_optional(&mut *c).await?;
+    let recorded:Option<RecordedReservation>=sqlx::query("SELECT u.attachment_set_id,u.attachment_link_id,u.original_name,u.media_type,u.declared_bytes,l.caption,l.supersedes_link_id,u.expires_at,u.owner_type,u.owner_id,u.purpose,u.owner_version,u.quarantine_key,u.staging_key,l.set_id,l.created_by,l.upload_intent_id FROM upload_intents u JOIN attachment_links l ON l.id=u.attachment_link_id WHERE u.id=$1 AND u.company_id=$2 AND u.created_by=$3").bind(&upload).bind(company).bind(user).fetch_optional(&mut *c).await?.map(|row|recorded_row(&row)).transpose()?;
     let guard =
         prepare_field_intake(c, authority, actor, &target_id, recorded.is_none(), now).await?;
-    if let Some((
-        recorded_set,
-        recorded_link,
-        filename,
-        media_type,
-        bytes,
-        caption,
-        supersedes_link_id,
-        expires_at,
-    )) = recorded
-    {
+    if let Some(recorded) = recorded {
         let stored = NormalizedFieldFileReservation {
-            filename,
-            media_type,
-            bytes,
-            caption,
-            supersedes_link_id,
+            filename: recorded.original_name,
+            media_type: recorded.media_type,
+            bytes: recorded.declared_bytes,
+            caption: recorded.caption,
+            supersedes_link_id: recorded.supersedes_link_id,
         };
-        if recorded_set != set_id
-            || recorded_link != link
+        if recorded.attachment_set_id != set_id
+            || recorded.attachment_link_id != link
             || !field_reservation_replay_matches(&stored, request)
+            || !replay_binds(
+                &recorded.owner_type,
+                &recorded.owner_id,
+                &recorded.purpose,
+                recorded.owner_version,
+                recorded.quarantine_key.as_deref(),
+                &recorded.staging_key,
+                &recorded.link_set_id,
+                &recorded.created_by,
+                recorded.upload_intent_id.as_deref(),
+                &target_type,
+                &target_id,
+                &purpose,
+                expected,
+                set_id,
+                user,
+                &upload,
+                &object_key,
+            )
         {
             return Err(conflict());
         }
@@ -142,7 +214,7 @@ pub async fn reserve_field_file<A: FieldIntakeAuthority, Q: FieldStorageQuota>(
         return Ok(FieldReservationResult {
             upload_intent_id: upload,
             attachment_link_id: link,
-            expires_at,
+            expires_at: recorded.expires_at,
             replay: true,
         });
     }
@@ -200,7 +272,6 @@ pub async fn reserve_field_file<A: FieldIntakeAuthority, Q: FieldStorageQuota>(
     let expires = now
         .checked_add(FIELD_RESERVATION_MILLIS)
         .ok_or_else(changed)?;
-    let object_key = format!("{}/quarantine/{upload}/original", holding.as_str());
     sqlx::query("INSERT INTO attachment_links(id,set_id,caption,state,supersedes_link_id,created_by,created_at,expires_at) VALUES($1,$2,$3,'draft',$4,$5,$6,$7)").bind(&link).bind(set_id).bind(&input.caption).bind(&input.supersedes_link_id).bind(user).bind(now).bind(expires).execute(&mut *c).await?;
     sqlx::query("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at,owner_version,attachment_set_id,attachment_link_id,company_id,quarantine_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11,$11,$12,$13,$14,$15,$8)").bind(&upload).bind(&target_type).bind(&target_id).bind(&purpose).bind(&input.filename).bind(&input.media_type).bind(input.bytes).bind(&object_key).bind(user).bind(expires).bind(now).bind(expected).bind(set_id).bind(&link).bind(company).execute(&mut *c).await?;
     sqlx::query("UPDATE attachment_links SET upload_intent_id=$1 WHERE id=$2 AND set_id=$3")
@@ -224,4 +295,57 @@ pub async fn reserve_field_file<A: FieldIntakeAuthority, Q: FieldStorageQuota>(
         expires_at: expires,
         replay: false,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::replay_binds;
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Each case varies one recorded binding"
+    )]
+    fn binds(
+        owner_id: &str,
+        purpose: &str,
+        creator: &str,
+        quarantine: Option<&str>,
+        staging: &str,
+        link_set: &str,
+        intent: Option<&str>,
+        version: Option<i64>,
+    ) -> bool {
+        replay_binds(
+            "field_service_visit",
+            owner_id,
+            purpose,
+            version,
+            quarantine,
+            staging,
+            link_set,
+            creator,
+            intent,
+            "field_service_visit",
+            "visit-1",
+            "site_photo",
+            3,
+            "set-1",
+            "user-1",
+            "up-1",
+            "h1/quarantine/up-1/original",
+        )
+    }
+    #[test]
+    fn replay_binds_owner_link_and_key() {
+        let key = "h1/quarantine/up-1/original";
+        assert!(binds("visit-1", "site_photo", "user-1", Some(key), key, "set-1", Some("up-1"), Some(3)));
+        assert!(binds("visit-1", "site_photo", "user-1", None, key, "set-1", Some("up-1"), Some(3)));
+        assert!(!binds("visit-2", "site_photo", "user-1", Some(key), key, "set-1", Some("up-1"), Some(3)));
+        assert!(!binds("visit-1", "report", "user-1", Some(key), key, "set-1", Some("up-1"), Some(3)));
+        assert!(!binds("visit-1", "site_photo", "user-2", Some(key), key, "set-1", Some("up-1"), Some(3)));
+        assert!(!binds("visit-1", "site_photo", "user-1", Some("h2/quarantine/up-1/original"), key, "set-1", Some("up-1"), Some(3)));
+        assert!(!binds("visit-1", "site_photo", "user-1", Some(key), key, "set-2", Some("up-1"), Some(3)));
+        assert!(!binds("visit-1", "site_photo", "user-1", Some(key), key, "set-1", Some("up-2"), Some(3)));
+        assert!(!binds("visit-1", "site_photo", "user-1", Some(key), key, "set-1", None, Some(3)));
+        assert!(!binds("visit-1", "site_photo", "user-1", Some(key), key, "set-1", Some("up-1"), Some(4)));
+        assert!(!binds("visit-1", "site_photo", "user-1", Some(key), key, "set-1", Some("up-1"), None));
+    }
 }

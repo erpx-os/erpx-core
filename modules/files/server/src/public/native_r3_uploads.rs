@@ -6,10 +6,9 @@
 //! binding constructors below and adds the gateway entries; no
 //! TypeScript route or shared config is changed by this module.
 pub use crate::adapters::native_r3_uploads::{
-    PeelLeg, PgUploads, PgUploadsTaskState, Target, UnboundPeelDispatch, UploadsAuthority,
+    PeelLeg, PgUploads, Target, UnboundPeelDispatch, UnboundTaskAuthorization, UploadsAuthority,
     UploadsBackend, UploadsCompatBind, UploadsContext, UploadsFuture, UploadsPeelDispatch,
-    CompleteUpload, UploadsPorts,
-    UploadsTaskState, system_now_millis, uploads_router,
+    CompleteUpload, UploadsPorts, UploadsTaskAuthorization, system_now_millis, uploads_router,
 };
 pub use crate::adapters::native_r3_uploads_bindings::{
     CompatBindFactory, CompatBindImpl, CompatReceiptScope, DelegatingPeelDispatch,

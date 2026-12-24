@@ -20,15 +20,28 @@
 //! Support/Project executors publish theirs; if a later step fails
 //! the unit rolls back and composition owns cleanup of the now
 //! unreferenced object (§2.2, no delete port exists here).
-use crate::application::attachment_upload::{
-    GenericUploadActor, GenericUploadAuthority, GenericUploadEnvironment, GenericUploadPlan,
-    GenericUploadQuarantineWriter, GenericUploadReservation, GenericUploadScanner,
-    GenericUploadTarget, compatibility_stage_reply, generic_upload_reply, plan_generic_upload,
-    require_replay_checksum, require_scanned_available, require_upload_intake, upload_preflight,
+use crate::adapters::attachment_http::{
+    AttachmentCommandHttpWithdrawRequest, AttachmentReadHttpBackend, AttachmentReadHttpFuture,
+    AttachmentReadHttpListRequest, AttachmentReadHttpReply, AttachmentReadHttpStatusRequest,
+    AttachmentUploadHttpRequest,
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use crate::adapters::upload_peel_off::{UploadPeelOff, classify_upload_peel_off};
+use crate::application::attachment_upload::{
+    GenericUploadActor, GenericUploadAuthority, GenericUploadEnvironment, GenericUploadFuture,
+    GenericUploadPlan, GenericUploadQuarantineWriter, GenericUploadReservation,
+    GenericUploadScanner, GenericUploadTarget, compatibility_stage_reply, generic_upload_reply,
+    plan_generic_upload, require_replay_checksum, require_scanned_available, require_stage1_plan,
+    require_upload_intake, upload_preflight,
+};
+use crate::domain::files_wave1b::{RD_FILES_APP_UNIVERSAL_RESERVATION, sql};
+use crate::domain::native_r3_uploads as upload_contract;
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{PgConnection, Row};
+use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -489,6 +502,249 @@ pub async fn complete_generic_upload_in_unit(
         },
     )
     .await
+}
+
+pub struct GenericUploadHttpContextFacts {
+    pub actor: GenericUploadActor,
+    pub environment: GenericUploadEnvironment,
+}
+
+pub trait GenericUploadHttpContext: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> GenericUploadFuture<'a, GenericUploadHttpContextFacts>;
+}
+
+pub struct GenericUploadHttpBackend {
+    pub context: Arc<dyn GenericUploadHttpContext>,
+    pub pool: DatabasePool,
+    pub authority: Arc<dyn GenericUploadAuthority>,
+    pub writer: Arc<dyn GenericUploadQuarantineWriter>,
+    pub scanner: Arc<dyn GenericUploadScanner>,
+    pub now: fn() -> i64,
+}
+
+impl GenericUploadHttpBackend {
+    pub fn new(
+        context: Arc<dyn GenericUploadHttpContext>,
+        pool: DatabasePool,
+        authority: Arc<dyn GenericUploadAuthority>,
+        writer: Arc<dyn GenericUploadQuarantineWriter>,
+        scanner: Arc<dyn GenericUploadScanner>,
+        now: fn() -> i64,
+    ) -> Self {
+        Self {
+            context,
+            pool,
+            authority,
+            writer,
+            scanner,
+            now,
+        }
+    }
+}
+
+fn stage_pending() -> BusinessError {
+    unavailable(
+        "ATTACHMENT_UPLOAD_UNAVAILABLE",
+        "This upload owner is not yet served by the native generic upload.",
+    )
+}
+
+fn uploads_unavailable() -> BusinessError {
+    unavailable(
+        "FILES_UPLOADS_UNAVAILABLE",
+        "File uploads are temporarily unavailable.",
+    )
+}
+
+fn owner_unavailable() -> BusinessError {
+    unavailable(
+        "ATTACHMENT_OWNER_UNAVAILABLE",
+        "File evidence ownership is unavailable.",
+    )
+}
+
+fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => uploads_unavailable(),
+    }
+}
+
+async fn complete_bare_in_unit(
+    connection: &mut PgConnection,
+    authority: &dyn GenericUploadAuthority,
+    writer: &dyn GenericUploadQuarantineWriter,
+    scanner: &dyn GenericUploadScanner,
+    actor: &GenericUploadActor,
+    environment: &GenericUploadEnvironment,
+    upload_id: &str,
+    content_type: Option<&str>,
+    content_length: Option<&str>,
+    bytes: &[u8],
+    now: i64,
+) -> Result<CompleteGenericUploadOutcome, Error> {
+    let peel = classify_upload_peel_off(connection, upload_id, actor.company_id.as_str()).await?;
+    if peel != UploadPeelOff::Generic {
+        return Err(stage_pending().into());
+    }
+    let text = sql(RD_FILES_APP_UNIVERSAL_RESERVATION)
+        .ok_or_else(|| PgTransactionError::Business(owner_unavailable()))?;
+    let row = sqlx::query(text)
+        .bind(upload_id)
+        .bind(actor.user_id.as_str())
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(row) = row else {
+        return Err(upload_contract::upload_not_found().into());
+    };
+    let declared_bytes: i64 = row.try_get("declared_bytes")?;
+    let media_type: String = row.try_get("media_type")?;
+    let attachment_set_id: String = row.try_get("attachment_set_id")?;
+    let owner_type: String = row.try_get("owner_type")?;
+    let purpose: String = row.try_get("purpose")?;
+    let component_kind: String = row.try_get("component_kind")?;
+    let component_ref: Option<String> = row.try_get("component_ref")?;
+    let purpose_key: String = row.try_get("purpose_key")?;
+    let expected_target_version: i64 = row.try_get("expected_target_version")?;
+    let compatibility_adapter: bool = row.try_get("compatibility_adapter")?;
+    upload_contract::require_media_match(&media_type, content_type)
+        .map_err(PgTransactionError::Business)?;
+    if compatibility_adapter {
+        upload_contract::require_compat_context_ok(
+            &owner_type,
+            &purpose,
+            &purpose_key,
+            &component_kind,
+            component_ref.as_deref(),
+        )
+        .map_err(PgTransactionError::Business)?;
+    }
+    let reservation = GenericUploadReservation {
+        declared_bytes,
+        media_type: &media_type,
+        attachment_set_id: &attachment_set_id,
+        owner_type: &owner_type,
+        purpose: &purpose,
+        component_kind: &component_kind,
+        component_ref: component_ref.as_deref(),
+        purpose_key: &purpose_key,
+        expected_target_version,
+        compatibility_adapter,
+    };
+    let plan = plan_generic_upload(&reservation).map_err(PgTransactionError::Business)?;
+    require_stage1_plan(plan).map_err(PgTransactionError::Business)?;
+    require_upload_intake(environment, compatibility_adapter)
+        .map_err(PgTransactionError::Business)?;
+    let outcome = complete_generic_upload_in_unit(
+        connection,
+        authority,
+        writer,
+        scanner,
+        actor,
+        upload_id,
+        &reservation,
+        content_type,
+        content_length,
+        bytes,
+        environment,
+        now,
+    )
+    .await?;
+    if matches!(outcome, CompleteGenericUploadOutcome::CompatibilityBind { .. }) {
+        return Err(stage_pending().into());
+    }
+    Ok(outcome)
+}
+
+impl AttachmentReadHttpBackend for GenericUploadHttpBackend {
+    fn list<'a>(
+        &'a self,
+        _: AttachmentReadHttpListRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(owner_unavailable()) })
+    }
+    fn status<'a>(
+        &'a self,
+        _: AttachmentReadHttpStatusRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(owner_unavailable()) })
+    }
+    fn withdraw<'a>(
+        &'a self,
+        _: AttachmentCommandHttpWithdrawRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(owner_unavailable()) })
+    }
+    fn complete_generic_upload<'a>(
+        &'a self,
+        request: AttachmentUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        let host = request.host;
+        let headers = request.headers;
+        let holding_slug_ref = request.holding_slug;
+        let holding_slug = request.holding_slug.to_owned();
+        let upload_id = request.upload_id.to_owned();
+        let content_type = request.content_type.map(str::to_owned);
+        let content_length = request.content_length.map(str::to_owned);
+        let bytes = request.bytes.to_vec();
+        Box::pin(async move {
+            let facts = self.context.resolve(host, holding_slug_ref, headers).await?;
+            upload_contract::require_intake_open(facts.environment.v2_read_only)?;
+            let actor = facts.actor;
+            let environment = facts.environment;
+            let authority = self.authority.clone();
+            let writer = self.writer.clone();
+            let scanner = self.scanner.clone();
+            let now = (self.now)();
+            let unit = PgUnitOfWork::new(self.pool.clone());
+            let outcome = unit
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let authority = authority.clone();
+                    let writer = writer.clone();
+                    let scanner = scanner.clone();
+                    let actor = actor.clone();
+                    let environment = environment;
+                    let upload_id = upload_id.clone();
+                    let content_type = content_type.clone();
+                    let content_length = content_length.clone();
+                    let bytes = bytes.clone();
+                    Box::pin(async move {
+                        complete_bare_in_unit(
+                            connection,
+                            authority.as_ref(),
+                            writer.as_ref(),
+                            scanner.as_ref(),
+                            &actor,
+                            &environment,
+                            &upload_id,
+                            content_type.as_deref(),
+                            content_length.as_deref(),
+                            &bytes,
+                            now,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(business)?;
+            match outcome {
+                CompleteGenericUploadOutcome::NonCompatibility(data)
+                | CompleteGenericUploadOutcome::CompatibilityStage(data) => {
+                    Ok(AttachmentReadHttpReply {
+                        data,
+                        context: serde_json::json!({"holdingSlug": holding_slug}),
+                    })
+                }
+                CompleteGenericUploadOutcome::CompatibilityBind { .. } => Err(stage_pending()),
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1163,5 +1419,18 @@ mod tests {
             assert_eq!((set_state.as_str(), link_state.as_str()), ("draft", "draft"));
         })
         .await;
+    }
+
+    #[test]
+    fn stage1_refusals_keep_retained_codes() {
+        let pending = stage_pending();
+        assert_eq!(pending.code, "ATTACHMENT_UPLOAD_UNAVAILABLE");
+        assert_eq!(pending.kind, Fk::Unavailable);
+        let unavailable = uploads_unavailable();
+        assert_eq!(unavailable.code, "FILES_UPLOADS_UNAVAILABLE");
+        assert_eq!(unavailable.kind, Fk::Unavailable);
+        let owner = owner_unavailable();
+        assert_eq!(owner.code, "ATTACHMENT_OWNER_UNAVAILABLE");
+        assert_eq!(owner.kind, Fk::Unavailable);
     }
 }

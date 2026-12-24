@@ -8,9 +8,26 @@ use crate::adapters::attachment_link_set_use_cases::{LinkSetPorts, LinkSetTarget
 use crate::adapters::attachment_read_use_cases::AttachmentTargetAuthority;
 use crate::adapters::native_r3_link_set::{LINKS_BY_SET_SQL, LinkRow, MAX_LINKS, MAX_RESPONSE_BYTES};
 use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope};
-use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
+
+type Error = PgTransactionError<BusinessError>;
+
+async fn serializable_unit(c: &mut PgConnection) -> Result<(), Error> {
+    if !c.is_in_transaction() {
+        return Err(PersistenceError::new("FILES_TRANSACTION_REQUIRED").into());
+    }
+    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&mut *c)
+        .await?;
+    if isolation != "serializable" {
+        return Err(PersistenceError::new("FILES_SERIALIZABLE_REQUIRED").into());
+    }
+    Ok(())
+}
 
 /// Exact Company-scoped set facts for authorization and draft visibility.
 /// `$1` = set id, `$2` = company id.
@@ -69,6 +86,7 @@ impl LinkSetPorts for LinkSetPostgres<'_> {
         set_id: &'b str,
     ) -> PgWorkFuture<'b, Option<LinkSetTargetFacts>, BusinessError> {
         Box::pin(async move {
+            serializable_unit(c).await?;
             type TargetRow = (String, String, String, String, String, String);
             let row: Option<TargetRow> = sqlx::query_as(SET_TARGET_SQL)
                     .bind(set_id)
@@ -97,6 +115,7 @@ impl LinkSetPorts for LinkSetPostgres<'_> {
         set_id: &'b str,
     ) -> PgWorkFuture<'b, Vec<LinkRow>, BusinessError> {
         Box::pin(async move {
+            serializable_unit(c).await?;
             let value: Option<serde_json::Value> = sqlx::query_scalar(LINKS_BY_SET_SQL)
                 .bind(set_id)
                 .bind(company_id)
@@ -110,8 +129,39 @@ impl LinkSetPorts for LinkSetPostgres<'_> {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Deny;
+
+    impl AttachmentTargetAuthority for Deny {
+        fn authorize_read<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _reader: &'a AttachmentReader,
+            _target: &'a AttachmentTarget<'a>,
+        ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+            Box::pin(async {
+                Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "ATTACHMENT_OWNER_UNAVAILABLE",
+                    "File evidence ownership is unavailable.",
+                )
+                .into())
+            })
+        }
+    }
+
+    fn code(error: &PgTransactionError<BusinessError>) -> &str {
+        match error {
+            PgTransactionError::Persistence(error) => &error.code,
+            PgTransactionError::Business(_) => "BUSINESS",
+        }
+    }
 
     fn value() -> serde_json::Value {
         serde_json::json!([{
@@ -164,6 +214,50 @@ mod tests {
                 .code,
             "ATTACHMENT_READ_INVALID"
         );
+    }
+
+    #[tokio::test]
+    async fn target_and_links_require_the_serializable_unit() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(
+                "CREATE TABLE attachment_sets(id text PRIMARY KEY,company_id text,target_type text,target_id text,purpose_key text,component_kind text,state text,created_by text)",
+            ))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            let ports = LinkSetPostgres::new(&Deny);
+            let txless = ports
+                .read_target(&mut connection, "co-1", "set-1")
+                .await
+                .unwrap_err();
+            assert_eq!(code(&txless), "FILES_TRANSACTION_REQUIRED");
+            let txless_links = ports
+                .list_links(&mut connection, "co-1", "set-1")
+                .await
+                .unwrap_err();
+            assert_eq!(code(&txless_links), "FILES_TRANSACTION_REQUIRED");
+            let mut tx = connection.begin().await.unwrap();
+            let read_committed = ports
+                .read_target(&mut *tx, "co-1", "set-1")
+                .await
+                .unwrap_err();
+            assert_eq!(code(&read_committed), "FILES_SERIALIZABLE_REQUIRED");
+            tx.rollback().await.unwrap();
+            let mut tx = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            assert_eq!(
+                ports.read_target(&mut *tx, "co-1", "set-1").await.unwrap(),
+                None
+            );
+            tx.commit().await.unwrap();
+        })
+        .await;
     }
 
     #[test]

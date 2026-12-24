@@ -116,6 +116,10 @@ fn command_key_required() -> BusinessError {
     )
 }
 
+fn owner_unavailable(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Unavailable, code, message)
+}
+
 fn origin_forbidden() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -126,6 +130,17 @@ fn origin_forbidden() -> BusinessError {
 
 fn json_body_limit() -> BusinessError {
     BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")
+}
+
+fn length_limit(error: &dyn std::error::Error) -> bool {
+    let mut source = error.source();
+    while let Some(current) = source {
+        if current.to_string() == "length limit exceeded" {
+            return true;
+        }
+        source = current.source();
+    }
+    false
 }
 
 fn unique_header(
@@ -251,7 +266,13 @@ async fn create_set(
         }
         let bytes = to_bytes(request.into_body(), sets::MAX_BODY_BYTES)
             .await
-            .map_err(|_| sets::validation_failed())?;
+            .map_err(|error| {
+                if length_limit(&error) {
+                    json_body_limit()
+                } else {
+                    sets::validation_failed()
+                }
+            })?;
         let body: CreateBody =
             serde_json::from_slice(&bytes).map_err(|_| sets::validation_failed())?;
         sets::validate_create(
@@ -263,6 +284,27 @@ async fn create_set(
             body.expected_target_version,
         )?;
         let key = command_key(&headers)?;
+        match sets::classify(&body.target_type) {
+            sets::SetsRoute::Generic => {}
+            sets::SetsRoute::Project => {
+                return Err(owner_unavailable(
+                    "NATIVE_PROJECT_FILES_REQUIRED",
+                    "Project files are served by the native project file service.",
+                ));
+            }
+            sets::SetsRoute::FieldServiceVisit => {
+                return Err(owner_unavailable(
+                    "FIELD_FILES_NATIVE_REQUIRED",
+                    "The native Field file service is required.",
+                ));
+            }
+            sets::SetsRoute::FinanceJournal | sets::SetsRoute::FinancePayment => {
+                return Err(owner_unavailable(
+                    "ATTACHMENT_OWNER_UNAVAILABLE",
+                    "File evidence ownership is unavailable.",
+                ));
+            }
+        }
         target
             .backend
             .create_set(AttachmentCreateSetHttpRequest {
@@ -506,26 +548,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_delegates_project_target_without_transport_refusal() {
+    async fn post_refuses_cross_product_targets_before_backend() {
         let backend = Arc::new(FakeBackend {
             calls: Mutex::new(Vec::new()),
         });
         let (port, server) = serve(backend.clone()).await;
-        let body = CREATE_BODY.replace("record_doc", "project");
-        let raw = post(
-            Some("https://acme.example.test"),
-            Some("command-key-1"),
-            "application/json",
-            &body,
-            "",
-        );
-        let (status, _, _) = http(addr(port), raw).await;
+        for (target_type, code) in [
+            ("project", "NATIVE_PROJECT_FILES_REQUIRED"),
+            ("field_service_visit", "FIELD_FILES_NATIVE_REQUIRED"),
+            ("finance_journal", "ATTACHMENT_OWNER_UNAVAILABLE"),
+            ("finance_payment", "ATTACHMENT_OWNER_UNAVAILABLE"),
+        ] {
+            let body = CREATE_BODY.replace("record_doc", target_type);
+            let raw = post(
+                Some("https://acme.example.test"),
+                Some("command-key-1"),
+                "application/json",
+                &body,
+                "",
+            );
+            let (status, body, _) = http(addr(port), raw).await;
+            assert_eq!(status, 503, "target: {target_type}");
+            assert_eq!(body["error"]["code"], code, "target: {target_type}");
+        }
         server.abort();
-        assert_eq!(status, 201);
-        assert_eq!(
-            *backend.calls.lock().expect("mutex"),
-            vec!["create:project:doc-1:record:-:evidence:2:command-key-1".to_owned()]
-        );
+        assert!(backend.calls.lock().expect("mutex").is_empty());
     }
 
     #[tokio::test]
@@ -653,6 +700,49 @@ mod tests {
         server.abort();
         assert_eq!(status, 413);
         assert_eq!(body["error"]["code"], "JSON_BODY_LIMIT");
+        assert!(backend.calls.lock().expect("mutex").is_empty());
+    }
+
+    #[tokio::test]
+    async fn post_rejects_chunked_oversize_body_with_413() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let backend = Arc::new(FakeBackend {
+            calls: Mutex::new(Vec::new()),
+        });
+        let (port, server) = serve(backend.clone()).await;
+        let body = "a".repeat(sets::MAX_BODY_BYTES + 1);
+        let raw = format!(
+            "POST /api/v1/holdings/acme/attachment-sets HTTP/1.1\r\n\
+             Host: acme.example.test\r\nOrigin: https://acme.example.test\r\n\
+             Idempotency-Key: command-key-1\r\nContent-Type: application/json\r\n\
+             Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
+             {:x}\r\n{}\r\n0\r\n\r\n",
+            body.len(),
+            body
+        );
+        let mut stream = tokio::net::TcpStream::connect(addr(port))
+            .await
+            .expect("connect");
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let sent = tokio::spawn(async move {
+            let _ = writer.write_all(raw.as_bytes()).await;
+        });
+        let mut bytes = Vec::new();
+        let _ = reader.read_to_end(&mut bytes).await;
+        let _ = sent.await;
+        server.abort();
+        let text = String::from_utf8_lossy(&bytes);
+        let status: u16 = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .expect("status");
+        let (_, payload) = text.split_once("\r\n\r\n").unwrap_or(("", ""));
+        let payload: serde_json::Value =
+            serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+        assert_eq!(status, 413);
+        assert_eq!(payload["error"]["code"], "JSON_BODY_LIMIT");
         assert!(backend.calls.lock().expect("mutex").is_empty());
     }
 

@@ -1444,6 +1444,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removal_commit_failure_keeps_existing_object() {
+        let mut rows = FakeRows::new();
+        rows.image_key = Some("holding-1/profiles/user-1/avatar/existing.webp".into());
+        rows.commit_error = Some(BusinessError::new(
+            FailureKind::Conflict,
+            "PROFILE_VERSION_CHANGED",
+            "changed",
+        ));
+        let commits = rows.commits.clone();
+        let files = FakeFiles::default();
+        let error = handle_removal(
+            &rows,
+            &files,
+            &actor(),
+            MediaKind::Avatar,
+            RemovalMeta {
+                version: 1,
+                command_id: "key-00000002".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROFILE_VERSION_CHANGED");
+        assert_eq!(*commits.lock().unwrap(), 1);
+        assert!(files.removed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn upload_put_existing_key_keeps_existing_object() {
+        let rows = FakeRows::new();
+        let files = FakeFiles::default();
+        let ports = FakePorts {
+            clean: true,
+            scan_calls: Arc::new(Mutex::new(0)),
+            preview: Some((b"webp".to_vec(), "image/webp".into())),
+        };
+        let body = jpeg_bytes();
+        let error = handle_upload(
+            &rows,
+            &files,
+            &ports,
+            &actor(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(body.len()),
+                body,
+                object_id: "existing".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROFILE_IMAGE_STORAGE");
+        assert!(files.removed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn removal_post_commit_ready_failure_propagates_after_commit() {
         // Mirrors the TS application test: the removal commits (and its
         // receipt stands), then `readyStoredRemoval` failing propagates

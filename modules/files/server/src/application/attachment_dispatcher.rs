@@ -424,6 +424,43 @@ pub async fn authorize_attachment_target<P: AttachmentDispatcherPorts>(
     catalogue: &[&str],
     role_modules: &[String],
 ) -> Result<DispatchedAttachmentScope, PgTransactionError<BusinessError>> {
+    let scope = authorize_attachment_target_inner(
+        c,
+        ports,
+        actor,
+        target_type,
+        purpose_key,
+        target_id,
+        operation,
+        now,
+        catalogue,
+        role_modules,
+    )
+    .await?;
+    if scope.company_id.is_empty() || scope.company_id != actor.company_id {
+        return Err(BusinessError::new(
+            erpx_platform_shared_server::public::FailureKind::Forbidden,
+            "ATTACHMENT_CROSS_COMPANY",
+            "Files cannot cross Companies.",
+        )
+        .into());
+    }
+    Ok(scope)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn authorize_attachment_target_inner<P: AttachmentDispatcherPorts>(
+    c: &mut PgConnection,
+    ports: &P,
+    actor: &AttachmentDispatchActor,
+    target_type: &str,
+    purpose_key: &str,
+    target_id: &str,
+    operation: Operation,
+    now: i64,
+    catalogue: &[&str],
+    role_modules: &[String],
+) -> Result<DispatchedAttachmentScope, PgTransactionError<BusinessError>> {
     // Adapter-level guard (adapters/attachments/policy.ts): throws
     // before the dispatcher — and before actor assembly — runs.
     if target_type == "field_service_visit" {
@@ -1126,6 +1163,7 @@ mod tests {
     struct Stub {
         calls: Arc<Mutex<Vec<&'static str>>>,
         current: Option<CurrentAssignmentFacts>,
+        quality_company: String,
     }
 
     impl Stub {
@@ -1133,6 +1171,7 @@ mod tests {
             Self {
                 calls: Arc::new(Mutex::new(Vec::new())),
                 current,
+                quality_company: "company".into(),
             }
         }
         fn called(&self, name: &str) -> bool {
@@ -1459,7 +1498,7 @@ mod tests {
             Box::pin(async move {
                 self.record("quality_hold");
                 Ok(Some(crate::domain::quality_hold_policy::QualityHoldFacts {
-                    company_id: "company".into(),
+                    company_id: self.quality_company.clone(),
                     branch_id: Some("branch".into()),
                     version: 3,
                 }))
@@ -2587,6 +2626,45 @@ mod tests {
                 PgTransactionError::Persistence(_) => panic!("business refusal expected"),
             }
             assert!(!stub.called("module_scoped"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn dispatcher_refuses_cross_company_scope_idempotently_over_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let catalogue = &["quality.read"];
+            let role_modules = &["finance".to_owned()];
+            let mut stub = Stub::new(Some(current(&["quality.read"])));
+            stub.quality_company = "other-company".into();
+            let ports = StubPorts { stub: stub.clone() };
+            for _ in 0..2 {
+                let error = authorize_attachment_target(
+                    &mut connection,
+                    &ports,
+                    &actor("employee", "a1", &["quality.read"]),
+                    "quality_hold",
+                    "defect_photo",
+                    "hold-1",
+                    Operation::Read,
+                    1,
+                    catalogue,
+                    role_modules,
+                )
+                .await
+                .unwrap_err();
+                match error {
+                    PgTransactionError::Business(error) => {
+                        assert_eq!(error.code, "ATTACHMENT_CROSS_COMPANY");
+                    }
+                    PgTransactionError::Persistence(_) => panic!("business refusal expected"),
+                }
+            }
+            assert!(stub.called("quality_hold"));
         })
         .await;
     }

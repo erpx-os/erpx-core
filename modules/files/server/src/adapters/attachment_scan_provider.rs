@@ -14,7 +14,7 @@ use crate::{
         preview::PreviewRenderer,
     },
     domain::{
-        malware_scan::MalwareVerdict,
+        malware_scan::{MalwareVerdict, ScannerReadiness},
         preview::{
             PreviewComputeBudget, PreviewFailure, PreviewInput, PreviewResult, PreviewSourceMedia,
         },
@@ -84,6 +84,17 @@ impl NativeAttachmentSanitizer {
                 AttachmentScanFailure::from_business(&e)
                     .unwrap_or_else(|_| failure("CLAMD_SCAN_RESPONSE"))
             })?;
+        let current = self
+            .scanner
+            .readiness(clock)
+            .await
+            .map_err(|e| {
+                AttachmentScanFailure::from_business(&e)
+                    .unwrap_or_else(|_| failure("CLAMD_SCAN_RESPONSE"))
+            })?;
+        if !same_identity(&scanned.readiness, &current) {
+            return Err(failure("CLAMD_SCAN_RESPONSE").into());
+        }
         match scanned.verdict {
             MalwareVerdict::Infected { signature } => Ok(AttachmentScanEvidence::Infected {
                 engine: scanned.readiness.engine,
@@ -187,6 +198,9 @@ impl AttachmentSanitizationProvider for NativeAttachmentSanitizer {
         }
     }
 }
+fn same_identity(a: &ScannerReadiness, b: &ScannerReadiness) -> bool {
+    a == b
+}
 fn failure(code: &str) -> AttachmentScanFailure {
     AttachmentScanFailure {
         code: code.to_owned(),
@@ -224,4 +238,32 @@ fn map_preview(error: PreviewFailure) -> AttachmentScanComputeError {
         PreviewFailure::ResourceLimit => "ATTACHMENT_PREVIEW_RESOURCE_LIMIT",
     })
     .into()
+}
+#[cfg(test)]
+mod tests {
+    use super::same_identity;
+    use crate::domain::malware_scan::ScannerReadiness;
+    use erpx_platform_shared_server::public::TimestampMillis;
+    #[test]
+    fn mismatched_scanner_identity_fails_closed() {
+        let base = ScannerReadiness {
+            engine: "ClamAV 1.5.4".to_owned(),
+            definition_updated_at: TimestampMillis::new(1_700_000_000_000),
+        };
+        assert!(same_identity(&base, &base.clone()));
+        assert!(!same_identity(
+            &base,
+            &ScannerReadiness {
+                engine: "ClamAV 1.5.5".to_owned(),
+                ..base.clone()
+            }
+        ));
+        assert!(!same_identity(
+            &base,
+            &ScannerReadiness {
+                definition_updated_at: TimestampMillis::new(1_700_000_060_000),
+                ..base
+            }
+        ));
+    }
 }

@@ -38,6 +38,10 @@ pub fn scan_pending_head() -> &'static str {
 /// oracles; TS consumers substitute the same closed attachment reference on
 /// their own already-open unit.
 pub fn render_scan_pending(attachment_ref: &str) -> String {
+    assert!(
+        matches!(attachment_ref, "a" | "source" | "attachment"),
+        "closed attachment reference required"
+    );
     scan_pending_head().replace("{attachmentRef}", attachment_ref)
 }
 
@@ -108,6 +112,21 @@ mod tests {
             "/src/adapters/scan-pending-dedupe-sql.ts"
         );
         assert!(!std::path::Path::new(helper).exists());
+    }
+
+    #[test]
+    fn renderer_rejects_non_closed_attachment_references() {
+        for r in [
+            "",
+            "{attachmentRef}",
+            "a.id",
+            "a.id OR 1=1",
+            "a; DROP TABLE attachments",
+            "A",
+            "a ",
+        ] {
+            assert!(std::panic::catch_unwind(|| render_scan_pending(r)).is_err());
+        }
     }
 
     #[test]

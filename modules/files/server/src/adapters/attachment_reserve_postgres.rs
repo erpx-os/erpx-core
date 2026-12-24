@@ -65,17 +65,110 @@ fn changed() -> Error {
     .into()
 }
 
+pub const MAX_STORAGE_POLICY_SNAPSHOT_ENTRIES: usize = 10_000;
+pub const MAX_STORAGE_POLICY_COMPANY_ID_LEN: usize = 128;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StoragePolicySnapshot {
+    limits: std::collections::BTreeMap<String, Option<i64>>,
+}
+
+impl StoragePolicySnapshot {
+    pub fn new(
+        entries: Vec<(String, Option<i64>)>,
+    ) -> Result<Self, BusinessError> {
+        if entries.len() > MAX_STORAGE_POLICY_SNAPSHOT_ENTRIES {
+            return Err(invalid_snapshot("snapshot exceeds the entry bound"));
+        }
+        let mut limits = std::collections::BTreeMap::new();
+        for (company_id, storage_bytes) in entries {
+            if company_id.is_empty()
+                || company_id.len() > MAX_STORAGE_POLICY_COMPANY_ID_LEN
+                || company_id.trim() != company_id
+            {
+                return Err(invalid_snapshot("snapshot company id is invalid"));
+            }
+            if storage_bytes.is_some_and(|bytes| bytes < 0) {
+                return Err(invalid_snapshot("snapshot storage ceiling is invalid"));
+            }
+            if limits.insert(company_id, storage_bytes).is_some() {
+                return Err(invalid_snapshot("snapshot company id is duplicated"));
+            }
+        }
+        Ok(Self { limits })
+    }
+
+    pub fn limit(&self, company_id: &str) -> Option<i64> {
+        self.limits.get(company_id).copied().unwrap_or(None)
+    }
+
+    pub fn contains_company(&self, company_id: &str) -> bool {
+        self.limits.contains_key(company_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.limits.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.limits.is_empty()
+    }
+}
+
+fn invalid_snapshot(detail: &'static str) -> BusinessError {
+    BusinessError::invalid("STORAGE_POLICY_SNAPSHOT_INVALID", detail)
+}
+
+fn snapshot_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "STORAGE_POLICY_SNAPSHOT_REQUIRED",
+        "File storage policy is unavailable for this deployment.",
+    )
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum StorageLimitSource {
+    MigrationBetaPolicy,
+    Snapshot(StoragePolicySnapshot),
+}
+
 /// Files-owned PostgreSQL implementation of the reserve ports.
 #[derive(Clone)]
 pub struct PostgresAttachmentReserve<A> {
     authority: A,
+    storage_limit_source: StorageLimitSource,
 }
 impl<A> PostgresAttachmentReserve<A> {
     pub fn new(authority: A) -> Self {
-        Self { authority }
+        Self {
+            authority,
+            storage_limit_source: StorageLimitSource::MigrationBetaPolicy,
+        }
+    }
+    pub fn with_migration_beta_policy(authority: A) -> Self {
+        Self::new(authority)
+    }
+    pub fn with_storage_policy_snapshot(
+        authority: A,
+        snapshot: StoragePolicySnapshot,
+    ) -> Self {
+        Self {
+            authority,
+            storage_limit_source: StorageLimitSource::Snapshot(snapshot),
+        }
     }
     pub fn authority(&self) -> &A {
         &self.authority
+    }
+
+    fn require_snapshot_company(&self, company_id: &str) -> Result<(), Error> {
+        match &self.storage_limit_source {
+            StorageLimitSource::Snapshot(snapshot) if !snapshot.contains_company(company_id) => {
+                Err(snapshot_required().into())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -326,12 +419,21 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
     ) -> PgWorkFuture<'a, Option<i64>, BusinessError> {
         Box::pin(async move {
             serializable_unit(c).await?;
-            let limit: Option<i64> =
-                sqlx::query_scalar("SELECT storage_bytes FROM beta_policy WHERE company_id=$1")
+            match &self.storage_limit_source {
+                StorageLimitSource::Snapshot(snapshot) => {
+                    self.require_snapshot_company(company_id)?;
+                    Ok(snapshot.limit(company_id))
+                }
+                StorageLimitSource::MigrationBetaPolicy => {
+                    let limit: Option<i64> = sqlx::query_scalar(
+                        "SELECT storage_bytes FROM beta_policy WHERE company_id=$1",
+                    )
                     .bind(company_id)
                     .fetch_optional(&mut *c)
                     .await?;
-            Ok(limit)
+                    Ok(limit)
+                }
+            }
         })
     }
 
@@ -370,6 +472,7 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             serializable_unit(c).await?;
+            self.require_snapshot_company(facts.company_id)?;
             // SR_005
             let written = sqlx::query(
                 "INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at,owner_version,attachment_set_id,attachment_link_id,company_id,quarantine_key) \
@@ -428,6 +531,7 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             serializable_unit(c).await?;
+            self.require_snapshot_company(facts.company_id)?;
             // SR_007; the event id is `attachment-event-` + a fresh UUID,
             // as the retained identifier source minted it.
             let event_id = format!("attachment-event-{}", uuid::Uuid::new_v4());
@@ -628,6 +732,194 @@ mod tests {
                 ports.pending_storage(&mut tx, "co-1", 1000).await.unwrap(),
                 30
             );
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[test]
+    fn snapshot_rejects_negative_duplicate_and_oversized_entries() {
+        assert_eq!(
+            StoragePolicySnapshot::new(vec![("co-1".to_owned(), Some(-1))]).unwrap_err().code,
+            "STORAGE_POLICY_SNAPSHOT_INVALID"
+        );
+        assert_eq!(
+            StoragePolicySnapshot::new(vec![
+                ("co-1".to_owned(), Some(1)),
+                ("co-1".to_owned(), Some(2)),
+            ])
+            .unwrap_err()
+            .code,
+            "STORAGE_POLICY_SNAPSHOT_INVALID"
+        );
+        assert_eq!(
+            StoragePolicySnapshot::new(vec![(" co-1".to_owned(), Some(1))])
+                .unwrap_err()
+                .code,
+            "STORAGE_POLICY_SNAPSHOT_INVALID"
+        );
+        let snapshot = StoragePolicySnapshot::new(vec![
+            ("co-1".to_owned(), Some(0)),
+            ("co-unlimited".to_owned(), None),
+        ])
+        .unwrap();
+        assert_eq!(snapshot.limit("co-1"), Some(0));
+        assert_eq!(snapshot.limit("co-unlimited"), None);
+        assert_eq!(snapshot.limit("co-absent"), None);
+        assert!(snapshot.contains_company("co-1"));
+        assert!(snapshot.contains_company("co-unlimited"));
+        assert!(!snapshot.contains_company("co-absent"));
+        assert_eq!(snapshot.len(), 2);
+        let ports = PostgresAttachmentReserve::with_storage_policy_snapshot(
+            StubAuthority::default(),
+            snapshot,
+        );
+        assert!(ports.require_snapshot_company("co-1").is_ok());
+        assert!(ports.require_snapshot_company("co-unlimited").is_ok());
+        match ports.require_snapshot_company("co-absent") {
+            Err(Error::Business(error)) => {
+                assert_eq!(error.code, "STORAGE_POLICY_SNAPSHOT_REQUIRED")
+            }
+            _ => panic!("expected snapshot-required error"),
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_storage_limit_needs_no_beta_policy_table() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let snapshot = StoragePolicySnapshot::new(vec![
+                ("co-1".to_owned(), Some(5_000)),
+                ("co-2".to_owned(), None),
+                ("co-zero".to_owned(), Some(0)),
+            ])
+            .unwrap();
+            let ports =
+                PostgresAttachmentReserve::with_storage_policy_snapshot(
+                    StubAuthority::default(),
+                    snapshot,
+                );
+            let mut tx = (&mut *connection)
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            assert_eq!(
+                ports.storage_limit(&mut tx, "co-1").await.unwrap(),
+                Some(5_000)
+            );
+            assert_eq!(ports.storage_limit(&mut tx, "co-2").await.unwrap(), None);
+            assert_eq!(ports.storage_limit(&mut tx, "co-zero").await.unwrap(), Some(0));
+            match ports.storage_limit(&mut tx, "co-absent").await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "STORAGE_POLICY_SNAPSHOT_REQUIRED")
+                }
+                _ => panic!("expected snapshot-required error"),
+            }
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn migration_storage_limit_reads_beta_policy() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            sqlx::query(
+                "CREATE TABLE beta_policy(company_id TEXT PRIMARY KEY,storage_bytes BIGINT)",
+            )
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO beta_policy VALUES('co-1',7000)")
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let mut tx = (&mut *connection)
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let implicit =
+                PostgresAttachmentReserve::new(StubAuthority::default());
+            assert_eq!(
+                implicit.storage_limit(&mut tx, "co-1").await.unwrap(),
+                Some(7000)
+            );
+            assert_eq!(
+                implicit.storage_limit(&mut tx, "co-absent").await.unwrap(),
+                None
+            );
+            let explicit = PostgresAttachmentReserve::with_migration_beta_policy(
+                StubAuthority::default(),
+            );
+            assert_eq!(
+                explicit.storage_limit(&mut tx, "co-1").await.unwrap(),
+                Some(7000)
+            );
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_writes_reject_absent_company() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let snapshot =
+                StoragePolicySnapshot::new(vec![("co-1".to_owned(), Some(5_000))]).unwrap();
+            let ports = PostgresAttachmentReserve::with_storage_policy_snapshot(
+                StubAuthority::default(),
+                snapshot,
+            );
+            let mut tx = (&mut *connection)
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let intent = InsertUploadIntentFacts {
+                token: "token-1",
+                target_type: "employee_request",
+                target_id: "req-1",
+                purpose_key: "request_evidence",
+                filename: "evidence.txt",
+                media_type: "text/plain",
+                bytes: 10,
+                object_key: "co-absent/quarantine/token-1/original",
+                user_id: "user-1",
+                reserve_expires: 2_000,
+                now: 1_000,
+                expected_target_version: 3,
+                set_id: "set-1",
+                link_id: "link-1",
+                company_id: "co-absent",
+            };
+            match ports.insert_upload_intent(&mut tx, &intent).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "STORAGE_POLICY_SNAPSHOT_REQUIRED")
+                }
+                _ => panic!("expected snapshot-required error"),
+            }
+            let event = InsertReservedEventFacts {
+                company_id: "co-absent",
+                link_id: "link-1",
+                set_id: "set-1",
+                user_id: "user-1",
+                details_json: "{}",
+                now: 1_000,
+            };
+            match ports.insert_reserved_event(&mut tx, &event).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "STORAGE_POLICY_SNAPSHOT_REQUIRED")
+                }
+                _ => panic!("expected snapshot-required error"),
+            }
             tx.rollback().await.unwrap();
         })
         .await;

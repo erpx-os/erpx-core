@@ -109,6 +109,7 @@ pub struct MinioProfileMediaFileStore {
     host: String,
     bucket: String,
     prefix: String,
+    holding_id: String,
     access: String,
     signing_secret: hmac::Key,
     region: String,
@@ -183,6 +184,7 @@ impl MinioProfileMediaFileStore {
             host,
             bucket,
             prefix,
+            holding_id: holding_id.to_owned(),
             access,
             signing_secret: hmac::Key::new(hmac::HMAC_SHA256, format!("AWS4{secret}").as_bytes()),
             region,
@@ -207,6 +209,14 @@ impl MinioProfileMediaFileStore {
             environment,
             holding_id,
         )
+    }
+
+    fn scoped_key(&self, key: &str) -> Result<(), BusinessError> {
+        if valid_key(key) && key.starts_with(&format!("{}/", self.holding_id)) {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
     }
 
     async fn signed(
@@ -306,9 +316,7 @@ impl MinioProfileMediaFileStore {
 impl ProfileMediaFileStore for MinioProfileMediaFileStore {
     fn get<'a>(&'a self, key: &'a str) -> MediaFuture<'a, Option<Vec<u8>>> {
         Box::pin(async move {
-            if !valid_key(key) {
-                return Err(unavailable());
-            }
+            self.scoped_key(key)?;
             let mut url = self.endpoint.clone();
             url.set_path(&format!(
                 "/{}/{}/{}",
@@ -388,7 +396,7 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
         let media_type = media_type.to_owned();
         let source_sha256 = source_sha256.to_owned();
         Box::pin(async move {
-            if !valid_key(&key)
+            if self.scoped_key(&key).is_err()
                 || bytes.is_empty()
                 || bytes.len() > ORIGINAL_LIMIT
                 || !matches!(media_type.as_str(), "image/webp" | "image/jpeg")
@@ -446,9 +454,7 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
     fn remove<'a>(&'a self, key: &'a str) -> MediaFuture<'a, ()> {
         let key = key.to_owned();
         Box::pin(async move {
-            if !valid_key(&key) {
-                return Err(unavailable());
-            }
+            self.scoped_key(&key)?;
             let mut url = self.endpoint.clone();
             url.set_path(&format!(
                 "/{}/{}/{}",
@@ -624,6 +630,40 @@ mod tests {
             "PROFILE_MEDIA_UNAVAILABLE"
         );
         assert!(store.get("").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn file_store_rejects_cross_tenant_keys_without_network() {
+        let store = MinioProfileMediaFileStore::for_holding(config(), "dev", &holding()).unwrap();
+        assert!(store
+            .scoped_key("holding-1/profiles/user-1/avatar/x.webp")
+            .is_ok());
+        for foreign in [
+            "holding-2/profiles/user-1/avatar/x.webp",
+            "holding-1evil/profiles/user-1/avatar/x.webp",
+            "holding-1",
+            "holding-1/../escape.webp",
+            "profiles/user-1/avatar/x.webp",
+        ] {
+            assert!(store.scoped_key(foreign).is_err(), "{foreign}");
+        }
+        let foreign = "holding-2/profiles/user-1/avatar/x.webp";
+        assert_eq!(
+            store.get(foreign).await.unwrap_err().code,
+            "PROFILE_MEDIA_UNAVAILABLE"
+        );
+        assert_eq!(
+            store
+                .put(foreign, b"webp-bytes", "image/webp", &"a".repeat(64))
+                .await
+                .unwrap_err()
+                .code,
+            "PROFILE_MEDIA_UNAVAILABLE"
+        );
+        assert_eq!(
+            store.remove(foreign).await.unwrap_err().code,
+            "PROFILE_MEDIA_UNAVAILABLE"
+        );
     }
 
     #[test]
