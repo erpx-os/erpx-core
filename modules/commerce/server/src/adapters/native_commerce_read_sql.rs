@@ -1802,7 +1802,7 @@ const READ_FULFILLMENT_LINE_SOURCE: NativeCommerceReadStatement = NativeCommerce
 /// Native successor of the r16 prior-return totals read. The caller binds
 /// `[fulfillment_line_id]`.
 pub const RD_RETURN_FULFILLMENT_LINE_TOTALS: &str = "commerce_rd_return_fulfillment_line_totals";
-const SQL_RETURN_FULFILLMENT_LINE_TOTALS: &str = "SELECT COALESCE(SUM(rl.quantity_milli),0) quantity,COALESCE(SUM(rl.value_minor),0) value,COALESCE(SUM(rl.subtotal_minor),0) subtotal,COALESCE(SUM(rl.tax_minor),0) tax,COALESCE(SUM(rl.expected_subtotal_minor),0) expected_subtotal FROM commerce_return_lines rl JOIN commerce_returns r ON r.id=rl.return_id WHERE rl.fulfillment_line_id=? AND r.status!='rejected'";
+const SQL_RETURN_FULFILLMENT_LINE_TOTALS: &str = "SELECT COALESCE(SUM(rl.quantity_milli),0)::bigint quantity,COALESCE(SUM(rl.value_minor),0)::bigint value,COALESCE(SUM(rl.subtotal_minor),0)::bigint subtotal,COALESCE(SUM(rl.tax_minor),0)::bigint tax,COALESCE(SUM(rl.expected_subtotal_minor),0)::bigint expected_subtotal FROM commerce_return_lines rl JOIN commerce_returns r ON r.id=rl.return_id WHERE rl.fulfillment_line_id=? AND r.status!='rejected'";
 const READ_RETURN_FULFILLMENT_LINE_TOTALS: NativeCommerceReadStatement =
     NativeCommerceReadStatement {
         kind: RD_RETURN_FULFILLMENT_LINE_TOTALS,
@@ -1813,7 +1813,7 @@ const READ_RETURN_FULFILLMENT_LINE_TOTALS: NativeCommerceReadStatement =
 /// Native successor of the r16 prior return lot-allocation totals read. The
 /// caller binds `[fulfillment_allocation_id]`.
 pub const RD_RETURN_ALLOCATION_TOTALS: &str = "commerce_rd_return_allocation_totals";
-const SQL_RETURN_ALLOCATION_TOTALS: &str = "SELECT COALESCE(SUM(a.quantity_milli),0) quantity,COALESCE(SUM(a.value_minor),0) value FROM commerce_return_lot_allocations a JOIN commerce_return_lines rl ON rl.id=a.return_line_id JOIN commerce_returns r ON r.id=rl.return_id WHERE a.fulfillment_allocation_id=? AND r.status!='rejected'";
+const SQL_RETURN_ALLOCATION_TOTALS: &str = "SELECT COALESCE(SUM(a.quantity_milli),0)::bigint quantity,COALESCE(SUM(a.value_minor),0)::bigint value FROM commerce_return_lot_allocations a JOIN commerce_return_lines rl ON rl.id=a.return_line_id JOIN commerce_returns r ON r.id=rl.return_id WHERE a.fulfillment_allocation_id=? AND r.status!='rejected'";
 const READ_RETURN_ALLOCATION_TOTALS: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_RETURN_ALLOCATION_TOTALS,
     sql: SQL_RETURN_ALLOCATION_TOTALS,
@@ -1854,7 +1854,7 @@ const READ_ORDER_LINE_PRODUCT: NativeCommerceReadStatement = NativeCommerceReadS
 /// Native successor of the r16 per-order-line fulfillment totals read. The
 /// caller binds `[order_line_id]`.
 pub const RD_ORDER_LINE_FULFILLMENT_TOTALS: &str = "commerce_rd_order_line_fulfillment_totals";
-const SQL_ORDER_LINE_FULFILLMENT_TOTALS: &str = "SELECT COALESCE(SUM(subtotal_minor),0) subtotal,COALESCE(SUM(tax_minor),0) tax FROM commerce_fulfillment_lines WHERE order_line_id=?";
+const SQL_ORDER_LINE_FULFILLMENT_TOTALS: &str = "SELECT COALESCE(SUM(subtotal_minor),0)::bigint subtotal,COALESCE(SUM(tax_minor),0)::bigint tax FROM commerce_fulfillment_lines WHERE order_line_id=?";
 const READ_ORDER_LINE_FULFILLMENT_TOTALS: NativeCommerceReadStatement =
     NativeCommerceReadStatement {
         kind: RD_ORDER_LINE_FULFILLMENT_TOTALS,
@@ -1875,7 +1875,7 @@ const READ_FULFILLMENT: NativeCommerceReadStatement = NativeCommerceReadStatemen
 /// Native successor of the r16 per-fulfillment totals read. The caller binds
 /// `[fulfillment_id]`.
 pub const RD_FULFILLMENT_TOTALS: &str = "commerce_rd_fulfillment_totals";
-const SQL_FULFILLMENT_TOTALS: &str = "SELECT SUM(subtotal_minor) subtotal,SUM(tax_minor) tax FROM commerce_fulfillment_lines WHERE fulfillment_id=?";
+const SQL_FULFILLMENT_TOTALS: &str = "SELECT SUM(subtotal_minor)::bigint subtotal,SUM(tax_minor)::bigint tax FROM commerce_fulfillment_lines WHERE fulfillment_id=?";
 const READ_FULFILLMENT_TOTALS: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_FULFILLMENT_TOTALS,
     sql: SQL_FULFILLMENT_TOTALS,
@@ -2945,8 +2945,8 @@ const READ_GUARD_RETURN_PENDING_APPROVED: NativeCommerceReadStatement =
 
 /// Caller binds 2 positional values.
 pub const RD_RETURN_CREDIT_ACCOUNT_TOTALS: &str = "commerce_rd_return_credit_account_totals";
-const SQL_RETURN_CREDIT_ACCOUNT_TOTALS: &str = r#"SELECT l.account_id,SUM(l.credit_minor-l.debit_minor) transaction_amount,
-   SUM(l.base_credit_minor-l.base_debit_minor) base_amount FROM commerce_returns r JOIN (SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines) l ON l.journal_id=r.credit_journal_id
+const SQL_RETURN_CREDIT_ACCOUNT_TOTALS: &str = r#"SELECT l.account_id,SUM(l.credit_minor-l.debit_minor)::bigint transaction_amount,
+   SUM(l.base_credit_minor-l.base_debit_minor)::bigint base_amount FROM commerce_returns r JOIN (SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines) l ON l.journal_id=r.credit_journal_id
    WHERE r.invoice_id=? AND r.id<>? AND r.status IN ('approved','posted') GROUP BY l.account_id"#;
 const READ_RETURN_CREDIT_ACCOUNT_TOTALS: NativeCommerceReadStatement =
     NativeCommerceReadStatement {
@@ -3101,7 +3101,7 @@ const READ_GUARD_ATTACHMENT_SOURCE_RETURN: NativeCommerceReadStatement =
 /// Caller binds 2 positional values.
 pub const RD_STOCK_AVAILABLE_ROWS: &str = "commerce_rd_stock_available_rows";
 const SQL_STOCK_AVAILABLE_ROWS: &str = r#"SELECT w.id warehouse_id,w.name warehouse_name,p.id product_id,p.sku,p.name product_name,p.unit,p.tracking_mode,
-  GREATEST(0,s.quantity_milli-COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0)
+  GREATEST(0,s.quantity_milli-COALESCE((SELECT SUM(r.quantity_milli)::bigint FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0)
   -inventory_quarantined_quantity(s.warehouse_id,s.product_id)) available_milli
   FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s JOIN commerce_warehouses w ON w.id=s.warehouse_id JOIN commerce_products p ON p.id=s.product_id
   WHERE w.company_id=? AND p.company_id=w.company_id AND w.branch_id=? AND w.status='active' AND p.status='active' AND s.quantity_milli>0
@@ -3145,7 +3145,7 @@ const READ_COUNT_STOCK_OPTIONS: NativeCommerceReadStatement = NativeCommerceRead
 
 /// Caller binds 3 positional values.
 pub const RD_TRANSFER_STOCK_AVAILABLE: &str = "commerce_rd_transfer_stock_available";
-const SQL_TRANSFER_STOCK_AVAILABLE: &str = r#"SELECT s.*,GREATEST(0,s.quantity_milli-GREATEST(inventory_quarantined_quantity(s.warehouse_id,s.product_id),COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0))) available_milli,p.sku,p.name,p.unit,p.tracking_mode FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s JOIN commerce_products p ON p.id=s.product_id JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=? AND w.status='active' AND p.status='active' AND s.quantity_milli>0 AND (?::text IS NULL OR w.branch_id=?) ORDER BY p.sku"#;
+const SQL_TRANSFER_STOCK_AVAILABLE: &str = r#"SELECT s.*,GREATEST(0,s.quantity_milli-GREATEST(inventory_quarantined_quantity(s.warehouse_id,s.product_id),COALESCE((SELECT SUM(r.quantity_milli)::bigint FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0))) available_milli,p.sku,p.name,p.unit,p.tracking_mode FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s JOIN commerce_products p ON p.id=s.product_id JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=? AND w.status='active' AND p.status='active' AND s.quantity_milli>0 AND (?::text IS NULL OR w.branch_id=?) ORDER BY p.sku"#;
 const READ_TRANSFER_STOCK_AVAILABLE: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_TRANSFER_STOCK_AVAILABLE,
     sql: SQL_TRANSFER_STOCK_AVAILABLE,
@@ -3154,7 +3154,7 @@ const READ_TRANSFER_STOCK_AVAILABLE: NativeCommerceReadStatement = NativeCommerc
 
 /// Caller binds 3 positional values.
 pub const RD_TRANSFER_STOCK_SOURCE: &str = "commerce_rd_transfer_stock_source";
-const SQL_TRANSFER_STOCK_SOURCE: &str = r#"SELECT s.*,COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0) reserved_milli,inventory_quarantined_quantity(s.warehouse_id,s.product_id) quarantined_milli,p.version product_version,p.name,p.unit,p.tracking_mode FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s JOIN commerce_products p ON p.id=s.product_id WHERE s.warehouse_id=? AND s.product_id=? AND p.company_id=? AND p.status='active'"#;
+const SQL_TRANSFER_STOCK_SOURCE: &str = r#"SELECT s.*,COALESCE((SELECT SUM(r.quantity_milli)::bigint FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0) reserved_milli,inventory_quarantined_quantity(s.warehouse_id,s.product_id) quarantined_milli,p.version product_version,p.name,p.unit,p.tracking_mode FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s JOIN commerce_products p ON p.id=s.product_id WHERE s.warehouse_id=? AND s.product_id=? AND p.company_id=? AND p.status='active'"#;
 const READ_TRANSFER_STOCK_SOURCE: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_TRANSFER_STOCK_SOURCE,
     sql: SQL_TRANSFER_STOCK_SOURCE,
@@ -3174,7 +3174,7 @@ const READ_GUARD_TRANSFER_STOCK_SNAPSHOT: NativeCommerceReadStatement =
 /// Caller binds 2 positional values.
 pub const RD_PRODUCTION_STOCK_AVAILABLE: &str = "commerce_rd_production_stock_available";
 const SQL_PRODUCTION_STOCK_AVAILABLE: &str = r#"SELECT s.version, GREATEST(0,quantity_milli-inventory_quarantined_quantity(s.warehouse_id,s.product_id)
-        -COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0)) available
+        -COALESCE((SELECT SUM(r.quantity_milli)::bigint FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0)) available
         FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s WHERE warehouse_id=? AND product_id=?"#;
 const READ_PRODUCTION_STOCK_AVAILABLE: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_PRODUCTION_STOCK_AVAILABLE,
@@ -6165,6 +6165,22 @@ mod tests {
             assert!(!sql.contains(';'), "{kind}");
             assert!(!sql.contains("FOR UPDATE"), "{kind}");
             assert!(!sql.contains("FOR SHARE"), "{kind}");
+        }
+        for sql in [
+            SQL_RETURN_FULFILLMENT_LINE_TOTALS,
+            SQL_RETURN_ALLOCATION_TOTALS,
+            SQL_ORDER_LINE_FULFILLMENT_TOTALS,
+            SQL_FULFILLMENT_TOTALS,
+            SQL_RETURN_CREDIT_ACCOUNT_TOTALS,
+            SQL_STOCK_AVAILABLE_ROWS,
+            SQL_TRANSFER_STOCK_AVAILABLE,
+            SQL_TRANSFER_STOCK_SOURCE,
+            SQL_PRODUCTION_STOCK_AVAILABLE,
+        ] {
+            assert_eq!(
+                sql.matches("SUM(").count(),
+                sql.matches("::bigint").count()
+            );
         }
     }
 
