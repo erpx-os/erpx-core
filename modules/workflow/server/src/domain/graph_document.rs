@@ -155,8 +155,7 @@ fn decode_key(raw: &str) -> Option<String> {
                                 return None;
                             }
                             index += 6;
-                            let combined =
-                                0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                            let combined = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
                             out.push(char::from_u32(combined)?);
                         } else if (0xdc00..0xe000).contains(&code) {
                             return None;
@@ -181,7 +180,7 @@ fn decode_key(raw: &str) -> Option<String> {
 fn norm(token: &str) -> Option<(bool, String, i64)> {
     let negative = token.starts_with('-');
     let unsigned = token.strip_prefix('-').unwrap_or(token);
-    let (mantissa, exponent_part) = match unsigned.find(|c| c == 'e' || c == 'E') {
+    let (mantissa, exponent_part) = match unsigned.find(['e', 'E']) {
         Some(at) => (&unsigned[..at], &unsigned[at + 1..]),
         None => (unsigned, "0"),
     };
@@ -208,14 +207,13 @@ fn norm(token: &str) -> Option<(bool, String, i64)> {
 fn check_number_token(token: &str) -> Result<(), BusinessError> {
     let negative = token.starts_with('-');
     let unsigned = token.strip_prefix('-').unwrap_or(token);
-    let exponent = unsigned.find(|c| c == 'e' || c == 'E');
+    let exponent = unsigned.find(['e', 'E']);
     let mantissa = exponent.map_or(unsigned, |at| &unsigned[..at]);
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let significant = digits.trim_start_matches('0').trim_end_matches('0');
     if significant.is_empty() {
         if let Some(at) = exponent {
-            let exponent_value: i64 =
-                unsigned[at + 1..].parse().map_err(|_| invalid())?;
+            let exponent_value: i64 = unsigned[at + 1..].parse().map_err(|_| invalid())?;
             let frac_len = mantissa.split_once('.').map_or(0, |(_, frac)| frac.len());
             if exponent_value >= frac_len as i64 {
                 return Err(invalid());
@@ -230,8 +228,7 @@ fn check_number_token(token: &str) -> Result<(), BusinessError> {
             "18446744073709551615"
         };
         let normalized = digits.trim_start_matches('0');
-        if normalized.len() > limit.len()
-            || (normalized.len() == limit.len() && normalized > limit)
+        if normalized.len() > limit.len() || (normalized.len() == limit.len() && normalized > limit)
         {
             return Err(invalid());
         }
@@ -289,13 +286,12 @@ fn check_text(text: &str) -> Result<(), BusinessError> {
                     keys,
                     expecting_key,
                 }) = stack.last_mut()
+                    && *expecting_key
                 {
-                    if *expecting_key {
-                        if !keys.insert(key) {
-                            return Err(invalid());
-                        }
-                        *expecting_key = false;
+                    if !keys.insert(key) {
+                        return Err(invalid());
                     }
+                    *expecting_key = false;
                 }
                 index = end + 1;
             }
@@ -306,22 +302,18 @@ fn check_text(text: &str) -> Result<(), BusinessError> {
                 });
                 index += 1;
             }
-            b'}' => {
-                match stack.pop() {
-                    Some(Frame::Object { .. }) => index += 1,
-                    _ => return Err(invalid()),
-                }
-            }
+            b'}' => match stack.pop() {
+                Some(Frame::Object { .. }) => index += 1,
+                _ => return Err(invalid()),
+            },
             b'[' => {
                 stack.push(Frame::Array);
                 index += 1;
             }
-            b']' => {
-                match stack.pop() {
-                    Some(Frame::Array) => index += 1,
-                    _ => return Err(invalid()),
-                }
-            }
+            b']' => match stack.pop() {
+                Some(Frame::Array) => index += 1,
+                _ => return Err(invalid()),
+            },
             b',' => {
                 if let Some(Frame::Object { expecting_key, .. }) = stack.last_mut() {
                     *expecting_key = true;
@@ -408,9 +400,7 @@ fn valid_digest(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
-fn check_subflow_config<'a>(
-    config: &'a Value,
-) -> Result<(&'a str, u32, &'a str), BusinessError> {
+fn check_subflow_config(config: &Value) -> Result<(&str, u32, &str), BusinessError> {
     check_object_config(config)?;
     let fields = config.as_object().ok_or_else(invalid)?;
     if fields.len() != 3 {
@@ -550,7 +540,10 @@ fn check_parallel<'a>(
                 }
                 let node = nodes.get(current).ok_or_else(invalid)?;
                 match node.kind {
-                    NodeKind::Task | NodeKind::Approval | NodeKind::Condition | NodeKind::Subflow => {}
+                    NodeKind::Task
+                    | NodeKind::Approval
+                    | NodeKind::Condition
+                    | NodeKind::Subflow => {}
                     _ => return Err(invalid()),
                 }
                 if let Some(next) = next_out.get(current) {
@@ -696,10 +689,10 @@ impl GraphDocument {
             if !valid_id(&node.id) || !ids.insert(node.id.as_str()) {
                 return Err(invalid());
             }
-            if let Some(label) = &node.label {
-                if !valid_label(label) {
-                    return Err(invalid());
-                }
+            if let Some(label) = &node.label
+                && !valid_label(label)
+            {
+                return Err(invalid());
             }
             match node.kind {
                 NodeKind::Start => {
@@ -776,10 +769,10 @@ impl GraphDocument {
             if !valid_id(&edge.id) || !edge_ids.insert(edge.id.as_str()) {
                 return Err(invalid());
             }
-            if let Some(label) = &edge.label {
-                if !valid_label(label) {
-                    return Err(invalid());
-                }
+            if let Some(label) = &edge.label
+                && !valid_label(label)
+            {
+                return Err(invalid());
             }
             if let Some(config) = &edge.config {
                 check_object_config(config)?;
@@ -1963,8 +1956,7 @@ mod tests {
     }
 
     fn with_config(config: &str) -> String {
-        let mut configured =
-            String::from("{\"id\":\"t\",\"kind\":\"task\",\"config\":");
+        let mut configured = String::from("{\"id\":\"t\",\"kind\":\"task\",\"config\":");
         configured.push_str(config);
         configured.push('}');
         valid()

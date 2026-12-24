@@ -12,7 +12,7 @@
 
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, pin::Pin};
+use std::{collections::HashSet, future::Future, pin::Pin};
 
 pub type RoutingFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
@@ -126,9 +126,18 @@ fn parse_js_number(text: &str) -> Option<f64> {
     if trimmed.is_empty() {
         return Some(0.0);
     }
-    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0b", 2), ("0B", 2), ("0o", 8), ("0O", 8)] {
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0b", 2),
+        ("0B", 2),
+        ("0o", 8),
+        ("0O", 8),
+    ] {
         if let Some(digits) = trimmed.strip_prefix(prefix) {
-            return i64::from_str_radix(digits, radix).ok().map(|value| value as f64);
+            return i64::from_str_radix(digits, radix)
+                .ok()
+                .map(|value| value as f64);
         }
     }
     let (sign, digits) = match trimmed.strip_prefix('-') {
@@ -306,10 +315,7 @@ pub trait RoutingPorts: Send {
         after: &'a str,
         query: &'a RoutingQuery,
     ) -> RoutingFuture<'a, Vec<RoutingRow>>;
-    fn company_authority<'a>(
-        &'a mut self,
-        actor: &'a RoutingActor,
-    ) -> RoutingFuture<'a, bool>;
+    fn company_authority<'a>(&'a mut self, actor: &'a RoutingActor) -> RoutingFuture<'a, bool>;
     fn flow_access<'a>(
         &'a mut self,
         actor: &'a RoutingActor,
@@ -365,6 +371,7 @@ pub async fn routing_attention(
     require_routing_manager(ports, actor).await?;
     let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
     let mut items = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut after = query.after.clone();
     let mut exhausted = false;
     while !exhausted && items.len() <= limit {
@@ -373,12 +380,19 @@ pub async fn routing_attention(
             break;
         }
         let page_len = rows.len();
+        let cursor_before = after.clone();
+        let mut last_id: Option<String> = None;
         for row in rows {
-            after.clone_from(&row.id);
+            let id = row.id.clone();
+            after.clone_from(&id);
+            last_id = Some(id.clone());
+            if !seen.insert(id.clone()) {
+                continue;
+            }
             if row.archived {
                 continue;
             }
-            match ports.flow_access(actor, query.kind, &after).await {
+            match ports.flow_access(actor, query.kind, &id).await {
                 Ok(()) => {}
                 Err(error) if skipped(&error) => continue,
                 Err(error) => return Err(error),
@@ -390,12 +404,12 @@ pub async fn routing_attention(
             {
                 continue;
             }
-            let flow = ports.resolve_flow(actor, query.kind, &after).await?;
+            let flow = ports.resolve_flow(actor, query.kind, &id).await?;
             if !flow.can_manage || flow.blocker.is_empty() {
                 continue;
             }
             items.push(RoutingItem {
-                id: after.clone(),
+                id: id.clone(),
                 kind: query.kind.as_str().to_owned(),
                 title: row.display_title(),
                 state: flow.state,
@@ -409,7 +423,7 @@ pub async fn routing_attention(
                 break;
             }
         }
-        exhausted = page_len < PAGE_SIZE;
+        exhausted = page_len < PAGE_SIZE || last_id.as_deref() == Some(cursor_before.as_str());
     }
     let more = items.len() > limit;
     let visible: Vec<RoutingItem> = items.into_iter().take(limit).collect();
@@ -437,7 +451,11 @@ mod tests {
     fn query_defaults_and_coercion_match_the_schema() {
         assert_eq!(
             RoutingQuery::parse(&json!({})).unwrap(),
-            RoutingQuery { kind: FlowKind::Expense, after: String::new(), limit: 25 }
+            RoutingQuery {
+                kind: FlowKind::Expense,
+                after: String::new(),
+                limit: 25
+            }
         );
         assert_eq!(
             RoutingQuery::parse(&json!({"kind": "invoice", "after": "abc", "limit": "10"}))
@@ -446,12 +464,23 @@ mod tests {
             10
         );
         assert_eq!(
-            RoutingQuery::parse(&json!({"limit": "0x10"})).unwrap().limit,
+            RoutingQuery::parse(&json!({"limit": "0x10"}))
+                .unwrap()
+                .limit,
             16
         );
-        for limit in [json!(0), json!(51), json!(1.5), json!("many"), json!(null), json!("")] {
+        for limit in [
+            json!(0),
+            json!(51),
+            json!(1.5),
+            json!("many"),
+            json!(null),
+            json!(""),
+        ] {
             assert_eq!(
-                RoutingQuery::parse(&json!({ "limit": limit })).unwrap_err().code,
+                RoutingQuery::parse(&json!({ "limit": limit }))
+                    .unwrap_err()
+                    .code,
                 "ROUTING_QUERY_INVALID"
             );
         }
@@ -498,6 +527,8 @@ mod tests {
         access: HashMap<String, FailureKind>,
         flows: HashMap<String, RoutingFlow>,
         authority_calls: usize,
+        access_calls: HashMap<String, usize>,
+        resolve_calls: HashMap<String, usize>,
         seen_after: Vec<String>,
     }
 
@@ -538,9 +569,11 @@ mod tests {
             _kind: FlowKind,
             id: &'a str,
         ) -> RoutingFuture<'a, ()> {
-            let error = self.access.get(id).map(|kind| {
-                BusinessError::new(kind.clone(), "FLOW_ACCESS", "The flow read was refused.")
-            });
+            *self.access_calls.entry(id.to_owned()).or_default() += 1;
+            let error = self
+                .access
+                .get(id)
+                .map(|kind| BusinessError::new(*kind, "FLOW_ACCESS", "The flow read was refused."));
             Box::pin(async move { error.map_or(Ok(()), Err) })
         }
         fn resolve_flow<'a>(
@@ -549,6 +582,7 @@ mod tests {
             _kind: FlowKind,
             id: &'a str,
         ) -> RoutingFuture<'a, RoutingFlow> {
+            *self.resolve_calls.entry(id.to_owned()).or_default() += 1;
             let flow = self
                 .flows
                 .get(id)
@@ -562,12 +596,19 @@ mod tests {
         RoutingActor::new("owner", "company", None, None)
     }
     fn row(id: &str) -> RoutingRow {
-        RoutingRow { id: id.into(), title: Some(format!("Document {id}")), ..Default::default() }
+        RoutingRow {
+            id: id.into(),
+            title: Some(format!("Document {id}")),
+            ..Default::default()
+        }
     }
 
     #[tokio::test]
     async fn manager_gate_and_query_order_match_ts() {
-        let mut ports = Scripted { authority: true, ..Scripted::default() };
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
         let error = routing_attention(
             &mut ports,
             &RoutingActor::new("owner", "company", Some("branch".into()), None),
@@ -580,11 +621,16 @@ mod tests {
         assert_eq!(error.kind, FailureKind::Forbidden);
 
         let mut ports = Scripted::default();
-        let error = routing_attention(&mut ports, &actor(), &json!({}), 1).await.unwrap_err();
+        let error = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "ROUTING_MANAGER_REQUIRED");
 
         // Invalid query fails before authority is read.
-        let mut ports = Scripted { authority: true, ..Scripted::default() };
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
         let error = routing_attention(&mut ports, &actor(), &json!({"limit": 0}), 1)
             .await
             .unwrap_err();
@@ -594,7 +640,10 @@ mod tests {
 
     #[tokio::test]
     async fn scan_skips_archived_denied_expense_claim_and_unmanaged() {
-        let mut ports = Scripted { authority: true, ..Scripted::default() };
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
         let mut archived = row("a-archived");
         archived.archived = true;
         let mut expense_claim = row("b-expense");
@@ -608,10 +657,18 @@ mod tests {
             row("f-clear"),
             row("g-blocked"),
         ]);
-        ports.access.insert("c-forbidden".into(), FailureKind::Forbidden);
-        ports.access.insert("d-missing".into(), FailureKind::NotFound);
-        ports.flows.insert("e-unmanaged".into(), Scripted::flow(false, "Hidden."));
-        ports.flows.insert("f-clear".into(), Scripted::flow(true, ""));
+        ports
+            .access
+            .insert("c-forbidden".into(), FailureKind::Forbidden);
+        ports
+            .access
+            .insert("d-missing".into(), FailureKind::NotFound);
+        ports
+            .flows
+            .insert("e-unmanaged".into(), Scripted::flow(false, "Hidden."));
+        ports
+            .flows
+            .insert("f-clear".into(), Scripted::flow(true, ""));
 
         let page = routing_attention(&mut ports, &actor(), &json!({"kind": "invoice"}), 7)
             .await
@@ -620,7 +677,10 @@ mod tests {
         assert_eq!(page.coverage, "named_flow");
         assert_eq!(page.checked_at, 7);
         assert_eq!(
-            page.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
             ["g-blocked"]
         );
         assert_eq!(page.items[0].title, "Document g-blocked");
@@ -633,16 +693,24 @@ mod tests {
 
     #[tokio::test]
     async fn scan_propagates_non_skip_access_errors() {
-        let mut ports = Scripted { authority: true, ..Scripted::default() };
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
         ports.pages.push_back(vec![row("a")]);
         ports.access.insert("a".into(), FailureKind::Unavailable);
-        let error = routing_attention(&mut ports, &actor(), &json!({}), 1).await.unwrap_err();
+        let error = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "FLOW_ACCESS");
     }
 
     #[tokio::test]
     async fn overflow_cursor_and_long_scan_match_ts() {
-        let mut ports = Scripted { authority: true, ..Scripted::default() };
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
         ports.pages.push_back(vec![row("a"), row("b"), row("c")]);
         let page = routing_attention(&mut ports, &actor(), &json!({"limit": 1}), 1)
             .await
@@ -652,7 +720,10 @@ mod tests {
         assert_eq!(page.next_after.as_deref(), Some("a"));
 
         // A full 100-row page of archived rows does not stop the scan.
-        let mut ports = Scripted { authority: true, ..Scripted::default() };
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
         let mut first: Vec<RoutingRow> = (0..100)
             .map(|index| {
                 let mut entry = row(&format!("{index:03}"));
@@ -662,9 +733,14 @@ mod tests {
             .collect();
         first.push(row("old-blocker"));
         ports.pages.push_back(first);
-        let page = routing_attention(&mut ports, &actor(), &json!({}), 1).await.unwrap();
+        let page = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap();
         assert_eq!(
-            page.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
             ["old-blocker"]
         );
         assert_eq!(ports.seen_after, ["", "old-blocker"]);
@@ -672,7 +748,10 @@ mod tests {
 
     #[tokio::test]
     async fn page_serializes_the_camel_case_wire_shape() {
-        let mut ports = Scripted { authority: true, ..Scripted::default() };
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
         ports.pages.push_back(vec![row("a")]);
         let page = routing_attention(&mut ports, &actor(), &json!({"limit": 1}), 9)
             .await
@@ -684,5 +763,69 @@ mod tests {
         assert_eq!(value["nextAfter"], serde_json::Value::Null);
         assert_eq!(value["items"][0]["recordVersion"], 3);
         assert_eq!(value["items"][0]["routeVersion"], 1);
+    }
+
+    #[tokio::test]
+    async fn replayed_rows_do_not_duplicate_visible_blockers() {
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
+        let mut first: Vec<RoutingRow> = (0..99)
+            .map(|index| {
+                let mut entry = row(&format!("f{index:03}"));
+                entry.archived = true;
+                entry
+            })
+            .collect();
+        first.push(row("m-blocker"));
+        ports.pages.push_back(first);
+        ports.pages.push_back(vec![row("m-blocker"), row("n-blocker"), row("n-blocker")]);
+        let page = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m-blocker", "n-blocker"]
+        );
+        assert_eq!(ports.access_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("n-blocker"), Some(&1));
+        assert_eq!(ports.seen_after, ["", "m-blocker"]);
+    }
+
+    #[tokio::test]
+    async fn full_page_repeated_cursor_terminates_on_last_row_without_duplicates() {
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
+        let mut first = vec![row("z-archived")];
+        first[0].archived = true;
+        for index in 1..99 {
+            let mut entry = row(&format!("f{index:03}"));
+            entry.archived = true;
+            first.push(entry);
+        }
+        first.push(row("m-blocker"));
+        ports.pages.push_back(first.clone());
+        ports.pages.push_back(first);
+        ports.pages.push_back(vec![row("zz-blocker")]);
+        let page = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m-blocker"]
+        );
+        assert_eq!(ports.access_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.seen_after, ["", "m-blocker"]);
     }
 }

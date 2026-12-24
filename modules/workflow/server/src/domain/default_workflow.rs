@@ -3,7 +3,9 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 pub const MAX_VERSION: i64 = 9_007_199_254_740_991;
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.encode_utf16().count() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 fn invalid() -> BusinessError {
@@ -307,6 +309,38 @@ mod tests {
             "DEFAULT_WORKFLOW_INVALID"
         );
         let current = selection("finance", "custom", 0, Origin::Published);
+        assert_eq!(
+            plan("finance", &Catalogue::default(), Some(&current))
+                .unwrap_err()
+                .code,
+            "DEFAULT_WORKFLOW_INVALID"
+        );
+    }
+
+    #[test]
+    fn rejects_whitespace_refs() {
+        for (product, workflow) in [
+            ("fin ance", "approve"),
+            (" finance", "approve"),
+            ("finance", " approve"),
+            ("finance", "approve "),
+            ("finance", "ap prove"),
+        ] {
+            assert_eq!(
+                WorkflowDefault::new(product, workflow, 1)
+                    .unwrap_err()
+                    .code,
+                "DEFAULT_WORKFLOW_INVALID",
+                "{product:?} {workflow:?}"
+            );
+        }
+        assert_eq!(
+            plan("fin ance", &Catalogue::default(), None)
+                .unwrap_err()
+                .code,
+            "DEFAULT_WORKFLOW_INVALID"
+        );
+        let current = selection("finance", " approve", 1, Origin::Published);
         assert_eq!(
             plan("finance", &Catalogue::default(), Some(&current))
                 .unwrap_err()

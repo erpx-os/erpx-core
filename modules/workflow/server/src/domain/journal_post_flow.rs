@@ -40,3 +40,90 @@ pub fn select_journal_primary<'a>(
     }
     Ok(primary)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(user_id: &str) -> JournalFlowCandidate {
+        JournalFlowCandidate {
+            user_id: user_id.to_owned(),
+            name: user_id.to_owned(),
+            team_name: "Finance".to_owned(),
+        }
+    }
+
+    #[test]
+    fn ineligible_saved_primary_never_falls_through_to_sole_candidate() {
+        let candidates = [cand("user-b")];
+        let error = select_journal_primary(&candidates, Some("user-a"), None, "user-b", true)
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "FLOW_PRIMARY_REQUIRED");
+    }
+
+    #[test]
+    fn ineligible_default_primary_never_falls_through_to_sole_candidate() {
+        let candidates = [cand("user-b")];
+        let error = select_journal_primary(&candidates, None, Some("user-a"), "user-b", true)
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "FLOW_PRIMARY_REQUIRED");
+    }
+
+    #[test]
+    fn saved_primary_takes_precedence_over_default() {
+        let candidates = [cand("user-a"), cand("user-b")];
+        let primary = select_journal_primary(
+            &candidates,
+            Some("user-a"),
+            Some("user-b"),
+            "user-a",
+            true,
+        )
+        .unwrap();
+        assert_eq!(primary.user_id, "user-a");
+    }
+
+    #[test]
+    fn sole_candidate_auto_selected_only_when_unnamed() {
+        let candidates = [cand("user-a")];
+        let primary =
+            select_journal_primary(&candidates, None, None, "user-a", true).unwrap();
+        assert_eq!(primary.user_id, "user-a");
+    }
+
+    #[test]
+    fn multiple_candidates_without_selection_conflict() {
+        let candidates = [cand("user-a"), cand("user-b")];
+        let error =
+            select_journal_primary(&candidates, None, None, "user-a", true).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "FLOW_PRIMARY_REQUIRED");
+    }
+
+    #[test]
+    fn actor_mismatch_is_forbidden() {
+        let candidates = [cand("user-a"), cand("user-b")];
+        let error = select_journal_primary(&candidates, Some("user-a"), None, "user-b", true)
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FLOW_PRIMARY_REQUIRED");
+    }
+
+    #[test]
+    fn actor_without_participation_is_forbidden() {
+        let candidates = [cand("user-a")];
+        let error = select_journal_primary(&candidates, Some("user-a"), None, "user-a", false)
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FLOW_PRIMARY_REQUIRED");
+    }
+
+    #[test]
+    fn no_candidates_conflict() {
+        let error = select_journal_primary(&[], None, None, "user-a", true).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "FLOW_PRIMARY_REQUIRED");
+    }
+}

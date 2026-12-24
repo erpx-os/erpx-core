@@ -370,7 +370,9 @@ fn value_has_subflow(value: &Value, depth: usize) -> bool {
             });
             pinned
                 || marked
-                || fields.values().any(|item| value_has_subflow(item, depth + 1))
+                || fields
+                    .values()
+                    .any(|item| value_has_subflow(item, depth + 1))
         }
         _ => false,
     }
@@ -403,7 +405,7 @@ fn benign_word(word: &str) -> bool {
     BENIGN_TAIL.contains(&word)
         || word
             .strip_suffix('s')
-            .map_or(false, |stem| BENIGN_TAIL.contains(&stem))
+            .is_some_and(|stem| BENIGN_TAIL.contains(&stem))
 }
 
 fn token_key(norm: &str) -> bool {
@@ -438,9 +440,7 @@ fn parts(key: &str) -> Vec<String> {
         }
         if ch.is_uppercase() && !cur.is_empty() {
             let prev = chars[index - 1];
-            let next_lower = chars
-                .get(index + 1)
-                .map_or(false, |next| next.is_lowercase());
+            let next_lower = chars.get(index + 1).is_some_and(|next| next.is_lowercase());
             if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
                 out.push(cur.to_lowercase());
                 cur.clear();
@@ -752,7 +752,7 @@ fn runtime_key(key: &str) -> bool {
             return true;
         }
         if seg == "current"
-            && rest.first().map_or(false, |word| stem(word) == "node")
+            && rest.first().is_some_and(|word| stem(word) == "node")
             && (rest.len() == 1 || !rest[1..].iter().all(|word| benign_tail(stem(word))))
         {
             return true;
@@ -978,10 +978,7 @@ fn runtime_key(key: &str) -> bool {
             if !tail.is_empty() && !benign_tail(stem(tail)) {
                 return true;
             }
-            if tail.is_empty()
-                && pos > 0
-                && !benign_rest
-                && !matches!(seg, "release" | "accompany")
+            if tail.is_empty() && pos > 0 && !benign_rest && !matches!(seg, "release" | "accompany")
             {
                 return true;
             }
@@ -1250,15 +1247,16 @@ fn decode_key(raw: &str) -> Option<String> {
                     b't' => out.push('\t'),
                     b'u' => {
                         let hex = |at: usize| -> Option<u32> {
-                            u32::from_str_radix(std::str::from_utf8(bytes.get(at..at + 4)?).ok()?, 16)
-                                .ok()
+                            u32::from_str_radix(
+                                std::str::from_utf8(bytes.get(at..at + 4)?).ok()?,
+                                16,
+                            )
+                            .ok()
                         };
                         let code = hex(i + 1)?;
                         i += 4;
                         if (0xd800..0xdc00).contains(&code) {
-                            if bytes.get(i + 1) != Some(&b'\\')
-                                || bytes.get(i + 2) != Some(&b'u')
-                            {
+                            if bytes.get(i + 1) != Some(&b'\\') || bytes.get(i + 2) != Some(&b'u') {
                                 return None;
                             }
                             let low = hex(i + 3)?;
@@ -1266,8 +1264,7 @@ fn decode_key(raw: &str) -> Option<String> {
                                 return None;
                             }
                             i += 6;
-                            let combined =
-                                0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                            let combined = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
                             out.push(char::from_u32(combined)?);
                         } else if (0xdc00..0xe000).contains(&code) {
                             return None;
@@ -1309,14 +1306,14 @@ fn check_unique_keys(text: &str) -> Result<(), BusinessError> {
                         _ => end += 1,
                     }
                 }
-                if let Some(KeyFrame::Object { keys, expecting }) = stack.last_mut() {
-                    if *expecting {
-                        let key = decode_key(&text[start..end]).ok_or_else(invalid)?;
-                        if !keys.insert(key) {
-                            return Err(invalid());
-                        }
-                        *expecting = false;
+                if let Some(KeyFrame::Object { keys, expecting }) = stack.last_mut()
+                    && *expecting
+                {
+                    let key = decode_key(&text[start..end]).ok_or_else(invalid)?;
+                    if !keys.insert(key) {
+                        return Err(invalid());
                     }
+                    *expecting = false;
                 }
                 i = end + 1;
             }
@@ -1486,7 +1483,10 @@ fn check_config_keys(
                 if activation_key(key) {
                     return Err(activation());
                 }
-                if secret_key(key) || secret_value(key) || denied.contains(&key_norm(key)) {
+                if secret_key(key)
+                    || secret_value(key)
+                    || denied.contains(&key_norm(key))
+                {
                     return Err(secret());
                 }
                 check_config_keys(item, denied, depth + 1, endpoint || endpoint_key(key))?;
@@ -1572,17 +1572,29 @@ fn canonical_permissions(mut permissions: Vec<String>) -> Result<Vec<String>, Bu
     Ok(permissions)
 }
 
+struct CapabilityArgs<'a> {
+    node_id: &'a str,
+    owner: FlowKind,
+    action: &'a str,
+    schema_version: u32,
+    permissions: Vec<String>,
+    separate_approver: bool,
+    fields: Vec<String>,
+    output_fields: Vec<String>,
+}
+
 impl TemplateCapability {
-    fn new(
-        node_id: &str,
-        owner: FlowKind,
-        action: &str,
-        schema_version: u32,
-        permissions: Vec<String>,
-        separate_approver: bool,
-        fields: Vec<String>,
-        output_fields: Vec<String>,
-    ) -> Result<Self, BusinessError> {
+    fn new(args: CapabilityArgs<'_>) -> Result<Self, BusinessError> {
+        let CapabilityArgs {
+            node_id,
+            owner,
+            action,
+            schema_version,
+            permissions,
+            separate_approver,
+            fields,
+            output_fields,
+        } = args;
         if !valid_id(node_id) || !valid_id(action) || schema_version == 0 {
             return Err(invalid());
         }
@@ -1636,16 +1648,16 @@ impl TryFrom<RawCapability> for TemplateCapability {
 
     fn try_from(raw: RawCapability) -> Result<Self, BusinessError> {
         let owner = FlowKind::parse(&raw.owner).ok_or_else(invalid)?;
-        Self::new(
-            &raw.node_id,
+        Self::new(CapabilityArgs {
+            node_id: &raw.node_id,
             owner,
-            &raw.action,
-            raw.schema_version,
-            raw.permissions,
-            raw.separate_approver,
-            raw.fields,
-            raw.output_fields,
-        )
+            action: &raw.action,
+            schema_version: raw.schema_version,
+            permissions: raw.permissions,
+            separate_approver: raw.separate_approver,
+            fields: raw.fields,
+            output_fields: raw.output_fields,
+        })
     }
 }
 
@@ -1742,17 +1754,17 @@ impl GraphTemplate {
             return Err(secret());
         }
         for node in &self.document.nodes {
-            if let Some(label) = &node.label {
-                if secret_value(label) {
-                    return Err(secret());
-                }
+            if let Some(label) = &node.label
+                && secret_value(label)
+            {
+                return Err(secret());
             }
         }
         for edge in &self.document.edges {
-            if let Some(label) = &edge.label {
-                if secret_value(label) {
-                    return Err(secret());
-                }
+            if let Some(label) = &edge.label
+                && secret_value(label)
+            {
+                return Err(secret());
             }
         }
         let mut expected: HashSet<&str> = HashSet::new();
@@ -1878,16 +1890,16 @@ pub fn export_template(
         .map_err(|error| action_error(error, false))?;
     let mut capabilities = Vec::with_capacity(compiled.actions().len());
     for action in compiled.actions() {
-        capabilities.push(TemplateCapability::new(
-            action.node_id(),
-            action.owner(),
-            action.action(),
-            action.schema_version(),
-            action.published().permissions().to_vec(),
-            action.published().requires_separate_approver(),
-            action.fields().to_vec(),
-            action.output_fields().to_vec(),
-        )?);
+        capabilities.push(TemplateCapability::new(CapabilityArgs {
+            node_id: action.node_id(),
+            owner: action.owner(),
+            action: action.action(),
+            schema_version: action.schema_version(),
+            permissions: action.published().permissions().to_vec(),
+            separate_approver: action.published().requires_separate_approver(),
+            fields: action.fields().to_vec(),
+            output_fields: action.output_fields().to_vec(),
+        })?);
     }
     capabilities.sort_by(|left, right| left.node_id.cmp(&right.node_id));
     let template = GraphTemplate {
@@ -1988,8 +2000,7 @@ pub fn import_template(
             }
         }
         if let Some(source) = catalogue.published(claimed_owner, capability.action()) {
-            let permissions_match = source.permissions().len()
-                == capability.permissions().len()
+            let permissions_match = source.permissions().len() == capability.permissions().len()
                 && capability
                     .permissions()
                     .iter()
@@ -3174,10 +3185,13 @@ mod tests {
             "GRAPH_TEMPLATE_SECRET_REJECTED"
         );
         let mut value = value_of(&template);
-        value["document"]["nodes"][1].as_object_mut().unwrap().insert(
-            "config".to_owned(),
-            json!({ "Ab3dEf6hIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOp": 1 }),
-        );
+        value["document"]["nodes"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "config".to_owned(),
+                json!({ "Ab3dEf6hIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOp": 1 }),
+            );
         assert_eq!(
             import_code(&text_of(&value), &cat, &remaps),
             "GRAPH_TEMPLATE_SECRET_REJECTED"
@@ -3479,8 +3493,7 @@ mod tests {
         let mut value = value_of(&template);
         value["capabilities"][0]["owner"] = json!("leave");
         value["capabilities"][0]["action"] = json!("approve");
-        value["capabilities"][0]["permissions"] =
-            json!(["expense.approve", "expense.audit"]);
+        value["capabilities"][0]["permissions"] = json!(["expense.approve", "expense.audit"]);
         value["capabilities"][0]["separateApprover"] = json!(false);
         assert_eq!(
             import_code(&text_of(&value), &cat, &remaps),
@@ -3683,10 +3696,7 @@ mod tests {
         value["document"]["edges"][0]
             .as_object_mut()
             .unwrap()
-            .insert(
-                "config".to_owned(),
-                json!({ "executionKey": "run-9" }),
-            );
+            .insert("config".to_owned(), json!({ "executionKey": "run-9" }));
         assert_eq!(
             import_code(&text_of(&value), &cat, &remaps),
             "GRAPH_TEMPLATE_ACTIVATION_REJECTED"
@@ -3728,9 +3738,7 @@ mod tests {
         let mut doc = document();
         doc.nodes[2].config =
             Some(json!({ "executionCount": 1, "conditionId": "route-1", "checkpointtype": "x" }));
-        assert!(
-            export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok()
-        );
+        assert!(export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok());
     }
 
     #[test]

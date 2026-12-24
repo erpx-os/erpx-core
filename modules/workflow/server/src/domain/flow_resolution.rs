@@ -2358,9 +2358,11 @@ mod tests {
                 ("requester_user_id", "owner"),
                 ("assignee_user_id", "worker"),
             ]);
-            let mut inputs = DefinitionInputs::default();
-            inputs.handler_ids = vec!["worker".into()];
-            inputs.lead_ids = vec!["lead".into()];
+            let inputs = DefinitionInputs {
+                handler_ids: vec!["worker".into()],
+                lead_ids: vec!["lead".into()],
+                ..DefinitionInputs::default()
+            };
             let resolved = definitions(FlowKind::Request, &request, &inputs).unwrap();
             assert_eq!(resolved.current, expected_current, "{state}");
             assert_eq!(resolved.terminal, expected_terminal, "{state}");
@@ -3454,10 +3456,12 @@ mod tests {
             ("requester_user_id", "owner-user"),
             ("company_id", "company"),
         ]);
-        let mut inputs = DefinitionInputs::default();
-        inputs.request_team_name = Some("Facilities".to_owned());
-        inputs.handler_ids = vec!["member-user".into()];
-        inputs.lead_ids = vec!["lead-user".into()];
+        let inputs = DefinitionInputs {
+            request_team_name: Some("Facilities".to_owned()),
+            handler_ids: vec!["member-user".into()],
+            lead_ids: vec!["lead-user".into()],
+            ..DefinitionInputs::default()
+        };
         let resolved = definitions(FlowKind::Request, &row, &inputs).unwrap();
         assert_eq!(
             step_named(&resolved.steps, "queued").team_name.as_deref(),
@@ -3507,20 +3511,22 @@ mod tests {
             ("completion_approvers_json", "[]"),
             ("company_id", "company"),
         ]);
-        let mut inputs = DefinitionInputs::default();
-        inputs.instance_phase = Some("start".to_owned());
-        inputs.instance_current_step = Some(0);
-        inputs.approval_steps = vec![ApprovalStepFact {
-            stage: Some("department_approval".to_owned()),
-            ordinal: 0,
-            approver_user_id: "mgr-user".into(),
-            state: "pending".into(),
-            authority: None,
-            has_approver_pool: false,
-            snapshot_spending_policy: false,
-            has_department_policy: true,
-            personal_approver: true,
-        }];
+        let inputs = DefinitionInputs {
+            instance_phase: Some("start".to_owned()),
+            instance_current_step: Some(0),
+            approval_steps: vec![ApprovalStepFact {
+                stage: Some("department_approval".to_owned()),
+                ordinal: 0,
+                approver_user_id: "mgr-user".into(),
+                state: "pending".into(),
+                authority: None,
+                has_approver_pool: false,
+                snapshot_spending_policy: false,
+                has_department_policy: true,
+                personal_approver: true,
+            }],
+            ..DefinitionInputs::default()
+        };
         let resolved = definitions(FlowKind::StaffTask, &task_row, &inputs).unwrap();
         assert_eq!(
             step_named(&resolved.steps, "start_0").action,

@@ -488,11 +488,11 @@ fn validate_field_access(
     if field_name.len() > limits.max_text_length {
         return Err(GraphConditionError::LimitExceeded("text"));
     }
-    if let Some(policy) = policy {
-        if policy.denied_fields.contains(field_name) || !policy.allowed_fields.contains(field_name)
-        {
-            return Err(GraphConditionError::FieldDenied(field_name.to_string()));
-        }
+    if let Some(policy) = policy
+        && (policy.denied_fields.contains(field_name)
+            || !policy.allowed_fields.contains(field_name))
+    {
+        return Err(GraphConditionError::FieldDenied(field_name.to_string()));
     }
     Ok(())
 }
@@ -501,10 +501,10 @@ fn validate_value_text(
     value: &ConditionValue,
     limits: &ConditionLimits,
 ) -> Result<(), GraphConditionError> {
-    if let ConditionValue::Text(text) = value {
-        if text.len() > limits.max_text_length {
-            return Err(GraphConditionError::LimitExceeded("text"));
-        }
+    if let ConditionValue::Text(text) = value
+        && text.len() > limits.max_text_length
+    {
+        return Err(GraphConditionError::LimitExceeded("text"));
     }
     Ok(())
 }

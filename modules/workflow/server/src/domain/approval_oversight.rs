@@ -349,6 +349,25 @@ fn increasing(values: impl Iterator<Item = i64>) -> bool {
     true
 }
 
+fn covers_scope(
+    actor: &ApprovalOversightActor,
+    branch_id: &Option<String>,
+    department_id: &Option<String>,
+) -> bool {
+    match actor.scope_kind.as_str() {
+        "holding" => actor.branch_id.is_none() && actor.department_id.is_none(),
+        "branch" => match (&actor.branch_id, branch_id) {
+            (Some(actor_branch), Some(row_branch)) => actor_branch.as_str() == row_branch,
+            _ => false,
+        },
+        "department" => match (&actor.department_id, department_id) {
+            (Some(actor_dept), Some(row_dept)) => actor_dept.as_str() == row_dept,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn validate_queue(
     rows: Vec<ApprovalQueueRow>,
     actor: &ApprovalOversightActor,
@@ -360,6 +379,7 @@ pub fn validate_queue(
     let mut records = BTreeSet::new();
     for row in &rows {
         if row.company_id != actor.company_id.as_str()
+            || !covers_scope(actor, &row.branch_id, &row.department_id)
             || !valid_identifier(&row.id)
             || !valid_kind(&row.record_type)
             || !valid_identifier(&row.record_id)
@@ -394,6 +414,7 @@ fn validate_instance(
     query: &ApprovalEvidenceQuery,
 ) -> Result<(), BusinessError> {
     if instance.company_id != actor.company_id.as_str()
+        || !covers_scope(actor, &instance.branch_id, &instance.department_id)
         || instance.record_type != query.kind.as_str()
         || instance.record_id != query.record_id
         || !valid_identifier(&instance.id)
@@ -778,5 +799,69 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "APPROVAL_EVIDENCE_SOURCE_INVALID");
+    }
+
+    fn scoped_row(branch_id: Option<&str>, department_id: Option<&str>) -> ApprovalQueueRow {
+        ApprovalQueueRow {
+            id: "approval-1".into(),
+            company_id: "company-a".into(),
+            branch_id: branch_id.map(str::to_owned),
+            department_id: department_id.map(str::to_owned),
+            record_type: "expense".into(),
+            record_id: "expense-1".into(),
+            state: "pending".into(),
+            blocked_reason: None,
+            version: 1,
+            created_at: 100,
+        }
+    }
+
+    #[test]
+    fn out_of_scope_queue_and_evidence_are_rejected() {
+        let mut branch_actor = oversight_actor();
+        branch_actor.scope_kind = "branch".into();
+        branch_actor.branch_id = Some(RecordId::new("branch-1").unwrap());
+        assert!(validate_queue(vec![scoped_row(Some("branch-1"), None)], &branch_actor).is_ok());
+        assert_eq!(
+            validate_queue(vec![scoped_row(Some("branch-2"), None)], &branch_actor)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+        assert_eq!(
+            validate_queue(vec![scoped_row(None, None)], &branch_actor)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+
+        let mut dept_actor = oversight_actor();
+        dept_actor.scope_kind = "department".into();
+        dept_actor.department_id = Some(RecordId::new("dept-1").unwrap());
+        assert!(
+            validate_queue(vec![scoped_row(Some("branch-9"), Some("dept-1"))], &dept_actor)
+                .is_ok()
+        );
+        assert_eq!(
+            validate_queue(vec![scoped_row(Some("branch-9"), Some("dept-2"))], &dept_actor)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+
+        assert!(validate_queue(vec![scoped_row(Some("branch-2"), Some("dept-2"))], &oversight_actor()).is_ok());
+
+        let query = ApprovalEvidenceQuery::new("expense", "expense-1").unwrap();
+        let mut foreign_branch = actor_bearing_evidence("company-a");
+        foreign_branch.instance.branch_id = Some("branch-2".into());
+        assert_eq!(
+            validate_evidence(foreign_branch, &branch_actor, &query)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+        let mut own_branch = actor_bearing_evidence("company-a");
+        own_branch.instance.branch_id = Some("branch-1".into());
+        assert!(validate_evidence(own_branch, &branch_actor, &query).is_ok());
     }
 }

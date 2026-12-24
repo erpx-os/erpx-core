@@ -59,6 +59,25 @@ pub fn superior_by_level(assigned_level: Option<i64>, reviewer_level: Option<i64
     }
 }
 
+pub fn same_company(context: &StaffStepOverrideContext, actor: &StaffStepOverrideActor) -> bool {
+    !context.company_id.is_empty() && context.company_id == actor.company_id
+}
+
+pub fn scope_matches(
+    scope_kind: &str,
+    scope_node_id: Option<&str>,
+    context: &StaffStepOverrideContext,
+) -> bool {
+    match scope_kind {
+        "holding" => true,
+        "branch" => scope_node_id.is_some() && scope_node_id == context.branch_id.as_deref(),
+        "department" => {
+            scope_node_id.is_some() && scope_node_id == context.department_id.as_deref()
+        }
+        _ => false,
+    }
+}
+
 /// Retained independence refusal: requester or preparer (truthy ids
 /// only) resolves to the reviewer's person.
 pub fn independent_of_request(
@@ -80,6 +99,26 @@ pub fn independent_of_request(
 mod tests {
     use super::*;
 
+    fn ctx(company: &str) -> StaffStepOverrideContext {
+        StaffStepOverrideContext {
+            company_id: company.into(),
+            branch_id: Some("branch-1".into()),
+            department_id: Some("dept-1".into()),
+            requester_user_id: "requester-1".into(),
+            preparer_user_id: None,
+            assigned_user_id: "assigned-1".into(),
+        }
+    }
+
+    fn act(company: &str) -> StaffStepOverrideActor {
+        StaffStepOverrideActor {
+            company_id: company.into(),
+            user_id: "reviewer-1".into(),
+            role: "manager".into(),
+            assignment_id: "a-1".into(),
+        }
+    }
+
     fn person(user: &str, person_id: &str, level: Option<i64>) -> StaffOverridePersonFact {
         StaffOverridePersonFact {
             person_id: person_id.into(),
@@ -98,6 +137,22 @@ mod tests {
         assert!(!superior_by_level(Some(3), Some(0)));
         assert!(!superior_by_level(None, Some(1)));
         assert!(!superior_by_level(Some(3), None));
+    }
+
+    #[test]
+    fn mismatched_company_or_branch_scope_is_rejected() {
+        assert!(same_company(&ctx("company-1"), &act("company-1")));
+        assert!(!same_company(&ctx("company-1"), &act("company-2")));
+        assert!(!same_company(&ctx(""), &act("")));
+        let context = ctx("company-1");
+        assert!(scope_matches("holding", None, &context));
+        assert!(scope_matches("branch", Some("branch-1"), &context));
+        assert!(!scope_matches("branch", Some("branch-2"), &context));
+        assert!(!scope_matches("branch", None, &context));
+        assert!(scope_matches("department", Some("dept-1"), &context));
+        assert!(!scope_matches("department", Some("dept-2"), &context));
+        assert!(!scope_matches("department", None, &context));
+        assert!(!scope_matches("unknown", Some("branch-1"), &context));
     }
 
     #[test]
