@@ -10,7 +10,10 @@ pub fn from_search(search: &str) -> bool {
     search
         .trim_start_matches('?')
         .split('&')
-        .any(|pair| pair == "example=1" || pair == "example=true")
+        .any(|pair| {
+            pair.strip_prefix("example=")
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        })
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -131,6 +134,23 @@ fn retry_step(failed: &Option<Step>) -> Option<Step> {
     failed.clone()
 }
 
+fn create_step(
+    title: &str,
+    body: &str,
+    audience_id: &str,
+    key: Option<String>,
+) -> Result<Step, String> {
+    match key {
+        Some(key) if !key.is_empty() => Ok(Step::Create {
+            title: title.trim().to_owned(),
+            body: body.trim().to_owned(),
+            audience_id: audience_id.trim().to_owned(),
+            key,
+        }),
+        _ => Err("create: invalid request: a valid posting key is required".to_owned()),
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Outcome {
     Listed(Vec<Notice>),
@@ -149,7 +169,17 @@ fn stored_selector() -> Option<String> {
     }
 }
 
-fn live_port() -> Arc<dyn AppsPort> {
+fn port_context(
+    held: Option<erpx_client::Context>,
+    fallback: Option<erpx_client::Context>,
+    denied: bool,
+) -> Option<erpx_client::Context> {
+    crate::select::resolve_context(held, fallback, denied)
+        .ok()
+        .flatten()
+}
+
+fn live_port() -> Option<Arc<dyn AppsPort>> {
     let stand = crate::select::stand("APPS");
     let mut inbox = erpx_client::HttpInbox::new(
         stand.base.clone(),
@@ -160,20 +190,21 @@ fn live_port() -> Arc<dyn AppsPort> {
     .with_requested_company(stored_selector());
     let denied = crate::select::bootstrap_denied(&mut inbox);
     let held = inbox.context().cloned();
+    let context = port_context(held, crate::select::context("APPS"), denied)?;
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
     let mut http = HttpAppsPort::new(
         stand.base,
         stand.slug,
         stand.headers,
         erpx_ui::live_transport(),
-    );
-    if let Some(context) =
-        crate::select::resolve_context(held, crate::select::context("APPS"), denied)
-            .ok()
-            .flatten()
-    {
-        http = http.with_context(context);
+    )
+    .with_context(context);
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
     }
-    Arc::new(http)
+    Some(Arc::new(http))
 }
 
 #[component]
@@ -190,8 +221,13 @@ pub fn ExampleRoot() -> Element {
 #[component]
 fn ExamplePage() -> Element {
     let port = use_signal(live_port);
-    let audience0 = port.read().company_audience().unwrap_or_default();
-    let mut intent = use_signal(|| Some(Step::List));
+    let has_port = port.read().is_some();
+    let audience0 = port
+        .read()
+        .clone()
+        .and_then(|opened| opened.company_audience())
+        .unwrap_or_default();
+    let mut intent = use_signal(|| if has_port { Some(Step::List) } else { None });
     let mut title = use_signal(String::new);
     let mut body = use_signal(String::new);
     let mut audience_id = use_signal(|| audience0.clone());
@@ -199,26 +235,28 @@ fn ExamplePage() -> Element {
     let mut steps = use_signal(Vec::<String>::new);
     let mut failed = use_signal(|| None::<Step>);
     let run = use_resource(move || async move {
-        let p = port.read().clone();
-        match intent.read().clone() {
-            Some(Step::List) => p
+        match (port.read().clone(), intent.read().clone()) {
+            (Some(p), Some(Step::List)) => p
                 .list_notices()
                 .await
                 .map(|page| Some(Outcome::Listed(page.items))),
-            Some(Step::Create {
-                title,
-                body,
-                audience_id,
-                key,
-            }) => p
+            (
+                Some(p),
+                Some(Step::Create {
+                    title,
+                    body,
+                    audience_id,
+                    key,
+                }),
+            ) => p
                 .publish_notice(&title, &body, NoticeAudience::Company, &audience_id, &key)
                 .await
                 .map(|receipt| Some(Outcome::Created(receipt))),
-            Some(Step::ReadBack { id, .. }) => p
+            (Some(p), Some(Step::ReadBack { id, .. })) => p
                 .get_notice(&id)
                 .await
                 .map(|notice| Some(Outcome::ReadBack(notice))),
-            None => Ok(None),
+            _ => Ok(None),
         }
     });
     use_effect(move || {
@@ -294,17 +332,32 @@ fn ExamplePage() -> Element {
         again.restart();
     };
     let create = move |_| {
-        let key = erpx_client::new_intent_nonce().unwrap_or_default();
+        let step = create_step(
+            &title.read(),
+            &body.read(),
+            &audience_id.read(),
+            erpx_client::new_intent_nonce(),
+        );
+        let step = match step {
+            Ok(step) => step,
+            Err(line) => {
+                steps.write().push(line);
+                return;
+            }
+        };
         failed.set(None);
-        intent.set(Some(Step::Create {
-            title: title.read().trim().to_owned(),
-            body: body.read().trim().to_owned(),
-            audience_id: audience_id.read().trim().to_owned(),
-            key,
-        }));
+        intent.set(Some(step));
         let mut again = run;
         again.restart();
     };
+    if port.read().is_none() {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Example sign in required",
+                h1 { "Sign in required" }
+                p { class: "fx-muted", "Sign in and choose a company workspace to open the example." }
+            }
+        };
+    }
     rsx! {
         section { class: "fx-card", aria_label: "Example read and write through Rust",
             h1 { "Example: reads and writes through Rust" }
@@ -407,8 +460,8 @@ fn ExamplePage() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Step, create_line, from_args, from_search, list_line, ready, retry_hint, retry_label,
-        retry_step, running_line, verdict_line,
+        Step, create_line, create_step, from_args, from_search, list_line, port_context, ready,
+        retry_hint, retry_label, retry_step, running_line, verdict_line,
     };
     use erpx_apps_product_ui::{AppsPort, HttpAppsPort, Notice, PostedNotice};
     use erpx_client::{Transport, TransportResponse};
@@ -510,11 +563,15 @@ mod tests {
     fn search_and_args_gate_the_example_page() {
         assert!(from_search("?example=1"));
         assert!(from_search("?product=finance&example=true"));
+        assert!(from_search("?example=TRUE"));
+        assert!(from_search("?example=True"));
         assert!(!from_search("?example=0"));
+        assert!(!from_search("?example=false"));
         assert!(!from_search("?product=finance"));
         assert!(!from_search(""));
         assert!(from_args(&["--example".to_owned()]));
         assert!(from_args(&["--example=true".to_owned()]));
+        assert!(from_args(&["--example=TRUE".to_owned()]));
         assert!(!from_args(&["--example=false".to_owned()]));
         assert!(!from_args(&["--product=finance".to_owned()]));
     }
@@ -699,6 +756,41 @@ mod tests {
     }
 
     #[test]
+    fn create_without_a_posting_key_fails_before_dispatch() {
+        let line = "create: invalid request: a valid posting key is required".to_owned();
+        assert_eq!(
+            create_step("Fixture title", "Fixture body", "company-1", None),
+            Err(line.clone())
+        );
+        assert_eq!(
+            create_step(
+                "Fixture title",
+                "Fixture body",
+                "company-1",
+                Some(String::new())
+            ),
+            Err(line)
+        );
+        assert_eq!(
+            create_step(
+                "  Fixture title  ",
+                "  Fixture body  ",
+                "  company-1  ",
+                Some("example-key-00000001".to_owned())
+            ),
+            Ok(Step::Create {
+                title: "Fixture title".to_owned(),
+                body: "Fixture body".to_owned(),
+                audience_id: "company-1".to_owned(),
+                key: "example-key-00000001".to_owned(),
+            })
+        );
+        let source = include_str!("example.rs");
+        let needle = concat!("new_intent_nonce().", "unwrap_or_default()");
+        assert!(!source.contains(needle));
+    }
+
+    #[test]
     fn retry_reuses_the_failed_step_verbatim() {
         let create = Step::Create {
             title: "Fixture title".to_owned(),
@@ -785,5 +877,65 @@ mod tests {
             .expect("bootstrap");
         let build = source.find("HttpAppsPort::new").expect("port build");
         assert!(boot < build);
+        let production = &source[..source.find("#[cfg(test)]").expect("tests")];
+        let resolve = production.find("port_context(held").expect("resolved context");
+        let gate = production.find("port.read().is_none()").expect("sign-in gate");
+        let create = production.find("fx-example-create-btn").expect("create button");
+        assert!(boot < resolve && resolve < build);
+        assert!(gate < create);
+        assert!(production.contains("Sign in required"));
+        assert!(production.contains("fn live_port() -> Option<Arc<dyn AppsPort>>"));
+        let actor = production
+            .find(".and_then(|work| work.user_id().map(str::to_owned))")
+            .expect("context user");
+        assert!(boot < resolve && resolve < actor && actor < build);
+        assert_eq!(
+            production.matches("inbox\n        .work_context()").count(),
+            1
+        );
+        assert_eq!(production.matches(".with_context_user(user_id)").count(), 1);
+        let stamp = production
+            .find(".with_context_user(user_id)")
+            .expect("context user stamp");
+        assert!(build < stamp);
+    }
+
+    #[test]
+    fn denied_or_contested_context_never_opens_the_example_port() {
+        let ctx = |company: &str, assignment: &str, revision: u64, version: u64| {
+            erpx_client::Context::new(company, assignment, revision, version, None, None)
+                .expect("context")
+        };
+        let live = ctx("co-acme", "as-7", 4, 2);
+        let fallback = ctx("co-acme", "as-7", 4, 2);
+        for closed in [
+            port_context(Some(live.clone()), Some(fallback.clone()), true),
+            port_context(None, Some(fallback.clone()), true),
+            port_context(Some(live.clone()), None, true),
+            port_context(None, None, true),
+            port_context(None, None, false),
+        ] {
+            assert_eq!(closed, None);
+        }
+        for contested in [
+            ctx("co-other", "as-7", 4, 2),
+            ctx("co-acme", "as-9", 4, 2),
+            ctx("co-acme", "as-7", 5, 2),
+            ctx("co-acme", "as-7", 4, 3),
+        ] {
+            assert_eq!(
+                port_context(Some(live.clone()), Some(contested.clone()), false),
+                None
+            );
+            assert_eq!(port_context(Some(contested), Some(live.clone()), false), None);
+        }
+        let agreed = port_context(Some(live.clone()), Some(fallback.clone()), false)
+            .expect("agreed context");
+        assert_eq!(agreed.company(), "co-acme");
+        assert_eq!(agreed.assignment(), "as-7");
+        assert_eq!(agreed.revision(), 4);
+        assert_eq!(agreed.assignment_version(), 2);
+        assert!(port_context(None, Some(fallback), false).is_some());
+        assert!(port_context(Some(live), None, false).is_some());
     }
 }
