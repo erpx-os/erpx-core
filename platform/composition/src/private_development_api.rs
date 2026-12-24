@@ -28767,6 +28767,18 @@ if !finance_payment_export_stub_targets.is_empty() {
                     CompanyId,
                     Arc<InventoryCountCommand<SharedClock>>,
                 )> = Vec::new();
+                let mut detail_backends: BTreeMap<
+                    String,
+                    Arc<InventoryDetailReadBackend<SharedClock>>,
+                > = BTreeMap::new();
+                let mut landed_cost_detail_backends: BTreeMap<
+                    String,
+                    Arc<InventoryLandedCostDetailBackend<SharedClock>>,
+                > = BTreeMap::new();
+                let mut reorder_read_backends: BTreeMap<
+                    String,
+                    Arc<crate::inventory_reorder_reads::InventoryReorderReadBackend>,
+                > = BTreeMap::new();
                 for company in companies {
                     targets.push(InventoryAvailabilityHttpTarget {
                         host: holding.host.clone(),
@@ -28779,20 +28791,17 @@ if !finance_payment_export_stub_targets.is_empty() {
                             clock: Arc::new(SharedClock(clock.clone())),
                         }),
                     });
-                    detail_targets.push(
-                        erpx_inventory_server::public::native_inventory_detail_reads::InventoryDetailReadTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            backend: Arc::new(InventoryDetailReadBackend {
-                                policy: config.policy.clone(),
-                                scopes: Arc::new(FieldServiceReadScopeHeaders),
-                                authorizer: authorizer.clone(),
-                                holding: holding_id.clone(),
-                                company: company.clone(),
-                                catalogue: catalogue.clone(),
-                                clock: Arc::new(SharedClock(clock.clone())),
-                            }),
-                        },
+                    detail_backends.insert(
+                        company.as_str().to_owned(),
+                        Arc::new(InventoryDetailReadBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FieldServiceReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding_id.clone(),
+                            company: company.clone(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                        }),
                     );
                     stock_targets.push(crate::inventory_stock_http::InventoryStockHttpTarget {
                         host: holding.host.clone(),
@@ -28872,35 +28881,27 @@ if !finance_payment_export_stub_targets.is_empty() {
                             clock: Arc::new(SharedClock(clock.clone())),
                         }),
                     });
-                    landed_cost_detail_targets.push(
-                        erpx_inventory_server::public::native_landed_cost_detail::LandedCostDetailTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            backend: Arc::new(InventoryLandedCostDetailBackend {
-                                policy: config.policy.clone(),
-                                scopes: Arc::new(FieldServiceReadScopeHeaders),
-                                authorizer: authorizer.clone(),
-                                holding: holding_id.clone(),
-                                company: company.clone(),
-                                catalogue: catalogue.clone(),
-                                clock: Arc::new(SharedClock(clock.clone())),
-                            }),
-                        },
+                    landed_cost_detail_backends.insert(
+                        company.as_str().to_owned(),
+                        Arc::new(InventoryLandedCostDetailBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FieldServiceReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding_id.clone(),
+                            company: company.clone(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                        }),
                     );
-                    reorder_read_targets.push(
-                        erpx_inventory_server::public::native_reorder_reads::ReorderReadTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            backend: Arc::new(
-                                crate::inventory_reorder_reads::InventoryReorderReadBackend {
-                                    policy: config.policy.clone(),
-                                    scopes: Arc::new(FieldServiceReadScopeHeaders),
-                                    authorizer: authorizer.clone(),
-                                    holding: holding_id.clone(),
-                                    company: company.clone(),
-                                },
-                            ),
-                        },
+                    reorder_read_backends.insert(
+                        company.as_str().to_owned(),
+                        Arc::new(crate::inventory_reorder_reads::InventoryReorderReadBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FieldServiceReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding_id.clone(),
+                            company: company.clone(),
+                        }),
                     );
                     reorder_targets.push(InventoryReorderHttpTarget {
                         host: holding.host.clone(),
@@ -28912,6 +28913,45 @@ if !finance_payment_export_stub_targets.is_empty() {
                             clock: Arc::new(SharedClock(clock.clone())),
                         }),
                     });
+                }
+                if !detail_backends.is_empty() {
+                    detail_targets.push(
+                        erpx_inventory_server::public::native_inventory_detail_reads::InventoryDetailReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            backend: Arc::new(InventoryDetailTenantDispatch {
+                                targets: TenantDispatch {
+                                    targets: detail_backends,
+                                },
+                            }),
+                        },
+                    );
+                }
+                if !landed_cost_detail_backends.is_empty() {
+                    landed_cost_detail_targets.push(
+                        erpx_inventory_server::public::native_landed_cost_detail::LandedCostDetailTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            backend: Arc::new(InventoryLandedCostDetailTenantDispatch {
+                                targets: TenantDispatch {
+                                    targets: landed_cost_detail_backends,
+                                },
+                            }),
+                        },
+                    );
+                }
+                if !reorder_read_backends.is_empty() {
+                    reorder_read_targets.push(
+                        erpx_inventory_server::public::native_reorder_reads::ReorderReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            backend: Arc::new(InventoryReorderTenantDispatch {
+                                targets: TenantDispatch {
+                                    targets: reorder_read_backends,
+                                },
+                            }),
+                        },
+                    );
                 }
                 transit_read_targets.push((
                     erpx_inventory_server::public::native_transit_reads::TransitTarget {
@@ -36680,6 +36720,203 @@ fn inventory_read_business(
         PgTransactionError::Persistence(_) => {
             BusinessError::new(FailureKind::Unavailable, code, message)
         }
+    }
+}
+
+struct TenantDispatch<B> {
+    targets: BTreeMap<String, Arc<B>>,
+}
+
+impl<B> TenantDispatch<B> {
+    fn select(&self, headers: &axum::http::HeaderMap) -> Result<Arc<B>, BusinessError> {
+        let requested =
+            erpx_identity_access_server::public::account_inbound_http::unique_request_header(
+                headers,
+                "x-erpx-context-company",
+            )?;
+        if let Some(company) = requested {
+            return match self.targets.get(company) {
+                Some(target) => Ok(target.clone()),
+                None if self.targets.is_empty() => Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                )),
+                None => Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "WORK_CONTEXT_CHANGED",
+                    "Your work role changed. Reload and review before submitting.",
+                )),
+            };
+        }
+        if self.targets.len() == 1 {
+            if let Some(target) = self.targets.values().next() {
+                return Ok(target.clone());
+            }
+        }
+        if self.targets.is_empty() {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ));
+        }
+        Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ))
+    }
+}
+
+struct InventoryDetailTenantDispatch {
+    targets: TenantDispatch<InventoryDetailReadBackend<SharedClock>>,
+}
+
+impl erpx_inventory_server::public::native_inventory_detail_reads::InventoryDetailReadHttpBackend
+    for InventoryDetailTenantDispatch
+{
+    fn availability<'a>(
+        &'a self,
+        request: &'a erpx_inventory_server::public::native_inventory_detail_reads::AvailabilityDetailHttpRequest<'a>,
+    ) -> erpx_inventory_server::public::native_inventory_detail_reads::AvailabilityDetailHttpFuture<'a>
+    {
+        Box::pin(async move {
+            let backend = self.targets.select(request.headers)?;
+            <InventoryDetailReadBackend<SharedClock> as erpx_inventory_server::public::native_inventory_detail_reads::InventoryDetailReadHttpBackend>::availability(
+                &backend, request,
+            )
+            .await
+        })
+    }
+
+    fn movement<'a>(
+        &'a self,
+        request: &'a erpx_inventory_server::public::native_inventory_detail_reads::MovementDetailHttpRequest<'a>,
+    ) -> erpx_inventory_server::public::native_inventory_detail_reads::MovementDetailHttpFuture<'a>
+    {
+        Box::pin(async move {
+            let backend = self.targets.select(request.headers)?;
+            <InventoryDetailReadBackend<SharedClock> as erpx_inventory_server::public::native_inventory_detail_reads::InventoryDetailReadHttpBackend>::movement(
+                &backend, request,
+            )
+            .await
+        })
+    }
+}
+
+struct InventoryLandedCostDetailTenantDispatch {
+    targets: TenantDispatch<InventoryLandedCostDetailBackend<SharedClock>>,
+}
+
+impl erpx_inventory_server::public::native_landed_cost_detail::InventoryLandedCostDetailHttpBackend
+    for InventoryLandedCostDetailTenantDispatch
+{
+    fn detail<'a>(
+        &'a self,
+        request: &'a erpx_inventory_server::public::native_landed_cost_detail::LandedCostDetailHttpRequest<'a>,
+    ) -> erpx_inventory_server::public::native_landed_cost_detail::LandedCostDetailHttpFuture<'a>
+    {
+        Box::pin(async move {
+            let backend = self.targets.select(request.headers)?;
+            <InventoryLandedCostDetailBackend<SharedClock> as erpx_inventory_server::public::native_landed_cost_detail::InventoryLandedCostDetailHttpBackend>::detail(
+                &backend, request,
+            )
+            .await
+        })
+    }
+}
+
+struct InventoryReorderTenantDispatch {
+    targets: TenantDispatch<crate::inventory_reorder_reads::InventoryReorderReadBackend>,
+}
+
+impl erpx_inventory_server::public::native_reorder_reads::InventoryReorderReadHttpBackend
+    for InventoryReorderTenantDispatch
+{
+    fn list<'a>(
+        &'a self,
+        request: &'a erpx_inventory_server::public::native_reorder_reads::ReorderReadHttpRequest<'a>,
+    ) -> erpx_inventory_server::public::native_reorder_reads::ReorderReadHttpFuture<'a> {
+        Box::pin(async move {
+            let backend = self.targets.select(request.headers)?;
+            <crate::inventory_reorder_reads::InventoryReorderReadBackend as erpx_inventory_server::public::native_reorder_reads::InventoryReorderReadHttpBackend>::list(
+                &backend, request,
+            )
+            .await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tenant_dispatch_tests {
+    use super::*;
+
+    fn dispatch() -> TenantDispatch<&'static str> {
+        TenantDispatch {
+            targets: BTreeMap::from([
+                ("co-1".to_owned(), Arc::new("co-1-target")),
+                ("co-2".to_owned(), Arc::new("co-2-target")),
+            ]),
+        }
+    }
+
+    fn headers(company: Option<&str>) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        if let Some(company) = company {
+            headers.insert(
+                "x-erpx-context-company",
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn tenant_dispatch_selects_hinted_company() {
+        let selected = dispatch()
+            .select(&headers(Some("co-2")))
+            .expect("hinted company");
+        assert_eq!(*selected, "co-2-target");
+    }
+
+    #[test]
+    fn tenant_dispatch_never_selects_first_without_hint() {
+        let error = dispatch()
+            .select(&headers(None))
+            .expect_err("multi-company selection requires a hint");
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn tenant_dispatch_rejects_unknown_company_hint() {
+        let error = dispatch()
+            .select(&headers(Some("co-unknown")))
+            .expect_err("unknown company hint");
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn tenant_dispatch_preserves_single_target_precedence() {
+        let single = TenantDispatch {
+            targets: BTreeMap::from([("co-1".to_owned(), Arc::new("co-1-target"))]),
+        };
+        let selected = single.select(&headers(None)).expect("single target");
+        assert_eq!(*selected, "co-1-target");
+    }
+
+    #[test]
+    fn tenant_dispatch_never_falls_back_to_single_target_on_unknown_company() {
+        let single = TenantDispatch {
+            targets: BTreeMap::from([("co-1".to_owned(), Arc::new("co-1-target"))]),
+        };
+        let error = single
+            .select(&headers(Some("co-unknown")))
+            .expect_err("explicit unknown company must not select the sole target");
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
     }
 }
 
