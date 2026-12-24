@@ -1929,3 +1929,221 @@ async fn assets_live_preventive_plan_dst_generation_round_trip() {
 }
 
 
+#[allow(dead_code)]
+#[path = "../../support/finance/maintenance-parts.rs"]
+mod settlement_facts901;
+struct M901Ids(u64);
+impl erpx_platform_shared_server::public::IdentifierSource for M901Ids {
+    fn next(&mut self) -> erpx_platform_shared_server::public::RecordId {
+        self.0 += 1;
+        erpx_platform_shared_server::public::RecordId::new(format!(
+            "assetssettle901-event-{}",
+            self.0
+        ))
+        .unwrap()
+    }
+}
+fn m901_cmd(
+    action: &str,
+    version: i64,
+    key: &str,
+) -> erpx_maintenance_server::public::work_commands::MaintenanceWorkCommand {
+    let mut value = serde_json::json!({"action":action,"expectedVersion":version,"reason":"Synthetic settlement evidence"});
+    if action == "complete" {
+        value["resultingCondition"] = "good".into();
+        value["evidence"] = "Synthetic completed work evidence".into();
+    }
+    erpx_maintenance_server::public::work_wire::normalize_maintenance_change(
+        &serde_json::to_vec(&value).unwrap(),
+    )
+    .unwrap()
+    .into_command(
+        erpx_platform_shared_server::public::CommandKey::new(key).unwrap(),
+        erpx_platform_shared_server::public::RecordId::new("work").unwrap(),
+    )
+}
+struct M901ReadSources;
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for M901ReadSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _: &'c mut sqlx::PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
+        'c,
+        (),
+        erpx_platform_shared_server::public::BusinessError,
+    > {
+        Box::pin(async { Ok(()) })
+    }
+}
+#[tokio::test]
+async fn assets_live_maintenance_spare_issue_posted_settlement_and_downtime_evidence() {
+    settlement_facts901::account::with_system(|system| async move {
+        let p = settlement_facts901::setup_parts(system).await;
+        sqlx::query("UPDATE maintenance_work_orders SET status='open' WHERE id='work'")
+            .execute(p.pool().raw())
+            .await
+            .unwrap();
+        let clock = p.reviewer.system.scenario.clock.clone();
+        p.reviewer
+            .authorizer
+            .execute_with_sources(
+                "acme.example.test",
+                p.reviewer.maker.clone(),
+                p.issuer_selection.clone(),
+                settlement_facts901::issue_request(),
+                erpx_platform_composition::maintenance_transitions::MaintenanceTransitionsSourcePreparation,
+                move |c, current| {
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        let result = erpx_platform_composition::maintenance_transitions::execute_maintenance_transition(c, current, &m901_cmd("start", 1, "assetssettle901-start"), erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced, clock.as_ref(), clock.as_ref(), &mut M901Ids(0)).await?;
+                        assert!(!result.replayed);
+                        Ok(())
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        let started: Option<i64> = sqlx::query_scalar(
+            "SELECT downtime_started_at FROM maintenance_work_orders WHERE id='work'",
+        )
+        .fetch_one(p.pool().raw())
+        .await
+        .unwrap();
+        let started = started.expect("start records downtime");
+        let journal = p.issue("assetssettle901-issue", 2).await;
+        let stock: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'",
+        )
+        .fetch_one(p.pool().raw())
+        .await
+        .unwrap();
+        assert_eq!(stock, (4000, 800));
+        let journal_status: String =
+            sqlx::query_scalar("SELECT status FROM finance_journals WHERE id=$1")
+                .bind(&journal)
+                .fetch_one(p.pool().raw())
+                .await
+                .unwrap();
+        assert_eq!(journal_status, "draft");
+        let clock = p.reviewer.system.scenario.clock.clone();
+        let blocked = p
+            .reviewer
+            .authorizer
+            .execute_with_sources(
+                "acme.example.test",
+                p.reviewer.maker.clone(),
+                p.issuer_selection.clone(),
+                settlement_facts901::issue_request(),
+                erpx_platform_composition::maintenance_transitions::MaintenanceTransitionsSourcePreparation,
+                move |c, current| {
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        erpx_platform_composition::maintenance_transitions::execute_maintenance_transition(c, current, &m901_cmd("complete", 3, "assetssettle901-complete-draft"), erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced, clock.as_ref(), clock.as_ref(), &mut M901Ids(100)).await?;
+                        Ok(())
+                    })
+                },
+            )
+            .await;
+        assert!(blocked.is_err());
+        let still: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM maintenance_work_orders WHERE id='work'",
+        )
+        .fetch_one(p.pool().raw())
+        .await
+        .unwrap();
+        assert_eq!(still, ("in_progress".to_owned(), 3));
+        p.post(&journal, "assetssettle901-post").await.unwrap();
+        let journal_status: String =
+            sqlx::query_scalar("SELECT status FROM finance_journals WHERE id=$1")
+                .bind(&journal)
+                .fetch_one(p.pool().raw())
+                .await
+                .unwrap();
+        assert_eq!(journal_status, "posted");
+        p.reviewer.system.scenario.clock.advance(60_000);
+        let clock = p.reviewer.system.scenario.clock.clone();
+        p.reviewer
+            .authorizer
+            .execute_with_sources(
+                "acme.example.test",
+                p.reviewer.maker.clone(),
+                p.issuer_selection.clone(),
+                settlement_facts901::issue_request(),
+                erpx_platform_composition::maintenance_transitions::MaintenanceTransitionsSourcePreparation,
+                move |c, current| {
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        let result = erpx_platform_composition::maintenance_transitions::execute_maintenance_transition(c, current, &m901_cmd("complete", 3, "assetssettle901-complete"), erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced, clock.as_ref(), clock.as_ref(), &mut M901Ids(200)).await?;
+                        assert!(!result.replayed);
+                        Ok(())
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        let work: (String, Option<i64>, Option<i64>, String) = sqlx::query_as(
+            "SELECT status,downtime_started_at,downtime_ended_at,resulting_condition FROM maintenance_work_orders WHERE id='work'",
+        )
+        .fetch_one(p.pool().raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            work,
+            (
+                "completed".to_owned(),
+                Some(started),
+                Some(started + 60_000),
+                "good".to_owned()
+            )
+        );
+        sqlx::raw_sql("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_parts_issuer',2,'[\"records.write\",\"records.read\",\"module.maintenance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic',0);UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_parts_issuer'")
+            .execute(p.pool().raw())
+            .await
+            .unwrap();
+        let query = erpx_maintenance_server::public::read::MaintenanceDowntimeQuery {
+            from: 0,
+            to: started + 120_000,
+            query: String::new(),
+            limit: 50,
+            cursor: None,
+            record_id: Some("work".into()),
+        };
+        let clock = p.reviewer.system.scenario.clock.clone();
+        let now = erpx_platform_shared_server::public::Clock::now(clock.as_ref());
+        let rows = p
+            .reviewer
+            .authorizer
+            .execute_with_sources(
+                "acme.example.test",
+                p.reviewer.maker.clone(),
+                p.issuer_selection.clone(),
+                erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                    permission: "records.read".into(),
+                    module: Some("maintenance".into()),
+                    destination: "assets/maintenance".into(),
+                    api: false,
+                },
+                M901ReadSources,
+                move |c, current| {
+                    let query = query.clone();
+                    Box::pin(async move {
+                        erpx_maintenance_server::public::read::read_maintenance_downtime_evidence(
+                            c, current, &query, now,
+                        )
+                        .await
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id.as_str(), "work");
+        assert_eq!(rows[0].status, "completed");
+        assert_eq!(rows[0].asset_code, "SYNTHETIC");
+        assert_eq!(rows[0].downtime_started_at, started.to_string());
+        assert_eq!(rows[0].downtime_ended_at, (started + 60_000).to_string());
+    })
+    .await;
+}
