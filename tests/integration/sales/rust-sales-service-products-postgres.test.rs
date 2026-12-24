@@ -184,6 +184,31 @@ async fn create_replay_and_changed_conflict_persist_exact_rows() {
             .expect_err("changed payload under same key must conflict");
         assert_eq!(code(&changed), "SALES_SERVICE_PRODUCT_SOURCE_CHANGED");
         assert_eq!(counts(&pool).await, (1, 1));
+
+        let foreign_create = run_create(&pool, "company-foreign", raw("12.50"), KEY)
+            .await
+            .expect_err("foreign company must not replay or overwrite the catalog entry");
+        assert_eq!(
+            code(&foreign_create),
+            "SALES_SERVICE_PRODUCT_SOURCE_CHANGED"
+        );
+        assert_eq!(counts(&pool).await, (1, 1));
+        let foreign_products: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM commerce_products WHERE company_id=$1")
+                .bind("company-foreign")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(foreign_products, 0);
+        let price: i64 = sqlx::query_scalar(
+            "SELECT price_minor FROM commerce_products WHERE id=$1 AND company_id=$2",
+        )
+        .bind(&id)
+        .bind(COMPANY)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(price, 1250);
     })
     .await;
 }

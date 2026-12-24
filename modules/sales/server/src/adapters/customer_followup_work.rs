@@ -661,7 +661,11 @@ mod db_tests {
     use crate::adapters::followup_work_db_fixture as fixture;
 
     use super::*;
+    use crate::adapters::followups::PgFollowups;
     use crate::application::customer_followup_work::customer_followup_work;
+    use crate::application::followups::change_customer_followup;
+    use crate::domain::followups::{ChangeFollowup, FollowupAction};
+    use erpx_platform_runtime_server::public::postgres::PgTransactionError;
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, load_migrations, migrate_database,
     };
@@ -1022,6 +1026,90 @@ mod db_tests {
                     .await
                     .is_empty()
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn reassign_to_owner_in_another_company_is_refused_on_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(4, |pool| async move {
+            migrate(&pool).await;
+            seed(&pool).await;
+            sqlx::raw_sql(
+                "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) \
+                 VALUES('company-other','company','company-other','Company other',NULL,'company-other',NULL,'active',1),\
+                 ('branch-other-company','branch','branch-other-company','Branch other',NULL,'company-other',NULL,'active',1);\
+                 INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+                 VALUES('company-other','outsider','local:outsider','active','local',1);\
+                 INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,scope_kind,scope_node_id,source) \
+                 VALUES('assignment-outsider','outsider','sales_manager','[]','company-other','branch-other-company',0,9000000000000,NULL,'holding',NULL,'manual');\
+                 INSERT INTO hr_people(id,company_id,user_id,legal_name,country_code,status,version,created_by,created_at,updated_at,merged_into_id) \
+                 VALUES('person-outsider','company-other','outsider','Person outsider','TH','active',1,'fixture',1,1,NULL);\
+                 INSERT INTO hr_engagements(id,company_id,person_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at) \
+                 VALUES('engagement-outsider','company-other','person-outsider','employee','salaried','active','2020-01-01',NULL,'Sales','THB',1,'fixture',1,1)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let mut manager = db_actor(
+                Some("branch"),
+                &["commerce.read", "commerce.sales", "commerce.approve"],
+            );
+            manager.user_id = "manager".into();
+            manager.assignment_id = "assignment-manager".into();
+            let mut tx = pool.raw().begin().await.unwrap();
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let mut pg = PgFollowups::new(&mut tx, PackageEnforcementMode::Disabled);
+            let attempt = change_customer_followup(
+                &manager,
+                "quote-followup",
+                ChangeFollowup {
+                    action: FollowupAction::Reassign,
+                    expected_version: 1,
+                    owner_id: Some("outsider".into()),
+                    due_date: Some("2026-10-02".into()),
+                    reason: "Customer asked another company to take over".into(),
+                },
+                "cross-company-reassign-0001",
+                &mut pg,
+                NOW,
+            )
+            .await;
+            tx.rollback().await.unwrap();
+            match attempt {
+                Ok(_) => panic!("cross-company reassign must be refused"),
+                Err(PgTransactionError::Business(error)) => assert_eq!(error.code, "CONFLICT"),
+                Err(PgTransactionError::Persistence(_)) => {
+                    panic!("cross-company reassign hit a persistence error")
+                }
+            }
+            let owner: String = sqlx::query_scalar(
+                "SELECT owner_id FROM customer_followups WHERE id='quote-followup'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(owner, "owner");
+            let version: i64 =
+                sqlx::query_scalar("SELECT version FROM customer_followups WHERE id='quote-followup'")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(version, 1);
+            let owner_actor = db_actor(Some("branch"), &["commerce.read", "commerce.sales"]);
+            let items = run(&pool, &owner_actor, PackageEnforcementMode::Disabled).await;
+            let kept = items
+                .iter()
+                .find(|item| item.presentation.id == "quote-followup")
+                .expect("refused reassign keeps the row in its company work queue");
+            assert_eq!(kept.row.owner_id, "owner");
+            assert!(kept.presentation.can_act);
         })
         .await;
     }

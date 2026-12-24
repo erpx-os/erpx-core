@@ -5,7 +5,7 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_platform_shared_server::public::TimestampMillis;
 use erpx_sales_server::public::sales_documents::{
-    PAGE_SIZE, PgSalesDocumentRead, SalesDocumentKind, SalesDocumentReadActor, SalesDocumentRow,
+    PgSalesDocumentRead, SalesDocumentKind, SalesDocumentReadActor, SalesDocumentRow,
     normalize_status, sales_documents,
 };
 
@@ -15,18 +15,41 @@ pub trait SalesActorPort: Send + Sync {
 
 pub struct SalesWorkContextActorPort {
     snapshot: SalesDocumentReadActor,
+    trusted: TrustedActor,
 }
 
 impl SalesWorkContextActorPort {
     pub fn from_context(current: &AuthorizedWorkContext) -> Result<Self, BusinessError> {
         Ok(Self {
             snapshot: sales_actor_from_context(current)?,
+            trusted: TrustedActor::from_context(current)?,
         })
     }
 }
 
 impl SalesActorPort for SalesWorkContextActorPort {
-    fn actor<'a>(&'a self, _admitted: &'a Admitted) -> Fut<'a, SalesDocumentReadActor> {
+    fn actor<'a>(&'a self, admitted: &'a Admitted) -> Fut<'a, SalesDocumentReadActor> {
+        let trusted = &self.trusted;
+        if admitted.user_id != trusted.user_id
+            || admitted.holding_id != trusted.holding_id
+            || admitted.company_id != trusted.company_id
+            || admitted.branch_id != trusted.branch_id
+            || admitted.department_id != trusted.department_id
+            || admitted.org_wide != trusted.org_wide
+            || admitted.session_id != trusted.session_id
+            || admitted.identity_version != trusted.identity_version
+            || admitted.assignment_id != trusted.assignment_id
+            || admitted.assignment_version != trusted.assignment_version
+            || admitted.assignment_scope != trusted.assignment_scope
+            || admitted.assignment_scope_node_id != trusted.assignment_scope_node_id
+            || admitted.roles.len() != trusted.roles.len()
+            || admitted
+                .roles
+                .iter()
+                .any(|role| !trusted.roles.contains(role))
+        {
+            return Box::pin(async move { Err(record_denied()) });
+        }
         let actor = self.snapshot.clone();
         Box::pin(async move { Ok(actor) })
     }
@@ -62,6 +85,7 @@ pub trait SalesPagePort: Send + Sync {
         actor: &'a SalesDocumentReadActor,
         kind: SalesDocumentKind,
         status: Option<String>,
+        limit: u32,
         now: TimestampMillis,
     ) -> Fut<'a, Vec<SalesDocumentRow>>;
 }
@@ -76,11 +100,13 @@ impl SalesPagePort for PgSalesPages {
         actor: &'a SalesDocumentReadActor,
         kind: SalesDocumentKind,
         status: Option<String>,
+        limit: u32,
         now: TimestampMillis,
     ) -> Fut<'a, Vec<SalesDocumentRow>> {
         let pool = self.pool.clone();
         let actor = actor.clone();
         let now_value = now.get();
+        let limit = limit as usize;
         Box::pin(async move {
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(
@@ -90,21 +116,33 @@ impl SalesPagePort for PgSalesPages {
                         let status = status.clone();
                         Box::pin(async move {
                             let mut repository = PgSalesDocumentRead::new(&mut *connection);
-                            let page = sales_documents(
-                                &actor,
-                                &mut repository,
-                                kind,
-                                "",
-                                status.as_deref(),
-                                None,
-                                TimestampMillis::new(now_value),
-                            )
-                            .await
-                            .map_err(|error| match error {
-                                PgTransactionError::Business(error) => error,
-                                PgTransactionError::Persistence(_) => owner_down(),
-                            })?;
-                            Ok(page.items)
+                            let mut rows = Vec::new();
+                            let mut cursor: Option<String> = None;
+                            while rows.len() < limit {
+                                let page = sales_documents(
+                                    &actor,
+                                    &mut repository,
+                                    kind,
+                                    "",
+                                    status.as_deref(),
+                                    cursor.as_deref(),
+                                    TimestampMillis::new(now_value),
+                                )
+                                .await
+                                .map_err(|error| match error {
+                                    PgTransactionError::Business(error) => error,
+                                    PgTransactionError::Persistence(_) => owner_down(),
+                                })?;
+                                let done = !page.has_more;
+                                let next = page.next_cursor;
+                                rows.extend(page.items);
+                                if done {
+                                    break;
+                                }
+                                cursor = Some(next.ok_or_else(owner_down)?);
+                            }
+                            rows.truncate(limit);
+                            Ok(rows)
                         })
                     },
                 )
@@ -197,17 +235,8 @@ fn check_actor(actor: &SalesDocumentReadActor, admitted: &Admitted) -> Result<()
     }
     let branch = actor.branch_id.as_ref().map(|value| value.as_str());
     let department = actor.department_id.as_ref().map(|value| value.as_str());
-    let branch_ok = if admitted.org_wide {
-        admitted.branch_id.is_none() || branch == admitted.branch_id.as_deref()
-    } else {
-        branch == admitted.branch_id.as_deref()
-    };
-    let department_ok = if admitted.org_wide {
-        admitted.department_id.is_none() || department == admitted.department_id.as_deref()
-    } else {
-        department == admitted.department_id.as_deref()
-    };
-    if !branch_ok || !department_ok {
+    if branch != admitted.branch_id.as_deref() || department != admitted.department_id.as_deref()
+    {
         return Err(record_denied());
     }
     Ok(())
@@ -284,9 +313,15 @@ impl OwnerQuery for SalesOwnerQuery {
                 || admitted.identity_version < 0
                 || admitted.prepared_at <= 0
                 || admitted.limit == 0
-                || admitted.limit as usize > PAGE_SIZE
-                || admitted.offset != 0
+                || admitted.limit > MAX_LIMIT
+                || admitted.offset > MAX_OFFSET
+                || !valid_id(&admitted.user_id)
+                || !valid_id(&admitted.holding_id)
+                || !valid_id(&admitted.session_id)
+                || admitted.roles.len() > MAX_ROLES
+                || admitted.roles.iter().any(|role| !valid_id(role))
                 || admitted.fields.is_empty()
+                || admitted.fields.len() > MAX_FIELDS
                 || admitted.fields.iter().any(|plan| !valid_field(&plan.field))
             {
                 return Err(invalid());
@@ -294,6 +329,17 @@ impl OwnerQuery for SalesOwnerQuery {
             super::assignment::validate_assignment(admitted)?;
             if admitted.assignment_scope == WorkScopeKind::Holding
                 && (admitted.branch_id.is_some() || admitted.department_id.is_some())
+            {
+                return Err(record_denied());
+            }
+            if admitted
+                .branch_id
+                .as_deref()
+                .is_some_and(|branch| !valid_id(branch))
+                || admitted
+                    .department_id
+                    .as_deref()
+                    .is_some_and(|department| !valid_id(department))
             {
                 return Err(record_denied());
             }
@@ -311,13 +357,22 @@ impl OwnerQuery for SalesOwnerQuery {
             {
                 return Err(field_denied());
             }
+            let projected: BTreeSet<&str> = admitted
+                .fields
+                .iter()
+                .map(|plan| plan.field.as_str())
+                .collect();
+            if projected.len() != admitted.fields.len() {
+                return Err(invalid());
+            }
             let actor = self.authority.actor(admitted).await?;
             check_actor(&actor, admitted)?;
             let now = TimestampMillis::new(admitted.prepared_at);
             actor.require_documents(now)?;
+            let fetch = admitted.offset + admitted.limit;
             let rows = self
                 .pages
-                .page(&actor, self.kind, status.clone(), now)
+                .page(&actor, self.kind, status.clone(), fetch, now)
                 .await?;
             if rows.iter().any(|row| {
                 row.company_id != admitted.company_id
@@ -337,8 +392,15 @@ impl OwnerQuery for SalesOwnerQuery {
             }) {
                 return Err(record_denied());
             }
+            for row in &rows {
+                row.validate(&actor, self.kind)?;
+            }
             let mut out = Vec::new();
-            for row in rows.iter().take(admitted.limit as usize) {
+            for row in rows
+                .iter()
+                .skip(admitted.offset as usize)
+                .take(admitted.limit as usize)
+            {
                 let mut values = BTreeMap::new();
                 for plan in &admitted.fields {
                     let value = row_val(row, &plan.field)?;
@@ -448,6 +510,7 @@ mod tests {
             _actor: &'a SalesDocumentReadActor,
             kind: SalesDocumentKind,
             status: Option<String>,
+            limit: u32,
             _now: TimestampMillis,
         ) -> Fut<'a, Vec<SalesDocumentRow>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -459,6 +522,7 @@ mod tests {
                     raw || (row.kind == kind.as_str()
                         && status.as_deref().is_none_or(|state| row.state == state))
                 })
+                .take(limit as usize)
                 .cloned()
                 .collect();
             Box::pin(async move { Ok(rows) })
@@ -665,11 +729,30 @@ mod tests {
         holding.org_wide = true;
         holding.branch_id = None;
         holding.assignment_scope_node_id = None;
-        let OwnerReply::Rows(rows) = block_on(owner.query(&holding)).unwrap() else {
+        assert_eq!(
+            code(block_on(owner.query(&holding)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut department_actor = actor();
+        department_actor.branch_id = None;
+        department_actor.department_id = Some(RecordId::new("d1").unwrap());
+        let (department_owner, department_calls) =
+            mk_owner(vec![row("o1", "c1", "SO-1", "draft")], department_actor);
+        assert_eq!(
+            code(block_on(department_owner.query(&holding)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(department_calls.load(Ordering::SeqCst), 0);
+        let mut wide_actor = actor();
+        wide_actor.branch_id = None;
+        let (wide_owner, wide_calls) =
+            mk_owner(vec![row("o1", "c1", "SO-1", "draft")], wide_actor);
+        let OwnerReply::Rows(rows) = block_on(wide_owner.query(&holding)).unwrap() else {
             panic!("rows expected");
         };
         assert_eq!(rows.len(), 1);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(wide_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -679,6 +762,7 @@ mod tests {
         let (owner, calls) = mk_owner(vec![row("o1", "c1", "SO-1", "draft")], limited);
         let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
         assert_eq!(code(error), "SALES_PERMISSION_REQUIRED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         let mut expired_actor = actor();
         expired_actor.expires_at = 100;
         let (owner2, calls2) = mk_owner(vec![row("o1", "c1", "SO-1", "draft")], expired_actor);
@@ -779,6 +863,65 @@ mod tests {
     }
 
     #[test]
+    fn malformed_row_fails_closed_and_valid_row_projects() {
+        let mut bad_total = row("o1", "c1", "SO-1", "draft");
+        bad_total.total_minor = 1071;
+        let (owner, _calls) = mk_owner(vec![bad_total], actor());
+        let error = block_on(owner.query(&admitted(vec![("id", false), ("total_minor", false)])))
+            .unwrap_err();
+        assert_eq!(code(error), "SALES_DOCUMENTS_SOURCE_INVALID");
+        let mut bad_currency = row("o1", "c1", "SO-1", "draft");
+        bad_currency.currency = "usd".to_owned();
+        let (owner, _calls) = mk_owner(vec![bad_currency], actor());
+        let error = block_on(owner.query(&admitted(vec![("id", false), ("currency", false)])))
+            .unwrap_err();
+        assert_eq!(code(error), "SALES_DOCUMENTS_SOURCE_INVALID");
+        let (owner, _calls) = mk_owner(vec![row("o1", "c1", "SO-1", "draft")], actor());
+        let OwnerReply::Rows(rows) =
+            block_on(owner.query(&admitted(vec![("id", false), ("total_minor", false)]))).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("o1".to_owned()));
+        assert_eq!(rows[0]["total_minor"], Val::Int(1070));
+    }
+
+    #[test]
+    fn limit_above_page_size_returns_rows_beyond_first_page() {
+        let rows: Vec<SalesDocumentRow> = (1..=35)
+            .map(|index| row(&format!("o{}", index), "c1", &format!("SO-{}", index), "draft"))
+            .collect();
+        let (owner, calls) = mk_owner(rows, actor());
+        let mut wide = admitted(vec![("id", false)]);
+        wide.limit = MAX_LIMIT;
+        let OwnerReply::Rows(out) = block_on(owner.query(&wide)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(out.len(), 35);
+        assert_eq!(out[30]["id"], Val::Text("o31".to_owned()));
+        assert_eq!(out[34]["id"], Val::Text("o35".to_owned()));
+        let mut bad_rows: Vec<SalesDocumentRow> = (1..=35)
+            .map(|index| row(&format!("o{}", index), "c1", &format!("SO-{}", index), "draft"))
+            .collect();
+        bad_rows[34].total_minor = 1071;
+        let (owner, _calls) = mk_owner(bad_rows, actor());
+        let error = block_on(owner.query(&wide)).unwrap_err();
+        assert_eq!(code(error), "SALES_DOCUMENTS_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn missing_sales_module_fails_before_reader() {
+        let mut limited = actor();
+        limited.modules.clear();
+        let (owner, calls) = mk_owner(vec![row("o1", "c1", "SO-1", "draft")], limited);
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "SALES_MODULE_FORBIDDEN");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn unsupported_field_filter_sort_status_and_agg_fail_closed() {
         let (owner, calls) = mk_owner(vec![row("o1", "c1", "SO-1", "draft")], actor());
         let error = block_on(owner.query(&admitted(vec![("secret", false)]))).unwrap_err();
@@ -870,18 +1013,76 @@ mod tests {
             "WORKSPACE_QUERY_INVALID"
         );
         let mut oversized = admitted(vec![("id", false)]);
-        oversized.limit = 31;
+        oversized.limit = MAX_LIMIT + 1;
         assert_eq!(
             code(block_on(owner.query(&oversized)).unwrap_err()),
             "WORKSPACE_QUERY_INVALID"
         );
         let mut offset = admitted(vec![("id", false)]);
-        offset.offset = 1;
+        offset.offset = MAX_OFFSET + 1;
         assert_eq!(
             code(block_on(owner.query(&offset)).unwrap_err()),
             "WORKSPACE_QUERY_INVALID"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn malformed_identity_duplicate_and_oversized_fields_fail_before_reader() {
+        let (owner, calls) = mk_owner(vec![row("o1", "c1", "SO-1", "draft")], actor());
+        let mut bad_user = admitted(vec![("id", false)]);
+        bad_user.user_id = "u 1".to_owned();
+        assert_eq!(
+            code(block_on(owner.query(&bad_user)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut bad_holding = admitted(vec![("id", false)]);
+        bad_holding.holding_id = "h 1".to_owned();
+        assert_eq!(
+            code(block_on(owner.query(&bad_holding)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut bad_session = admitted(vec![("id", false)]);
+        bad_session.session_id = String::new();
+        assert_eq!(
+            code(block_on(owner.query(&bad_session)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut bad_role = admitted(vec![("id", false)]);
+        bad_role.roles = vec!["r 1".to_owned()];
+        assert_eq!(
+            code(block_on(owner.query(&bad_role)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut bad_department = admitted(vec![("id", false)]);
+        bad_department.department_id = Some("d 1".to_owned());
+        assert_eq!(
+            code(block_on(owner.query(&bad_department)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false), ("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut oversized = admitted(vec![("id", false)]);
+        oversized.fields = (0..=MAX_FIELDS)
+            .map(|index| FieldPlan {
+                field: format!("f{index}"),
+                masked: false,
+            })
+            .collect();
+        assert_eq!(
+            code(block_on(owner.query(&oversized)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let OwnerReply::Rows(rows) =
+            block_on(owner.query(&admitted(vec![("id", false)]))).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -909,6 +1110,26 @@ mod tests {
         );
     }
 
+    fn trusted() -> TrustedActor {
+        TrustedActor {
+            user_id: "u1".to_owned(),
+            holding_id: "h1".to_owned(),
+            company_id: "c1".to_owned(),
+            branch_id: Some("b1".to_owned()),
+            department_id: None,
+            org_wide: false,
+            session_id: "s1".to_owned(),
+            roles: BTreeSet::from(["r1".to_owned()]),
+            permissions: BTreeSet::from(["commerce.read".to_owned()]),
+            expires_at: 1000,
+            identity_version: 1,
+            assignment_id: "a1".to_owned(),
+            assignment_version: 1,
+            assignment_scope: WorkScopeKind::Branch,
+            assignment_scope_node_id: Some("b1".to_owned()),
+        }
+    }
+
     fn context_owner(
         rows: Vec<SalesDocumentRow>,
         snapshot: SalesDocumentReadActor,
@@ -921,7 +1142,10 @@ mod tests {
                     calls: calls.clone(),
                     raw: false,
                 }),
-                Arc::new(SalesWorkContextActorPort { snapshot }),
+                Arc::new(SalesWorkContextActorPort {
+                    snapshot,
+                    trusted: trusted(),
+                }),
                 SalesDocumentKind::Sales,
             ),
             calls,
@@ -930,7 +1154,10 @@ mod tests {
 
     #[test]
     fn work_context_actor_port_returns_independent_snapshot_and_reads() {
-        let port = SalesWorkContextActorPort { snapshot: actor() };
+        let port = SalesWorkContextActorPort {
+            snapshot: actor(),
+            trusted: trusted(),
+        };
         let admitted = admitted(vec![("id", false)]);
         let mut first = block_on(port.actor(&admitted)).unwrap();
         assert_eq!(first.user_id, "u1");
@@ -973,5 +1200,99 @@ mod tests {
         let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
         assert_eq!(code(error), "SALES_PERMISSION_REQUIRED");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn offset_returns_later_page_after_validating_skipped_rows() {
+        let (owner, calls) = mk_owner(
+            vec![
+                row("o1", "c1", "SO-1", "draft"),
+                row("o2", "c1", "SO-2", "confirmed"),
+                row("o3", "c1", "SO-3", "draft"),
+            ],
+            actor(),
+        );
+        let mut page = admitted(vec![("id", false)]);
+        page.offset = 1;
+        page.limit = 1;
+        let OwnerReply::Rows(rows) = block_on(owner.query(&page)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("o2".to_owned()));
+        let mut beyond = admitted(vec![("id", false)]);
+        beyond.offset = 3;
+        let OwnerReply::Rows(rows) = block_on(owner.query(&beyond)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert!(rows.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let mut bad_skipped = row("o1", "c1", "SO-1", "draft");
+        bad_skipped.total_minor = 1071;
+        let (owner, _calls) = mk_owner(vec![bad_skipped, row("o2", "c1", "SO-2", "draft")], actor());
+        let mut skipped = admitted(vec![("id", false)]);
+        skipped.offset = 1;
+        skipped.limit = 1;
+        assert_eq!(
+            code(block_on(owner.query(&skipped)).unwrap_err()),
+            "SALES_DOCUMENTS_SOURCE_INVALID"
+        );
+        let (owner, _calls) =
+            mk_owner(vec![row("o1", "c2", "SO-1", "draft"), row("o2", "c1", "SO-2", "draft")], actor());
+        assert_eq!(
+            code(block_on(owner.query(&skipped)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+    }
+
+    #[test]
+    fn paginated_requery_after_role_scope_change_fails_before_reader() {
+        let (owner, calls) = context_owner(
+            vec![row("o1", "c1", "SO-1", "draft"), row("o2", "c1", "SO-2", "draft")],
+            actor(),
+        );
+        let mut first = admitted(vec![("id", false)]);
+        first.limit = 1;
+        let OwnerReply::Rows(rows) = block_on(owner.query(&first)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut withdrawn = first.clone();
+        withdrawn.offset = 1;
+        withdrawn.assignment_version = 2;
+        assert_eq!(
+            code(block_on(owner.query(&withdrawn)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut identity = first.clone();
+        identity.offset = 1;
+        identity.identity_version = 2;
+        assert_eq!(
+            code(block_on(owner.query(&identity)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut role = first.clone();
+        role.offset = 1;
+        role.roles = vec!["r2".to_owned()];
+        assert_eq!(
+            code(block_on(owner.query(&role)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut holding = first.clone();
+        holding.offset = 1;
+        holding.holding_id = "h2".to_owned();
+        assert_eq!(
+            code(block_on(owner.query(&holding)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut session = first.clone();
+        session.offset = 1;
+        session.session_id = "s2".to_owned();
+        assert_eq!(
+            code(block_on(owner.query(&session)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

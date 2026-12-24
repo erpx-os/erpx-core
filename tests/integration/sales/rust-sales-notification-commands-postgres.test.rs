@@ -245,7 +245,7 @@ async fn settings_queue_and_retry_are_owner_commands() {
         assert!(authorization.2.contains("\"companyId\":\"company\""));
 
         // The queued authorization is exactly what the native worker claims.
-        let worker = PgNotificationExecution::new(pool.clone(), PackageEnforcementMode::Disabled, false);
+        let worker = PgNotificationExecution::new(pool.clone(), PackageEnforcementMode::Enforced, false);
         assert!(
             worker
                 .claim(COMPANY, "customer-notification-1", NOW)
@@ -452,4 +452,97 @@ fn settings_adapter_parsing_is_exact() {
         Some(SettingsAdapter::Disabled)
     );
     assert!(SettingsAdapter::parse("other").is_none());
+}
+
+#[tokio::test]
+async fn cross_company_queue_same_fulfillment_is_denied() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        seed(&pool).await;
+        grant(&pool, "active").await;
+        sqlx::query("INSERT INTO commerce_customer_notification_settings(company_id,adapter,version,updated_by,updated_at) VALUES('company','sandbox',1,'owner',100)")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let mut foreign = actor(&["commerce.read", "commerce.sales"]);
+        foreign.company_id = "foreign".into();
+        let foreign_call = foreign.clone();
+        let denied = run(&pool, PackageEnforcementMode::Enforced, false, move |repo| {
+            let foreign = foreign_call.clone();
+            Box::pin(async move {
+                queue_notification(
+                    &foreign,
+                    "fulfillment-1",
+                    QueueNotification {
+                        expected_version: 1,
+                        note: "Carrier confirmed the delivery window".into(),
+                    },
+                    "notification-queue-foreign-0001",
+                    repo,
+                    NOW,
+                    "customer-notification-foreign",
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(code(&denied), "DELIVERY_NOT_FOUND");
+        assert!(
+            sqlx::query("SELECT 1 FROM commerce_customer_notifications WHERE fulfillment_id='fulfillment-1'")
+                .fetch_optional(pool.raw())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            sqlx::query("SELECT 1 FROM command_receipts WHERE command_id='notification-queue-foreign-0001'")
+                .fetch_optional(pool.raw())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT version FROM commerce_fulfillments WHERE id='fulfillment-1'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        let owner = actor(&["commerce.read", "commerce.sales"]);
+        let owner_call = owner.clone();
+        let notice = run(&pool, PackageEnforcementMode::Enforced, false, move |repo| {
+            let owner = owner_call.clone();
+            Box::pin(async move {
+                queue_notification(
+                    &owner,
+                    "fulfillment-1",
+                    QueueNotification {
+                        expected_version: 1,
+                        note: "Carrier confirmed the delivery window".into(),
+                    },
+                    "notification-queue-owner-0001",
+                    repo,
+                    NOW,
+                    "customer-notification-owner",
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(notice.status, "pending");
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT company_id FROM commerce_customer_notifications WHERE id='customer-notification-owner'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            COMPANY
+        );
+    })
+    .await;
 }

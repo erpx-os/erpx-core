@@ -8,9 +8,13 @@ mod fixture;
 
 use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, MigrationTrack, load_migrations, migrate_database,
+    DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
+    migrate_database,
 };
 use erpx_platform_shared_server::public::TimestampMillis;
+use erpx_sales_server::public::customer_followup_commands::{
+    ChangeFollowup, FollowupAction, FollowupReceipt, PgFollowups, change_customer_followup,
+};
 use erpx_sales_server::public::customer_followup_work::{
     CustomerFollowupWorkItem, FollowupActor, OWNER_INELIGIBLE_BLOCKER, PgCustomerFollowupWork,
     customer_followup_work,
@@ -33,6 +37,16 @@ fn actor(branch: Option<&str>, permissions: &[&str]) -> FollowupActor {
             .map(|value| (*value).to_owned())
             .collect(),
     }
+}
+
+fn manager() -> FollowupActor {
+    let mut who = actor(
+        Some("branch"),
+        &["commerce.read", "commerce.sales", "commerce.approve"],
+    );
+    who.user_id = "manager".into();
+    who.assignment_id = "assignment-manager".into();
+    who
 }
 
 async fn migrate(pool: &DatabasePool) {
@@ -125,6 +139,36 @@ async fn run(
     items
 }
 
+async fn reassign(pool: &DatabasePool, who: &FollowupActor, id: &str) -> FollowupReceipt {
+    let who = who.clone();
+    let id = id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let who = who.clone();
+            let id = id.clone();
+            Box::pin(async move {
+                let mut pg = PgFollowups::new(connection, PackageEnforcementMode::Enforced);
+                change_customer_followup(
+                    &who,
+                    &id,
+                    ChangeFollowup {
+                        action: FollowupAction::Reassign,
+                        expected_version: 1,
+                        owner_id: Some("manager".into()),
+                        due_date: Some("2026-10-01".into()),
+                        reason: "Customer asked the sales manager to take over".into(),
+                    },
+                    "customer-followup-work-0001",
+                    &mut pg,
+                    NOW,
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn followup_work_reads_scope_purchase_and_eligibility_on_postgres() {
     fixture::with_database(4, |pool| async move {
@@ -186,6 +230,58 @@ async fn followup_work_reads_scope_purchase_and_eligibility_on_postgres() {
                 .iter()
                 .all(|item| item.presentation.blocker == Some(OWNER_INELIGIBLE_BLOCKER))
         );
+
+        let manager = manager();
+        let receipt = reassign(&pool, &manager, "quote-followup").await;
+        assert_eq!(receipt.version, 2);
+        assert_eq!(receipt.status, "open");
+        let persisted_owner: String = sqlx::query_scalar(
+            "SELECT owner_id FROM customer_followups WHERE id='quote-followup'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(persisted_owner, "manager");
+        let persisted_version: i64 = sqlx::query_scalar(
+            "SELECT version FROM customer_followups WHERE id='quote-followup'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(persisted_version, 2);
+
+        let items = run(&pool, &owner, PackageEnforcementMode::Disabled).await;
+        assert_eq!(items.len(), 2);
+        let moved = items
+            .iter()
+            .find(|item| item.presentation.id == "quote-followup")
+            .expect("reassigned row stays visible to its creator");
+        assert_eq!(moved.row.owner_id, "manager");
+        assert!(!moved.presentation.can_act);
+        assert_eq!(moved.presentation.queue, "waiting");
+        assert_eq!(moved.presentation.relationships, vec!["requested"]);
+        assert_eq!(moved.presentation.responsible_queue, "Person manager");
+        assert_eq!(moved.presentation.blocker, None);
+
+        let items = run(&pool, &manager, PackageEnforcementMode::Disabled).await;
+        assert_eq!(items.len(), 2);
+        let moved = items
+            .iter()
+            .find(|item| item.presentation.id == "quote-followup")
+            .expect("reassigned row is visible to its new owner");
+        assert!(moved.presentation.can_act);
+        assert_eq!(moved.presentation.queue, "todo");
+        assert_eq!(moved.presentation.relationships, vec!["assigned"]);
+        assert_eq!(moved.presentation.responsible_queue, "Person manager");
+        assert_eq!(moved.presentation.blocker, None);
+        let kept = items
+            .iter()
+            .find(|item| item.presentation.id == "sale-followup")
+            .expect("unreassigned row stays visible");
+        assert!(!kept.presentation.can_act);
+        assert_eq!(kept.presentation.queue, "waiting");
+        assert_eq!(kept.presentation.relationships, vec!["team"]);
+        assert_eq!(kept.presentation.responsible_queue, "Person owner");
     })
     .await;
 }

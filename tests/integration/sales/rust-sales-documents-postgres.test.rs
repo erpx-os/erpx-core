@@ -494,3 +494,49 @@ async fn missing_permission_fails_before_reading_the_source() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn wrong_company_cannot_retrieve_foreign_document_in_list_search() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let owner = actor("owner", "company", None, &["commerce.read"]);
+        PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let current = owner.clone();
+                Box::pin(async move {
+                    let mut reader = PgSalesDocumentRead::new(connection);
+                    for needle in ["QT-F", "Foreign Customer"] {
+                        let page = sales_documents(
+                            &current,
+                            &mut reader,
+                            SalesDocumentKind::Quote,
+                            needle,
+                            None,
+                            None,
+                            NOW,
+                        )
+                        .await?;
+                        assert_eq!(page.items.len(), 0, "foreign document leaked for {needle}");
+                        assert!(!page.has_more);
+                        assert!(page.next_cursor.is_none());
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        let foreign_company: String =
+            sqlx::query_scalar("SELECT company_id FROM commerce_orders WHERE id='quote-foreign'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(foreign_company, "foreign");
+        let persisted: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM commerce_orders")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(persisted, 8, "denied list searches must not mutate persisted orders");
+    })
+    .await;
+}

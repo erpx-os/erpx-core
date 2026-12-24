@@ -4,6 +4,9 @@ mod fixture;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
 };
+use erpx_sales_server::public::native_r3_followup_detail::{
+    DetailInput, read_detail_on_connection, render_detail,
+};
 use erpx_sales_server::public::native_r3_followup_workspace::{
     WorkspaceInput, read_workspace_on_connection,
 };
@@ -151,5 +154,40 @@ async fn scoped_workspace_filters_mixed_history_and_revalidates_recipient_source
         assert_eq!(missing_warehouse.as_database_error().and_then(|e| e.code()).as_deref(), Some("23503"));
         let missing_party = sqlx::query("INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,note,state,subtotal_minor,tax_minor,source_id,version,created_by,approved_by,created_at,updated_at) VALUES('missing-party','company','branch',NULL,'quote','Q-404','missing','warehouse-1','THB','2026-09-02','2026-09-03','','confirmed',1000,0,NULL,3,'owner','owner',100,300)").execute(pool.raw()).await.unwrap_err();
         assert_eq!(missing_party.as_database_error().and_then(|e| e.code()).as_deref(), Some("23503"));
+    }).await;
+}
+
+async fn detail_flags(pool: &DatabasePool, user: &str, followup_id: &str) -> (bool, bool, String, String) {
+    let mut tx = pool.raw().begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+    let input = DetailInput { company_id:"company", branch_id:Some("branch"), department_id:None, followup_id, user_id:user, can_read:true, can_sell:true, can_manage:true, quote_history:true, sales_history:false };
+    let rows = read_detail_on_connection(&mut tx, input).await.unwrap();
+    let value = render_detail(rows, input).unwrap();
+    tx.rollback().await.unwrap();
+    (
+        value["canComplete"].as_bool().unwrap(),
+        value["canManage"].as_bool().unwrap(),
+        value["row"]["status"].as_str().unwrap().to_owned(),
+        value["row"]["owner_id"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn stale_detail_loses_completion_after_archive_or_reassignment() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        seed(&pool).await;
+        sqlx::query("INSERT INTO customer_followups(id,company_id,order_id,owner_id,due_date,next_action,status,version,created_by,created_at,updated_at) VALUES('stale-followup','company','order-1','owner','2026-10-01','Call','open',1,'owner',1,1)").execute(pool.raw()).await.unwrap();
+        assert_eq!(detail_flags(&pool, OWNER, "stale-followup").await, (true, true, "open".into(), "owner".into()));
+        sqlx::query("UPDATE customer_followups SET status='completed',version=2 WHERE id='stale-followup'").execute(pool.raw()).await.unwrap();
+        assert_eq!(detail_flags(&pool, OWNER, "stale-followup").await, (false, false, "completed".into(), "owner".into()));
+        sqlx::query("UPDATE customer_followups SET status='cancelled',version=3 WHERE id='stale-followup'").execute(pool.raw()).await.unwrap();
+        assert_eq!(detail_flags(&pool, OWNER, "stale-followup").await, (false, false, "cancelled".into(), "owner".into()));
+        sqlx::query("UPDATE customer_followups SET status='open',owner_id='manager',version=4 WHERE id='stale-followup'").execute(pool.raw()).await.unwrap();
+        let former = detail_flags(&pool, OWNER, "stale-followup").await;
+        assert!(!former.0);
+        assert_eq!(former.2, "open");
+        assert_eq!(former.3, "manager");
+        assert_eq!(detail_flags(&pool, MANAGER, "stale-followup").await, (true, true, "open".into(), "manager".into()));
     }).await;
 }

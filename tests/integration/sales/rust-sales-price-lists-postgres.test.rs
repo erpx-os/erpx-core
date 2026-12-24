@@ -739,6 +739,120 @@ async fn company_scope_iam_and_source_negatives_leave_no_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn wrong_company_price_lookup_is_denied_without_mutation() {
+    fixture::with_database(4, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES \
+             ('foreign','foreign-manager','local:foreign-manager','active','local',1);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,scope_kind,scope_node_id,source) VALUES \
+             ('assignment-foreign-manager','foreign-manager','sales_manager','[]','foreign',NULL,0,9000000000000,NULL,'holding',NULL,'manual');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let created = run_create(
+            &pool,
+            creator(),
+            input("Company pricing"),
+            key("sales-price-list-wrong-company-create"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.status, "draft");
+        assert_eq!(created.version, 1);
+
+        let error = run_update_error(
+            &pool,
+            foreign(),
+            &created.id,
+            PriceListUpdate {
+                input: input("Foreign takeover"),
+                expected_version: 1,
+            },
+            key("sales-price-list-wrong-company-update"),
+        )
+        .await;
+        assert_eq!(error.code, "PRICE_LIST_NOT_FOUND");
+
+        let foreign_manager = actor(
+            "foreign",
+            "foreign-manager",
+            "sales_manager",
+            "assignment-foreign-manager",
+            None,
+            &["commerce.read", "commerce.sales", "commerce.approve"],
+        );
+        let error = run_decide_error(
+            &pool,
+            foreign_manager,
+            &created.id,
+            decision(PriceListDecisionAction::Activate, 1),
+            key("sales-price-list-wrong-company-activate"),
+        )
+        .await;
+        assert_eq!(error.code, "PRICE_LIST_NOT_FOUND");
+
+        let row: (
+            String,
+            String,
+            Option<String>,
+            String,
+            i64,
+            String,
+            String,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT name,currency,customer_id,status,version,created_by,prepared_by,approved_by \
+             FROM sales_price_lists WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&created.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "Company pricing".into(),
+                "THB".into(),
+                Some("customer".into()),
+                "draft".into(),
+                1,
+                "creator".into(),
+                "creator".into(),
+                None,
+            )
+        );
+        let items: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT product_id,price_minor FROM sales_price_list_items \
+             WHERE price_list_id=$1 ORDER BY ordinal",
+        )
+        .bind(&created.id)
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            items,
+            vec![("product-1".into(), 10_000), ("product-2".into(), 20_000)]
+        );
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN \
+             ('sales-price-list-wrong-company-update','sales-price-list-wrong-company-activate')),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN \
+             ('sales-price-list-wrong-company-update','sales-price-list-wrong-company-activate')),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN \
+             ('sales-price-list-wrong-company-update','sales-price-list-wrong-company-activate')),\
+             (SELECT count(*) FROM sales_price_lists)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0, 1));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn independence_tracks_latest_preparer_and_update_source_drift_rolls_back() {
     fixture::with_database(4, |pool| async move {
         setup(&pool).await;

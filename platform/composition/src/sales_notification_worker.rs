@@ -140,6 +140,27 @@ pub async fn deliver_notification_now(
     }
 }
 
+fn resolve_owner<'a>(
+    owners: &'a [String],
+    scan_error: Option<&'static str>,
+) -> Result<&'a str, &'static str> {
+    match owners {
+        [owner] => Ok(owner),
+        [] => Err(scan_error.unwrap_or("SALES_NOTIFICATION_NOT_FOUND")),
+        _ => Err("SALES_NOTIFICATION_AMBIGUOUS"),
+    }
+}
+
+fn validate_slots(slots: &[DatabaseManifestSlot]) -> Result<(), &'static str> {
+    let mut seen = std::collections::BTreeSet::new();
+    for slot in slots {
+        if !seen.insert(slot.id.as_str()) {
+            return Err("SALES_NOTIFICATION_AMBIGUOUS");
+        }
+    }
+    Ok(())
+}
+
 /// CLI entry for one exact workflow notice: `--notification <id>` scans the
 /// reviewed manifest for the Holding that owns this immutable notice. It opens
 /// one Holding write binding at a time and never guesses between databases.
@@ -157,16 +178,22 @@ pub async fn run_once_notification_file(
     if manifest.version != 1 {
         return Err("SALES_NOTIFICATION_MANIFEST_VERSION");
     }
-    let mode = package_enforcement_mode()?;
-    let dispatch: Arc<dyn EmailDispatchPort> = Arc::new(CustomerEmailDispatch::from_environment());
-    let mut holdings = Vec::new();
+    validate_slots(&manifest.slots)?;
+    let mut owners: Vec<String> = Vec::new();
+    let mut scan_error: Option<&'static str> = None;
     for slot in &manifest.slots {
         let Some(url) = manifest.databases.get(&slot.write) else {
+            let _ = scan_error.get_or_insert("SALES_NOTIFICATION_DATABASE_NOT_CONFIGURED");
             continue;
         };
-        let config =
-            DatabaseConfig::from_url(url).map_err(|_| "SALES_NOTIFICATION_DATABASE_INVALID")?;
-        let pool = connect_pool(
+        let config = match DatabaseConfig::from_url(url) {
+            Ok(config) => config,
+            Err(_) => {
+                let _ = scan_error.get_or_insert("SALES_NOTIFICATION_DATABASE_INVALID");
+                continue;
+            }
+        };
+        let pool = match connect_pool(
             &config,
             PoolLimits {
                 max_connections: 1,
@@ -174,47 +201,64 @@ pub async fn run_once_notification_file(
             },
         )
         .await
-        .map_err(|_| "SALES_NOTIFICATION_DATABASE_UNAVAILABLE")?;
-        let owner: Option<String> = sqlx::query_scalar(
+        {
+            Ok(pool) => pool,
+            Err(_) => {
+                let _ = scan_error.get_or_insert("SALES_NOTIFICATION_DATABASE_UNAVAILABLE");
+                continue;
+            }
+        };
+        let found: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
             "SELECT company_id FROM commerce_customer_notifications WHERE id=$1",
         )
         .bind(notification_id)
         .fetch_optional(pool.raw())
-        .await
-        .unwrap_or(None);
-        if owner.is_none() {
-            pool.close().await;
-            continue;
-        }
-        let result = run_once(
-            pool.clone(),
-            mode,
-            production(),
-            Arc::clone(&dispatch),
-            now(),
-        )
         .await;
         pool.close().await;
-        match result {
-            Ok(delivered) => holdings.push(serde_json::json!({
-                "holdingId": slot.id,
-                "delivered": delivered,
-            })),
-            Err(PgTransactionError::Business(error)) => return Err(error.code),
-            Err(PgTransactionError::Persistence(_)) => {
-                return Err("SALES_NOTIFICATION_PERSISTENCE_UNAVAILABLE");
+        match found {
+            Ok(Some(_)) => owners.push(slot.id.clone()),
+            Ok(None) => {}
+            Err(_) => {
+                let _ = scan_error.get_or_insert("SALES_NOTIFICATION_PERSISTENCE_UNAVAILABLE");
             }
         }
     }
-    Ok(serde_json::json!({ "holdings": holdings }).to_string())
+    let holding = resolve_owner(&owners, scan_error)?.to_owned();
+    let url = holding_url(&manifest, &holding)?;
+    let config =
+        DatabaseConfig::from_url(url).map_err(|_| "SALES_NOTIFICATION_DATABASE_INVALID")?;
+    let pool = connect_pool(
+        &config,
+        PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .map_err(|_| "SALES_NOTIFICATION_DATABASE_UNAVAILABLE")?;
+    let delivered = deliver_notification_now(pool.clone(), notification_id, now()).await;
+    pool.close().await;
+    let delivered = delivered?;
+    Ok(serde_json::json!({
+        "holdings": [{
+            "holdingId": holding,
+            "delivered": delivered,
+        }]
+    })
+    .to_string())
 }
 
 fn holding_url<'a>(manifest: &'a DatabaseManifest, holding: &str) -> Result<&'a str, &'static str> {
-    let slot = manifest
+    let mut slots = manifest
         .slots
         .iter()
-        .find(|slot| slot.id == holding)
+        .filter(|slot| slot.id == holding);
+    let slot = slots
+        .next()
         .ok_or("SALES_NOTIFICATION_HOLDING_NOT_FOUND")?;
+    if slots.next().is_some() {
+        return Err("SALES_NOTIFICATION_AMBIGUOUS");
+    }
     manifest
         .databases
         .get(&slot.write)
@@ -264,5 +308,71 @@ pub async fn run_once_file(path: &Path, holding: &str) -> Result<String, &'stati
         Err(PgTransactionError::Persistence(_)) => {
             Err("SALES_NOTIFICATION_PERSISTENCE_UNAVAILABLE")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DatabaseManifestSlot, resolve_owner, validate_slots};
+
+    #[test]
+    fn resolve_owner_requires_exactly_one_owner() {
+        assert_eq!(resolve_owner(&["h001".to_owned()], None), Ok("h001"));
+        assert_eq!(resolve_owner(&[], None), Err("SALES_NOTIFICATION_NOT_FOUND"));
+        assert_eq!(
+            resolve_owner(&["h001".to_owned(), "h002".to_owned()], None),
+            Err("SALES_NOTIFICATION_AMBIGUOUS")
+        );
+    }
+
+    #[test]
+    fn resolve_owner_tolerates_unrelated_scan_failure() {
+        assert_eq!(
+            resolve_owner(
+                &["h001".to_owned()],
+                Some("SALES_NOTIFICATION_DATABASE_UNAVAILABLE")
+            ),
+            Ok("h001")
+        );
+        assert_eq!(
+            resolve_owner(&[], Some("SALES_NOTIFICATION_DATABASE_UNAVAILABLE")),
+            Err("SALES_NOTIFICATION_DATABASE_UNAVAILABLE")
+        );
+        assert_eq!(
+            resolve_owner(
+                &["h001".to_owned(), "h002".to_owned()],
+                Some("SALES_NOTIFICATION_DATABASE_UNAVAILABLE")
+            ),
+            Err("SALES_NOTIFICATION_AMBIGUOUS")
+        );
+    }
+
+    #[test]
+    fn validate_slots_rejects_duplicate_slot_id() {
+        let slots = vec![
+            DatabaseManifestSlot {
+                id: "h001".to_owned(),
+                write: "h001-write".to_owned(),
+            },
+            DatabaseManifestSlot {
+                id: "h001".to_owned(),
+                write: "other-write".to_owned(),
+            },
+        ];
+        assert_eq!(
+            validate_slots(&slots),
+            Err("SALES_NOTIFICATION_AMBIGUOUS")
+        );
+        let distinct = vec![
+            DatabaseManifestSlot {
+                id: "h001".to_owned(),
+                write: "h001-write".to_owned(),
+            },
+            DatabaseManifestSlot {
+                id: "h002".to_owned(),
+                write: "h002-write".to_owned(),
+            },
+        ];
+        assert_eq!(validate_slots(&distinct), Ok(()));
     }
 }

@@ -790,6 +790,16 @@ fn followup_detail_read_allowed_denied_missing_and_reread() {
                 FailureKind::InvalidInput,
                 "CUSTOMER_FOLLOWUP_REQUEST_INVALID",
             );
+            let after_denied =
+                detail_value(&pool, "company", Some("branch"), "fu-quote")
+                    .await
+                    .unwrap();
+            assert_eq!(&after_denied, &first);
+            let foreign_after_denied =
+                detail_value(&pool, "foreign", Some("foreign-branch"), "fu-foreign")
+                    .await
+                    .unwrap();
+            assert_eq!(&foreign_after_denied, &foreign_first);
             sqlx::query("UPDATE customer_followups SET next_action='Discuss renewal' WHERE id='fu-quote'")
                 .execute(pool.raw())
                 .await
