@@ -1,6 +1,10 @@
 pub mod port;
 pub mod screens;
 
+use std::sync::Arc;
+
+use dioxus::prelude::*;
+
 pub use port::{
     AUTOMATION_CROSS_COMPANY_MANAGE, AUTOMATION_MANAGE_MODULE, Access, AccountInvitation,
     AdminError, AdminPort, Agent, AgentAction, AgentChange,
@@ -11,7 +15,8 @@ pub use port::{
     BillingCostDraft, BillingEnrollment, BillingInvoice, BillingJob, BillingLegacy, BillingPeriod,
     BillingPlan, BillingWorkspace, BrandActive, BrandCategory, BrandChange, BrandDraft,
     BrandEvent, BrandIdentity, BrandLock, BrandLockChange, BrandMedia, BrandRollbackChange,
-    BrandVersion, BrandWorkspace, EvidenceWorkspace, ExecutiveUsage, UsageGroup, UsageItem,
+    BrandVersion, BrandWorkspace, DirectoryWork, DirectoryWorkJob, DirectoryWorkStep,
+    EvidenceWorkspace, ExecutiveUsage, UsageGroup, UsageItem,
     FieldSyncChange,
     FieldSyncDirection,
     FieldSyncDraft, FieldSyncImpact, FieldSyncPreview, FieldSyncReceipt, Fut,
@@ -45,17 +50,28 @@ pub use port::{
     readiness_criterion_permission,
 };
 pub use screens::{
-    AdminEntry, AdminSection, AgentRecord, AssignmentRecord, AssignmentRecordSection,
+    AccessPoliciesScreen, AccessSettingsScreen, AdminEntry, AdminSection, AdminWorkRoleChoices,
+    AdminWorkRoleOption, AdminWorkRoleScreen, AdminWorkRoleStep, AdminWorkRoleTarget, AgentRecord,
+    ApprovalsScreen, ApprovalsTemplatesScreen, AssignmentRecord,
+    AssignmentRecordSection,
     BillingCostRecord, BillingSection,
-    BillingStatementRecord, BillingWorkspaceScreen, BrandDraftRecord, BrandSection,
+    BillingStatementRecord, BillingStatementRecordSection, BillingWorkspaceScreen,
+    BranchRecordSection, BrandDraftRecord, BrandSection, CommercialPackagesScreen,
+    CommercialPackagesSection, CompanyRecordSection, DirectoryObjectsScreen,
+    DirectoryObjectsSection, DirectoryWorkScreen, DirectoryWorkSection, LevelRecordSection,
+    PersonRecord, PositionRecord, SettingsSection, TeamRecord,
+    VersionRecordSection, port_scope, scope_key,
     BrandVersionRecord, BrandWorkspaceScreen, EvidenceSection, EvidenceWorkspaceScreen,
-    GovernanceSection, GovernanceWorkspaceScreen, IamAssignmentRecord, IamSection,
-    OperationsSection, OperationsWorkspaceScreen,
-    IamWorkspaceScreen, InvocationRecord, OrganizationWorkspaceScreen, PoolRecord, ReadinessSection, ReadinessWorkspaceScreen,
+    GovernanceSection, GovernanceWorkspaceScreen, IamAssignmentRecord, IamAssignmentRecordSection,
+    IamSection, OperationsSection, OperationsWorkspaceScreen,
+    IamWorkspaceScreen, InvocationRecord, InvocationRecordSection, OrganizationWorkspaceScreen,
+    PoolRecord, PoolRecordSection,
+    ReadinessSection, ReadinessWorkspaceScreen,
     Row, SessionRecord, TechnologySection,
     TechnologyWorkspaceScreen, UsageGroupRecord, UsageItemRecord, UsageSection,
     UsageWorkspaceScreen, VersionRecord, View,
-    agent_action_key, agent_action_note,
+    admin_work_role_step, admin_work_role_target, agent_action_key, agent_action_note,
+    agent_invocation_record_section_ok,
     agent_create_key, agent_create_ready, agent_row, assignment_action_key,
     automation_boundary_rows, automation_manage_note,
     assignment_action_note, assignment_record_section_ok, billing_audit_row, billing_complete_key,
@@ -66,7 +82,9 @@ pub use screens::{
     brand_event_row, brand_identity_ready, brand_lock_key, brand_lock_note, brand_lock_row,
     brand_media_row, brand_publish_key, brand_publish_note, brand_reason_ready,
     brand_rollback_key, brand_rollback_note, brand_save_key, brand_save_note, brand_version_row,
-    error_line, governance_rows, iam_assignment_row, iam_reason_ready, iam_revoke_key,
+    directory_work_apply_note, directory_work_manage_note, directory_work_read_note,
+    directory_work_review_note, directory_work_row, directory_work_rows, error_line,
+    governance_rows, iam_assignment_row, iam_group_id_parts, iam_reason_ready, iam_revoke_key,
     iam_revoke_note, iam_review_key, iam_review_line, iam_review_note, iam_review_ready,
     iam_role_list, iam_role_row, iam_role_save_draft, iam_role_save_key, iam_role_save_line,
     iam_role_save_note, iam_role_save_ready, iam_role_version, iam_rows, iam_user_change_line,
@@ -100,3 +118,60 @@ pub use screens::{
     version_action_note, version_row, view,
     workspace_rows,
 };
+
+#[allow(non_snake_case)]
+pub fn AdminRoot(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<String>,
+    detail_id: Option<String>,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        scope_key(&holding_slug, &port),
+        detail_kind.as_deref().unwrap_or_default(),
+        detail_id.as_deref().unwrap_or_default()
+    );
+    rsx! {
+        div { key: "{scope}",
+            {AdminEntry(port, holding_slug, detail_kind, detail_id)}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Access, AccessPoliciesScreen, ApprovalsScreen, ApprovalsTemplatesScreen, DirectoryWork,
+        DirectoryWorkScreen, directory_work_apply_note, directory_work_manage_note,
+        directory_work_read_note, directory_work_review_note, directory_work_rows,
+    };
+
+    #[test]
+    fn root_directory_work_exports_gate_read_and_flags() {
+        let _policies = AccessPoliciesScreen;
+        let _approvals = ApprovalsScreen;
+        let _templates = ApprovalsTemplatesScreen;
+        let _work_screen = DirectoryWorkScreen;
+        assert!(directory_work_read_note(&Access::none()).is_some());
+        let denied = DirectoryWork {
+            jobs: Vec::new(),
+            can_apply: false,
+            can_manage: false,
+            can_review: false,
+        };
+        assert!(directory_work_apply_note(&denied).is_some());
+        assert!(directory_work_manage_note(&denied).is_some());
+        assert!(directory_work_review_note(&denied).is_some());
+        assert!(directory_work_rows(&denied, None).is_empty());
+        let allowed = DirectoryWork {
+            can_apply: true,
+            can_manage: true,
+            can_review: true,
+            ..denied
+        };
+        assert_eq!(directory_work_apply_note(&allowed), None);
+        assert_eq!(directory_work_manage_note(&allowed), None);
+        assert_eq!(directory_work_review_note(&allowed), None);
+    }
+}
