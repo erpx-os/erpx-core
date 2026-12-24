@@ -24,7 +24,12 @@ fn now_ms() -> i64 {
 }
 
 fn admit_at(actor: &Actor, fresh: TrustedActor, now: i64) -> Option<TrustedActor> {
-    if actor.validate().is_err() || fresh.expires_at <= now || !fresh.matches(actor) {
+    if actor.roles.is_empty()
+        || fresh.roles.is_empty()
+        || actor.validate().is_err()
+        || fresh.expires_at <= now
+        || !fresh.matches(actor)
+    {
         return None;
     }
     Some(fresh)
@@ -293,5 +298,92 @@ mod tests {
         let mut bad = actor();
         bad.assignment_id = String::new();
         assert_eq!(admit(&bad, fresh()), None);
+    }
+
+    fn branch_actor() -> Actor {
+        let mut scoped = actor();
+        scoped.org_wide = false;
+        scoped.branch_id = Some("b1".to_string());
+        scoped.department_id = Some("d1".to_string());
+        scoped.assignment_scope = WorkScopeKind::Branch;
+        scoped.assignment_scope_node_id = Some("b1".to_string());
+        scoped
+    }
+
+    fn branch_fresh() -> TrustedActor {
+        let mut scoped = fresh();
+        scoped.org_wide = false;
+        scoped.branch_id = Some("b1".to_string());
+        scoped.department_id = Some("d1".to_string());
+        scoped.assignment_scope = WorkScopeKind::Branch;
+        scoped.assignment_scope_node_id = Some("b1".to_string());
+        scoped
+    }
+
+    #[test]
+    fn branch_scoped_matching_fresh_actor_is_admitted() {
+        assert_eq!(admit(&branch_actor(), branch_fresh()), Some(branch_fresh()));
+        assert_eq!(
+            checked(&branch_actor(), branch_fresh(), QUERY_READ),
+            Some(branch_fresh())
+        );
+        let mut dept_actor = branch_actor();
+        dept_actor.assignment_scope = WorkScopeKind::Department;
+        dept_actor.assignment_scope_node_id = Some("d1".to_string());
+        let mut dept_fresh = branch_fresh();
+        dept_fresh.assignment_scope = WorkScopeKind::Department;
+        dept_fresh.assignment_scope_node_id = Some("d1".to_string());
+        assert_eq!(checked(&dept_actor, dept_fresh.clone(), QUERY_READ), Some(dept_fresh));
+    }
+
+    #[test]
+    fn changed_branch_department_scope_or_identity_is_denied() {
+        let mut branch = branch_fresh();
+        branch.branch_id = Some("b2".to_string());
+        assert_eq!(admit(&branch_actor(), branch), None);
+        let mut department = branch_fresh();
+        department.department_id = Some("d2".to_string());
+        assert_eq!(admit(&branch_actor(), department), None);
+        let mut node = branch_fresh();
+        node.assignment_scope_node_id = Some("b2".to_string());
+        assert_eq!(admit(&branch_actor(), node), None);
+        let mut scope = branch_fresh();
+        scope.assignment_scope = WorkScopeKind::Department;
+        assert_eq!(admit(&branch_actor(), scope), None);
+        let mut widened = branch_fresh();
+        widened.org_wide = true;
+        widened.branch_id = None;
+        widened.department_id = None;
+        assert_eq!(checked(&branch_actor(), widened, QUERY_READ), None);
+        let mut identity = branch_fresh();
+        identity.identity_version = 2;
+        assert_eq!(admit(&branch_actor(), identity), None);
+    }
+
+    #[test]
+    fn empty_roles_on_both_sides_is_denied() {
+        let mut caller = actor();
+        caller.roles.clear();
+        let mut revoked = fresh();
+        revoked.roles.clear();
+        assert_eq!(checked(&caller, revoked.clone(), QUERY_READ), None);
+        assert_eq!(admit(&caller, revoked), None);
+        let mut fresh_revoked = fresh();
+        fresh_revoked.roles.clear();
+        assert_eq!(checked(&actor(), fresh_revoked, QUERY_READ), None);
+    }
+
+    #[test]
+    fn narrowed_visible_and_money_permissions_do_not_widen() {
+        let mut granted = fresh();
+        granted
+            .permissions
+            .insert("agent.menu.visible:menu1".to_string());
+        granted.permissions.insert("agent.menu.money.read".to_string());
+        let mut narrowed = granted.clone();
+        narrowed.permissions.remove("agent.menu.visible:menu1");
+        narrowed.permissions.remove("agent.menu.money.read");
+        assert_eq!(checked(&actor(), narrowed.clone(), QUERY_READ), Some(narrowed));
+        assert_eq!(checked(&actor(), granted.clone(), QUERY_READ), Some(granted));
     }
 }

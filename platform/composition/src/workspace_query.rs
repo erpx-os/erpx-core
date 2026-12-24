@@ -1093,7 +1093,7 @@ impl RecordAuth for WorkspaceQueryAuthorizer {
             let Some((binding, fresh)) = self.load(actor, target).await? else {
                 return Ok(denied);
             };
-            if !Self::query_read(&fresh) {
+            if !Self::query_read(&fresh) || !Self::visible(&fresh, &binding.menu.id) {
                 return Ok(denied);
             }
             Ok(RecordFacts {
@@ -1122,6 +1122,12 @@ impl FieldAuth for WorkspaceQueryAuthorizer {
                     effective_at: 0,
                 });
             };
+            if !Self::visible(&fresh, &binding.menu.id) {
+                return Ok(FieldFacts {
+                    decisions: BTreeMap::new(),
+                    effective_at: 0,
+                });
+            }
             if now <= 0 {
                 return Err(invalid());
             }
@@ -1263,6 +1269,87 @@ fn require_share(eff: Eff, agg_mode: bool) -> Result<(), BusinessError> {
     }
 }
 
+fn filter_matches(filter: &Filter, value: &Val) -> bool {
+    match filter.op {
+        Op::Eq => filter.values.len() == 1 && &filter.values[0] == value,
+        Op::In => filter.values.contains(value),
+        Op::Gt | Op::Ge | Op::Lt | Op::Le => {
+            let Some(expected) = filter.values.first() else {
+                return false;
+            };
+            let ordering = match (value, expected) {
+                (Val::Int(left), Val::Int(right)) => left.cmp(right),
+                (Val::Text(left), Val::Text(right)) => left.cmp(right),
+                _ => return false,
+            };
+            match filter.op {
+                Op::Gt => ordering == std::cmp::Ordering::Greater,
+                Op::Ge => ordering != std::cmp::Ordering::Less,
+                Op::Lt => ordering == std::cmp::Ordering::Less,
+                _ => ordering != std::cmp::Ordering::Greater,
+            }
+        }
+    }
+}
+
+fn stage_filter_matches(filter: &Filter, row: &Row) -> bool {
+    if filter.op == Op::Eq
+        && filter.values.len() == 1
+        && matches!(&filter.values[0], Val::Text(value) if value.is_empty())
+    {
+        return true;
+    }
+    if filter.op != Op::Eq {
+        return row
+            .values
+            .get(&filter.field)
+            .is_none_or(|value| filter_matches(filter, value));
+    }
+    let Some(stage) = row.values.get("stage") else {
+        return true;
+    };
+    if row.masked.contains("stage") {
+        return true;
+    }
+    let effective = if *stage != Val::Null {
+        stage
+    } else if row.values.contains_key("status") && !row.masked.contains("status") {
+        &row.values["status"]
+    } else {
+        return true;
+    };
+    filter_matches(filter, effective)
+}
+
+fn val_order(left: &Val, right: &Val) -> std::cmp::Ordering {
+    match (left, right) {
+        (Val::Null, Val::Null) => std::cmp::Ordering::Equal,
+        (Val::Null, _) => std::cmp::Ordering::Greater,
+        (_, Val::Null) => std::cmp::Ordering::Less,
+        _ => left.cmp(&right),
+    }
+}
+
+fn sort_order_matches(sorts: &[Sort], left: &Row, right: &Row) -> bool {
+    for sort in sorts {
+        if left.masked.contains(&sort.field) || right.masked.contains(&sort.field) {
+            return false;
+        }
+        let (Some(left_value), Some(right_value)) =
+            (left.values.get(&sort.field), right.values.get(&sort.field))
+        else {
+            return false;
+        };
+        match val_order(left_value, right_value) {
+            std::cmp::Ordering::Equal => {}
+            std::cmp::Ordering::Less if !sort.descending => return true,
+            std::cmp::Ordering::Greater if sort.descending => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn scope_ok(actor: Option<&str>, granted: Option<&str>, org_wide: bool) -> bool {
     match (actor, granted) {
         (Some(actor), Some(granted)) => granted == actor,
@@ -1283,7 +1370,7 @@ async fn admit(
     actor.current(now)?;
     let menu_facts = menu.menu(actor, query.target()).await?;
     if !menu_facts.admitted
-        || menu_facts.version < 0
+        || menu_facts.version < 1
         || menu_facts.menu_version < 0
         || menu_facts.holding_id != actor.holding_id
         || menu_facts.company_id != actor.company_id
@@ -1292,7 +1379,7 @@ async fn admit(
     }
     let record_facts = record.record(actor, query.target()).await?;
     if !record_facts.admitted
-        || record_facts.version < 0
+        || record_facts.version < 1
         || record_facts.holding_id != actor.holding_id
         || record_facts.company_id != actor.company_id
         || !scope_ok(
@@ -1446,8 +1533,12 @@ impl Broker {
                         )
                     })
                     .collect();
+                let crm = *query.target() == crm::CrmOwnerQuery::target();
                 let mut out: Vec<Row> = Vec::new();
                 for raw in rows.into_iter().take(query.limit() as usize) {
+                    if plan.keys().any(|name| !raw.contains_key(*name)) {
+                        return Err(owner_down());
+                    }
                     let mut row = Row {
                         values: BTreeMap::new(),
                         masked: BTreeSet::new(),
@@ -1467,7 +1558,24 @@ impl Broker {
                             None => {}
                         }
                     }
+                    if query.filters().iter().any(|filter| {
+                        if crm && matches!(filter.field.as_str(), "stage" | "status") {
+                            !stage_filter_matches(filter, &row)
+                        } else {
+                            row.values
+                                .get(&filter.field)
+                                .is_some_and(|value| !filter_matches(filter, value))
+                        }
+                    }) {
+                        return Err(owner_down());
+                    }
                     out.push(row);
+                }
+                if out
+                    .windows(2)
+                    .any(|pair| !sort_order_matches(query.sorts(), &pair[0], &pair[1]))
+                {
+                    return Err(owner_down());
                 }
                 Ok(Answer::Rows(out))
             }
@@ -2658,6 +2766,248 @@ mod tests {
     }
 
     #[test]
+    fn rows_missing_planned_field_fails_closed() {
+        let mut fix = fix();
+        fix.reply_rows = vec![row(vec![("title", text("Desk"))])];
+        assert_eq!(
+            code(run(&fix, &rows_query(vec!["title", "secret"]))),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(fix.counts.owner.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn rows_violating_projected_filter_identity_fails_closed() {
+        let mut fix = fix();
+        let query = Query::new(
+            target(),
+            vec!["title".to_string(), "amount".to_string()],
+            vec![Filter {
+                field: "amount".to_string(),
+                op: Op::Eq,
+                values: vec![Val::Int(1)],
+            }],
+            Vec::new(),
+            10,
+            0,
+            None,
+        )
+        .unwrap();
+        fix.reply_rows = vec![row(vec![
+            ("title", text("Desk")),
+            ("amount", Val::Int(1)),
+        ])];
+        assert_eq!(
+            rows(run(&fix, &query))[0].values.get("amount"),
+            Some(&Val::Int(1))
+        );
+        fix.reply_rows = vec![row(vec![
+            ("title", text("Desk")),
+            ("amount", Val::Int(2)),
+        ])];
+        assert_eq!(code(run(&fix, &query)), "WORKSPACE_QUERY_OWNER_UNAVAILABLE");
+        let in_query = Query::new(
+            target(),
+            vec!["title".to_string(), "amount".to_string()],
+            vec![Filter {
+                field: "title".to_string(),
+                op: Op::In,
+                values: vec![text("Desk")],
+            }],
+            Vec::new(),
+            10,
+            0,
+            None,
+        )
+        .unwrap();
+        fix.reply_rows = vec![row(vec![
+            ("title", text("Other")),
+            ("amount", Val::Int(1)),
+        ])];
+        assert_eq!(
+            code(run(&fix, &in_query)),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn rows_violating_approved_sort_order_fails_closed() {
+        fn sorted_query(sorts: Vec<(bool, &str)>) -> Query {
+            Query::new(
+                target(),
+                vec!["title".to_string(), "amount".to_string()],
+                Vec::new(),
+                sorts
+                    .into_iter()
+                    .map(|(descending, field)| Sort {
+                        field: field.to_string(),
+                        descending,
+                    })
+                    .collect(),
+                10,
+                0,
+                None,
+            )
+            .unwrap()
+        }
+        let mut fix = fix();
+        fix.reply_rows = vec![
+            row(vec![("title", text("Desk")), ("amount", Val::Int(2))]),
+            row(vec![("title", text("Chair")), ("amount", Val::Int(1))]),
+        ];
+        assert_eq!(
+            code(run(&fix, &sorted_query(vec![(false, "amount")]))),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(fix.counts.owner.load(Ordering::SeqCst), 1);
+        fix.reply_rows.reverse();
+        assert_eq!(rows(run(&fix, &sorted_query(vec![(false, "amount")]))).len(), 2);
+        assert_eq!(
+            code(run(&fix, &sorted_query(vec![(true, "amount")]))),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        fix.reply_rows = vec![
+            row(vec![("title", text("B")), ("amount", Val::Int(1))]),
+            row(vec![("title", text("A")), ("amount", Val::Int(1))]),
+        ];
+        assert_eq!(
+            code(run(
+                &fix,
+                &sorted_query(vec![(false, "amount"), (false, "title")])
+            )),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        fix.reply_rows.reverse();
+        assert_eq!(
+            rows(run(
+                &fix,
+                &sorted_query(vec![(false, "amount"), (false, "title")])
+            ))
+            .len(),
+            2
+        );
+        fix.reply_rows = vec![
+            row(vec![("title", text("Desk")), ("amount", Val::Null)]),
+            row(vec![("title", text("Chair")), ("amount", Val::Int(1))]),
+        ];
+        assert_eq!(
+            code(run(&fix, &sorted_query(vec![(false, "amount")]))),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        fix.reply_rows.reverse();
+        assert_eq!(rows(run(&fix, &sorted_query(vec![(false, "amount")]))).len(), 2);
+    }
+
+    #[test]
+    fn crm_stage_status_filters_follow_owner_coalesce_semantics() {
+        fn crm_run(fix: &Fix, query: &Query) -> Result<Answer, BusinessError> {
+            let mut broker = fix.broker();
+            let owner = broker.owners.values().next().unwrap().clone();
+            broker
+                .owners
+                .insert(super::crm::CrmOwnerQuery::target(), owner);
+            block_on(broker.run(fix, fix, fix, &actor(), query, &FixedClock(100)))
+        }
+        fn crm_query(fields: Vec<&str>, field: &str, value: &str) -> Query {
+            Query::new(
+                super::crm::CrmOwnerQuery::target(),
+                fields.into_iter().map(ToString::to_string).collect(),
+                vec![Filter {
+                    field: field.to_string(),
+                    op: Op::Eq,
+                    values: vec![text(value)],
+                }],
+                Vec::new(),
+                10,
+                0,
+                None,
+            )
+            .unwrap()
+        }
+        let mut fix = fix();
+        for name in ["stage", "status"] {
+            fix.menu_fields.insert(
+                name.to_string(),
+                MenuField {
+                    readable: true,
+                    masked: false,
+                },
+            );
+            fix.decisions.insert(name.to_string(), Decision::Share);
+        }
+        fix.reply_rows = vec![row(vec![("stage", Val::Null)])];
+        assert_eq!(
+            rows(crm_run(&fix, &crm_query(vec!["stage"], "stage", "open"))).len(),
+            1
+        );
+        fix.reply_rows = vec![row(vec![("status", text("qualified"))])];
+        assert_eq!(
+            rows(crm_run(
+                &fix,
+                &crm_query(vec!["status"], "status", "discovery")
+            ))
+            .len(),
+            1
+        );
+        fix.reply_rows = vec![row(vec![
+            ("stage", text("discovery")),
+            ("status", text("qualified")),
+        ])];
+        assert_eq!(
+            rows(crm_run(
+                &fix,
+                &crm_query(vec!["stage", "status"], "status", "discovery")
+            ))
+            .len(),
+            1
+        );
+        fix.reply_rows = vec![row(vec![
+            ("stage", Val::Null),
+            ("status", text("open")),
+        ])];
+        assert_eq!(
+            rows(crm_run(
+                &fix,
+                &crm_query(vec!["stage", "status"], "stage", "open")
+            ))
+            .len(),
+            1
+        );
+        fix.reply_rows = vec![row(vec![("stage", text("closed"))])];
+        assert_eq!(
+            rows(crm_run(&fix, &crm_query(vec!["stage"], "stage", ""))).len(),
+            1
+        );
+        fix.reply_rows = vec![row(vec![
+            ("stage", text("closed")),
+            ("status", text("qualified")),
+        ])];
+        assert_eq!(
+            code(crm_run(
+                &fix,
+                &crm_query(vec!["stage", "status"], "stage", "open")
+            )),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        fix.reply_rows = vec![row(vec![("stage", text("closed"))])];
+        assert_eq!(
+            code(crm_run(&fix, &crm_query(vec!["stage"], "stage", "open"))),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        fix.reply_rows = vec![row(vec![
+            ("stage", Val::Null),
+            ("status", text("open")),
+        ])];
+        assert_eq!(
+            code(crm_run(
+                &fix,
+                &crm_query(vec!["stage", "status"], "status", "discovery")
+            )),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+    }
+
+    #[test]
     fn query_constructor_enforces_bounds() {
         let bad = |query: Result<Query, BusinessError>| {
             assert_eq!(query.unwrap_err().code, "WORKSPACE_QUERY_INVALID");
@@ -2957,6 +3307,26 @@ mod tests {
         let log = fix.admitted_log.lock().unwrap();
         assert_eq!(log[0].department_id.as_deref(), Some("d1"));
         assert!(!log[0].org_wide);
+    }
+
+    #[test]
+    fn unbound_menu_and_record_versions_are_denied_before_owner() {
+        let mut record = fix();
+        record.record_version = 0;
+        assert_eq!(
+            code(run(&record, &rows_query(vec!["title"]))),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(record.counts.field.load(Ordering::SeqCst), 0);
+        assert_eq!(record.counts.owner.load(Ordering::SeqCst), 0);
+        let mut menu = fix();
+        menu.menu_version = 0;
+        assert_eq!(
+            code(run(&menu, &rows_query(vec!["title"]))),
+            "WORKSPACE_QUERY_MENU_DENIED"
+        );
+        assert_eq!(menu.counts.record.load(Ordering::SeqCst), 0);
+        assert_eq!(menu.counts.owner.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -3545,6 +3915,26 @@ mod tests {
         assert_eq!(fields.decisions["amount"], Decision::Masked);
         assert_eq!(fields.decisions["title"], Decision::Share);
         assert_eq!(fields.decisions["secret"], Decision::Deny);
+    }
+
+    #[test]
+    fn adapter_record_and_field_require_exact_visible_grant() {
+        let mut other_menu = trusted_actor();
+        other_menu
+            .permissions
+            .remove(&format!("{MENU_VISIBLE_PREFIX}menu1"));
+        other_menu
+            .permissions
+            .insert(format!("{MENU_VISIBLE_PREFIX}menu2"));
+        let auth = authorizer(other_menu, Some(published_binding()), false);
+        assert!(!block_on(auth.record(&actor(), &target())).unwrap().admitted);
+        assert!(
+            block_on(auth.field(&actor(), &target(), 100))
+                .unwrap()
+                .decisions
+                .is_empty()
+        );
+        assert!(!block_on(auth.menu(&actor(), &target())).unwrap().admitted);
     }
 
     #[test]

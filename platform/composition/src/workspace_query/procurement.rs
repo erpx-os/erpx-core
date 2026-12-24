@@ -17,6 +17,8 @@ use serde_json::Value;
 pub struct ProcurementAuthority {
     pub user_id: String,
     pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
     pub org_wide: bool,
     pub commerce_read: bool,
     pub order_kinds: Option<String>,
@@ -146,8 +148,18 @@ const COMMERCE_READ: &str = "commerce.read";
 
 const CAPABILITIES: [&str; 3] = ["sales.quotes", "sales.orders", "supply.purchasing"];
 
+const OVERVIEW_CAP: usize = 250;
+
 fn authority_error(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
+        PgTransactionError::Business(error)
+            if matches!(
+                error.code,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION" | "PACKAGE_ENFORCEMENT_ENVIRONMENT"
+            ) =>
+        {
+            error
+        }
         PgTransactionError::Business(_) => record_denied(),
         PgTransactionError::Persistence(_) => owner_down(),
     }
@@ -188,9 +200,31 @@ fn authority_from_facts(
             && r.permissions.iter().any(|permission| permission == COMMERCE_READ)
     });
     let assignment_scope = scope_kind_of(&row.scope_kind)?;
+    let branch_id = row.branch_id.clone();
+    let department_id = if assignment_scope == WorkScopeKind::Department {
+        row.scope_node_id.clone()
+    } else {
+        None
+    };
+    if branch_id
+        .as_deref()
+        .is_some_and(|branch| !valid_id(branch))
+        || department_id
+            .as_deref()
+            .is_some_and(|department| !valid_id(department))
+        || (assignment_scope == WorkScopeKind::Branch
+            && branch_id.as_deref() != admitted.branch_id.as_deref())
+        || (assignment_scope == WorkScopeKind::Department
+            && admitted.branch_id.is_some()
+            && branch_id.as_deref() != admitted.branch_id.as_deref())
+    {
+        return Err(record_denied());
+    }
     Ok(ProcurementAuthority {
         user_id: row.user_id.clone(),
         company_id: row.company_id.clone(),
+        branch_id,
+        department_id,
         org_wide: assignment_scope == WorkScopeKind::Holding,
         commerce_read,
         order_kinds,
@@ -275,6 +309,7 @@ impl ProcurementAuthorityPort for PgProcurementAuthority {
             let role = role.clone();
             let admitted = admitted.clone();
             let holding = self.holding.clone();
+            let mode = crate::commerce_invoicing::finance_enforcement_mode()?;
             PgUnitOfWork::new(self.pool.clone())
                 .run::<_, BusinessError, _>(
                     TransactionOptions::default(),
@@ -302,7 +337,6 @@ impl ProcurementAuthorityPort for PgProcurementAuthority {
                                 .await
                                 .map_err(authority_error)?;
                             drop(repository);
-                            let mode = crate::commerce_invoicing::finance_enforcement_mode()?;
                             let order_kinds = if mode == FinanceEnforcementMode::Disabled {
                                 None
                             } else {
@@ -345,6 +379,15 @@ impl ProcurementAuthorityPort for PgProcurementAuthority {
     }
 }
 
+struct DenyProcurementAuthority(BusinessError);
+
+impl ProcurementAuthorityPort for DenyProcurementAuthority {
+    fn authority<'a>(&'a self, _admitted: &'a Admitted) -> Fut<'a, ProcurementAuthority> {
+        let error = self.0.clone();
+        Box::pin(async move { Err(error) })
+    }
+}
+
 pub struct ProcurementOwnerQuery {
     overview: Arc<dyn ProcurementOverviewPort>,
     authority: Arc<dyn ProcurementAuthorityPort>,
@@ -362,6 +405,7 @@ const FIELDS: &[&str] = &[
     "due_date",
     "subtotal_minor",
     "tax_minor",
+    "total_minor",
 ];
 
 fn text_val(row: &Value, field: &str) -> Result<Val, BusinessError> {
@@ -398,8 +442,24 @@ fn int_val(row: &Value, field: &str) -> Result<Val, BusinessError> {
     }
 }
 
+fn total_val(row: &Value) -> Result<Val, BusinessError> {
+    let subtotal = match int_val(row, "subtotal_minor")? {
+        Val::Int(value) => value,
+        _ => return Err(owner_down()),
+    };
+    let tax = match int_val(row, "tax_minor")? {
+        Val::Int(value) => value,
+        _ => return Err(owner_down()),
+    };
+    subtotal
+        .checked_add(tax)
+        .map(Val::Int)
+        .ok_or_else(owner_down)
+}
+
 fn order_val(row: &Value, field: &str) -> Result<Val, BusinessError> {
     match field {
+        "total_minor" => total_val(row),
         "version" | "subtotal_minor" | "tax_minor" => int_val(row, field),
         "id" | "number" | "state" | "party_name" | "warehouse_id" | "currency" | "order_date"
         | "due_date" => text_val(row, field),
@@ -435,10 +495,17 @@ impl ProcurementOwnerQuery {
         holding: &HoldingId,
         current: &AuthorizedWorkContext,
     ) -> Result<(Target, Arc<dyn OwnerQuery>), BusinessError> {
-        let authority = PgProcurementAuthority::scoped(pool.clone(), holding, current)?;
+        let authority: Arc<dyn ProcurementAuthorityPort> =
+            match PgProcurementAuthority::scoped(pool.clone(), holding, current) {
+                Ok(authority) => Arc::new(authority),
+                Err(error) if !current.has_permission(COMMERCE_READ) => {
+                    Arc::new(DenyProcurementAuthority(error))
+                }
+                Err(error) => return Err(error),
+            };
         Ok((
             Self::target(),
-            Arc::new(Self::for_pool(pool, Arc::new(authority))),
+            Arc::new(Self::for_pool(pool, authority)),
         ))
     }
 }
@@ -475,8 +542,7 @@ impl OwnerQuery for ProcurementOwnerQuery {
             if admitted.agg.is_some() {
                 return Err(agg_denied());
             }
-            if !admitted.filters.is_empty() || !admitted.sorts.is_empty() || admitted.offset != 0
-            {
+            if !admitted.filters.is_empty() || !admitted.sorts.is_empty() {
                 return Err(invalid());
             }
             if admitted
@@ -487,6 +553,11 @@ impl OwnerQuery for ProcurementOwnerQuery {
                 return Err(field_denied());
             }
             super::assignment::validate_assignment(admitted)?;
+            if admitted.assignment_scope == WorkScopeKind::Holding
+                && (admitted.branch_id.is_some() || admitted.department_id.is_some())
+            {
+                return Err(record_denied());
+            }
             let authority = self.authority.authority(admitted).await?;
             if authority.user_id != admitted.user_id
                 || authority.company_id != admitted.company_id
@@ -495,6 +566,10 @@ impl OwnerQuery for ProcurementOwnerQuery {
                 || authority.assignment_version != admitted.assignment_version
                 || authority.assignment_scope != admitted.assignment_scope
                 || authority.assignment_scope_node_id != admitted.assignment_scope_node_id
+                || (admitted.branch_id.is_some()
+                    && authority.branch_id.as_deref() != admitted.branch_id.as_deref())
+                || (authority.department_id.is_some()
+                    && authority.department_id.as_deref() != admitted.department_id.as_deref())
                 || !authority.commerce_read
             {
                 return Err(record_denied());
@@ -506,8 +581,22 @@ impl OwnerQuery for ProcurementOwnerQuery {
             }
             let scope = CommerceOverviewScope {
                 company_id: admitted.company_id.clone(),
-                branch_id: admitted.branch_id.clone(),
-                department_id: admitted.department_id.clone(),
+                branch_id: if authority.org_wide {
+                    admitted.branch_id.clone()
+                } else {
+                    authority
+                        .branch_id
+                        .clone()
+                        .or_else(|| admitted.branch_id.clone())
+                },
+                department_id: if authority.org_wide {
+                    admitted.department_id.clone()
+                } else {
+                    authority
+                        .department_id
+                        .clone()
+                        .or_else(|| admitted.department_id.clone())
+                },
                 order_kinds: authority.order_kinds.clone(),
             };
             let overview = self.overview.overview(&scope).await?;
@@ -519,7 +608,8 @@ impl OwnerQuery for ProcurementOwnerQuery {
                 .get("parties")
                 .and_then(Value::as_array)
                 .ok_or_else(owner_down)?;
-            let mut rows = Vec::new();
+            let total = orders.len();
+            let mut purchases: Vec<Value> = Vec::new();
             for order in orders {
                 match order.get("company_id") {
                     Some(Value::String(company)) if company == &admitted.company_id => {}
@@ -544,8 +634,36 @@ impl OwnerQuery for ProcurementOwnerQuery {
                         _ => return Err(owner_down()),
                     }
                 }
+                if !authority.org_wide {
+                    if let Some(branch) = &authority.branch_id {
+                        match order.get("branch_id") {
+                            Some(Value::String(value)) if value == branch => {}
+                            Some(Value::String(_)) | Some(Value::Null) => {
+                                return Err(record_denied());
+                            }
+                            _ => return Err(owner_down()),
+                        }
+                    }
+                    if let Some(department) = &authority.department_id {
+                        match order.get("department_id") {
+                            Some(Value::String(value)) if value == department => {}
+                            Some(Value::String(_)) | Some(Value::Null) => {
+                                return Err(record_denied());
+                            }
+                            _ => return Err(owner_down()),
+                        }
+                    }
+                }
                 if order.get("kind").and_then(Value::as_str) != Some("purchase") {
                     continue;
+                }
+                match order.get("created_at") {
+                    Some(Value::String(value)) if !value.is_empty() => {}
+                    _ => return Err(owner_down()),
+                }
+                match order.get("id") {
+                    Some(Value::String(value)) if !value.is_empty() => {}
+                    _ => return Err(owner_down()),
                 }
                 let party_id = match order.get("party_id") {
                     Some(Value::String(value)) => value,
@@ -572,9 +690,29 @@ impl OwnerQuery for ProcurementOwnerQuery {
                         if party_name == name => {}
                     _ => return Err(owner_down()),
                 }
-                if rows.len() >= admitted.limit as usize {
-                    continue;
-                }
+                purchases.push(order.clone());
+            }
+            if total > OVERVIEW_CAP {
+                return Err(owner_down());
+            }
+            if total == OVERVIEW_CAP
+                && admitted.offset as usize + admitted.limit as usize > purchases.len()
+            {
+                return Err(owner_down());
+            }
+            purchases.sort_by(|a, b| {
+                let a_created = a.get("created_at").and_then(Value::as_str).unwrap_or("");
+                let b_created = b.get("created_at").and_then(Value::as_str).unwrap_or("");
+                let a_id = a.get("id").and_then(Value::as_str).unwrap_or("");
+                let b_id = b.get("id").and_then(Value::as_str).unwrap_or("");
+                b_created.cmp(a_created).then_with(|| b_id.cmp(a_id))
+            });
+            let mut rows = Vec::new();
+            for order in purchases
+                .iter()
+                .skip(admitted.offset as usize)
+                .take(admitted.limit as usize)
+            {
                 let mut row = BTreeMap::new();
                 for plan in &admitted.fields {
                     let value = order_val(order, &plan.field)?;
@@ -594,6 +732,7 @@ impl OwnerQuery for ProcurementOwnerQuery {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Waker};
 
@@ -609,6 +748,8 @@ mod tests {
         ProcurementAuthority {
             user_id: "u1".to_owned(),
             company_id: "c1".to_owned(),
+            branch_id: Some("b1".to_owned()),
+            department_id: None,
             org_wide: false,
             commerce_read: true,
             order_kinds: Some("quote,sales,purchase".to_owned()),
@@ -619,9 +760,16 @@ mod tests {
         }
     }
 
+    fn stamp(id: &str) -> String {
+        let digits: String = id.chars().filter(|value| value.is_ascii_digit()).collect();
+        let number: i64 = digits.parse().unwrap_or(0);
+        format!("2026-01-{:02}T00:00:00Z", (28 - number).max(1))
+    }
+
     fn order(id: &str, kind: &str, company: &str) -> Value {
         json!({
             "id": id,
+            "created_at": stamp(id),
             "company_id": company,
             "party_id": "p1",
             "branch_id": "b1",
@@ -676,11 +824,13 @@ mod tests {
     struct FakeOverview {
         value: Value,
         calls: Arc<AtomicUsize>,
+        seen: Arc<Mutex<Option<CommerceOverviewScope>>>,
     }
 
     impl ProcurementOverviewPort for FakeOverview {
-        fn overview<'a>(&'a self, _scope: &'a CommerceOverviewScope) -> Fut<'a, Value> {
+        fn overview<'a>(&'a self, scope: &'a CommerceOverviewScope) -> Fut<'a, Value> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.seen.lock().unwrap() = Some(scope.clone());
             let value = self.value.clone();
             Box::pin(async move { Ok(value) })
         }
@@ -713,6 +863,7 @@ mod tests {
         let overview = Arc::new(FakeOverview {
             value,
             calls: calls.clone(),
+            seen: Arc::new(Mutex::new(None)),
         });
         (
             ProcurementOwnerQuery::new(overview, Arc::new(FakePort { authority })),
@@ -738,6 +889,7 @@ mod tests {
             ("id", false),
             ("party_name", false),
             ("subtotal_minor", false),
+            ("total_minor", false),
             ("version", true),
         ]);
         admitted.limit = 1;
@@ -750,7 +902,163 @@ mod tests {
         assert_eq!(rows[0]["id"], Val::Text("o1".to_owned()));
         assert_eq!(rows[0]["party_name"], Val::Text("Supplier A".to_owned()));
         assert_eq!(rows[0]["subtotal_minor"], Val::Int(1250));
+        assert_eq!(rows[0]["total_minor"], Val::Int(1338));
         assert_eq!(rows[0]["version"], Val::Int(3));
+    }
+
+    #[test]
+    fn paginated_requery_returns_page_and_rechecks_authority() {
+        let (owner, _calls) = owner(
+            json!({"orders": [
+                order("o1", "purchase", "c1"),
+                order("o2", "purchase", "c1"),
+                order("o3", "purchase", "c1")
+            ]}),
+            authority(),
+        );
+        let mut page = admitted(vec![("id", false), ("total_minor", false)]);
+        page.limit = 1;
+        page.offset = 1;
+        let reply = block_on(owner.query(&page)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("o2".to_owned()));
+        assert_eq!(rows[0]["total_minor"], Val::Int(1338));
+        let mut beyond = admitted(vec![("id", false)]);
+        beyond.limit = 1;
+        beyond.offset = 3;
+        let reply = block_on(owner.query(&beyond)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert!(rows.is_empty());
+        let mut stale = authority();
+        stale.assignment_version = 2;
+        let (owner, calls) = self::owner(
+            json!({"orders": [order("o1", "purchase", "c1")]}),
+            stale,
+        );
+        let error = block_on(owner.query(&page)).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (owner, _calls) = self::owner(
+            json!({"orders": [
+                order("o1", "purchase", "c2"),
+                order("o2", "purchase", "c1")
+            ]}),
+            authority(),
+        );
+        let error = block_on(owner.query(&page)).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+    }
+
+    #[test]
+    fn equal_created_at_ties_break_by_id_descending() {
+        let (owner, _calls) = owner(
+            json!({"orders": [
+                order("oa", "purchase", "c1"),
+                order("ob", "purchase", "c1")
+            ]}),
+            authority(),
+        );
+        let reply = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], Val::Text("ob".to_owned()));
+        assert_eq!(rows[1]["id"], Val::Text("oa".to_owned()));
+    }
+
+    #[test]
+    fn truncated_universe_offset_beyond_purchases_is_rejected() {
+        let orders: Vec<Value> = (1..=250)
+            .map(|index| order(&format!("o{index}"), "purchase", "c1"))
+            .collect();
+        let (owner, _calls) = owner(json!({"orders": orders}), authority());
+        let mut beyond = admitted(vec![("id", false)]);
+        beyond.limit = 10;
+        beyond.offset = 250;
+        assert_eq!(
+            code(block_on(owner.query(&beyond)).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        let mut first = admitted(vec![("id", false)]);
+        first.limit = 10;
+        let reply = block_on(owner.query(&first)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 10);
+    }
+
+    #[test]
+    fn capped_short_page_is_rejected() {
+        let mut orders: Vec<Value> = (1..=249)
+            .map(|index| order(&format!("o{index}"), "sales", "c1"))
+            .collect();
+        orders.push(order("o250", "purchase", "c1"));
+        let (owner, _calls) = owner(json!({"orders": orders}), authority());
+        let mut short = admitted(vec![("id", false)]);
+        short.limit = 10;
+        assert_eq!(
+            code(block_on(owner.query(&short)).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        let orders: Vec<Value> = (1..=250)
+            .map(|index| order(&format!("o{index}"), "purchase", "c1"))
+            .collect();
+        let (owner, _calls) = self::owner(json!({"orders": orders}), authority());
+        let mut tail = admitted(vec![("id", false)]);
+        tail.limit = 100;
+        tail.offset = 200;
+        assert_eq!(
+            code(block_on(owner.query(&tail)).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn over_cap_universe_is_rejected() {
+        let orders: Vec<Value> = (1..=251)
+            .map(|index| order(&format!("o{index}"), "purchase", "c1"))
+            .collect();
+        let (owner, _calls) = owner(json!({"orders": orders}), authority());
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn deny_authority_port_denies_per_query_without_overview() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let overview = Arc::new(FakeOverview {
+            value: json!({"orders": [order("o1", "purchase", "c1")]}),
+            calls: calls.clone(),
+            seen: Arc::new(Mutex::new(None)),
+        });
+        let owner = ProcurementOwnerQuery::new(
+            overview,
+            Arc::new(DenyProcurementAuthority(record_denied())),
+        );
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn enforcement_configuration_error_is_not_masked_as_denial() {
+        let error = authority_error(PgTransactionError::Business(BusinessError::new(
+            super::super::FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_CONFIGURATION",
+            "Package enforcement is unavailable.",
+        )));
+        assert_eq!(code(error), "PACKAGE_ENFORCEMENT_CONFIGURATION");
+        let denied = authority_error(PgTransactionError::Business(record_denied()));
+        assert_eq!(code(denied), "WORKSPACE_QUERY_RECORD_DENIED");
     }
 
     #[test]
@@ -867,6 +1175,7 @@ mod tests {
         let mut authority = authority();
         authority.assignment_scope = WorkScopeKind::Department;
         authority.assignment_scope_node_id = Some("d1".to_owned());
+        authority.department_id = Some("d1".to_owned());
         let mut row = order("o1", "purchase", "c1");
         row["department_id"] = json!("d2");
         let (owner, _calls) = owner(json!({"orders": [row]}), authority);
@@ -877,6 +1186,271 @@ mod tests {
         admitted.assignment_scope_node_id = Some("d1".to_owned());
         let error = block_on(owner.query(&admitted)).unwrap_err();
         assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+    }
+
+    #[test]
+    fn foreign_fact_branch_and_null_fact_rows_fail_closed() {
+        let mut authority = authority();
+        authority.assignment_scope = WorkScopeKind::Department;
+        authority.assignment_scope_node_id = Some("d1".to_owned());
+        authority.department_id = Some("d1".to_owned());
+        let mut admitted = admitted(vec![("id", false)]);
+        admitted.branch_id = None;
+        admitted.department_id = Some("d1".to_owned());
+        admitted.assignment_scope = WorkScopeKind::Department;
+        admitted.assignment_scope_node_id = Some("d1".to_owned());
+        let mut foreign_branch = order("o1", "purchase", "c1");
+        foreign_branch["branch_id"] = json!("b2");
+        foreign_branch["department_id"] = json!("d1");
+        let (owner, _calls) = owner(
+            json!({"orders": [foreign_branch]}),
+            authority.clone(),
+        );
+        assert_eq!(
+            code(block_on(owner.query(&admitted)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut null_branch = order("o1", "purchase", "c1");
+        null_branch["branch_id"] = Value::Null;
+        null_branch["department_id"] = json!("d1");
+        let (owner, _calls) = self::owner(json!({"orders": [null_branch]}), authority.clone());
+        assert_eq!(
+            code(block_on(owner.query(&admitted)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let null_department = order("o1", "purchase", "c1");
+        let (owner, _calls) = self::owner(json!({"orders": [null_department]}), authority.clone());
+        assert_eq!(
+            code(block_on(owner.query(&admitted)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut valid = order("o1", "purchase", "c1");
+        valid["department_id"] = json!("d1");
+        let (owner, _calls) = self::owner(json!({"orders": [valid]}), authority);
+        let reply = block_on(owner.query(&admitted)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("o1".to_owned()));
+    }
+
+    #[test]
+    fn authority_branch_department_mismatch_denies_and_scope_projects_authority() {
+        fn scoped(
+            value: Value,
+            authority: ProcurementAuthority,
+        ) -> (ProcurementOwnerQuery, Arc<AtomicUsize>, Arc<Mutex<Option<CommerceOverviewScope>>>) {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::new(Mutex::new(None));
+            let overview = Arc::new(FakeOverview {
+                value,
+                calls: calls.clone(),
+                seen: seen.clone(),
+            });
+            (
+                ProcurementOwnerQuery::new(overview, Arc::new(FakePort { authority })),
+                calls,
+                seen,
+            )
+        }
+        let parties = json!([{
+            "id": "p1",
+            "company_id": "c1",
+            "kind": "supplier",
+            "name": "Supplier A"
+        }]);
+        let mut wrong_branch = authority();
+        wrong_branch.branch_id = Some("b2".to_owned());
+        let (q, calls, seen) = scoped(
+            json!({"orders": [], "parties": parties.clone()}),
+            wrong_branch,
+        );
+        assert_eq!(
+            code(block_on(q.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(seen.lock().unwrap().is_none());
+        let mut wrong_department = authority();
+        wrong_department.assignment_scope = WorkScopeKind::Department;
+        wrong_department.assignment_scope_node_id = Some("d2".to_owned());
+        wrong_department.department_id = Some("d2".to_owned());
+        wrong_department.branch_id = None;
+        let (q, calls, seen) = scoped(
+            json!({"orders": [], "parties": parties.clone()}),
+            wrong_department,
+        );
+        let mut department = admitted(vec![("id", false)]);
+        department.branch_id = None;
+        department.department_id = Some("d1".to_owned());
+        department.assignment_scope = WorkScopeKind::Department;
+        department.assignment_scope_node_id = Some("d1".to_owned());
+        assert_eq!(
+            code(block_on(q.query(&department)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(seen.lock().unwrap().is_none());
+        let expected_kinds = authority().order_kinds.clone();
+        let (q, calls, seen) = scoped(
+            json!({"orders": [order("o1", "purchase", "c1")], "parties": parties.clone()}),
+            authority(),
+        );
+        let reply = block_on(q.query(&admitted(vec![("id", false)]))).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(CommerceOverviewScope {
+                company_id: "c1".to_owned(),
+                branch_id: Some("b1".to_owned()),
+                department_id: None,
+                order_kinds: expected_kinds.clone(),
+            })
+        );
+        let mut dept_authority = authority();
+        dept_authority.assignment_scope = WorkScopeKind::Department;
+        dept_authority.assignment_scope_node_id = Some("d1".to_owned());
+        dept_authority.department_id = Some("d1".to_owned());
+        let mut dept_row = order("o1", "purchase", "c1");
+        dept_row["department_id"] = json!("d1");
+        let (q, calls, seen) = scoped(
+            json!({"orders": [dept_row], "parties": parties}),
+            dept_authority,
+        );
+        let reply = block_on(q.query(&department)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(CommerceOverviewScope {
+                company_id: "c1".to_owned(),
+                branch_id: Some("b1".to_owned()),
+                department_id: Some("d1".to_owned()),
+                order_kinds: expected_kinds,
+            })
+        );
+    }
+
+    #[test]
+    fn department_scope_links_overview_to_authority_branch() {
+        fn scoped(
+            value: Value,
+            authority: ProcurementAuthority,
+        ) -> (ProcurementOwnerQuery, Arc<Mutex<Option<CommerceOverviewScope>>>) {
+            let seen = Arc::new(Mutex::new(None));
+            let overview = Arc::new(FakeOverview {
+                value,
+                calls: Arc::new(AtomicUsize::new(0)),
+                seen: seen.clone(),
+            });
+            (
+                ProcurementOwnerQuery::new(overview, Arc::new(FakePort { authority })),
+                seen,
+            )
+        }
+        let parties = json!([{
+            "id": "p1",
+            "company_id": "c1",
+            "kind": "supplier",
+            "name": "Supplier A"
+        }]);
+        let mut dept_authority = authority();
+        dept_authority.assignment_scope = WorkScopeKind::Department;
+        dept_authority.assignment_scope_node_id = Some("d1".to_owned());
+        dept_authority.department_id = Some("d1".to_owned());
+        let mut dept_row = order("o1", "purchase", "c1");
+        dept_row["department_id"] = json!("d1");
+        let (q, seen) = scoped(
+            json!({"orders": [dept_row], "parties": parties.clone()}),
+            dept_authority,
+        );
+        let mut department = admitted(vec![("id", false)]);
+        department.branch_id = None;
+        department.department_id = Some("d1".to_owned());
+        department.assignment_scope = WorkScopeKind::Department;
+        department.assignment_scope_node_id = Some("d1".to_owned());
+        let reply = block_on(q.query(&department)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        let scope_seen = seen.lock().unwrap().clone().unwrap();
+        assert_eq!(scope_seen.branch_id.as_deref(), Some("b1"));
+        assert_eq!(scope_seen.department_id.as_deref(), Some("d1"));
+        let mut holding_authority = authority();
+        holding_authority.assignment_scope = WorkScopeKind::Holding;
+        holding_authority.assignment_scope_node_id = None;
+        holding_authority.org_wide = true;
+        let mut wide_row = order("o1", "purchase", "c1");
+        wide_row["branch_id"] = json!("b9");
+        wide_row["department_id"] = json!("d9");
+        let (q, seen) = scoped(
+            json!({"orders": [wide_row], "parties": parties}),
+            holding_authority,
+        );
+        let mut wide = admitted(vec![("id", false)]);
+        wide.branch_id = None;
+        wide.department_id = None;
+        wide.org_wide = true;
+        wide.assignment_scope = WorkScopeKind::Holding;
+        wide.assignment_scope_node_id = None;
+        let reply = block_on(q.query(&wide)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        let scope_seen = seen.lock().unwrap().clone().unwrap();
+        assert_eq!(scope_seen.branch_id, None);
+        assert_eq!(scope_seen.department_id, None);
+    }
+
+    #[test]
+    fn holding_with_branch_or_department_fails_before_overview() {
+        let mut authority = authority();
+        authority.assignment_scope = WorkScopeKind::Holding;
+        authority.assignment_scope_node_id = None;
+        authority.branch_id = None;
+        authority.org_wide = true;
+        let (owner, calls) = owner(
+            json!({"orders": [order("o1", "purchase", "c1")]}),
+            authority.clone(),
+        );
+        let mut branch = admitted(vec![("id", false)]);
+        branch.assignment_scope = WorkScopeKind::Holding;
+        branch.assignment_scope_node_id = None;
+        branch.org_wide = true;
+        assert_eq!(
+            code(block_on(owner.query(&branch)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut department = branch.clone();
+        department.branch_id = None;
+        department.department_id = Some("d1".to_owned());
+        assert_eq!(
+            code(block_on(owner.query(&department)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut wide = branch.clone();
+        wide.branch_id = None;
+        let mut row = order("o1", "purchase", "c1");
+        row["branch_id"] = json!("b9");
+        row["department_id"] = json!("d9");
+        let (owner, calls) = self::owner(json!({"orders": [row]}), authority);
+        let reply = block_on(owner.query(&wide)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -949,7 +1523,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_field_filter_sort_offset_and_agg_fail_closed() {
+    fn unsupported_field_filter_sort_and_agg_fail_closed() {
         let (owner, calls) = owner(json!({"orders": []}), authority());
         let error = block_on(owner.query(&admitted(vec![("secret", false)]))).unwrap_err();
         assert_eq!(code(error), "WORKSPACE_QUERY_FIELD_DENIED");
@@ -970,12 +1544,6 @@ mod tests {
         }];
         assert_eq!(
             code(block_on(owner.query(&sorted)).unwrap_err()),
-            "WORKSPACE_QUERY_INVALID"
-        );
-        let mut offset = admitted(vec![("id", false)]);
-        offset.offset = 1;
-        assert_eq!(
-            code(block_on(owner.query(&offset)).unwrap_err()),
             "WORKSPACE_QUERY_INVALID"
         );
         let mut aggregated = admitted(vec![("id", false)]);
@@ -1096,6 +1664,53 @@ mod tests {
             ),
             "WORKSPACE_QUERY_RECORD_DENIED"
         );
+    }
+
+    #[test]
+    fn assignment_row_branch_mismatch_is_denied() {
+        let admitted = admitted(vec![("id", false)]);
+        let mut wrong_branch = assignment_row();
+        wrong_branch.branch_id = Some("b2".to_owned());
+        assert_eq!(
+            code(
+                authority_from_facts(&wrong_branch, &[role_row()], "r1", &admitted, None)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut department_admitted = self::admitted(vec![("id", false)]);
+        department_admitted.department_id = Some("d1".to_owned());
+        department_admitted.assignment_scope = WorkScopeKind::Department;
+        department_admitted.assignment_scope_node_id = Some("d1".to_owned());
+        let mut department_row = assignment_row();
+        department_row.scope_kind = "department".to_owned();
+        department_row.scope_node_id = Some("d1".to_owned());
+        department_row.branch_id = Some("b2".to_owned());
+        assert_eq!(
+            code(
+                authority_from_facts(
+                    &department_row,
+                    &[role_row()],
+                    "r1",
+                    &department_admitted,
+                    None
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        department_admitted.branch_id = None;
+        let facts = authority_from_facts(
+            &department_row,
+            &[role_row()],
+            "r1",
+            &department_admitted,
+            None,
+        )
+        .unwrap();
+        assert_eq!(facts.branch_id.as_deref(), Some("b2"));
+        assert_eq!(facts.department_id.as_deref(), Some("d1"));
+        assert!(!facts.org_wide);
     }
 
     fn trusted() -> TrustedActor {

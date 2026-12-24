@@ -4,6 +4,8 @@ pub(super) fn validate_assignment(
     admitted: &super::Admitted,
 ) -> Result<(), super::BusinessError> {
     if !super::valid_id(&admitted.assignment_id)
+        || !super::valid_id(&admitted.company_id)
+        || !super::valid_id(&admitted.holding_id)
         || admitted.assignment_version < 0
         || admitted
             .assignment_scope_node_id
@@ -121,6 +123,18 @@ mod tests {
         invalid_node.assignment_scope = WorkScopeKind::Branch;
         invalid_node.assignment_scope_node_id = Some("b 1".to_string());
         denied(&invalid_node);
+        let mut blank_company = admitted();
+        blank_company.company_id = String::new();
+        denied(&blank_company);
+        let mut malformed_company = admitted();
+        malformed_company.company_id = "c 1".to_string();
+        denied(&malformed_company);
+        let mut malformed_holding = admitted();
+        malformed_holding.holding_id = "h 1".to_string();
+        denied(&malformed_holding);
+        let mut malformed_holding_node = admitted();
+        malformed_holding_node.assignment_scope_node_id = Some("b 1".to_string());
+        denied(&malformed_holding_node);
     }
 
     #[test]

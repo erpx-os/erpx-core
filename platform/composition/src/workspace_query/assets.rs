@@ -97,6 +97,7 @@ impl AssetsActorPort for PgAssetsActorPort {
         let admitted_scope_node = admitted.assignment_scope_node_id.clone();
         let admitted_branch = admitted.branch_id.clone();
         let admitted_department = admitted.department_id.clone();
+        let admitted_roles = admitted.roles.clone();
         let prepared_at = admitted.prepared_at;
         Box::pin(async move {
             if admitted_company != workspace.company_id.as_str()
@@ -133,6 +134,7 @@ impl AssetsActorPort for PgAssetsActorPort {
                         let admitted_scope_node = admitted_scope_node.clone();
                         let admitted_branch = admitted_branch.clone();
                         let admitted_department = admitted_department.clone();
+                        let admitted_roles = admitted_roles.clone();
                         Box::pin(async move {
                             if current.holding_id() != &holding
                                 || holding.as_str() != admitted_holding.as_str()
@@ -170,6 +172,10 @@ impl AssetsActorPort for PgAssetsActorPort {
                                     .as_ref()
                                     .map(|value| value.as_str().to_owned())
                                     != admitted_department
+                                || admitted_roles.len() != 1
+                                || admitted_roles
+                                    .first()
+                                    .is_none_or(|role| role != &assignment.role)
                             {
                                 return Err(PgTransactionError::Business(record_denied()));
                             }
@@ -232,22 +238,16 @@ fn int(value: &Option<i64>) -> Val {
 fn actor_ok(actor: &AssetActor, admitted: &Admitted) -> bool {
     actor.user_id.as_str() == admitted.user_id
         && actor.company_id.as_str() == admitted.company_id
-        && admitted.branch_id.as_deref().is_none_or(|branch| {
-            actor
-                .branch_id
-                .as_ref()
-                .is_some_and(|value| value.as_str() == branch)
-        })
-        && admitted.department_id.as_deref().is_none_or(|department| {
-            actor
-                .department_id
-                .as_ref()
-                .is_some_and(|value| value.as_str() == department)
-        })
-        && !(admitted.branch_id.is_none() && !admitted.org_wide && actor.branch_id.is_some())
-        && !(admitted.department_id.is_none()
-            && !admitted.org_wide
-            && actor.department_id.is_some())
+        && actor
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned())
+            == admitted.branch_id
+        && actor
+            .department_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned())
+            == admitted.department_id
 }
 
 fn asset_ok(asset: &Asset, admitted: &Admitted) -> bool {
@@ -310,6 +310,82 @@ fn asset_val(asset: &Asset, field: &str) -> Result<Val, BusinessError> {
         "can_review" => Val::Bool(asset.can_review),
         _ => return Err(field_denied()),
     })
+}
+
+fn text_field(field: &str) -> bool {
+    matches!(
+        field,
+        "id"
+            | "company_id"
+            | "branch_id"
+            | "department_id"
+            | "code"
+            | "name"
+            | "category"
+            | "currency"
+            | "acquired_date"
+            | "warranty_end"
+            | "finance_asset_id"
+            | "condition"
+            | "lifecycle_status"
+            | "placement"
+            | "custodian_id"
+            | "custodian_name"
+            | "retirement_reason"
+            | "created_by"
+    )
+}
+
+fn int_field(field: &str) -> bool {
+    matches!(
+        field,
+        "cost_minor" | "finance_asset_version" | "version" | "created_at" | "updated_at"
+    )
+}
+
+fn kind_ok(field: &str, value: &Val) -> bool {
+    match value {
+        Val::Text(_) => text_field(field),
+        Val::Int(_) => int_field(field),
+        Val::Bool(_) => field == "can_review",
+        Val::Null => matches!(
+            field,
+            "department_id"
+                | "acquired_date"
+                | "warranty_end"
+                | "finance_asset_id"
+                | "finance_asset_version"
+                | "placement"
+                | "custodian_id"
+                | "custodian_name"
+                | "retirement_reason"
+        ),
+    }
+}
+
+fn filter_ok(filter: &Filter) -> bool {
+    if !FIELDS.contains(&filter.field.as_str()) {
+        return false;
+    }
+    if filter.values.iter().any(|value| !value.valid()) {
+        return false;
+    }
+    match filter.op {
+        Op::Eq => filter.values.len() == 1 && kind_ok(&filter.field, &filter.values[0]),
+        Op::In => {
+            !filter.values.is_empty()
+                && filter.values.len() <= MAX_IN
+                && filter
+                    .values
+                    .iter()
+                    .all(|value| *value != Val::Null && kind_ok(&filter.field, value))
+        }
+        Op::Gt | Op::Ge | Op::Lt | Op::Le => {
+            filter.values.len() == 1
+                && filter.values[0].ordered()
+                && kind_ok(&filter.field, &filter.values[0])
+        }
+    }
 }
 
 impl AssetsOwnerQuery {
@@ -399,14 +475,20 @@ impl OwnerQuery for AssetsOwnerQuery {
                 || admitted.limit > MAX_LIMIT
                 || admitted.offset > MAX_OFFSET
                 || admitted.fields.is_empty()
+                || admitted.fields.len() > MAX_FIELDS
                 || admitted.fields.iter().any(|plan| !valid_field(&plan.field))
+                || admitted.roles.len() > MAX_ROLES
+                || admitted.roles.iter().any(|role| !valid_id(role))
             {
                 return Err(invalid());
             }
             if admitted.agg.is_some() {
                 return Err(agg_denied());
             }
-            if !admitted.filters.is_empty() || !admitted.sorts.is_empty() {
+            if !admitted.sorts.is_empty()
+                || admitted.filters.len() > MAX_FILTERS
+                || !admitted.filters.iter().all(filter_ok)
+            {
                 return Err(invalid());
             }
             if admitted
@@ -414,6 +496,14 @@ impl OwnerQuery for AssetsOwnerQuery {
                 .iter()
                 .any(|plan| !FIELDS.contains(&plan.field.as_str()))
             {
+                return Err(field_denied());
+            }
+            let projected: BTreeSet<&str> = admitted
+                .fields
+                .iter()
+                .map(|plan| plan.field.as_str())
+                .collect();
+            if projected.len() != admitted.fields.len() {
                 return Err(field_denied());
             }
             super::assignment::validate_assignment(admitted)?;
@@ -440,18 +530,47 @@ impl OwnerQuery for AssetsOwnerQuery {
             actor.require(READ)?;
             actor.require_module()?;
             let workspace = self.read.workspace(actor, AssetRegisterFilter::default()).await?;
-            if workspace.actor_id != admitted.user_id
-                || workspace
-                    .items
-                    .iter()
-                    .any(|asset| !asset_ok(asset, admitted))
+            if workspace.actor_id != admitted.user_id {
+                return Err(record_denied());
+            }
+            if workspace.items.len() > MAX_OFFSET as usize + MAX_LIMIT as usize {
+                return Err(owner_down());
+            }
+            if workspace
+                .items
+                .iter()
+                .any(|asset| !asset_ok(asset, admitted))
             {
                 return Err(record_denied());
             }
-            let mut rows = Vec::new();
-            for asset in workspace
+            let mut ids = BTreeSet::new();
+            if workspace
                 .items
                 .iter()
+                .any(|asset| !ids.insert(asset.id.clone()))
+            {
+                return Err(owner_down());
+            }
+            let mut matched: Vec<&Asset> = workspace
+                .items
+                .iter()
+                .filter(|asset| {
+                    admitted.filters.iter().all(|filter| {
+                        asset_val(asset, &filter.field)
+                            .is_ok_and(|value| filter_matches(filter, &value))
+                    })
+                })
+                .collect();
+            matched.sort_by(|left, right| {
+                right
+                    .updated_at
+                    .cmp(&left.updated_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            let mut rows = Vec::new();
+            for asset in matched
+                .iter()
+                .copied()
                 .skip(admitted.offset as usize)
                 .take(admitted.limit as usize)
             {
@@ -866,8 +985,118 @@ mod tests {
     }
 
     #[test]
+    fn filter_applies_before_pagination() {
+        let mut retired = asset("a2", "c1", "A-2");
+        retired.lifecycle_status = "retired".to_owned();
+        let (owner, calls) = owner(
+            vec![
+                asset("a1", "c1", "A-1"),
+                retired,
+                asset("a3", "c1", "A-3"),
+            ],
+            actor(),
+        );
+        let mut filtered = admitted(vec![("id", false), ("lifecycle_status", false)]);
+        filtered.filters = vec![Filter {
+            field: "lifecycle_status".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("registered".to_owned())],
+        }];
+        filtered.limit = 1;
+        filtered.offset = 1;
+        let reply = block_on(owner.query(&filtered)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("a3".to_owned()));
+        let mut first_page = filtered.clone();
+        first_page.offset = 0;
+        let reply = block_on(owner.query(&first_page)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("a1".to_owned()));
+    }
+
+    #[test]
+    fn page_order_is_updated_at_desc_then_id_asc_regardless_of_owner_order() {
+        let mut newest = asset("a2", "c1", "A-2");
+        newest.updated_at = 30;
+        let mut tied_b = asset("a3", "c1", "A-3");
+        tied_b.updated_at = 20;
+        let mut tied_a = asset("a1", "c1", "A-1");
+        tied_a.updated_at = 20;
+        let (owner, calls) = owner(vec![tied_b, tied_a, newest], actor());
+        let mut first = admitted(vec![("id", false)]);
+        first.limit = 2;
+        let reply = block_on(owner.query(&first)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows[0]["id"], Val::Text("a2".to_owned()));
+        assert_eq!(rows[1]["id"], Val::Text("a1".to_owned()));
+        let mut second = admitted(vec![("id", false)]);
+        second.limit = 1;
+        second.offset = 2;
+        let reply = block_on(owner.query(&second)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows[0]["id"], Val::Text("a3".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn oversized_owner_workspace_fails_closed_without_partial_rows() {
+        let items = (0..MAX_OFFSET as usize + MAX_LIMIT as usize + 1)
+            .map(|index| asset(&format!("a{index}"), "c1", "A"))
+            .collect();
+        let (owner, calls) = owner(items, actor());
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn duplicate_asset_id_fails_closed() {
+        let mut duplicate = asset("a1", "c1", "A-1");
+        duplicate.code = "A-1B".to_owned();
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1"), duplicate], actor());
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn filtered_query_still_fails_closed_on_out_of_scope_row() {
+        let mut foreign = asset("a2", "c1", "A-2");
+        foreign.branch_id = "b2".to_owned();
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1"), foreign], actor());
+        let mut filtered = admitted(vec![("id", false)]);
+        filtered.filters = vec![Filter {
+            field: "lifecycle_status".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("registered".to_owned())],
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&filtered)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn holding_assignment_projects_rows() {
-        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], actor());
+        let mut wide_actor = actor();
+        wide_actor.branch_id = None;
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], wide_actor);
         let mut admitted = admitted(vec![("id", false)]);
         admitted.branch_id = None;
         admitted.department_id = None;
@@ -881,6 +1110,53 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["id"], Val::Text("a1".to_owned()));
+    }
+
+    #[test]
+    fn holding_scope_projects_asset_from_another_branch() {
+        let mut wide_actor = actor();
+        wide_actor.branch_id = None;
+        let mut foreign_branch = asset("a1", "c1", "A-1");
+        foreign_branch.branch_id = "b2".to_owned();
+        let (owner, calls) = owner(vec![foreign_branch], wide_actor);
+        let mut admitted = admitted(vec![("id", false), ("branch_id", false)]);
+        admitted.branch_id = None;
+        admitted.department_id = None;
+        admitted.org_wide = true;
+        admitted.assignment_scope = WorkScopeKind::Holding;
+        admitted.assignment_scope_node_id = None;
+        let reply = block_on(owner.query(&admitted)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["branch_id"], Val::Text("b2".to_owned()));
+    }
+
+    #[test]
+    fn holding_scope_with_scoped_actor_fails_before_reader() {
+        let mut holding = admitted(vec![("id", false)]);
+        holding.branch_id = None;
+        holding.department_id = None;
+        holding.org_wide = true;
+        holding.assignment_scope = WorkScopeKind::Holding;
+        holding.assignment_scope_node_id = None;
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], actor());
+        assert_eq!(
+            code(block_on(owner.query(&holding)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut dept_actor = actor();
+        dept_actor.branch_id = None;
+        dept_actor.department_id = Some(RecordId::new("d1").unwrap());
+        let (owner, calls) = self::owner(vec![asset("a1", "c1", "A-1")], dept_actor);
+        assert_eq!(
+            code(block_on(owner.query(&holding)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -956,6 +1232,34 @@ mod tests {
         let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
         assert_eq!(code(error), "ASSETS_ACCESS_CHANGED");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn missing_module_and_workspace_actor_mismatch_fail_closed() {
+        let mut limited = actor();
+        limited.modules.clear();
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], limited);
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "MODULE_FORBIDDEN");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let read_calls = Arc::new(AtomicUsize::new(0));
+        let read = Arc::new(FakeRead {
+            items: vec![asset("a1", "c1", "A-1")],
+            actor_id: "u2".to_owned(),
+            calls: read_calls.clone(),
+        });
+        let owner = AssetsOwnerQuery::new(
+            read,
+            Arc::new(FakePort {
+                actor: actor(),
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            "h1",
+            "c1",
+        );
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        assert_eq!(read_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1035,16 +1339,35 @@ mod tests {
         let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], actor());
         let error = block_on(owner.query(&admitted(vec![("secret", false)]))).unwrap_err();
         assert_eq!(code(error), "WORKSPACE_QUERY_FIELD_DENIED");
-        let mut filtered = admitted(vec![("id", false)]);
-        filtered.filters = vec![Filter {
-            field: "id".to_owned(),
-            op: Op::Eq,
-            values: vec![Val::Text("a1".to_owned())],
-        }];
-        assert_eq!(
-            code(block_on(owner.query(&filtered)).unwrap_err()),
-            "WORKSPACE_QUERY_INVALID"
-        );
+        for filter in [
+            Filter {
+                field: "code".to_owned(),
+                op: Op::Eq,
+                values: vec![Val::Int(1)],
+            },
+            Filter {
+                field: "can_review".to_owned(),
+                op: Op::Gt,
+                values: vec![Val::Bool(true)],
+            },
+            Filter {
+                field: "unknown".to_owned(),
+                op: Op::Eq,
+                values: vec![Val::Text("a1".to_owned())],
+            },
+            Filter {
+                field: "code".to_owned(),
+                op: Op::In,
+                values: vec![Val::Null],
+            },
+        ] {
+            let mut filtered = admitted(vec![("id", false)]);
+            filtered.filters = vec![filter];
+            assert_eq!(
+                code(block_on(owner.query(&filtered)).unwrap_err()),
+                "WORKSPACE_QUERY_INVALID"
+            );
+        }
         let mut sorted = admitted(vec![("id", false)]);
         sorted.sorts = vec![Sort {
             field: "id".to_owned(),
@@ -1063,6 +1386,44 @@ mod tests {
         assert_eq!(
             code(block_on(owner.query(&aggregated)).unwrap_err()),
             "WORKSPACE_QUERY_AGGREGATE_DENIED"
+        );
+        let oversized = admitted((0..=MAX_FIELDS).map(|_| ("id", false)).collect());
+        assert_eq!(
+            code(block_on(owner.query(&oversized)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn duplicate_field_bad_role_and_overlong_filter_fail_closed() {
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], actor());
+        let duplicated = admitted(vec![("id", false), ("id", false)]);
+        assert_eq!(
+            code(block_on(owner.query(&duplicated)).unwrap_err()),
+            "WORKSPACE_QUERY_FIELD_DENIED"
+        );
+        let mut bad_role = admitted(vec![("id", false)]);
+        bad_role.roles = vec!["bad role".to_owned()];
+        assert_eq!(
+            code(block_on(owner.query(&bad_role)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut many_roles = admitted(vec![("id", false)]);
+        many_roles.roles = (0..=MAX_ROLES).map(|index| format!("r{index}")).collect();
+        assert_eq!(
+            code(block_on(owner.query(&many_roles)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut filtered = admitted(vec![("id", false)]);
+        filtered.filters = vec![Filter {
+            field: "code".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("x".repeat(MAX_TEXT_LEN + 1))],
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&filtered)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }

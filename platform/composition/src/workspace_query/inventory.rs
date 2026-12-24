@@ -49,7 +49,6 @@ fn availability_target() -> Target {
 
 fn scope_ok(actor: &InventoryFlowActor, admitted: &Admitted) -> bool {
     actor.has_inventory_read
-        && actor.department_id.is_none()
         && valid_id(&actor.user_id)
         && actor.user_id == admitted.user_id
         && valid_id(&actor.assignment_id)
@@ -59,10 +58,9 @@ fn scope_ok(actor: &InventoryFlowActor, admitted: &Admitted) -> bool {
         && valid_id(&actor.company_id)
         && actor.company_id == admitted.company_id
         && actor.branch_id.as_deref().is_none_or(valid_id)
-        && admitted
-            .branch_id
-            .as_deref()
-            .is_none_or(|branch| actor.branch_id.as_deref() == Some(branch))
+        && actor.department_id.as_deref().is_none_or(valid_id)
+        && actor.branch_id == admitted.branch_id
+        && actor.department_id == admitted.department_id
 }
 
 fn fresh_scope(
@@ -90,6 +88,18 @@ fn fresh_scope(
 
 fn scope_binding_ok(kind: WorkScopeKind, node: Option<&str>, admitted: &Admitted) -> bool {
     kind == admitted.assignment_scope && node == admitted.assignment_scope_node_id.as_deref()
+}
+
+fn projected_ids(
+    kind: WorkScopeKind,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+) -> (Option<String>, Option<String>) {
+    if kind == WorkScopeKind::Holding {
+        (None, None)
+    } else {
+        (branch_id, department_id)
+    }
 }
 
 fn scope_from(
@@ -121,23 +131,24 @@ fn scope_from(
         }
         WorkScopeKind::Department => return None,
     }
+    let (branch_id, department_id) = projected_ids(
+        assignment.scope_kind,
+        workspace
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        workspace
+            .department_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+    );
     let actor = InventoryFlowActor {
         user_id: current.user_id().as_str().to_owned(),
         assignment_id: assignment.id.as_str().to_owned(),
         role: assignment.role.clone(),
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: if assignment.scope_kind == WorkScopeKind::Holding {
-            None
-        } else {
-            workspace
-                .branch_id
-                .as_ref()
-                .map(|value| value.as_str().to_owned())
-        },
-        department_id: workspace
-            .department_id
-            .as_ref()
-            .map(|value| value.as_str().to_owned()),
+        branch_id,
+        department_id,
         has_inventory_read: current.has_permission(READ_PERMISSION),
     };
     fresh_scope(
@@ -339,8 +350,17 @@ fn admitted_branch(
     {
         return Err(invalid());
     }
-    if !admitted.sorts.is_empty() || admitted.offset != 0 {
+    if !admitted.sorts.is_empty() {
         return Err(invalid());
+    }
+    if admitted.limit == 0 || admitted.limit > MAX_LIMIT {
+        return Err(invalid());
+    }
+    if admitted.offset > MAX_OFFSET {
+        return Err(invalid());
+    }
+    if admitted.assignment_scope == WorkScopeKind::Holding && admitted.branch_id.is_some() {
+        return Err(record_denied());
     }
     if admitted.fields.is_empty() || admitted.fields.len() > MAX_FIELDS {
         return Err(invalid());
@@ -353,9 +373,17 @@ fn admitted_branch(
     if projected.len() != admitted.fields.len()
         || !projected.iter().all(|field| KNOWN_FIELDS.contains(field))
     {
-        return Err(invalid());
+        return Err(field_denied());
     }
     Ok(admitted.branch_id.clone())
+}
+
+fn stock_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_ID_LEN
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
 fn position(admitted: &Admitted) -> Result<(String, String), BusinessError> {
@@ -371,7 +399,7 @@ fn position(admitted: &Admitted) -> Result<(String, String), BusinessError> {
         let Val::Text(value) = &filter.values[0] else {
             return Err(invalid());
         };
-        if !valid_id(value) {
+        if !stock_id(value) {
             return Err(invalid());
         }
         match filter.field.as_str() {
@@ -390,8 +418,16 @@ fn position(admitted: &Admitted) -> Result<(String, String), BusinessError> {
     }
 }
 
-fn row_values(row: &AvailabilityRow) -> BTreeMap<String, Val> {
-    BTreeMap::from([
+fn row_values(
+    row: &AvailabilityRow,
+    warehouse_id: &str,
+    product_id: &str,
+    fields: &[FieldPlan],
+) -> Result<BTreeMap<String, Val>, BusinessError> {
+    if row.warehouse_id != warehouse_id || row.product_id != product_id {
+        return Err(owner_down());
+    }
+    let all = BTreeMap::from([
         (
             "warehouse_id".to_string(),
             Val::Text(row.warehouse_id.clone()),
@@ -427,7 +463,40 @@ fn row_values(row: &AvailabilityRow) -> BTreeMap<String, Val> {
             "available_milli".to_string(),
             Val::Int(row.available_milli),
         ),
-    ])
+    ]);
+    let mut out = BTreeMap::new();
+    for plan in fields {
+        let Some(value) = all.get(&plan.field) else {
+            return Err(field_denied());
+        };
+        if !plan.masked && !value.valid() {
+            return Err(owner_down());
+        }
+        out.insert(plan.field.clone(), value.clone());
+    }
+    Ok(out)
+}
+
+fn reply(
+    found: Option<AvailabilityRow>,
+    offset: u32,
+    limit: u32,
+    warehouse_id: &str,
+    product_id: &str,
+    fields: &[FieldPlan],
+) -> Result<OwnerReply, BusinessError> {
+    if let Some(row) = &found {
+        if row.warehouse_id != warehouse_id || row.product_id != product_id {
+            return Err(owner_down());
+        }
+    }
+    let rows = match &found {
+        Some(row) if offset == 0 && limit > 0 => {
+            vec![row_values(row, warehouse_id, product_id, fields)?]
+        }
+        _ => Vec::new(),
+    };
+    Ok(OwnerReply::Rows(rows))
 }
 
 impl<C: Clock + Send + Sync + 'static> OwnerQuery for InventoryOwnerQuery<C> {
@@ -442,6 +511,11 @@ impl<C: Clock + Send + Sync + 'static> OwnerQuery for InventoryOwnerQuery<C> {
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
             let scopes = self.scopes.clone();
+            let fields = admitted.fields.clone();
+            let offset = admitted.offset;
+            let limit = admitted.limit;
+            let want_warehouse = warehouse_id.clone();
+            let want_product = product_id.clone();
             let run_admitted = admitted.clone();
             let found = PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(
@@ -514,10 +588,7 @@ impl<C: Clock + Send + Sync + 'static> OwnerQuery for InventoryOwnerQuery<C> {
                     PgTransactionError::Business(error) => error,
                     PgTransactionError::Persistence(_) => owner_down(),
                 })?;
-            Ok(match found {
-                Some(row) => OwnerReply::Rows(vec![row_values(&row)]),
-                None => OwnerReply::Rows(Vec::new()),
-            })
+            reply(found, offset, limit, &want_warehouse, &want_product, &fields)
         })
     }
 }
@@ -711,6 +782,48 @@ mod tests {
     }
 
     #[test]
+    fn invalid_limit_fails_closed() {
+        let mut zero = admitted();
+        zero.limit = 0;
+        assert_eq!(
+            admitted_branch(&zero, "h1", "c1").unwrap_err().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut over = admitted();
+        over.limit = MAX_LIMIT + 1;
+        assert_eq!(
+            admitted_branch(&over, "h1", "c1").unwrap_err().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut max = admitted();
+        max.limit = MAX_LIMIT;
+        assert!(admitted_branch(&max, "h1", "c1").is_ok());
+    }
+
+    #[test]
+    fn oversized_offset_fails_closed() {
+        let mut max = admitted();
+        max.offset = MAX_OFFSET;
+        assert!(admitted_branch(&max, "h1", "c1").is_ok());
+        let mut over = admitted();
+        over.offset = MAX_OFFSET + 1;
+        assert_eq!(
+            admitted_branch(&over, "h1", "c1").unwrap_err().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+    }
+
+    #[test]
+    fn holding_scope_with_branch_fails_closed() {
+        let mut holding_branch = admitted();
+        holding_branch.branch_id = Some("b1".to_string());
+        assert_eq!(
+            admitted_branch(&holding_branch, "h1", "c1").unwrap_err().code,
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+    }
+
+    #[test]
     fn aggregate_fails_closed() {
         let mut admitted = admitted();
         admitted.agg = Some(Agg {
@@ -725,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn sorts_offset_and_unknown_fields_fail_closed() {
+    fn sorts_and_unknown_fields_fail_closed() {
         let mut sorted = admitted();
         sorted.sorts = vec![Sort {
             field: "sku".to_string(),
@@ -737,10 +850,7 @@ mod tests {
         );
         let mut offset = admitted();
         offset.offset = 1;
-        assert_eq!(
-            admitted_branch(&offset, "h1", "c1").unwrap_err().code,
-            "WORKSPACE_QUERY_INVALID"
-        );
+        assert!(admitted_branch(&offset, "h1", "c1").is_ok());
         let mut unknown = admitted();
         unknown.fields = vec![FieldPlan {
             field: "secret".to_string(),
@@ -748,7 +858,7 @@ mod tests {
         }];
         assert_eq!(
             admitted_branch(&unknown, "h1", "c1").unwrap_err().code,
-            "WORKSPACE_QUERY_INVALID"
+            "WORKSPACE_QUERY_FIELD_DENIED"
         );
     }
 
@@ -792,8 +902,30 @@ mod tests {
     }
 
     #[test]
-    fn row_values_map_all_fourteen_fields() {
-        let row = AvailabilityRow {
+    fn position_accepts_owner_stock_id_charset() {
+        let mut colon = admitted();
+        colon.filters[0].values = vec![text("wh:1")];
+        colon.filters[1].values = vec![text("prod.a:1")];
+        assert_eq!(
+            position(&colon).unwrap(),
+            ("wh:1".to_string(), "prod.a:1".to_string())
+        );
+        let mut spaced = admitted();
+        spaced.filters[0].values = vec![text("wh 1")];
+        assert_eq!(
+            position(&spaced).unwrap_err().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut oversized = admitted();
+        oversized.filters[1].values = vec![text(&"p".repeat(MAX_ID_LEN + 1))];
+        assert_eq!(
+            position(&oversized).unwrap_err().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+    }
+
+    fn availability_row() -> AvailabilityRow {
+        AvailabilityRow {
             warehouse_id: "w1".to_string(),
             product_id: "p1".to_string(),
             sku: "SKU-1".to_string(),
@@ -808,13 +940,125 @@ mod tests {
             value_minor: 250,
             version: 2,
             available_milli: 7_000,
-        };
-        let values = row_values(&row);
+        }
+    }
+
+    fn plans(fields: &[&str]) -> Vec<FieldPlan> {
+        fields
+            .iter()
+            .map(|field| FieldPlan {
+                field: field.to_string(),
+                masked: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn row_values_map_all_fourteen_fields() {
+        let row = availability_row();
+        let values = row_values(&row, "w1", "p1", &plans(&KNOWN_FIELDS)).unwrap();
         assert_eq!(values.len(), 14);
         assert_eq!(values["sku"], Val::Text("SKU-1".to_string()));
         assert_eq!(values["quantity_milli"], Val::Int(10_000));
         assert_eq!(values["available_milli"], Val::Int(7_000));
         assert_eq!(values["version"], Val::Int(2));
+    }
+
+    #[test]
+    fn row_values_projects_only_requested_fields() {
+        let row = availability_row();
+        let values = row_values(&row, "w1", "p1", &plans(&["sku"])).unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values["sku"], Val::Text("SKU-1".to_string()));
+        assert!(!values.contains_key("value_minor"));
+        assert!(!values.contains_key("quantity_milli"));
+    }
+
+    #[test]
+    fn paginated_requery_slices_single_row_after_scope_validation() {
+        let row = availability_row();
+        let OwnerReply::Rows(first) =
+            reply(Some(row.clone()), 0, 1, "w1", "p1", &plans(&["sku"])).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert_eq!(first.len(), 1);
+        let OwnerReply::Rows(wide) =
+            reply(Some(row.clone()), 0, MAX_LIMIT, "w1", "p1", &plans(&["sku"])).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert_eq!(wide.len(), 1);
+        let OwnerReply::Rows(zero) =
+            reply(Some(row.clone()), 0, 0, "w1", "p1", &plans(&["sku"])).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert!(zero.is_empty());
+        let OwnerReply::Rows(second) =
+            reply(Some(row.clone()), 1, 1, "w1", "p1", &plans(&["sku"])).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert!(second.is_empty());
+        assert_eq!(
+            reply(Some(row.clone()), 1, 1, "w2", "p1", &plans(&["sku"]))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(
+            reply(Some(row.clone()), 1, 1, "w1", "p2", &plans(&["sku"]))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        let OwnerReply::Rows(missing) = reply(None, 0, 1, "w1", "p1", &plans(&["sku"])).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn row_outside_page_window_is_not_projected() {
+        let mut row = availability_row();
+        row.sku = "x".repeat(MAX_TEXT_LEN + 1);
+        let OwnerReply::Rows(paged) =
+            reply(Some(row.clone()), 1, 1, "w1", "p1", &plans(&["sku"])).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert!(paged.is_empty());
+        assert_eq!(
+            reply(Some(row), 0, 1, "w1", "p1", &plans(&["sku"]))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn row_values_mismatched_record_fails_closed() {
+        let row = availability_row();
+        assert_eq!(
+            row_values(&row, "w2", "p1", &plans(&["sku"]))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(
+            row_values(&row, "w1", "p2", &plans(&["sku"]))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        assert_eq!(
+            row_values(&row, "w1", "p1", &plans(&["secret"]))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_QUERY_FIELD_DENIED"
+        );
     }
 
     fn actor() -> InventoryFlowActor {
@@ -862,6 +1106,16 @@ mod tests {
         let mut right_branch = actor();
         right_branch.branch_id = Some("b1".to_string());
         assert!(scope_ok(&right_branch, &scoped));
+        let mut holding_branch = actor();
+        holding_branch.branch_id = Some("b1".to_string());
+        assert!(!scope_ok(&holding_branch, &admitted));
+        let mut department_admitted = admitted.clone();
+        department_admitted.department_id = Some("d1".to_string());
+        assert!(!scope_ok(&actor(), &department_admitted));
+        let mut null_branch = actor();
+        assert!(!scope_ok(&null_branch, &scoped));
+        null_branch.branch_id = Some("b 1".to_string());
+        assert!(!scope_ok(&null_branch, &scoped));
     }
 
     #[test]
@@ -880,6 +1134,28 @@ mod tests {
         let mut stale = actor();
         stale.has_inventory_read = false;
         assert_eq!(fresh_scope(stale, &admitted, "h1", "s1", 1, 1, 100, false), None);
+    }
+
+    #[test]
+    fn holding_scope_nulls_branch_and_department_ids() {
+        let (branch_id, department_id) = projected_ids(
+            WorkScopeKind::Holding,
+            Some("b1".to_string()),
+            Some("d1".to_string()),
+        );
+        assert_eq!(branch_id, None);
+        assert_eq!(department_id, None);
+        let mut holding_actor = actor();
+        holding_actor.branch_id = branch_id;
+        holding_actor.department_id = department_id;
+        assert!(scope_ok(&holding_actor, &admitted()));
+        let (branch_id, department_id) = projected_ids(
+            WorkScopeKind::Branch,
+            Some("b1".to_string()),
+            Some("d1".to_string()),
+        );
+        assert_eq!(branch_id, Some("b1".to_string()));
+        assert_eq!(department_id, Some("d1".to_string()));
     }
 
     #[test]

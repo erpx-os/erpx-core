@@ -7,10 +7,11 @@ use erpx_people_payroll_server::public::holding_directory::{
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use std::sync::Arc;
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 12] = [
     "id",
     "personId",
     "userId",
+    "engagementId",
     "companyId",
     "branchId",
     "departmentId",
@@ -66,6 +67,71 @@ impl PeopleScopePort for AdmittedPeopleScope {
     }
 }
 
+pub struct BoundPeopleScope {
+    trusted: TrustedActor,
+}
+
+impl BoundPeopleScope {
+    pub fn new(trusted: TrustedActor) -> Self {
+        Self { trusted }
+    }
+
+    fn matches(&self, admitted: &Admitted) -> bool {
+        let trusted = &self.trusted;
+        trusted.user_id == admitted.user_id
+            && trusted.holding_id == admitted.holding_id
+            && trusted.company_id == admitted.company_id
+            && trusted.branch_id == admitted.branch_id
+            && trusted.department_id == admitted.department_id
+            && trusted.org_wide == admitted.org_wide
+            && trusted.session_id == admitted.session_id
+            && trusted.identity_version == admitted.identity_version
+            && trusted.assignment_id == admitted.assignment_id
+            && trusted.assignment_version == admitted.assignment_version
+            && trusted.assignment_scope == admitted.assignment_scope
+            && trusted.assignment_scope_node_id == admitted.assignment_scope_node_id
+            && trusted.expires_at > admitted.prepared_at
+            && trusted.roles.len() == 1
+            && admitted.roles.len() == 1
+            && admitted.roles.first() == trusted.roles.first()
+    }
+
+    fn directory_scope(&self) -> Option<HoldingDirectoryScope> {
+        let trusted = &self.trusted;
+        if trusted.roles.len() != 1 {
+            return None;
+        }
+        let role = trusted.roles.first()?;
+        let assignment_scope = match trusted.assignment_scope {
+            WorkScopeKind::Holding => "holding",
+            WorkScopeKind::Branch => "branch",
+            WorkScopeKind::Department => "department",
+        };
+        Some(HoldingDirectoryScope {
+            holding_id: trusted.holding_id.clone(),
+            binding_id: trusted.holding_id.clone(),
+            company_id: trusted.company_id.clone(),
+            scope_holding_id: Some(trusted.holding_id.clone()),
+            scope_company_id: Some(trusted.company_id.clone()),
+            assignment_id: trusted.assignment_id.clone(),
+            user_id: trusted.user_id.clone(),
+            role: role.clone(),
+            assignment_scope: assignment_scope.into(),
+        })
+    }
+}
+
+impl PeopleScopePort for BoundPeopleScope {
+    fn scope<'a>(&'a self, admitted: &'a Admitted) -> Fut<'a, Option<HoldingDirectoryScope>> {
+        let scope = if self.matches(admitted) {
+            self.directory_scope()
+        } else {
+            None
+        };
+        Box::pin(async move { Ok(scope) })
+    }
+}
+
 pub struct PeopleOwnerQuery {
     reader: Arc<dyn HoldingDirectoryRead>,
     scopes: Arc<dyn PeopleScopePort>,
@@ -84,10 +150,10 @@ impl PeopleOwnerQuery {
         pool: DatabasePool,
         current: &AuthorizedWorkContext,
     ) -> Result<(Target, Arc<dyn OwnerQuery>), BusinessError> {
-        let _ = TrustedActor::from_context(current)?;
+        let trusted = TrustedActor::from_context(current)?;
         Ok((
             Self::target(),
-            Arc::new(Self::for_pool(pool, Arc::new(AdmittedPeopleScope))),
+            Arc::new(Self::for_pool(pool, Arc::new(BoundPeopleScope::new(trusted)))),
         ))
     }
 
@@ -104,6 +170,11 @@ impl PeopleOwnerQuery {
             || admitted.agg.is_some()
             || !admitted.sorts.is_empty()
             || admitted.fields.is_empty()
+            || admitted.fields.len() > MAX_FIELDS
+            || admitted.filters.len() > MAX_FILTERS
+            || admitted.limit == 0
+            || admitted.limit > MAX_LIMIT
+            || admitted.offset > MAX_OFFSET
             || admitted.record_version < 1
             || admitted.identity_version < 0
             || admitted.prepared_at <= 0
@@ -130,9 +201,20 @@ impl PeopleOwnerQuery {
             return Err(record_denied());
         }
         let directory = read_holding_directory(&*self.reader, &scope).await?;
-        let mut rows: Vec<BTreeMap<String, Val>> = Vec::new();
+        let mut matched: Vec<&DirectoryPerson> = Vec::new();
         for person in &directory.people {
             if person.company_id != admitted.company_id {
+                continue;
+            }
+            if admitted
+                .branch_id
+                .as_deref()
+                .is_some_and(|branch| person.branch_id.as_deref() != Some(branch))
+                || admitted
+                    .department_id
+                    .as_deref()
+                    .is_some_and(|department| person.department_id.as_deref() != Some(department))
+            {
                 continue;
             }
             if !admitted.org_wide {
@@ -160,6 +242,21 @@ impl PeopleOwnerQuery {
             {
                 continue;
             }
+            matched.push(person);
+        }
+        matched.sort_by(|left, right| {
+            left.legal_name
+                .cmp(&right.legal_name)
+                .then_with(|| left.person_id.cmp(&right.person_id))
+                .then_with(|| left.engagement_id.cmp(&right.engagement_id))
+        });
+        let mut rows: Vec<BTreeMap<String, Val>> = Vec::new();
+        for person in matched
+            .iter()
+            .copied()
+            .skip(admitted.offset as usize)
+            .take(admitted.limit as usize)
+        {
             let mut row: BTreeMap<String, Val> = BTreeMap::new();
             for plan in &admitted.fields {
                 let value = person_val(person, &plan.field).ok_or_else(owner_down)?;
@@ -170,12 +267,7 @@ impl PeopleOwnerQuery {
             }
             rows.push(row);
         }
-        let out: Vec<BTreeMap<String, Val>> = rows
-            .into_iter()
-            .skip(admitted.offset as usize)
-            .take(admitted.limit as usize)
-            .collect();
-        Ok(OwnerReply::Rows(out))
+        Ok(OwnerReply::Rows(rows))
     }
 }
 
@@ -224,10 +316,19 @@ fn scope_ok(scope: &HoldingDirectoryScope, admitted: &Admitted) -> bool {
         || scope.holding_id != admitted.holding_id
         || scope.company_id != admitted.company_id
         || scope.user_id != admitted.user_id
-        || !admitted.roles.iter().any(|role| role == &scope.role)
+        || admitted.roles.len() != 1
+        || admitted.roles.first() != Some(&scope.role)
         || scope.binding_id != scope.holding_id
         || scope.scope_holding_id.as_deref() != Some(scope.holding_id.as_str())
         || scope.scope_company_id.as_deref() != Some(scope.company_id.as_str())
+        || admitted
+            .branch_id
+            .as_deref()
+            .is_some_and(|branch| !valid_id(branch))
+        || admitted
+            .department_id
+            .as_deref()
+            .is_some_and(|department| !valid_id(department))
     {
         return false;
     }
@@ -265,6 +366,7 @@ fn person_val(person: &DirectoryPerson, field: &str) -> Option<Val> {
         "id" => text(&person.id),
         "personId" => text(&person.person_id),
         "userId" => nullable(&person.user_id),
+        "engagementId" => text(&person.engagement_id),
         "companyId" => text(&person.company_id),
         "branchId" => nullable(&person.branch_id),
         "departmentId" => nullable(&person.department_id),
@@ -445,6 +547,7 @@ mod tests {
         assert_eq!(row.get("id"), Some(&text("e1")));
         assert_eq!(row.get("personId"), Some(&text("person-e1")));
         assert_eq!(row.get("userId"), Some(&text("user-e1")));
+        assert_eq!(row.get("engagementId"), Some(&text("e1")));
         assert_eq!(row.get("companyId"), Some(&text("c1")));
         assert_eq!(row.get("branchId"), Some(&Val::Null));
         assert_eq!(row.get("departmentId"), Some(&text("d1")));
@@ -740,6 +843,268 @@ mod tests {
         assert!(scope_ok(&derived, &positive));
         let rows = run(&owner, &positive).unwrap();
         assert_eq!(rows.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn query_scopes_both_granted_dimensions_including_null_department() {
+        let id_only = || {
+            vec![FieldPlan {
+                field: "id".into(),
+                masked: false,
+            }]
+        };
+        let mut other_department = person("e2", "c1", Some("b1"));
+        other_department.department_id = Some("d2".into());
+        let mut null_department = person("e3", "c1", Some("b1"));
+        null_department.department_id = None;
+        let mut branch_scope = scope();
+        branch_scope.assignment_scope = "branch".into();
+        let (branch_owner, _) = make_owner(
+            true,
+            vec![
+                person("e1", "c1", Some("b1")),
+                other_department,
+                null_department,
+                person("e4", "c1", Some("b2")),
+            ],
+            Some(branch_scope),
+        );
+        let mut branch_actor = admitted();
+        branch_actor.org_wide = false;
+        branch_actor.branch_id = Some("b1".into());
+        branch_actor.department_id = Some("d1".into());
+        branch_actor.assignment_scope = WorkScopeKind::Branch;
+        branch_actor.assignment_scope_node_id = Some("b1".into());
+        branch_actor.fields = id_only();
+        let rows = run(&branch_owner, &branch_actor).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("id"), Some(&text("e1")));
+        let mut null_department = person("f4", "c1", Some("b1"));
+        null_department.department_id = None;
+        let mut department_scope = scope();
+        department_scope.assignment_scope = "department".into();
+        let (department_owner, _) = make_owner(
+            true,
+            vec![
+                person("f1", "c1", Some("b1")),
+                person("f2", "c1", Some("b2")),
+                person("f3", "c1", None),
+                null_department,
+            ],
+            Some(department_scope),
+        );
+        let mut department_actor = admitted();
+        department_actor.org_wide = false;
+        department_actor.branch_id = Some("b1".into());
+        department_actor.department_id = Some("d1".into());
+        department_actor.assignment_scope = WorkScopeKind::Department;
+        department_actor.assignment_scope_node_id = Some("d1".into());
+        department_actor.fields = id_only();
+        let rows = run(&department_owner, &department_actor).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("id"), Some(&text("f1")));
+        let mut invalid_scope = scope();
+        invalid_scope.assignment_scope = "branch".into();
+        let (invalid_owner, calls) =
+            make_owner(true, vec![person("e1", "c1", Some("b1"))], Some(invalid_scope));
+        let mut invalid_actor = branch_actor;
+        invalid_actor.department_id = Some("d 1".into());
+        assert_eq!(
+            run(&invalid_owner, &invalid_actor).unwrap_err().code,
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn query_projects_and_filters_engagement_id_of_owning_record() {
+        let (owner, _) = make_owner(
+            true,
+            vec![person("e1", "c1", None), person("e2", "c1", None)],
+            Some(scope()),
+        );
+        let mut admitted = admitted();
+        admitted.fields = vec![FieldPlan {
+            field: "engagementId".into(),
+            masked: false,
+        }];
+        admitted.filters = vec![Filter {
+            field: "engagementId".into(),
+            op: Op::Eq,
+            values: vec![text("e2")],
+        }];
+        let rows = run(&owner, &admitted).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("engagementId"), Some(&text("e2")));
+        admitted.filters = vec![Filter {
+            field: "engagementId".into(),
+            op: Op::Eq,
+            values: vec![text("missing")],
+        }];
+        assert!(run(&owner, &admitted).unwrap().is_empty());
+        admitted.filters = Vec::new();
+        admitted.fields = vec![FieldPlan {
+            field: "salary".into(),
+            masked: false,
+        }];
+        assert_eq!(run(&owner, &admitted).unwrap_err().code, down());
+    }
+
+    fn trusted() -> TrustedActor {
+        TrustedActor {
+            user_id: "u1".into(),
+            holding_id: "h1".into(),
+            company_id: "c1".into(),
+            branch_id: None,
+            department_id: None,
+            org_wide: true,
+            session_id: "s1".into(),
+            roles: std::collections::BTreeSet::from(["holding_owner".to_string()]),
+            permissions: std::collections::BTreeSet::new(),
+            expires_at: 1000,
+            identity_version: 1,
+            assignment_id: "a1".into(),
+            assignment_version: 1,
+            assignment_scope: WorkScopeKind::Holding,
+            assignment_scope_node_id: None,
+        }
+    }
+
+    #[test]
+    fn bound_scope_denies_stale_paginated_requery_after_role_scope_change() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = PeopleOwnerQuery::new(
+            Arc::new(Reader {
+                active: true,
+                people: vec![person("e1", "c1", None), person("e2", "c1", None)],
+                calls: calls.clone(),
+            }),
+            Arc::new(BoundPeopleScope::new(trusted())),
+        );
+        let bound = BoundPeopleScope::new(trusted());
+        assert_eq!(
+            block_on(bound.scope(&admitted())).unwrap(),
+            Some(scope())
+        );
+        let mut page = admitted();
+        page.fields = vec![FieldPlan {
+            field: "id".into(),
+            masked: false,
+        }];
+        page.limit = 1;
+        let rows = run(&owner, &page).unwrap();
+        assert_eq!(rows[0].get("id"), Some(&text("e1")));
+        page.offset = 1;
+        let rows = run(&owner, &page).unwrap();
+        assert_eq!(rows[0].get("id"), Some(&text("e2")));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let denied = |candidate: &Admitted| {
+            assert_eq!(
+                run(&owner, candidate).unwrap_err().code,
+                "WORKSPACE_QUERY_RECORD_DENIED"
+            );
+        };
+        let mut changed_role = page.clone();
+        changed_role.roles = vec!["viewer".into()];
+        denied(&changed_role);
+        let mut changed_version = page.clone();
+        changed_version.assignment_version = 2;
+        denied(&changed_version);
+        let mut changed_identity = page.clone();
+        changed_identity.identity_version = 2;
+        denied(&changed_identity);
+        let mut changed_session = page.clone();
+        changed_session.session_id = "s2".into();
+        denied(&changed_session);
+        let mut narrowed = page.clone();
+        narrowed.org_wide = false;
+        narrowed.branch_id = Some("b1".into());
+        narrowed.assignment_scope = WorkScopeKind::Branch;
+        narrowed.assignment_scope_node_id = Some("b1".into());
+        denied(&narrowed);
+        let mut widened_roles = page.clone();
+        widened_roles.roles = vec!["holding_owner".into(), "payroll".into()];
+        denied(&widened_roles);
+        let mut at_expiry = page.clone();
+        at_expiry.prepared_at = 1000;
+        denied(&at_expiry);
+        let mut past_expiry = page.clone();
+        past_expiry.prepared_at = 1001;
+        denied(&past_expiry);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let mut before_expiry = admitted();
+        before_expiry.prepared_at = 999;
+        assert_eq!(run(&owner, &before_expiry).unwrap().len(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn query_paginates_deterministically_and_projects_only_the_window() {
+        let mut oversized = person("e3", "c1", None);
+        oversized.legal_name = "x".repeat(MAX_TEXT_LEN + 1);
+        let (owner, _) = make_owner(
+            true,
+            vec![oversized, person("e2", "c1", None), person("e1", "c1", None)],
+            Some(scope()),
+        );
+        let mut page = admitted();
+        page.fields = vec![FieldPlan {
+            field: "legalName".into(),
+            masked: false,
+        }];
+        page.limit = 1;
+        let rows = run(&owner, &page).unwrap();
+        assert_eq!(rows[0].get("legalName"), Some(&text("Name e1")));
+        page.offset = 1;
+        let rows = run(&owner, &page).unwrap();
+        assert_eq!(rows[0].get("legalName"), Some(&text("Name e2")));
+        page.offset = 2;
+        assert_eq!(run(&owner, &page).unwrap_err().code, down());
+        page.offset = 3;
+        assert!(run(&owner, &page).unwrap().is_empty());
+    }
+
+    #[test]
+    fn query_rejects_unbounded_paging_and_ambiguous_roles_before_reader() {
+        let (owner, calls) = make_owner(true, vec![person("e1", "c1", None)], Some(scope()));
+        let mut zero_limit = admitted();
+        zero_limit.limit = 0;
+        assert_eq!(run(&owner, &zero_limit).unwrap_err().code, down());
+        let mut wide_limit = admitted();
+        wide_limit.limit = MAX_LIMIT + 1;
+        assert_eq!(run(&owner, &wide_limit).unwrap_err().code, down());
+        let mut wide_offset = admitted();
+        wide_offset.offset = MAX_OFFSET + 1;
+        assert_eq!(run(&owner, &wide_offset).unwrap_err().code, down());
+        let mut wide_fields = admitted();
+        wide_fields.fields = (0..=MAX_FIELDS)
+            .map(|_| FieldPlan {
+                field: "id".into(),
+                masked: false,
+            })
+            .collect();
+        assert_eq!(run(&owner, &wide_fields).unwrap_err().code, down());
+        let mut wide_filters = admitted();
+        wide_filters.filters = (0..=MAX_FILTERS)
+            .map(|index| Filter {
+                field: "id".into(),
+                op: Op::Eq,
+                values: vec![text(&format!("e{index}"))],
+            })
+            .collect();
+        assert_eq!(run(&owner, &wide_filters).unwrap_err().code, down());
+        let mut multi_role = admitted();
+        multi_role.roles = vec!["holding_owner".into(), "payroll".into()];
+        assert_eq!(
+            run(&owner, &multi_role).unwrap_err().code,
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut boundary = admitted();
+        boundary.limit = MAX_LIMIT;
+        boundary.offset = MAX_OFFSET;
+        assert!(run(&owner, &boundary).unwrap().is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

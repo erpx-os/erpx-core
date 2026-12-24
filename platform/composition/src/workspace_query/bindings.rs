@@ -7,6 +7,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::BusinessError;
+use erpx_identity_access_server::public::work_context::WorkScopeKind;
 use erpx_sales_server::public::sales_documents::SalesDocumentKind;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,8 +25,10 @@ fn tx_error(error: PgTransactionError<BusinessError>) -> BusinessError {
 fn supported(target: &Target) -> bool {
     [
         super::crm::CrmOwnerQuery::target(),
+        super::finance::FinanceOwnerQuery::target(),
         super::people::PeopleOwnerQuery::target(),
         super::pms::PmsOwnerQuery::target(),
+        super::pos::PosOwnerQuery::target(),
         super::procurement::ProcurementOwnerQuery::target(),
         super::projects::ProjectsOwnerQuery::target(),
         super::sales::SalesOwnerQuery::target(SalesDocumentKind::Quote),
@@ -49,8 +52,37 @@ pub fn resolve_candidates(
     candidates: Vec<(Target, WorkspaceBindingKey)>,
 ) -> Result<BTreeMap<Target, WorkspaceBindingKey>, BusinessError> {
     if candidates.is_empty()
+        || !valid_id(&trusted.user_id)
         || !valid_id(&trusted.holding_id)
         || !valid_id(&trusted.company_id)
+        || !valid_id(&trusted.session_id)
+        || trusted
+            .branch_id
+            .as_deref()
+            .is_some_and(|value| !valid_id(value))
+        || trusted
+            .department_id
+            .as_deref()
+            .is_some_and(|value| !valid_id(value))
+        || trusted.roles.len() > MAX_ROLES
+        || trusted.roles.iter().any(|value| !valid_id(value))
+        || trusted.expires_at <= 0
+        || trusted.identity_version < 0
+        || !valid_id(&trusted.assignment_id)
+        || trusted.assignment_version < 0
+        || trusted
+            .assignment_scope_node_id
+            .as_deref()
+            .is_some_and(|value| !valid_id(value))
+        || (trusted.assignment_scope == WorkScopeKind::Holding
+            && (trusted.branch_id.is_some() || trusted.department_id.is_some()))
+        || trusted.org_wide != (trusted.assignment_scope == WorkScopeKind::Holding)
+        || (trusted.assignment_scope == WorkScopeKind::Branch
+            && (trusted.assignment_scope_node_id.is_none()
+                || trusted.assignment_scope_node_id != trusted.branch_id))
+        || (trusted.assignment_scope == WorkScopeKind::Department
+            && (trusted.assignment_scope_node_id.is_none()
+                || trusted.assignment_scope_node_id != trusted.department_id))
         || !bounded_key(workspace_id)
     {
         return Err(invalid());
@@ -111,6 +143,7 @@ pub async fn load_published_bindings(
                             || pointer.menu_id != key.menu_id
                             || pointer.version < 1
                             || pointer.pointer_version < 1
+                            || pointer.updated_at < 1
                         {
                             return Err(published_denied().into());
                         }
@@ -198,6 +231,14 @@ mod tests {
         super::super::sales::SalesOwnerQuery::target(kind)
     }
 
+    fn finance() -> Target {
+        super::super::finance::FinanceOwnerQuery::target()
+    }
+
+    fn pos() -> Target {
+        super::super::pos::PosOwnerQuery::target()
+    }
+
     fn raw(app: &str, module: &str, record_type: &str) -> Target {
         Target {
             app: app.to_string(),
@@ -261,10 +302,8 @@ mod tests {
         assert_eq!(shared.code, "WORKSPACE_QUERY_INVALID");
         for target in [
             raw("field", "visits", "visit"),
-            raw("finance", "invoices", "invoice"),
             raw("assets", "assets", "asset"),
             raw("ops", "inventory", "availability"),
-            raw("pos", "pos", "sale"),
             raw("sales", "sales", "invoice"),
             raw("ops", "people", "booking"),
         ] {
@@ -299,10 +338,12 @@ mod tests {
                 (crm(), key("ws1", "menu2")),
                 (sales(SalesDocumentKind::Quote), key("ws1", "menu3")),
                 (sales(SalesDocumentKind::Sales), key("ws1", "menu4")),
+                (finance(), key("ws1", "menu5")),
+                (pos(), key("ws1", "menu6")),
             ],
         )
         .unwrap();
-        assert_eq!(distinct_keys.len(), 4);
+        assert_eq!(distinct_keys.len(), 6);
         assert_eq!(distinct_keys.get(&people()), Some(&key("ws1", "menu1")));
         assert_eq!(distinct_keys.get(&crm()), Some(&key("ws1", "menu2")));
         assert_eq!(
@@ -313,6 +354,148 @@ mod tests {
             distinct_keys.get(&sales(SalesDocumentKind::Sales)),
             Some(&key("ws1", "menu4"))
         );
+        assert_eq!(distinct_keys.get(&finance()), Some(&key("ws1", "menu5")));
+        assert_eq!(distinct_keys.get(&pos()), Some(&key("ws1", "menu6")));
         assert_eq!(distinct_keys.get(&raw("field", "visits", "visit")), None);
+        let shared_finance = resolve_candidates(
+            &trusted,
+            "ws1",
+            vec![
+                (finance(), key("ws1", "menu1")),
+                (people(), key("ws1", "menu1")),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(shared_finance.code, "WORKSPACE_QUERY_INVALID");
+        let shared_pos = resolve_candidates(
+            &trusted,
+            "ws1",
+            vec![
+                (pos(), key("ws1", "menu1")),
+                (people(), key("ws1", "menu1")),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(shared_pos.code, "WORKSPACE_QUERY_INVALID");
+    }
+
+    #[test]
+    fn bindings_reject_invalid_trusted_scope_and_allow_branch_scope() {
+        let mut bad_branch = trusted();
+        bad_branch.branch_id = Some("bad branch".to_string());
+        bad_branch.assignment_scope = WorkScopeKind::Branch;
+        bad_branch.assignment_scope_node_id = Some("bad branch".to_string());
+        bad_branch.org_wide = false;
+        assert_eq!(
+            resolve_candidates(&bad_branch, "ws1", vec![(people(), key("ws1", "menu1"))])
+                .err()
+                .unwrap()
+                .code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut holding_with_branch = trusted();
+        holding_with_branch.branch_id = Some("branch1".to_string());
+        assert_eq!(
+            resolve_candidates(
+                &holding_with_branch,
+                "ws1",
+                vec![(people(), key("ws1", "menu1"))],
+            )
+            .err()
+            .unwrap()
+            .code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut bad_role = trusted();
+        bad_role.roles = BTreeSet::from(["bad role".to_string()]);
+        assert_eq!(
+            resolve_candidates(&bad_role, "ws1", vec![(people(), key("ws1", "menu1"))])
+                .err()
+                .unwrap()
+                .code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut expired_shape = trusted();
+        expired_shape.expires_at = 0;
+        assert_eq!(
+            resolve_candidates(&expired_shape, "ws1", vec![(people(), key("ws1", "menu1"))])
+                .err()
+                .unwrap()
+                .code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut branch_scoped = trusted();
+        branch_scoped.branch_id = Some("branch1".to_string());
+        branch_scoped.org_wide = false;
+        branch_scoped.assignment_scope = WorkScopeKind::Branch;
+        branch_scoped.assignment_scope_node_id = Some("branch1".to_string());
+        let resolved = resolve_candidates(
+            &branch_scoped,
+            "ws1",
+            vec![(finance(), key("ws1", "menu1"))],
+        )
+        .unwrap();
+        assert_eq!(resolved.get(&finance()), Some(&key("ws1", "menu1")));
+    }
+
+    #[test]
+    fn bindings_reject_scope_node_mismatch_and_noncanonical_aliases() {
+        let mut wrong_node = trusted();
+        wrong_node.branch_id = Some("branch1".to_string());
+        wrong_node.org_wide = false;
+        wrong_node.assignment_scope = WorkScopeKind::Branch;
+        wrong_node.assignment_scope_node_id = Some("branch2".to_string());
+        assert_eq!(
+            resolve_candidates(&wrong_node, "ws1", vec![(pos(), key("ws1", "menu1"))])
+                .err()
+                .unwrap()
+                .code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut missing_node = trusted();
+        missing_node.department_id = Some("dept1".to_string());
+        missing_node.org_wide = false;
+        missing_node.assignment_scope = WorkScopeKind::Department;
+        assert_eq!(
+            resolve_candidates(&missing_node, "ws1", vec![(pos(), key("ws1", "menu1"))])
+                .err()
+                .unwrap()
+                .code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut wide_branch = trusted();
+        wide_branch.branch_id = Some("branch1".to_string());
+        wide_branch.assignment_scope = WorkScopeKind::Branch;
+        wide_branch.assignment_scope_node_id = Some("branch1".to_string());
+        assert_eq!(
+            resolve_candidates(&wide_branch, "ws1", vec![(pos(), key("ws1", "menu1"))])
+                .err()
+                .unwrap()
+                .code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut pos_branch = wide_branch;
+        pos_branch.org_wide = false;
+        let resolved =
+            resolve_candidates(&pos_branch, "ws1", vec![(pos(), key("ws1", "menu1"))]).unwrap();
+        assert_eq!(resolved.get(&pos()), Some(&key("ws1", "menu1")));
+        for alias in [
+            "Ext.Title",
+            "ext%2etitle",
+            "ext/title",
+            "ext\\title",
+            "ext..title",
+            "core.title",
+            "ext.core_title",
+        ] {
+            assert_eq!(
+                validate_approved(&BTreeSet::from([alias.to_string()]))
+                    .err()
+                    .unwrap()
+                    .code,
+                "WORKSPACE_QUERY_INVALID"
+            );
+        }
+        assert!(validate_approved(&BTreeSet::from(["ext.title".to_string()])).is_ok());
     }
 }

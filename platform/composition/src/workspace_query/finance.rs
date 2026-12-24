@@ -61,18 +61,15 @@ impl FinanceWorkContextPermissionPort {
         holding: &HoldingId,
         current: &AuthorizedWorkContext,
     ) -> Result<Self, BusinessError> {
-        if current.holding_id() != holding {
-            return Err(record_denied());
+        let mut actor = TrustedActor::from_context(current)?;
+        if current.holding_id() != holding
+            || current.require_permission(FINANCE_READ).is_err()
+            || current.require_permission(MODULE_FINANCE_READ).is_err()
+        {
+            actor.permissions.remove(FINANCE_READ);
+            actor.permissions.remove(MODULE_FINANCE_READ);
         }
-        current
-            .require_permission(FINANCE_READ)
-            .map_err(|_| record_denied())?;
-        current
-            .require_permission(MODULE_FINANCE_READ)
-            .map_err(|_| record_denied())?;
-        Ok(Self {
-            actor: TrustedActor::from_context(current)?,
-        })
+        Ok(Self { actor })
     }
 }
 
@@ -285,7 +282,7 @@ fn plan(admitted: &Admitted) -> Result<String, BusinessError> {
     if admitted.limit == 0 || admitted.limit > MAX_LIMIT {
         return Err(invalid());
     }
-    if admitted.offset != 0 {
+    if admitted.offset > MAX_OFFSET {
         return Err(invalid());
     }
     if admitted.branch_id.is_some() || admitted.department_id.is_some() {
@@ -379,12 +376,28 @@ fn values(
     Ok(out)
 }
 
+fn reply(
+    row: &Value,
+    company: &str,
+    invoice_id: &str,
+    fields: &[FieldPlan],
+    offset: u32,
+) -> Result<OwnerReply, BusinessError> {
+    let mapped = values(row, company, invoice_id, fields)?;
+    Ok(OwnerReply::Rows(if offset == 0 {
+        vec![mapped]
+    } else {
+        Vec::new()
+    }))
+}
+
 impl OwnerQuery for FinanceOwnerQuery {
     fn query<'a>(&'a self, admitted: &'a Admitted) -> Fut<'a, OwnerReply> {
         Box::pin(async move {
             let invoice_id = plan(admitted)?;
             let company = admitted.company_id.clone();
             let fields = admitted.fields.clone();
+            let offset = admitted.offset;
             let run_admitted = admitted.clone();
             let run_company = company.clone();
             let run_invoice = invoice_id.clone();
@@ -415,12 +428,7 @@ impl OwnerQuery for FinanceOwnerQuery {
                     PgTransactionError::Business(error) => error,
                     PgTransactionError::Persistence(_) => owner_down(),
                 })?;
-            Ok(OwnerReply::Rows(vec![values(
-                &row,
-                &company,
-                &invoice_id,
-                &fields,
-            )?]))
+            reply(&row, &company, &invoice_id, &fields, offset)
         })
     }
 }
@@ -579,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn sort_and_offset_are_denied() {
+    fn sort_is_denied_and_offset_pages() {
         let fresh = admitted;
         let mut admitted = admitted();
         admitted.sorts = vec![Sort {
@@ -592,9 +600,34 @@ mod tests {
         );
         let mut admitted = fresh();
         admitted.offset = 1;
+        assert_eq!(plan(&admitted).unwrap(), "i1");
+        let mut admitted = fresh();
+        admitted.offset = MAX_OFFSET;
+        assert_eq!(plan(&admitted).unwrap(), "i1");
+        let mut admitted = fresh();
+        admitted.offset = MAX_OFFSET + 1;
         assert_eq!(
             code(plan(&admitted).unwrap_err()),
             "WORKSPACE_QUERY_INVALID"
+        );
+    }
+
+    #[test]
+    fn later_page_is_empty_and_owner_fence_still_applies() {
+        let admitted = admitted();
+        let OwnerReply::Rows(first) = reply(&row(), "c1", "i1", &admitted.fields, 0).unwrap()
+        else {
+            panic!("expected rows");
+        };
+        assert_eq!(first.len(), 1);
+        let OwnerReply::Rows(later) = reply(&row(), "c1", "i1", &admitted.fields, 1).unwrap()
+        else {
+            panic!("expected rows");
+        };
+        assert!(later.is_empty());
+        assert_eq!(
+            code(reply(&row(), "c2", "i1", &admitted.fields, 1).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
         );
     }
 
@@ -986,6 +1019,19 @@ mod tests {
     }
 
     #[test]
+    fn cleared_permissions_deny_both_finance_permissions() {
+        let mut cleared = trusted();
+        cleared.permissions.remove(FINANCE_READ);
+        cleared.permissions.remove(MODULE_FINANCE_READ);
+        let port = scoped_port(cleared);
+        assert!(!granted(&port, &admitted(), FINANCE_READ));
+        assert!(!granted(&port, &admitted(), MODULE_FINANCE_READ));
+        let (result, seen) = gate(&[]);
+        assert_eq!(code(result.unwrap_err()), "WORKSPACE_QUERY_RECORD_DENIED");
+        assert_eq!(seen, ["finance.read"]);
+    }
+
+    #[test]
     fn invalid_limit_is_denied() {
         for limit in [0, MAX_LIMIT + 1] {
             let mut admitted = admitted();
@@ -1056,6 +1102,54 @@ mod tests {
         assert_eq!(
             code(plan(&sorted).unwrap_err()),
             "WORKSPACE_QUERY_FIELD_DENIED"
+        );
+    }
+
+    #[test]
+    fn scoped_port_denies_identity_role_and_scope_drift() {
+        let port = scoped_port(trusted());
+        let mut identity = admitted();
+        identity.identity_version = 2;
+        assert!(!granted(&port, &identity, FINANCE_READ));
+        let mut extra_role = admitted();
+        extra_role.roles = vec!["a".to_string(), "viewer".to_string()];
+        assert!(!granted(&port, &extra_role, FINANCE_READ));
+        let mut no_role = admitted();
+        no_role.roles = vec![];
+        assert!(!granted(&port, &no_role, FINANCE_READ));
+        let mut wrong_user = admitted();
+        wrong_user.user_id = "u2".to_string();
+        assert!(!granted(&port, &wrong_user, FINANCE_READ));
+        let mut wrong_holding = admitted();
+        wrong_holding.holding_id = "h2".to_string();
+        assert!(!granted(&port, &wrong_holding, FINANCE_READ));
+        let mut branch = admitted();
+        branch.branch_id = Some("b1".to_string());
+        assert!(!granted(&port, &branch, FINANCE_READ));
+        let mut node = admitted();
+        node.assignment_scope_node_id = Some("h1".to_string());
+        assert!(!granted(&port, &node, FINANCE_READ));
+        let mut reassigned = admitted();
+        reassigned.assignment_id = "a2".to_string();
+        assert!(!granted(&port, &reassigned, FINANCE_READ));
+        let mut narrowed = admitted();
+        narrowed.org_wide = false;
+        assert!(!granted(&port, &narrowed, FINANCE_READ));
+    }
+
+    #[test]
+    fn invalid_company_is_denied() {
+        let mut admitted = admitted();
+        admitted.company_id = "c 1".to_string();
+        assert_eq!(
+            code(plan(&admitted).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut admitted = self::admitted();
+        admitted.company_id = String::new();
+        assert_eq!(
+            code(plan(&admitted).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
         );
     }
 }

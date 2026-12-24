@@ -1,15 +1,15 @@
 use crate::workspace_query::{
-    Actor, ActorAuthorityPort, Agg, AggKind, Answer, Broker, Cell, FieldAuth, FieldFacts,
-    Filter, Fut, MAX_TARGET_LEN, MenuAuth, MenuFacts, Op, OwnerQuery, PublishedBindingPort,
-    Query, RecordAuth, RecordFacts, Row, Sort, Target, TrustedActor, Val, WorkspaceBindingKey,
-    WorkspaceQueryAuthorizer,
+    Actor, ActorAuthorityPort, Agg, AggKind, Answer, Broker, Cell, Decision, FieldAuth,
+    FieldFacts, Filter, Fut, MAX_GROUPS, MAX_ID_LEN, MAX_TARGET_LEN, MAX_TEXT_LEN, MenuAuth, MenuFacts,
+    MIN_CELL, Op, OwnerQuery, PublishedBindingPort, Query, RecordAuth, RecordFacts, Row, Sort,
+    Target, TrustedActor, Val, WorkspaceBindingKey, WorkspaceQueryAuthorizer,
     authority::{PgActorAuthorityPort, QUERY_DESTINATION, QUERY_READ},
 };
-use crate::http_scope::{BusinessScopeSlugs, selected_company_target};
+use crate::http_scope::BusinessScopeSlugs;
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -22,7 +22,7 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
     },
-    work_context::HoldingWorkspaceRequest,
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgWorkFuture,
@@ -284,6 +284,82 @@ impl From<Answer> for WorkspaceQueryResponseDto {
     }
 }
 
+fn owner_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "WORKSPACE_QUERY_OWNER_UNAVAILABLE",
+        "The owning workspace query is unavailable.",
+    )
+}
+
+fn val_bound(value: &Val) -> bool {
+    match value {
+        Val::Text(text) => text.chars().count() <= MAX_TEXT_LEN && !text.contains('\0'),
+        _ => true,
+    }
+}
+
+fn cell_val_bound(value: &Val) -> bool {
+    match value {
+        Val::Int(_) => true,
+        Val::Text(_) => val_bound(value),
+        _ => false,
+    }
+}
+
+fn ensure_bound_answer(answer: &Answer, query: &Query) -> Result<(), BusinessError> {
+    match (query.agg(), answer) {
+        (None, Answer::Rows(rows)) => {
+            if rows.len() > query.limit() as usize {
+                return Err(owner_unavailable());
+            }
+            let bound: BTreeSet<&str> = query.fields().iter().map(String::as_str).collect();
+            for row in rows {
+                let keys: BTreeSet<&str> = row.values.keys().map(String::as_str).collect();
+                if keys != bound
+                    || !row.masked.iter().all(|name| bound.contains(name.as_str()))
+                {
+                    return Err(owner_unavailable());
+                }
+                for (name, value) in &row.values {
+                    let bad = if row.masked.contains(name) {
+                        *value != Val::Null
+                    } else {
+                        !val_bound(value)
+                    };
+                    if bad {
+                        return Err(owner_unavailable());
+                    }
+                }
+            }
+            Ok(())
+        }
+        (Some(agg), Answer::Cells(cells)) => {
+            if cells.items.len() > (query.limit() as usize).min(MAX_GROUPS) {
+                return Err(owner_unavailable());
+            }
+            let mut seen: BTreeSet<Option<Val>> = BTreeSet::new();
+            for cell in &cells.items {
+                let group_ok = match (&agg.group_by, &cell.group) {
+                    (None, None) => true,
+                    (Some(_), Some(value)) => cell_val_bound(value),
+                    _ => false,
+                };
+                let value_ok = match (&agg.field, &agg.kind) {
+                    (None, _) => cell.value.is_none(),
+                    (Some(_), AggKind::Sum) => matches!(cell.value, Some(Val::Int(_))),
+                    (Some(_), _) => cell.value.as_ref().is_some_and(cell_val_bound),
+                };
+                if !group_ok || !value_ok || cell.count < MIN_CELL || !seen.insert(cell.group.clone()) {
+                    return Err(owner_unavailable());
+                }
+            }
+            Ok(())
+        }
+        _ => Err(owner_unavailable()),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct WorkspaceQuerySources;
 
@@ -305,6 +381,13 @@ struct RequestIdentity {
     branch_id: Option<String>,
     department_id: Option<String>,
     assignment_id: String,
+    assignment_version: i64,
+    assignment_scope: WorkScopeKind,
+    assignment_scope_node_id: Option<String>,
+    role: String,
+    revision: i64,
+    role_revision: i64,
+    identity_version: i64,
 }
 
 impl RequestIdentity {
@@ -324,6 +407,18 @@ impl RequestIdentity {
                 .as_ref()
                 .map(|value| value.as_str().to_owned()),
             assignment_id: current.selection().assignment().id.as_str().to_owned(),
+            assignment_version: current.selection().assignment().version,
+            assignment_scope: current.selection().assignment().scope_kind,
+            assignment_scope_node_id: current
+                .selection()
+                .assignment()
+                .scope_node_id
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
+            role: current.selection().assignment().role.clone(),
+            revision: current.selection().revision(),
+            role_revision: current.selection().role_revision(),
+            identity_version: current.identity_version(),
         }
     }
 
@@ -377,55 +472,128 @@ fn ensure_same_scope<T: PartialEq>(before: &T, after: &T) -> Result<(), Business
     Ok(())
 }
 
-fn query_field_names(query: &Query) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = query.fields().iter().cloned().collect();
-    names.extend(query.filters().iter().map(|filter| filter.field.clone()));
-    names.extend(query.sorts().iter().map(|sort| sort.field.clone()));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Eff {
+    Share,
+    Masked,
+    Menu,
+    Field,
+}
+
+fn effective(menu: &MenuFacts, field: &FieldFacts, name: &str) -> Eff {
+    let Some(entry) = menu.fields.get(name) else {
+        return Eff::Menu;
+    };
+    if !entry.readable {
+        return Eff::Menu;
+    }
+    match field.decisions.get(name) {
+        Some(Decision::Share) if !entry.masked => Eff::Share,
+        Some(Decision::Share) | Some(Decision::Masked) => Eff::Masked,
+        _ => Eff::Field,
+    }
+}
+
+fn menu_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_QUERY_MENU_DENIED",
+        "This workspace surface is not available in your menu.",
+    )
+}
+
+fn field_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_QUERY_FIELD_DENIED",
+        "This field is not available for this query.",
+    )
+}
+
+fn agg_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_QUERY_AGGREGATE_DENIED",
+        "This aggregate would expose restricted field values.",
+    )
+}
+
+fn denied_for(eff: Eff, agg_mode: bool) -> BusinessError {
+    match eff {
+        Eff::Menu => menu_denied(),
+        _ => {
+            if agg_mode {
+                agg_denied()
+            } else {
+                field_denied()
+            }
+        }
+    }
+}
+
+fn revalidate_delivery(
+    before_menu: &MenuFacts,
+    after_menu: &MenuFacts,
+    before_field: &FieldFacts,
+    after_field: &FieldFacts,
+    query: &Query,
+) -> Result<BTreeSet<String>, BusinessError> {
+    if !after_menu.admitted
+        || before_menu.admitted != after_menu.admitted
+        || before_menu.holding_id != after_menu.holding_id
+        || before_menu.company_id != after_menu.company_id
+        || before_menu.version != after_menu.version
+        || before_menu.menu_version != after_menu.menu_version
+        || before_field.effective_at != after_field.effective_at
+    {
+        return Err(stale_scope());
+    }
+    let agg_mode = query.agg().is_some();
+    let mut required: BTreeSet<&str> = BTreeSet::new();
+    required.extend(query.filters().iter().map(|filter| filter.field.as_str()));
+    required.extend(query.sorts().iter().map(|sort| sort.field.as_str()));
     if let Some(agg) = query.agg() {
-        names.extend(agg.field.clone());
-        names.extend(agg.group_by.clone());
+        if let Some(field_name) = &agg.field {
+            required.insert(field_name.as_str());
+        }
+        if let Some(group_by) = &agg.group_by {
+            required.insert(group_by.as_str());
+        }
     }
-    names
+    for name in &required {
+        let eff = effective(after_menu, after_field, name);
+        if eff != Eff::Share {
+            return Err(denied_for(eff, agg_mode));
+        }
+    }
+    let mut remask: BTreeSet<String> = BTreeSet::new();
+    if !agg_mode {
+        for name in query.fields() {
+            match effective(after_menu, after_field, name) {
+                Eff::Share => {}
+                Eff::Masked => {
+                    remask.insert(name.clone());
+                }
+                eff => return Err(denied_for(eff, false)),
+            }
+        }
+    }
+    Ok(remask)
 }
 
-fn ensure_same_menu(
-    before: &MenuFacts,
-    after: &MenuFacts,
-    names: &BTreeSet<String>,
-) -> Result<(), BusinessError> {
-    if !after.admitted
-        || before.admitted != after.admitted
-        || before.holding_id != after.holding_id
-        || before.company_id != after.company_id
-        || before.version != after.version
-        || before.menu_version != after.menu_version
-    {
-        return Err(stale_scope());
+fn apply_remask(answer: &mut Answer, remask: &BTreeSet<String>) {
+    if remask.is_empty() {
+        return;
     }
-    if names
-        .iter()
-        .any(|name| before.fields.get(name.as_str()) != after.fields.get(name.as_str()))
-    {
-        return Err(stale_scope());
+    let Answer::Rows(rows) = answer else { return };
+    for row in rows.iter_mut() {
+        for name in remask {
+            if let Some(value) = row.values.get_mut(name) {
+                *value = Val::Null;
+                row.masked.insert(name.clone());
+            }
+        }
     }
-    Ok(())
-}
-
-fn ensure_same_field(
-    before: &FieldFacts,
-    after: &FieldFacts,
-    names: &BTreeSet<String>,
-) -> Result<(), BusinessError> {
-    if before.effective_at != after.effective_at {
-        return Err(stale_scope());
-    }
-    if names
-        .iter()
-        .any(|name| before.decisions.get(name.as_str()) != after.decisions.get(name.as_str()))
-    {
-        return Err(stale_scope());
-    }
-    Ok(())
 }
 
 #[derive(Default)]
@@ -515,6 +683,170 @@ fn authority_denied() -> BusinessError {
         "WORKSPACE_QUERY_AUTHORITY_UNAVAILABLE",
         "Workspace query live authority is unavailable for this Company.",
     )
+}
+
+fn scope_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
+fn company_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_COMPANY_REQUIRED",
+        "Select the Company before reading this Holding workspace.",
+    )
+}
+
+fn pick_target<'a, T>(
+    targets: &'a BTreeMap<(String, String, String), T>,
+    host: &str,
+    holding: &str,
+    headers: &HeaderMap,
+) -> Result<&'a T, BusinessError> {
+    let context = unique_request_header(headers, "x-erpx-context-company")?;
+    let requested = if context.is_none() {
+        let mut values = headers.get_all("x-erpx-requested-company").iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) => value.to_str().ok(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let hint = context.or(requested);
+    if let Some(target) =
+        hint.and_then(|company| targets.get(&(host.into(), holding.into(), company.into())))
+    {
+        return Ok(target);
+    }
+    let mut candidates = targets.iter().filter(|((h, s, _), _)| h == host && s == holding);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(if hint.is_some() {
+            scope_conflict()
+        } else {
+            company_required()
+        });
+    }
+    Ok(target)
+}
+
+fn pick_target_deferred<'a, T>(
+    targets: &'a BTreeMap<(String, String, String), T>,
+    host: &str,
+    holding: &str,
+    headers: &HeaderMap,
+) -> Result<(&'a T, Result<(), BusinessError>), BusinessError> {
+    match pick_target(targets, host, holding, headers) {
+        Ok(target) => Ok((target, Ok(()))),
+        Err(error) => {
+            let target = targets
+                .iter()
+                .find(|((h, s, _), _)| h == host && s == holding)
+                .map(|(_, target)| target)
+                .ok_or_else(missing)?;
+            Ok((target, Err(error)))
+        }
+    }
+}
+
+fn ensure_scope_headers(headers: &HeaderMap) -> Result<Option<String>, BusinessError> {
+    let context = unique_request_header(headers, "x-erpx-context-company")?;
+    let requested = unique_request_header(headers, "x-erpx-requested-company")?;
+    if matches!((&context, &requested), (Some(a), Some(b)) if a != b) {
+        return Err(scope_conflict());
+    }
+    Ok(context.or(requested).map(str::to_owned))
+}
+
+fn reject_conditional_headers(headers: &HeaderMap) -> Result<(), BusinessError> {
+    for name in [
+        "if-none-match",
+        "if-match",
+        "if-modified-since",
+        "if-unmodified-since",
+        "if-range",
+    ] {
+        if headers.contains_key(HeaderName::from_static(name)) {
+            return Err(invalid(
+                "Conditional cache validators are not accepted on this read.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn deferred_scope(
+    selection: Result<(), BusinessError>,
+    hint: Result<Option<String>, BusinessError>,
+    company: &str,
+) -> Result<(), BusinessError> {
+    let hint = hint?;
+    selection?;
+    if hint.is_some_and(|value| value != company) {
+        return Err(scope_conflict());
+    }
+    Ok(())
+}
+
+fn scope_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_QUERY_SCOPE_CONFLICT",
+        "This record scope is not available to your assignment.",
+    )
+}
+
+fn tenant_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_ID_LEN
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn ensure_scope_selectors(
+    company: &str,
+    holding: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+    query: &Query,
+) -> Result<(), BusinessError> {
+    for filter in query.filters() {
+        let scope = match filter.field.as_str() {
+            "company_id" | "companyId" => Some(Some(company)),
+            "holding_id" | "holdingId" => Some(Some(holding)),
+            "branch_id" | "branchId" => Some(branch),
+            "department_id" | "departmentId" => Some(department),
+            _ => None,
+        };
+        let Some(scope) = scope else { continue };
+        let conflict = match (scope, filter.op) {
+            (Some(scope), Op::Eq | Op::In) => filter
+                .values
+                .iter()
+                .any(|value| !matches!(value, Val::Text(text) if text == scope)),
+            (Some(_), _) => true,
+            (None, Op::Eq) => filter.values.iter().any(|value| match value {
+                Val::Null => false,
+                Val::Text(text) => !tenant_id_ok(text),
+                _ => true,
+            }),
+            (None, Op::In) => filter.values.iter().any(|value| match value {
+                Val::Text(text) => !tenant_id_ok(text),
+                _ => true,
+            }),
+            (None, _) => true,
+        };
+        if conflict {
+            return Err(scope_denied());
+        }
+    }
+    Ok(())
 }
 
 fn validated_workspace(
@@ -689,6 +1021,13 @@ impl WorkspaceQueryHttpService {
         let trusted = TrustedActor::from_context(current)?;
         let actor = Actor::from_work_context(current)?;
         let query = dto.into_query()?;
+        ensure_scope_selectors(
+            actor.company_id(),
+            actor.holding_id(),
+            actor.branch_id(),
+            actor.department_id(),
+            &query,
+        )?;
         let broker = self.broker_for_request(current)?;
         Ok(Prepared {
             broker,
@@ -806,7 +1145,7 @@ impl WorkspaceQueryHttpService {
                         inner: &authorizer,
                         facts: captured.clone(),
                     };
-                    let answer = prepared
+                    let mut answer = prepared
                         .broker
                         .run(
                             &capturing,
@@ -820,7 +1159,6 @@ impl WorkspaceQueryHttpService {
                         .map_err(PgTransactionError::Business)?;
                     let (admitted_menu, admitted_record, admitted_field) =
                         admitted_facts(&captured)?;
-                    let names = query_field_names(&prepared.query);
                     let after_menu = authorizer
                         .menu(&prepared.actor, target)
                         .await
@@ -833,13 +1171,20 @@ impl WorkspaceQueryHttpService {
                         .field(&prepared.actor, target, service.clock.now().get())
                         .await
                         .map_err(PgTransactionError::Business)?;
-                    ensure_same_menu(&admitted_menu, &after_menu, &names)
-                        .map_err(PgTransactionError::Business)?;
+                    let remask = revalidate_delivery(
+                        &admitted_menu,
+                        &after_menu,
+                        &admitted_field,
+                        &after_field,
+                        &prepared.query,
+                    )
+                    .map_err(PgTransactionError::Business)?;
                     ensure_same_scope(&admitted_record, &after_record)
                         .map_err(PgTransactionError::Business)?;
-                    ensure_same_field(&admitted_field, &after_field, &names)
-                        .map_err(PgTransactionError::Business)?;
                     ensure_current_record(&after_record, prepared.actor.company_id())
+                        .map_err(PgTransactionError::Business)?;
+                    apply_remask(&mut answer, &remask);
+                    ensure_bound_answer(&answer, &prepared.query)
                         .map_err(PgTransactionError::Business)?;
                     Ok(WorkspaceQueryResponseDto::from(answer))
                 }
@@ -1055,8 +1400,10 @@ async fn read(
             .map(|Json(dto)| dto)
             .map_err(|_| invalid("Use a valid bounded workspace query."))?;
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = selected_company_target(&state.targets, host, &slug, &headers)?;
+        let (target, target_selection) =
+            pick_target_deferred(&state.targets, host, &slug, &headers)?;
         let inbound = parse_inbound_account_request(&state.policy, &headers)?;
+        let hint = ensure_scope_headers(&headers);
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
         }
@@ -1070,12 +1417,14 @@ async fn read(
             )
             .into());
         }
+        reject_conditional_headers(&headers)?;
         let (branch, department) = state.scopes.slugs(&headers)?.clone();
         let captured = CapturedHoldingMutation::capture(&headers, branch, department);
         let company = target.service.company_id().clone();
         let service = target.service.clone();
         service
             .read(host, inbound.into_proof(), move || {
+                deferred_scope(target_selection, hint, company.as_str())?;
                 captured.resolve_read(company)
             }, dto)
             .await
@@ -1280,6 +1629,13 @@ mod tests {
             branch_id: Some("b1".into()),
             department_id: Some("d1".into()),
             assignment_id: "a1".into(),
+            assignment_version: 1,
+            assignment_scope: WorkScopeKind::Branch,
+            assignment_scope_node_id: Some("b1".into()),
+            role: "tech".into(),
+            revision: 1,
+            role_revision: 1,
+            identity_version: 1,
         };
         assert!(before.ensure_same(&before.clone()).is_ok());
         for changed in [
@@ -1333,7 +1689,6 @@ mod tests {
             assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_STALE");
         }
         use crate::workspace_query::{Decision, MenuField};
-        let names: BTreeSet<String> = ["total".into()].into_iter().collect();
         let menu = crate::workspace_query::MenuFacts {
             admitted: true,
             holding_id: "h1".into(),
@@ -1357,19 +1712,6 @@ mod tests {
                 ),
             ]),
         };
-        assert!(ensure_same_menu(&menu, &menu.clone(), &names).is_ok());
-        let mut moved = menu.clone();
-        moved.menu_version = 8;
-        assert!(ensure_same_menu(&menu, &moved, &names).is_err());
-        let mut denied = menu.clone();
-        denied.admitted = false;
-        assert!(ensure_same_menu(&menu, &denied, &names).is_err());
-        let mut unrelated = menu.clone();
-        unrelated.fields.get_mut("secret").unwrap().masked = true;
-        assert!(ensure_same_menu(&menu, &unrelated, &names).is_ok());
-        let mut mask = menu.clone();
-        mask.fields.get_mut("total").unwrap().masked = true;
-        assert!(ensure_same_menu(&menu, &mask, &names).is_err());
         let field = crate::workspace_query::FieldFacts {
             decisions: BTreeMap::from([
                 ("total".into(), Decision::Share),
@@ -1377,16 +1719,173 @@ mod tests {
             ]),
             effective_at: 42,
         };
-        assert!(ensure_same_field(&field, &field.clone(), &names).is_ok());
+        let rows_query = |json: &str| {
+            serde_json::from_str::<WorkspaceQueryRequestDto>(json)
+                .unwrap()
+                .into_query()
+                .unwrap()
+        };
+        let detail = rows_query(
+            r#"{"target":{"app":"finance","module":"invoices","recordType":"invoice"},"fields":["total"],"limit":10,"offset":5}"#,
+        );
+        assert!(revalidate_delivery(&menu, &menu, &field, &field, &detail).is_ok());
+        let mut moved = menu.clone();
+        moved.menu_version = 8;
+        let error = revalidate_delivery(&menu, &moved, &field, &field, &detail).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_STALE");
+        let mut denied = menu.clone();
+        denied.admitted = false;
+        assert!(revalidate_delivery(&menu, &denied, &field, &field, &detail).is_err());
+        let mut unrelated = menu.clone();
+        unrelated.fields.get_mut("secret").unwrap().masked = true;
+        assert!(revalidate_delivery(&menu, &unrelated, &field, &field, &detail).is_ok());
         let mut republished = field.clone();
         republished.effective_at = 43;
-        assert!(ensure_same_field(&field, &republished, &names).is_err());
+        let error =
+            revalidate_delivery(&menu, &menu, &field, &republished, &detail).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_STALE");
         let mut unrelated_decision = field.clone();
         unrelated_decision.decisions.insert("secret".into(), Decision::Masked);
-        assert!(ensure_same_field(&field, &unrelated_decision, &names).is_ok());
-        let mut used_decision = field.clone();
-        used_decision.decisions.insert("total".into(), Decision::Deny);
-        assert!(ensure_same_field(&field, &used_decision, &names).is_err());
+        assert!(revalidate_delivery(&menu, &menu, &field, &unrelated_decision, &detail).is_ok());
+    }
+
+    #[test]
+    fn delivery_revalidation_remasks_projection_and_denies_revoked_fields() {
+        use crate::workspace_query::{Decision, MenuField};
+        fn menu() -> crate::workspace_query::MenuFacts {
+            crate::workspace_query::MenuFacts {
+                admitted: true,
+                holding_id: "h1".into(),
+                company_id: "c1".into(),
+                version: 3,
+                menu_version: 7,
+                fields: BTreeMap::from([
+                    (
+                        "total".into(),
+                        MenuField {
+                            readable: true,
+                            masked: false,
+                        },
+                    ),
+                    (
+                        "status".into(),
+                        MenuField {
+                            readable: true,
+                            masked: false,
+                        },
+                    ),
+                    (
+                        "amount".into(),
+                        MenuField {
+                            readable: true,
+                            masked: false,
+                        },
+                    ),
+                ]),
+            }
+        }
+        fn facts() -> crate::workspace_query::FieldFacts {
+            crate::workspace_query::FieldFacts {
+                decisions: BTreeMap::from([
+                    ("total".into(), Decision::Share),
+                    ("status".into(), Decision::Share),
+                    ("amount".into(), Decision::Share),
+                ]),
+                effective_at: 42,
+            }
+        }
+        fn query(json: &str) -> Query {
+            serde_json::from_str::<WorkspaceQueryRequestDto>(json)
+                .unwrap()
+                .into_query()
+                .unwrap()
+        }
+        let before_menu = menu();
+        let before_field = facts();
+        let detail = query(
+            r#"{"target":{"app":"finance","module":"invoices","recordType":"invoice"},"fields":["total"],"filters":[{"field":"status","op":"eq","values":["open"]}],"limit":10,"offset":5}"#,
+        );
+        let mut masked_field = facts();
+        masked_field
+            .decisions
+            .insert("total".into(), Decision::Masked);
+        let remask =
+            revalidate_delivery(&before_menu, &before_menu, &before_field, &masked_field, &detail)
+                .unwrap();
+        assert!(remask.contains("total"));
+        let mut answer = Answer::Rows(vec![Row {
+            values: BTreeMap::from([("total".into(), Val::Int(42))]),
+            masked: BTreeSet::new(),
+        }]);
+        apply_remask(&mut answer, &remask);
+        let Answer::Rows(rows) = &answer else { panic!("rows expected") };
+        assert_eq!(rows[0].values["total"], Val::Null);
+        assert!(rows[0].masked.contains("total"));
+        assert!(ensure_bound_answer(&answer, &detail).is_ok());
+        let mut masked_menu = menu();
+        masked_menu.fields.get_mut("total").unwrap().masked = true;
+        let remask =
+            revalidate_delivery(&before_menu, &masked_menu, &before_field, &before_field, &detail)
+                .unwrap();
+        assert!(remask.contains("total"));
+        let mut denied_field = facts();
+        denied_field.decisions.insert("total".into(), Decision::Deny);
+        let error =
+            revalidate_delivery(&before_menu, &before_menu, &before_field, &denied_field, &detail)
+                .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "WORKSPACE_QUERY_FIELD_DENIED");
+        let mut revoked_menu = menu();
+        revoked_menu.fields.get_mut("total").unwrap().readable = false;
+        let error = revalidate_delivery(
+            &before_menu,
+            &revoked_menu,
+            &before_field,
+            &before_field,
+            &detail,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_QUERY_MENU_DENIED");
+        let mut masked_filter = facts();
+        masked_filter
+            .decisions
+            .insert("status".into(), Decision::Masked);
+        let error = revalidate_delivery(
+            &before_menu,
+            &before_menu,
+            &before_field,
+            &masked_filter,
+            &detail,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_QUERY_FIELD_DENIED");
+        let agg = query(
+            r#"{"target":{"app":"finance","module":"invoices","recordType":"invoice"},"fields":[],"agg":{"kind":"sum","field":"amount","groupBy":"status"},"limit":10}"#,
+        );
+        let mut masked_measure = facts();
+        masked_measure
+            .decisions
+            .insert("amount".into(), Decision::Masked);
+        let error = revalidate_delivery(
+            &before_menu,
+            &before_menu,
+            &before_field,
+            &masked_measure,
+            &agg,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_QUERY_AGGREGATE_DENIED");
+        let mut shared_again = facts();
+        shared_again.decisions.insert("total".into(), Decision::Masked);
+        let was_masked = revalidate_delivery(
+            &before_menu,
+            &before_menu,
+            &shared_again,
+            &before_field,
+            &detail,
+        )
+        .unwrap();
+        assert!(was_masked.is_empty());
     }
 
     struct NonePort;
@@ -1411,6 +1910,13 @@ mod tests {
             branch_id: Some("b1".into()),
             department_id: Some("d1".into()),
             assignment_id: "a1".into(),
+            assignment_version: 1,
+            assignment_scope: WorkScopeKind::Branch,
+            assignment_scope_node_id: Some("b1".into()),
+            role: "tech".into(),
+            revision: 1,
+            role_revision: 1,
+            identity_version: 1,
         };
         let second = RequestIdentity {
             user_id: "u2".into(),
@@ -1447,6 +1953,13 @@ mod tests {
             branch_id: Some("b1".into()),
             department_id: Some("d1".into()),
             assignment_id: "a1".into(),
+            assignment_version: 1,
+            assignment_scope: WorkScopeKind::Branch,
+            assignment_scope_node_id: Some("b1".into()),
+            role: "tech".into(),
+            revision: 1,
+            role_revision: 1,
+            identity_version: 1,
         };
         for changed in [
             RequestIdentity {
@@ -1467,6 +1980,65 @@ mod tests {
             },
             RequestIdentity {
                 assignment_id: "a2".into(),
+                ..first.clone()
+            },
+        ] {
+            let error = first.ensure_same(&changed).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(error.code, "WORKSPACE_QUERY_AUTHORITY_CHANGED");
+        }
+        assert!(first.ensure_same(&first.clone()).is_ok());
+    }
+
+    #[test]
+    fn request_identity_rejects_changed_role_assignment_version_scope_or_revision() {
+        let first = RequestIdentity {
+            user_id: "u1".into(),
+            session_id: "s1".into(),
+            holding_id: "h1".into(),
+            company_id: "c1".into(),
+            branch_id: Some("b1".into()),
+            department_id: Some("d1".into()),
+            assignment_id: "a1".into(),
+            assignment_version: 1,
+            assignment_scope: WorkScopeKind::Branch,
+            assignment_scope_node_id: Some("b1".into()),
+            role: "tech".into(),
+            revision: 1,
+            role_revision: 1,
+            identity_version: 1,
+        };
+        for changed in [
+            RequestIdentity {
+                role: "viewer".into(),
+                ..first.clone()
+            },
+            RequestIdentity {
+                assignment_version: 2,
+                ..first.clone()
+            },
+            RequestIdentity {
+                assignment_scope: WorkScopeKind::Department,
+                ..first.clone()
+            },
+            RequestIdentity {
+                assignment_scope_node_id: Some("b2".into()),
+                ..first.clone()
+            },
+            RequestIdentity {
+                assignment_scope_node_id: None,
+                ..first.clone()
+            },
+            RequestIdentity {
+                revision: 2,
+                ..first.clone()
+            },
+            RequestIdentity {
+                role_revision: 2,
+                ..first.clone()
+            },
+            RequestIdentity {
+                identity_version: 2,
                 ..first.clone()
             },
         ] {
@@ -1738,6 +2310,520 @@ mod tests {
         assert_eq!(broker_source_count(&Some(broker.clone()), &None), 1);
         assert_eq!(broker_source_count(&None, &Some(lazy_pool())), 1);
         assert_eq!(broker_source_count(&Some(broker), &Some(lazy_pool())), 2);
+    }
+
+    fn filtered_query(filter: &str) -> Query {
+        let json = format!(
+            r#"{{"target":{{"app":"finance","module":"invoices","recordType":"invoice"}},"fields":["total"],"filters":[{filter}],"limit":10,"offset":5}}"#
+        );
+        serde_json::from_str::<WorkspaceQueryRequestDto>(&json)
+            .unwrap()
+            .into_query()
+            .unwrap()
+    }
+
+    #[test]
+    fn scope_selectors_reject_conflicts_and_preserve_pagination() {
+        let denied = |query: &Query, branch: Option<&str>| {
+            ensure_scope_selectors("c1", "h1", branch, Some("d1"), query).unwrap_err()
+        };
+        for (filter, branch) in [
+            (r#"{"field":"company_id","op":"eq","values":["c2"]}"#, Some("b1")),
+            (r#"{"field":"companyId","op":"in","values":["c1","c2"]}"#, Some("b1")),
+            (r#"{"field":"company_id","op":"gt","values":["c1"]}"#, Some("b1")),
+            (r#"{"field":"holdingId","op":"eq","values":["h2"]}"#, Some("b1")),
+            (r#"{"field":"branchId","op":"eq","values":["b2"]}"#, Some("b1")),
+            (r#"{"field":"branch_id","op":"in","values":["b1","b2"]}"#, Some("b1")),
+            (r#"{"field":"department_id","op":"eq","values":["d2"]}"#, Some("b1")),
+            (r#"{"field":"company_id","op":"eq","values":[1]}"#, Some("b1")),
+            (r#"{"field":"branchId","op":"eq","values":[null]}"#, Some("b1")),
+        ] {
+            let error = denied(&filtered_query(filter), branch);
+            assert_eq!(error.kind, FailureKind::Forbidden, "{filter}");
+            assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_CONFLICT", "{filter}");
+        }
+        for (filter, branch) in [
+            (r#"{"field":"company_id","op":"eq","values":["c1"]}"#, Some("b1")),
+            (r#"{"field":"companyId","op":"in","values":["c1"]}"#, Some("b1")),
+            (r#"{"field":"holding_id","op":"eq","values":["h1"]}"#, Some("b1")),
+            (r#"{"field":"branchId","op":"in","values":["b1"]}"#, Some("b1")),
+            (r#"{"field":"branchId","op":"in","values":["b1","b2"]}"#, None),
+            (r#"{"field":"branchId","op":"eq","values":[null]}"#, None),
+            (r#"{"field":"departmentId","op":"eq","values":["d1"]}"#, Some("b1")),
+            (r#"{"field":"status","op":"eq","values":["c2"]}"#, Some("b1")),
+        ] {
+            let query = filtered_query(filter);
+            assert!(
+                ensure_scope_selectors("c1", "h1", branch, Some("d1"), &query).is_ok(),
+                "{filter}"
+            );
+            assert_eq!(query.limit(), 10, "{filter}");
+            assert_eq!(query.offset(), 5, "{filter}");
+        }
+    }
+
+    #[test]
+    fn scope_selectors_deny_invalid_values_on_unscoped_branch_and_department() {
+        let denied_branch = |filter: &str| {
+            ensure_scope_selectors("c1", "h1", None, Some("d1"), &filtered_query(filter))
+                .unwrap_err()
+        };
+        for filter in [
+            r#"{"field":"branchId","op":"gt","values":["b1"]}"#,
+            r#"{"field":"branchId","op":"le","values":["b1"]}"#,
+            r#"{"field":"branch_id","op":"eq","values":[1]}"#,
+            r#"{"field":"branchId","op":"eq","values":[true]}"#,
+            r#"{"field":"branchId","op":"in","values":[1,2]}"#,
+            r#"{"field":"branchId","op":"eq","values":["b 1"]}"#,
+            r#"{"field":"branchId","op":"eq","values":[""]}"#,
+        ] {
+            let error = denied_branch(filter);
+            assert_eq!(error.kind, FailureKind::Forbidden, "{filter}");
+            assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_CONFLICT", "{filter}");
+        }
+        for filter in [
+            r#"{"field":"departmentId","op":"ge","values":["d1"]}"#,
+            r#"{"field":"department_id","op":"eq","values":[2]}"#,
+            r#"{"field":"departmentId","op":"in","values":[1]}"#,
+        ] {
+            let error =
+                ensure_scope_selectors("c1", "h1", Some("b1"), None, &filtered_query(filter))
+                    .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_CONFLICT", "{filter}");
+        }
+        let agg: Query = serde_json::from_str::<WorkspaceQueryRequestDto>(
+            r#"{"target":{"app":"finance","module":"invoices","recordType":"invoice"},"fields":[],"filters":[{"field":"branch_id","op":"gt","values":["b1"]}],"agg":{"kind":"sum","field":"amount","groupBy":"status"},"limit":10}"#,
+        )
+        .unwrap()
+        .into_query()
+        .unwrap();
+        let error = ensure_scope_selectors("c1", "h1", None, None, &agg).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_CONFLICT");
+        for (filter, branch, department) in [
+            (r#"{"field":"branchId","op":"eq","values":["b2"]}"#, None, Some("d1")),
+            (r#"{"field":"branchId","op":"in","values":["b1","b2"]}"#, None, Some("d1")),
+            (r#"{"field":"branchId","op":"eq","values":[null]}"#, None, Some("d1")),
+            (r#"{"field":"departmentId","op":"eq","values":["d2"]}"#, Some("b1"), None),
+            (r#"{"field":"departmentId","op":"eq","values":[null]}"#, Some("b1"), None),
+        ] {
+            assert!(
+                ensure_scope_selectors("c1", "h1", branch, department, &filtered_query(filter))
+                    .is_ok(),
+                "{filter}"
+            );
+        }
+    }
+
+    #[test]
+    fn scope_headers_reject_conflicting_company_selectors() {
+        use axum::http::HeaderName;
+        fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(
+                    HeaderName::from_static(match *name {
+                        "x-erpx-context-company" => "x-erpx-context-company",
+                        _ => "x-erpx-requested-company",
+                    }),
+                    HeaderValue::try_from(*value).expect("valid test header value"),
+                );
+            }
+            headers
+        }
+        let conflict = headers(&[
+            ("x-erpx-context-company", "c1"),
+            ("x-erpx-requested-company", "c2"),
+        ]);
+        let error = ensure_scope_headers(&conflict).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(
+            ensure_scope_headers(&headers(&[
+                ("x-erpx-context-company", "c1"),
+                ("x-erpx-requested-company", "c1"),
+            ]))
+            .unwrap()
+            .as_deref(),
+            Some("c1")
+        );
+        assert_eq!(
+            ensure_scope_headers(&headers(&[("x-erpx-requested-company", "c2")]))
+                .unwrap()
+                .as_deref(),
+            Some("c2")
+        );
+        assert_eq!(ensure_scope_headers(&headers(&[])).unwrap(), None);
+        let mut duplicated = headers(&[("x-erpx-requested-company", "c1")]);
+        duplicated.append(
+            HeaderName::from_static("x-erpx-requested-company"),
+            HeaderValue::from_static("c2"),
+        );
+        assert!(ensure_scope_headers(&duplicated).is_err());
+    }
+
+    #[test]
+    fn conditional_cache_validators_are_rejected_before_backend() {
+        assert!(reject_conditional_headers(&HeaderMap::new()).is_ok());
+        for name in [
+            "if-none-match",
+            "if-match",
+            "if-modified-since",
+            "if-unmodified-since",
+            "if-range",
+        ] {
+            for value in ["\"stale-role-a-etag\"", "*", "W/\"stale-role-a-etag\""] {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    HeaderName::from_static(name),
+                    HeaderValue::try_from(value).expect("valid test header value"),
+                );
+                let error = reject_conditional_headers(&headers).unwrap_err();
+                assert_eq!(error.kind, FailureKind::InvalidInput, "{name} {value}");
+                assert_eq!(error.code, "WORKSPACE_QUERY_HTTP_INVALID", "{name} {value}");
+            }
+            let mut duplicated = HeaderMap::new();
+            duplicated.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static("\"a\""),
+            );
+            duplicated.append(
+                HeaderName::from_static(name),
+                HeaderValue::from_static("\"b\""),
+            );
+            assert!(reject_conditional_headers(&duplicated).is_err(), "{name}");
+        }
+        let mut mixed_case = HeaderMap::new();
+        mixed_case.insert(
+            HeaderName::from_static("If-None-Match"),
+            HeaderValue::from_static("\"x\""),
+        );
+        assert!(reject_conditional_headers(&mixed_case).is_err());
+        let response = respond(Ok(WorkspaceQueryResponseDto::Rows { rows: vec![] }));
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+        assert!(response.headers().get(header::ETAG).is_none());
+        assert!(response.headers().get(header::LAST_MODIFIED).is_none());
+    }
+
+    #[test]
+    fn pick_target_uses_requested_company_when_context_absent() {
+        use axum::http::HeaderName;
+        fn targets() -> BTreeMap<(String, String, String), &'static str> {
+            BTreeMap::from([
+                (
+                    ("acme.example.test".into(), "acme".into(), "co-1".into()),
+                    "co-1-target",
+                ),
+                (
+                    ("acme.example.test".into(), "acme".into(), "co-2".into()),
+                    "co-2-target",
+                ),
+            ])
+        }
+        fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(
+                    HeaderName::from_static(match *name {
+                        "x-erpx-context-company" => "x-erpx-context-company",
+                        _ => "x-erpx-requested-company",
+                    }),
+                    HeaderValue::try_from(*value).expect("valid test header value"),
+                );
+            }
+            headers
+        }
+        let targets = targets();
+        let pick = |headers: &HeaderMap| {
+            pick_target(&targets, "acme.example.test", "acme", headers).copied()
+        };
+        assert_eq!(
+            pick(&headers(&[("x-erpx-requested-company", "co-2")])),
+            Ok("co-2-target")
+        );
+        assert_eq!(
+            pick(&headers(&[
+                ("x-erpx-context-company", "co-1"),
+                ("x-erpx-requested-company", "co-2"),
+            ])),
+            Ok("co-1-target")
+        );
+        let missing_hint = pick(&headers(&[])).unwrap_err();
+        assert_eq!(missing_hint.kind, FailureKind::Conflict);
+        assert_eq!(missing_hint.code, "WORK_COMPANY_REQUIRED");
+        let unknown = pick(&headers(&[("x-erpx-requested-company", "co-9")])).unwrap_err();
+        assert_eq!(unknown.kind, FailureKind::Conflict);
+        assert_eq!(unknown.code, "WORK_CONTEXT_CHANGED");
+        let mut duplicated = headers(&[("x-erpx-requested-company", "co-1")]);
+        duplicated.append(
+            HeaderName::from_static("x-erpx-requested-company"),
+            HeaderValue::from_static("co-2"),
+        );
+        assert_eq!(pick(&duplicated).unwrap_err().code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(
+            pick_target(&targets, "northstar.example.test", "acme", &headers(&[]))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        let single = BTreeMap::from([(
+            ("acme.example.test".into(), "acme".into(), "co-1".into()),
+            "co-1-target",
+        )]);
+        assert_eq!(
+            pick_target(
+                &single,
+                "acme.example.test",
+                "acme",
+                &headers(&[("x-erpx-requested-company", "co-9")]),
+            )
+            .copied(),
+            Ok("co-1-target")
+        );
+        assert_eq!(
+            pick_target(&single, "acme.example.test", "acme", &headers(&[])).copied(),
+            Ok("co-1-target")
+        );
+    }
+
+    #[test]
+    fn deferred_target_defers_hint_errors_to_first_candidate() {
+        use axum::http::HeaderName;
+        fn targets() -> BTreeMap<(String, String, String), &'static str> {
+            BTreeMap::from([
+                (
+                    ("acme.example.test".into(), "acme".into(), "co-1".into()),
+                    "co-1-target",
+                ),
+                (
+                    ("acme.example.test".into(), "acme".into(), "co-2".into()),
+                    "co-2-target",
+                ),
+            ])
+        }
+        fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(
+                    HeaderName::from_static(match *name {
+                        "x-erpx-context-company" => "x-erpx-context-company",
+                        _ => "x-erpx-requested-company",
+                    }),
+                    HeaderValue::try_from(*value).expect("valid test header value"),
+                );
+            }
+            headers
+        }
+        let targets = targets();
+        let pick = |headers: &HeaderMap| {
+            pick_target_deferred(&targets, "acme.example.test", "acme", headers)
+        };
+        let (target, selection) = pick(&headers(&[("x-erpx-requested-company", "co-2")])).unwrap();
+        assert_eq!(*target, "co-2-target");
+        assert!(selection.is_ok());
+        let (target, selection) = pick(&headers(&[])).unwrap();
+        assert_eq!(*target, "co-1-target");
+        let error = selection.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+        let (target, selection) =
+            pick(&headers(&[("x-erpx-requested-company", "co-9")])).unwrap();
+        assert_eq!(*target, "co-1-target");
+        let error = selection.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let (target, selection) =
+            pick(&headers(&[("x-erpx-context-company", "co-9")])).unwrap();
+        assert_eq!(*target, "co-1-target");
+        assert_eq!(selection.unwrap_err().code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(
+            pick_target_deferred(&targets, "northstar.example.test", "acme", &headers(&[]))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            pick_target_deferred(&targets, "acme.example.test", "northstar", &headers(&[]))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+    }
+
+    #[test]
+    fn deferred_scope_surfaces_duplicate_hint_before_company_required() {
+        use axum::http::HeaderName;
+        fn targets() -> BTreeMap<(String, String, String), &'static str> {
+            BTreeMap::from([
+                (
+                    ("acme.example.test".into(), "acme".into(), "co-1".into()),
+                    "co-1-target",
+                ),
+                (
+                    ("acme.example.test".into(), "acme".into(), "co-2".into()),
+                    "co-2-target",
+                ),
+            ])
+        }
+        fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(
+                    HeaderName::from_static(match *name {
+                        "x-erpx-context-company" => "x-erpx-context-company",
+                        _ => "x-erpx-requested-company",
+                    }),
+                    HeaderValue::try_from(*value).expect("valid test header value"),
+                );
+            }
+            headers
+        }
+        let targets = targets();
+        let mut duplicated = headers(&[("x-erpx-requested-company", "co-1")]);
+        duplicated.append(
+            HeaderName::from_static("x-erpx-requested-company"),
+            HeaderValue::from_static("co-2"),
+        );
+        let (_, selection) =
+            pick_target_deferred(&targets, "acme.example.test", "acme", &duplicated).unwrap();
+        assert_eq!(
+            selection.as_ref().unwrap_err().code,
+            "WORK_COMPANY_REQUIRED"
+        );
+        let error =
+            deferred_scope(selection, ensure_scope_headers(&duplicated), "co-1").unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "AMBIGUOUS_REQUEST_AUTHORITY");
+        let missing = headers(&[]);
+        let (_, selection) =
+            pick_target_deferred(&targets, "acme.example.test", "acme", &missing).unwrap();
+        assert_eq!(
+            deferred_scope(selection, ensure_scope_headers(&missing), "co-1")
+                .unwrap_err()
+                .code,
+            "WORK_COMPANY_REQUIRED"
+        );
+        let unknown = headers(&[("x-erpx-requested-company", "co-9")]);
+        let (_, selection) =
+            pick_target_deferred(&targets, "acme.example.test", "acme", &unknown).unwrap();
+        assert_eq!(
+            deferred_scope(selection, ensure_scope_headers(&unknown), "co-1")
+                .unwrap_err()
+                .code,
+            "WORK_CONTEXT_CHANGED"
+        );
+        let matching = headers(&[("x-erpx-requested-company", "co-1")]);
+        let (_, selection) =
+            pick_target_deferred(&targets, "acme.example.test", "acme", &matching).unwrap();
+        assert!(deferred_scope(selection, ensure_scope_headers(&matching), "co-1").is_ok());
+        let conflict = headers(&[
+            ("x-erpx-context-company", "co-1"),
+            ("x-erpx-requested-company", "co-2"),
+        ]);
+        let (_, selection) =
+            pick_target_deferred(&targets, "acme.example.test", "acme", &conflict).unwrap();
+        assert_eq!(
+            deferred_scope(selection, ensure_scope_headers(&conflict), "co-1")
+                .unwrap_err()
+                .code,
+            "WORK_CONTEXT_CHANGED"
+        );
+    }
+
+    #[test]
+    fn typed_response_rejects_unbound_raw_fields_and_bad_cells() {
+        fn query(json: &str) -> Query {
+            serde_json::from_str::<WorkspaceQueryRequestDto>(json)
+                .unwrap()
+                .into_query()
+                .unwrap()
+        }
+        fn row(pairs: &[(&str, Val)], masked: &[&str]) -> Row {
+            Row {
+                values: pairs.iter().map(|(name, value)| (name.to_string(), value.clone())).collect(),
+                masked: masked.iter().map(|name| name.to_string()).collect(),
+            }
+        }
+        fn cell(group: Option<Val>, count: u64, value: Option<Val>) -> Cell {
+            Cell { group, count, value }
+        }
+        fn denied(answer: &Answer, query: &Query) {
+            let error = ensure_bound_answer(answer, query).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "WORKSPACE_QUERY_OWNER_UNAVAILABLE");
+        }
+        let detail = query(&dto_json(""));
+        let good = Answer::Rows(vec![row(
+            &[("total", Val::Int(42)), ("secret", Val::Null)],
+            &["secret"],
+        )]);
+        assert!(ensure_bound_answer(&good, &detail).is_ok());
+        let dto = WorkspaceQueryResponseDto::from(match &good {
+            Answer::Rows(rows) => Answer::Rows(rows.clone()),
+            Answer::Cells(_) => panic!("detail answer must be rows"),
+        });
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(json["rows"][0]["values"]["total"], 42);
+        assert_eq!(json["rows"][0]["values"]["secret"], serde_json::Value::Null);
+        assert_eq!(json["rows"][0]["masked"][0], "secret");
+        denied(
+            &Answer::Rows(vec![row(
+                &[("total", Val::Int(42)), ("secret", Val::Null), ("salary", Val::Int(9))],
+                &["secret"],
+            )]),
+            &detail,
+        );
+        denied(
+            &Answer::Rows(vec![row(&[("total", Val::Int(42))], &[])]),
+            &detail,
+        );
+        denied(
+            &Answer::Rows(vec![row(
+                &[("total", Val::Int(42)), ("secret", Val::Text("leaked".into()))],
+                &["secret"],
+            )]),
+            &detail,
+        );
+        denied(
+            &Answer::Rows(vec![row(
+                &[("total", Val::Int(42)), ("secret", Val::Null)],
+                &["hidden"],
+            )]),
+            &detail,
+        );
+        let agg = query(
+            r#"{"target":{"app":"finance","module":"invoices","recordType":"invoice"},"fields":[],"agg":{"kind":"sum","field":"amount","groupBy":"status"},"limit":10}"#,
+        );
+        let cells = |items: Vec<Cell>| {
+            Answer::Cells(crate::workspace_query::Cells { items, suppressed: false })
+        };
+        assert!(ensure_bound_answer(
+            &cells(vec![cell(Some(Val::Text("open".into())), 5, Some(Val::Int(3)))]),
+            &agg,
+        )
+        .is_ok());
+        for bad in [
+            cell(None, 5, Some(Val::Int(3))),
+            cell(Some(Val::Bool(true)), 5, Some(Val::Int(3))),
+            cell(Some(Val::Text("open".into())), 5, Some(Val::Text("3".into()))),
+            cell(Some(Val::Text("open".into())), 4, Some(Val::Int(3))),
+        ] {
+            denied(&cells(vec![bad]), &agg);
+        }
+        denied(
+            &cells(vec![
+                cell(Some(Val::Text("open".into())), 5, Some(Val::Int(3))),
+                cell(Some(Val::Text("open".into())), 6, Some(Val::Int(4))),
+            ]),
+            &agg,
+        );
+        denied(&good, &agg);
+        denied(
+            &cells(vec![cell(Some(Val::Text("open".into())), 5, Some(Val::Int(3)))]),
+            &detail,
+        );
     }
 }
 
