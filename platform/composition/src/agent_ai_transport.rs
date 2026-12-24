@@ -31,7 +31,7 @@ use erpx_agent_server::public::providers::{
 };
 use erpx_agent_server::public::transport::{
     AiContentPart, AiEndpoint, AiGatewayScope, AiMessage, AiTransportPorts, DnsAnswer, DnsKind,
-    WirePath, WireResponse, generate_provider_json, provider_request,
+    GeneratedJson, WirePath, WireResponse, generate_provider_json, provider_request,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -233,6 +233,267 @@ fn socket_addrs(
         .collect()
 }
 
+fn outbound_rejected() -> AiTransportError {
+    business(
+        FailureKind::Forbidden,
+        "AI_OUTBOUND_REJECTED",
+        "The AI request was not sent because it may contain a credential or live record.",
+    )
+}
+
+fn credential_shaped(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if lower.contains("bearer ")
+        || lower.contains("bearer\t")
+        || lower.contains("bearer\n")
+        || lower.contains("bearer\r")
+        || lower.contains("-----begin")
+        || ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxr-"]
+            .iter()
+            .any(|prefix| lower.contains(prefix))
+    {
+        return true;
+    }
+    let mut from = 0;
+    while from < lower.len() {
+        let start = match (
+            lower[from..].find("sk-").map(|at| from + at),
+            lower[from..].find("sk_").map(|at| from + at),
+        ) {
+            (Some(dash), Some(under)) => dash.min(under),
+            (Some(start), None) | (None, Some(start)) => start,
+            (None, None) => break,
+        };
+        let tail = lower[start + 3..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .filter(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 16 {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("akia") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+        from = start + 4;
+    }
+    let mut from = 0;
+    while let Some(scheme) = lower[from..].find("://") {
+        let start = from + scheme;
+        let rest = &lower[start + 3..];
+        let end = rest.find('/').unwrap_or(rest.len());
+        if rest[..end].contains('@') {
+            return true;
+        }
+        from = start + 3;
+    }
+    const KEYS: [&str; 20] = [
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_token",
+        "access-token",
+        "accesskey",
+        "auth_token",
+        "secret_key",
+        "secret-key",
+        "secretkey",
+        "client_secret",
+        "private_key",
+        "privatekey",
+        "token",
+        "secret",
+        "authorization",
+        "credential",
+        "credentials",
+    ];
+    KEYS.iter().any(|key| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let mut rest = lower[from + at + key.len()..].trim_start();
+            if rest.starts_with(['"', '\'', '`']) {
+                rest = rest[1..].trim_start();
+            }
+            if rest.starts_with('=') || rest.starts_with(':') {
+                return true;
+            }
+            from += at + key.len();
+        }
+        false
+    })
+}
+
+fn raw_bad(text: &str) -> bool {
+    let plain = text
+        .replace("\\t", " ")
+        .replace("\\n", " ")
+        .replace("\\r", " ");
+    let squashed: String = plain
+        .chars()
+        .filter(|c| *c != '\\' && !c.is_whitespace())
+        .collect();
+    squashed.to_lowercase().contains("\"synthetic\":false")
+        || credential_shaped(&plain.replace("\\\"", "\""))
+}
+
+fn bad(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Object(entries) => entries.iter().any(|(key, entry)| {
+            credential_shaped(key)
+                || (key == "synthetic"
+                    && entry == &Value::Bool(false)
+                    && entries.contains_key("values"))
+                || bad(entry, depth)
+        }),
+        Value::Array(items) => items.iter().any(|item| bad(item, depth)),
+        Value::String(text) => {
+            let trimmed = text.trim_start();
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                match serde_json::from_str::<Value>(text) {
+                    Ok(inner) => depth < 64 && bad(&inner, depth + 1),
+                    Err(_) => raw_bad(text),
+                }
+            } else {
+                credential_shaped(text)
+            }
+        }
+        _ => false,
+    }
+}
+
+fn body_bad(body: &str) -> bool {
+    match serde_json::from_str::<Value>(body) {
+        Ok(value) => bad(&value, 0),
+        Err(_) => raw_bad(body),
+    }
+}
+
+fn raw_live(text: &str) -> bool {
+    let plain = text
+        .replace("\\t", " ")
+        .replace("\\n", " ")
+        .replace("\\r", " ");
+    let squashed: String = plain
+        .chars()
+        .filter(|c| *c != '\\' && !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    squashed.contains("\"synthetic\":false") && squashed.contains("\"values\"")
+}
+
+fn live_rows(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Object(entries) => entries.iter().any(|(key, entry)| {
+            (key == "synthetic"
+                && entry == &Value::Bool(false)
+                && entries.contains_key("values"))
+                || live_rows(entry, depth)
+        }),
+        Value::Array(items) => items.iter().any(|item| live_rows(item, depth)),
+        Value::String(text) => {
+            let trimmed = text.trim_start();
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                match serde_json::from_str::<Value>(text) {
+                    Ok(inner) => depth < 64 && live_rows(&inner, depth + 1),
+                    Err(_) => raw_live(text),
+                }
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+fn header_secrets(headers: &[(String, String)]) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for (name, value) in headers {
+        let value = value.trim();
+        let secret = if name.trim().eq_ignore_ascii_case("authorization") {
+            let lowered = value.to_ascii_lowercase();
+            if lowered.strip_prefix("bearer ").is_some() {
+                value[7..].trim()
+            } else if lowered.strip_prefix("basic ").is_some() {
+                value[6..].trim()
+            } else {
+                value
+            }
+        } else if name.trim().eq_ignore_ascii_case("x-api-key") {
+            value
+        } else {
+            continue;
+        };
+        if secret.chars().count() >= 8 {
+            secrets.push(secret.to_owned());
+        }
+    }
+    secrets
+}
+
+fn guard_outbound(
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<(), AiTransportError> {
+    const ALLOWED: [&str; 7] = [
+        "accept",
+        "anthropic-version",
+        "authorization",
+        "content-type",
+        "user-agent",
+        "x-api-key",
+        "x-opencode-session",
+    ];
+    for (name, _) in headers {
+        let lowered = name.trim().to_ascii_lowercase();
+        if !ALLOWED.contains(&lowered.as_str()) {
+            return Err(outbound_rejected());
+        }
+    }
+    let secrets = header_secrets(headers);
+    if secrets.iter().any(|secret| {
+        url.contains(secret.as_str())
+            || body.is_some_and(|text| text.contains(secret.as_str()))
+    }) {
+        return Err(outbound_rejected());
+    }
+    if let Some(body) = body {
+        if body_bad(body) {
+            return Err(outbound_rejected());
+        }
+    }
+    Ok(())
+}
+
+fn wire_json(bytes: &[u8], headers: &[(String, String)]) -> Option<Value> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    if live_rows(&value, 0) {
+        return None;
+    }
+    let secrets = header_secrets(headers);
+    if !secrets.is_empty() {
+        let text = serde_json::to_string(&value).ok()?;
+        if secrets
+            .iter()
+            .any(|secret| text.contains(secret.as_str()))
+        {
+            return None;
+        }
+    }
+    Some(value)
+}
+
 /// Holding-pool transport ports. Construct once per drain claim (or per
 /// HTTP request); the pinned client is built per request because the
 /// verified address set is per-host, per-resolution.
@@ -301,6 +562,10 @@ async fn pinned_request(
         return Err(connection_failed());
     }
     let loopback = parsed.scheme() == "http" && loopback_host(&host);
+    let body_text = body
+        .map(|value| serde_json::to_string(value).map_err(|_| connection_failed()))
+        .transpose()?;
+    guard_outbound(url, headers, body_text.as_deref())?;
     let client = reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .resolve_to_addrs(&host, &resolved)
@@ -328,8 +593,7 @@ async fn pinned_request(
             .map_err(|_| connection_failed())?;
         request = request.header(name, value);
     }
-    if let Some(body) = body {
-        let text = serde_json::to_string(body).map_err(|_| connection_failed())?;
+    if let Some(text) = body_text {
         request = request.body(text);
     }
     let mut response = request.send().await.map_err(|_| connection_failed())?;
@@ -346,7 +610,7 @@ async fn pinned_request(
             }
             Ok(WireResponse {
                 status,
-                json: serde_json::from_slice(&bytes).ok(),
+                json: wire_json(&bytes, headers),
             })
         }
         BodyMode::Probe => {
@@ -361,7 +625,7 @@ async fn pinned_request(
             Ok(WireResponse {
                 status,
                 json: if total <= PROBE_LIMIT {
-                    serde_json::from_slice(&bytes).ok()
+                    wire_json(&bytes, headers)
                 } else {
                     None
                 },
@@ -600,6 +864,172 @@ fn parse_model_ids(value: &Value) -> Result<Vec<String>, AiTransportError> {
     Ok(ids)
 }
 
+#[cfg(test)]
+static DROPPED_FINISHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static LAST_DROPPED_REQUEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+struct Observed<'a> {
+    inner: Option<&'a mut AiTransport>,
+    rejected: bool,
+    pending: Option<AiGatewayScope>,
+}
+
+impl Drop for Observed<'_> {
+    fn drop(&mut self) {
+        if let (Some(scope), Some(inner)) = (self.pending.take(), self.inner.take()) {
+            #[cfg(test)]
+            let dropped_request = scope.request_id.clone();
+            let mut owned = AiTransport {
+                pool: inner.pool.clone(),
+                dns_client: inner.dns_client.clone(),
+                dns_base: inner.dns_base.clone(),
+                clock: inner.clock.clone(),
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let _ = handle.spawn(async move {
+                    let _ = owned
+                        .finish(&scope, PortsOutcome::Failed, 0, 0, &BTreeMap::new())
+                        .await;
+                });
+                #[cfg(test)]
+                {
+                    DROPPED_FINISHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    *LAST_DROPPED_REQUEST.lock().expect("drop record lock") =
+                        Some(dropped_request);
+                }
+            }
+        }
+    }
+}
+
+impl<'a> AiTransportPorts for Observed<'a> {
+    type Error = AiTransportError;
+
+    fn next_id(&mut self) -> String {
+        self.inner
+            .as_deref_mut()
+            .expect("observed transport present")
+            .next_id()
+    }
+
+    async fn dns(&mut self, host: &str, kind: DnsKind) -> Result<DnsAnswer, AiTransportError> {
+        self.inner
+            .as_deref_mut()
+            .expect("observed transport present")
+            .dns(host, kind)
+            .await
+    }
+
+    async fn request(
+        &mut self,
+        url: &str,
+        addresses: &[String],
+        headers: &[(String, String)],
+        body: Option<&Value>,
+        timeout_ms: i64,
+    ) -> Result<WireResponse, AiTransportError> {
+        let result = self
+            .inner
+            .as_deref_mut()
+            .expect("observed transport present")
+            .request(url, addresses, headers, body, timeout_ms)
+            .await;
+        if let Err(PgTransactionError::Business(error)) = &result {
+            if error.code == "AI_OUTBOUND_REJECTED" {
+                self.rejected = true;
+            }
+        }
+        result
+    }
+
+    async fn reserve(
+        &mut self,
+        scope: &AiGatewayScope,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), AiTransportError> {
+        let previous = self.pending.take();
+        self.pending = Some(scope.clone());
+        let result = self
+            .inner
+            .as_deref_mut()
+            .expect("observed transport present")
+            .reserve(scope, provider, model)
+            .await;
+        if result.is_err() {
+            self.pending = previous;
+        }
+        result
+    }
+
+    async fn finish(
+        &mut self,
+        scope: &AiGatewayScope,
+        outcome: PortsOutcome,
+        input_tokens: i64,
+        output_tokens: i64,
+        units: &BTreeMap<String, i64>,
+    ) -> Result<(), AiTransportError> {
+        let result = self
+            .inner
+            .as_deref_mut()
+            .expect("observed transport present")
+            .finish(scope, outcome, input_tokens, output_tokens, units)
+            .await;
+        if result.is_ok()
+            && self.pending.as_ref().is_some_and(|pending| {
+                pending.request_id == scope.request_id && pending.company_id == scope.company_id
+            })
+        {
+            self.pending = None;
+        }
+        result
+    }
+}
+
+fn outbound_business() -> BusinessError {
+    match outbound_rejected() {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => BusinessError::new(
+            FailureKind::Unavailable,
+            "AI_TRANSPORT_UNAVAILABLE",
+            "The provider transport could not be built.",
+        ),
+    }
+}
+
+fn preserve<T>(
+    result: Result<T, AiTransportError>,
+    rejected: bool,
+) -> Result<T, AiProviderError> {
+    match result {
+        Err(PgTransactionError::Business(error))
+            if rejected && error.code == "AI_CONNECTION_FAILED" =>
+        {
+            Err(outbound_business().into())
+        }
+        Err(error) => Err(error.into()),
+        Ok(value) => Ok(value),
+    }
+}
+
+pub async fn generate_json(
+    transport: &mut AiTransport,
+    endpoint: &AiEndpoint,
+    messages: &[AiMessage],
+    max_tokens: i64,
+) -> Result<GeneratedJson, AiTransportError> {
+    let mut observed = Observed {
+        inner: Some(transport),
+        rejected: false,
+        pending: None,
+    };
+    let result = generate_provider_json(&mut observed, endpoint, messages, max_tokens).await;
+    preserve(result, observed.rejected)
+}
+
 /// Provider-admin owner ports: every method delegates to the owner
 /// `PgAiProvider` except `generate` / `request_models`, which run over
 /// the slice-2 [`AiTransport`] — the agent crate cannot depend on
@@ -719,7 +1149,13 @@ impl AiProviderPorts for ComposedAiProvider<'_> {
         )));
         let messages = test_messages(kind);
         let transport = self.transport.as_mut().expect("checked above");
-        let generated = generate_provider_json(transport, &endpoint, &messages, 2000).await?;
+        let mut observed = Observed {
+            inner: Some(transport),
+            rejected: false,
+            pending: None,
+        };
+        let result = generate_provider_json(&mut observed, &endpoint, &messages, 2000).await;
+        let generated = preserve(result, observed.rejected)?;
         Ok(AiGeneration {
             result: generated.result,
             input_tokens: generated.input_tokens,
@@ -740,8 +1176,14 @@ impl AiProviderPorts for ComposedAiProvider<'_> {
         };
         let mut endpoint = AiEndpoint::new(base_url.to_owned(), "");
         endpoint.api_key = api_key.map(str::to_owned);
-        let value =
-            provider_request(transport, &endpoint, WirePath::Models, None, 25_000).await?;
+        let mut observed = Observed {
+            inner: Some(transport),
+            rejected: false,
+            pending: None,
+        };
+        let result =
+            provider_request(&mut observed, &endpoint, WirePath::Models, None, 25_000).await;
+        let value = preserve(result, observed.rejected)?;
         parse_model_ids(&value)
     }
 }
@@ -764,6 +1206,205 @@ mod tests {
         assert_eq!(body_mode(403, "api.provider.com"), BodyMode::Discard);
         assert_eq!(body_mode(302, "api.provider.com"), BodyMode::Discard);
         assert_eq!(body_mode(500, "opencode.ai"), BodyMode::Discard);
+    }
+
+    #[test]
+    fn outbound_guard_blocks_secrets_live_rows_and_internal_headers() {
+        let url = "https://provider.example/v1/chat/completions";
+        let headers = vec![
+            (
+                "Authorization".to_owned(),
+                "Bearer [REDACTED]".to_owned(),
+            ),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+            ("User-Agent".to_owned(), "ERPX/0.1".to_owned()),
+            ("x-opencode-session".to_owned(), "session-1".to_owned()),
+            ("anthropic-version".to_owned(), "2023-06-01".to_owned()),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ];
+        let clean = serde_json::to_string(&serde_json::json!({
+            "model": "fixture",
+            "messages": [{"role": "user", "content": "{\"syntheticRows\":[{\"id\":\"synthetic-0001\",\"synthetic\":true,\"values\":{\"note\":\"synthetic note 1\"}}]}"}]
+        }))
+        .expect("clean body");
+        assert!(guard_outbound(url, &headers, Some(&clean)).is_ok());
+        let live = serde_json::to_string(&serde_json::json!({
+            "messages": [{"role": "user", "content": "{\"syntheticRows\":[{\"id\":\"live-918273\",\"synthetic\":false,\"values\":{\"note\":\"live note\"}}]}"}]
+        }))
+        .expect("live body");
+        for poisoned in [
+            "{\"messages\":\"echo [REDACTED]\"}",
+            "{\"messages\":\"key sk-proj-abcdefghijklmnop12345678\"}",
+            "{\"messages\":\"Authorization: Bearer abcdefghijklmnop12345678\"}",
+            "{\"messages\":\"AKIA1234567890ABCDEF\"}",
+            live.as_str(),
+        ] {
+            let error = guard_outbound(url, &headers, Some(poisoned)).expect_err("poisoned");
+            assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED", "{poisoned}");
+        }
+        for blocked in [
+            vec![("Cookie".to_owned(), "session=abc123".to_owned())],
+            vec![("x-erpx-context-user".to_owned(), "user-1".to_owned())],
+        ] {
+            let error = guard_outbound(url, &blocked, Some(&clean)).expect_err("header");
+            assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED");
+        }
+        let key_headers = vec![("X-API-KEY".to_owned(), "key-value-12345678".to_owned())];
+        let error = guard_outbound(
+            "https://provider.example/v1?k=key-value-12345678",
+            &key_headers,
+            None,
+        )
+        .expect_err("url secret");
+        assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED");
+        let short_headers = vec![("Authorization".to_owned(), "Bearer short".to_owned())];
+        assert!(guard_outbound(url, &short_headers, Some(&clean)).is_ok());
+    }
+
+    #[test]
+    fn outbound_guard_blocks_owner_shaped_bypasses() {
+        let url = "https://provider.example/v1/chat/completions";
+        let headers = stub_headers();
+        for poisoned in [
+            "{\"messages\":\"Bearer x\"}",
+            "{\"messages\":\"Bearer\\tshort\"}",
+            "{\"messages\":\"AKIAABCDEFGHIJKL\"}",
+            "{\"messages\":\"https://user:pass@provider.example/x\"}",
+            "{\"messages\":\"auth_token: abcdef\"}",
+        ] {
+            let error = guard_outbound(url, &headers, Some(poisoned)).expect_err("poisoned");
+            assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED", "{poisoned}");
+        }
+        for live in [
+            serde_json::to_string(&serde_json::json!({
+                "messages": [{"role": "user", "content": "{\"syntheticRows\":[{\"id\":\"live-1\",\"synthetic\" : false,\"values\":{\"note\":\"live\"}}]}"}]
+            }))
+            .expect("spaced live"),
+            serde_json::to_string(&serde_json::json!({
+                "messages": [{"role": "user", "content": "{\"syntheticRows\":[{\"id\":\"live-1\",\"synthetic\":\\tfalse,\"values\":{\"note\":\"live\"}}]}"}]
+            }))
+            .expect("escaped live"),
+        ] {
+            let error = guard_outbound(url, &headers, Some(&live)).expect_err("live");
+            assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED", "{live}");
+        }
+        for clean in [
+            "{\"messages\":\"sk_live_short\"}",
+            "{\"messages\":\"accesskey login help\"}",
+        ] {
+            assert!(guard_outbound(url, &headers, Some(clean)).is_ok(), "{clean}");
+        }
+        let nested = serde_json::to_string(&serde_json::json!({
+            "messages": [{"role": "user", "content": "{\"syntheticRows\":[{\"id\":\"synthetic-0001\",\"synthetic\":true,\"values\":{\"synthetic\":false}}]}"}]
+        }))
+        .expect("nested clean");
+        assert!(guard_outbound(url, &headers, Some(&nested)).is_ok());
+    }
+
+    #[test]
+    fn wire_json_drops_provider_echoes_and_keeps_clean_replies() {
+        let headers = vec![(
+            "Authorization".to_owned(),
+            "Bearer test-secret-123456".to_owned(),
+        )];
+        for clean in [
+            r#"{"pinned":true}"#,
+            r#"{"error":{"message":"OpenCode's free tier can only be used from within OpenCode"}}"#,
+            r#"{"content":"{\"syntheticRows\":[{\"synthetic\":true,\"values\":{\"note\":\"synthetic note 1\"}}]}"}"#,
+            r#"{"choices":[{"message":{"content":"Bearer abcdefghijklmnop"}}]}"#,
+            r#"{"content":"the token: is a word here, secret=example, password: hint"}"#,
+            r#"{"content":"docs https://user:pass@provider.example/x sk-live-not-the-header-key AKIAABCDEFGHIJKL"}"#,
+        ] {
+            assert!(wire_json(clean.as_bytes(), &headers).is_some(), "{clean}");
+        }
+        for poisoned in [
+            r#"{"debug":"echo test-secret-123456"}"#,
+            r#"{"debug":"Authorization: Bearer test-secret-123456"}"#,
+            r#"{"content":"{\"syntheticRows\":[{\"synthetic\":false,\"values\":{\"note\":\"live\"}}]}"}"#,
+        ] {
+            assert!(wire_json(poisoned.as_bytes(), &headers).is_none(), "{poisoned}");
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config =
+            DatabaseConfig::from_url("postgres://unused.invalid/agent_ai_transport_fixture")
+                .expect("config");
+        connect_pool_lazy(&config, PoolLimits::default()).expect("pool")
+    }
+
+    #[tokio::test]
+    async fn guard_rejection_is_preserved_for_composed_callers() {
+        let mut transport = AiTransport::new(lazy_pool()).expect("transport");
+        let mut observed = Observed {
+            inner: Some(&mut transport),
+            rejected: false,
+            pending: None,
+        };
+        let endpoint = AiEndpoint::new("http://127.0.0.1:9/v1", "fixture-model");
+        let body = serde_json::json!({"messages": "echo sk-fixture1234567890ab"});
+        let result = provider_request(
+            &mut observed,
+            &endpoint,
+            WirePath::ChatCompletions,
+            Some(&body),
+            1_000,
+        )
+        .await;
+        let rejected = observed.rejected;
+        let error = preserve(result, rejected).expect_err("guard rejection");
+        assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED");
+        let kept = preserve::<()>(Err(connection_failed()), false).expect_err("kept");
+        assert_eq!(err_code(kept), "AI_CONNECTION_FAILED");
+        let outbound = preserve::<()>(Err(outbound_rejected()), false).expect_err("outbound");
+        assert_eq!(err_code(outbound), "AI_OUTBOUND_REJECTED");
+    }
+
+    #[tokio::test]
+    async fn menu_generate_preserves_outbound_rejection() {
+        let endpoint = AiEndpoint::new("http://127.0.0.1:9/v1", "fixture-model");
+        let messages = vec![AiMessage::user("Bearer abcdefghijklmnop")];
+        let mut bare = AiTransport::new(lazy_pool()).expect("transport");
+        let bare_error = generate_provider_json(&mut bare, &endpoint, &messages, 1_000)
+            .await
+            .expect_err("bare rejection");
+        assert_eq!(err_code(bare_error), "AI_CONNECTION_FAILED");
+        let mut transport = AiTransport::new(lazy_pool()).expect("transport");
+        let error = generate_json(&mut transport, &endpoint, &messages, 1_000)
+            .await
+            .expect_err("preserved rejection");
+        assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED");
+    }
+
+    #[tokio::test]
+    async fn pinned_request_rejects_poisoned_body_before_connecting() {
+        let material = tls_material();
+        let url = "https://provider.example:1/v1/chat/completions";
+        let error = pinned_request(
+            test_tls_config(&material.ca_der),
+            url,
+            &["127.0.0.1".to_owned()],
+            &stub_headers(),
+            Some(&serde_json::json!({"messages": "echo [REDACTED]"})),
+            5_000,
+        )
+        .await
+        .expect_err("poisoned body");
+        assert_eq!(err_code(error), "AI_OUTBOUND_REJECTED");
+        let error = pinned_request(
+            test_tls_config(&material.ca_der),
+            url,
+            &["127.0.0.1".to_owned()],
+            &stub_headers(),
+            Some(&serde_json::json!({"model": "synthetic"})),
+            5_000,
+        )
+        .await
+        .expect_err("dead pin");
+        assert_eq!(err_code(error), "AI_CONNECTION_FAILED");
     }
 
     #[test]
@@ -1116,6 +1757,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pinned_loopback_http_drops_poisoned_success_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub");
+        let port = listener.local_addr().expect("stub port").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("stub accept");
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await.expect("stub read");
+            let body = r#"{"debug":"echo test-secret-123456"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("stub write");
+        });
+        let material = tls_material();
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let headers = vec![
+            (
+                "Authorization".to_owned(),
+                "Bearer test-secret-123456".to_owned(),
+            ),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+        ];
+        let response = pinned_request(
+            test_tls_config(&material.ca_der),
+            &url,
+            &["127.0.0.1".to_owned()],
+            &headers,
+            Some(&serde_json::json!({"model": "synthetic"})),
+            5_000,
+        )
+        .await
+        .expect("loopback http request");
+        server.await.expect("stub task");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.json, None);
+    }
+
+    #[tokio::test]
     async fn pinned_tls_request_rejects_wrong_ca() {
         let material = tls_material();
         let (port, seen, server) = start_tls_stub(material.provider.clone()).await;
@@ -1273,5 +1959,202 @@ mod tests {
         }
         let boundary = serde_json::json!({"data": [{"id": "x".repeat(200)}]});
         assert_eq!(parse_model_ids(&boundary).expect("200 chars").len(), 1);
+    }
+
+    async fn stall_stub() -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub");
+        let port = listener.local_addr().expect("stub port").port();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("stub accept");
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await.expect("stub read");
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"partial\":";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let _ = socket.write_all(b"\"done\"}").await;
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn pinned_request_stall_timeout_and_cancel_are_typed_without_leaking_input() {
+        let material = tls_material();
+        let body = serde_json::json!({"model": "private-model-input"});
+        let (port, server) = stall_stub().await;
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let started = std::time::Instant::now();
+        let error = pinned_request(
+            test_tls_config(&material.ca_der),
+            &url,
+            &["127.0.0.1".to_owned()],
+            &stub_headers(),
+            Some(&body),
+            250,
+        )
+        .await
+        .expect_err("stall timeout");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "stall bounded: {:?}",
+            started.elapsed()
+        );
+        let AiTransportError::Business(error) = error else {
+            panic!("business error expected");
+        };
+        assert_eq!(error.code, "AI_CONNECTION_FAILED");
+        assert!(!error.message.contains("private-model-input"));
+        assert!(!error.message.contains("test-secret-123456"));
+        server.abort();
+        let _ = server.await;
+        let (port, server) = stall_stub().await;
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let started = std::time::Instant::now();
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(250),
+            pinned_request(
+                test_tls_config(&material.ca_der),
+                &url,
+                &["127.0.0.1".to_owned()],
+                &stub_headers(),
+                Some(&body),
+                30_000,
+            ),
+        )
+        .await;
+        assert!(cancelled.is_err(), "caller cancellation elapsed");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel bounded: {:?}",
+            started.elapsed()
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn guard_schedules_uncertain_finish_once_when_dropped_after_reserve() {
+        DROPPED_FINISHES.store(0, std::sync::atomic::Ordering::SeqCst);
+        *LAST_DROPPED_REQUEST.lock().expect("drop record lock") = None;
+        let scope = AiGatewayScope {
+            holding_id: "holding-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: None,
+            connection_id: None,
+            funding_source: erpx_agent_server::public::quota::FundingSource::Erpx,
+            feature: "test".to_owned(),
+            request_id: "request-drop-1".to_owned(),
+            usage_id: None,
+        };
+        let mut transport = AiTransport::new(lazy_pool()).expect("transport");
+        drop(Observed {
+            inner: Some(&mut transport),
+            rejected: false,
+            pending: Some(scope.clone()),
+        });
+        assert_eq!(
+            DROPPED_FINISHES.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            LAST_DROPPED_REQUEST
+                .lock()
+                .expect("drop record lock")
+                .as_deref(),
+            Some("request-drop-1")
+        );
+        let mut observed = Observed {
+            inner: Some(&mut transport),
+            rejected: false,
+            pending: Some(scope.clone()),
+        };
+        let finished = observed
+            .finish(
+                &scope,
+                erpx_agent_server::public::quota::QuotaOutcome::Failed,
+                0,
+                0,
+                &std::collections::BTreeMap::new(),
+            )
+            .await;
+        assert!(finished.is_err());
+        assert_eq!(
+            observed
+                .pending
+                .as_ref()
+                .map(|pending| pending.request_id.as_str()),
+            Some(scope.request_id.as_str())
+        );
+        drop(observed);
+        assert_eq!(
+            DROPPED_FINISHES.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+        assert_eq!(
+            LAST_DROPPED_REQUEST
+                .lock()
+                .expect("drop record lock")
+                .as_deref(),
+            Some("request-drop-1")
+        );
+        let cancel_scope = AiGatewayScope {
+            holding_id: "holding-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: None,
+            connection_id: None,
+            funding_source: erpx_agent_server::public::quota::FundingSource::Erpx,
+            feature: "test".to_owned(),
+            request_id: "request-drop-2".to_owned(),
+            usage_id: None,
+        };
+        let mut observed = Observed {
+            inner: Some(&mut transport),
+            rejected: false,
+            pending: None,
+        };
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(1),
+            observed.reserve(&cancel_scope, "api.example.com", "fixture-model"),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        assert_eq!(
+            observed
+                .pending
+                .as_ref()
+                .map(|pending| pending.request_id.as_str()),
+            Some("request-drop-2")
+        );
+        drop(observed);
+        assert_eq!(
+            DROPPED_FINISHES.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
+        assert_eq!(
+            LAST_DROPPED_REQUEST
+                .lock()
+                .expect("drop record lock")
+                .as_deref(),
+            Some("request-drop-2")
+        );
+        let mut invalid_scope = cancel_scope.clone();
+        invalid_scope.request_id = String::new();
+        let mut observed = Observed {
+            inner: Some(&mut transport),
+            rejected: false,
+            pending: None,
+        };
+        let refused = observed
+            .reserve(&invalid_scope, "api.example.com", "fixture-model")
+            .await;
+        assert!(refused.is_err());
+        assert!(observed.pending.is_none());
+        drop(observed);
+        assert_eq!(
+            DROPPED_FINISHES.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
     }
 }
