@@ -4,6 +4,7 @@ use crate::domain::supplementary_menu::{
     MenuSubmissionValue, identifier,
 };
 use crate::domain::workspace_document::{DocumentNode, NodePropValue, WorkspaceDocument};
+use erpx_contracts::workspace::safe_href;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
 use serde_json::Value;
@@ -144,6 +145,13 @@ fn label_ok(value: &Option<String>) -> bool {
     })
 }
 
+fn text_ok(value: &str) -> bool {
+    value.chars().count() <= 4096
+        && !value
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
 fn prop_text(node: &DocumentNode, name: &str) -> Option<String> {
     match node.props.get(name) {
         Some(NodePropValue::Text(text)) => Some(text.clone()),
@@ -179,10 +187,12 @@ fn field_readable(field: &MenuField, input: &WorkspaceProjectionInput) -> bool {
         && (field.kind != MenuFieldKind::Money || input.money_allowed)
 }
 
-fn field_permitted(field: &MenuField, input: &WorkspaceProjectionInput) -> bool {
-    input.authorized_fields.contains(&field.name)
-        && field.read_permitted(&input.actor_roles)
-        && (field.kind != MenuFieldKind::Money || input.money_allowed)
+fn field_permitted(
+    field: &MenuField,
+    input: &WorkspaceProjectionInput,
+    approved: &ApprovedFields,
+) -> bool {
+    approved.contains(&field.extension_field) && field_readable(field, input)
 }
 
 fn authorized_ok(input: &WorkspaceProjectionInput) -> bool {
@@ -223,6 +233,7 @@ struct ProjectCtx<'a> {
     fields: BTreeMap<&'a str, &'a MenuField>,
     visible: &'a BTreeMap<String, MenuSubmissionValue>,
     input: &'a WorkspaceProjectionInput,
+    approved: &'a ApprovedFields,
 }
 
 fn project_nodes(nodes: &[DocumentNode], ctx: &ProjectCtx<'_>, out: &mut Vec<ProjectedWorkspaceNode>) {
@@ -291,7 +302,7 @@ fn project_form(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<Project
         let Some(field) = ctx.fields.get(field_name.as_str()) else {
             return;
         };
-        if !field_permitted(field, ctx.input) {
+        if !field_permitted(field, ctx.input, ctx.approved) {
             return;
         }
         let child_label = effective_label(child);
@@ -319,32 +330,44 @@ fn project_node(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<Project
         "section" => {
             let mut children = Vec::new();
             project_nodes(&node.children, ctx, &mut children);
-            if !children.is_empty() {
+            let label = effective_label(node);
+            if !children.is_empty() && id_ok(&node.id) && label_ok(&label) {
                 out.push(ProjectedWorkspaceNode::Section {
                     id: node.id.clone(),
-                    label: effective_label(node),
+                    label,
                     text: None,
                 });
-                out.extend(children);
             }
+            out.extend(children);
         }
         "text" => {
             let mut children = Vec::new();
             project_nodes(&node.children, ctx, &mut children);
             let text = node.text.clone().unwrap_or_default();
-            if !text.trim().is_empty() || !children.is_empty() {
+            let label = effective_label(node);
+            if id_ok(&node.id)
+                && label_ok(&label)
+                && text_ok(&text)
+                && (!text.trim().is_empty() || !children.is_empty())
+            {
                 out.push(ProjectedWorkspaceNode::Text {
                     id: node.id.clone(),
-                    label: effective_label(node),
+                    label,
                     text,
                 });
-                out.extend(children);
             }
+            out.extend(children);
         }
         "menu_link" => {
             let label = effective_label(node);
             let url = prop_text(node, "url");
-            if let (Some(label), Some(url)) = (label, url) {
+            if let (Some(label), Some(url)) = (label, url)
+                && id_ok(&node.id)
+                && !label.trim().is_empty()
+                && label.trim() == label.as_str()
+                && label_ok(&Some(label.clone()))
+                && safe_href(&url)
+            {
                 out.push(ProjectedWorkspaceNode::Link {
                     id: node.id.clone(),
                     label,
@@ -355,20 +378,27 @@ fn project_node(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<Project
             }
         }
         "menu_field_value" | "menu_field_list" | "menu_status" => {
+            if !id_ok(&node.id) {
+                return;
+            }
             let Some(field_name) = effective_field(node) else {
                 return;
             };
             let Some(field) = ctx.fields.get(field_name.as_str()) else {
                 return;
             };
-            if !field_permitted(field, ctx.input) {
+            if !field_permitted(field, ctx.input, ctx.approved) {
+                return;
+            }
+            let label = effective_label(node);
+            if !label_ok(&label) {
                 return;
             }
             let visible = ctx.visible.get(&field_name);
             match node.component.as_str() {
                 "menu_field_value" => out.push(ProjectedWorkspaceNode::FieldValue {
                     id: node.id.clone(),
-                    label: effective_label(node),
+                    label,
                     value: visible.map(view_value),
                     show_empty: prop_bool(node, "show_empty").unwrap_or(false),
                 }),
@@ -381,21 +411,28 @@ fn project_node(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<Project
                     };
                     out.push(ProjectedWorkspaceNode::FieldList {
                         id: node.id.clone(),
-                        label: effective_label(node),
+                        label,
                         max_items: max_items.filter(|limit| *limit > 0),
                         values,
                     });
                 }
-                _ => out.push(ProjectedWorkspaceNode::Status {
-                    id: node.id.clone(),
-                    label: effective_label(node),
-                    true_label: prop_text(node, "true_label"),
-                    false_label: prop_text(node, "false_label"),
-                    value: match visible {
-                        Some(MenuSubmissionValue::Boolean(flag)) => Some(*flag),
-                        _ => None,
-                    },
-                }),
+                _ => {
+                    let true_label = prop_text(node, "true_label");
+                    let false_label = prop_text(node, "false_label");
+                    if !label_ok(&true_label) || !label_ok(&false_label) {
+                        return;
+                    }
+                    out.push(ProjectedWorkspaceNode::Status {
+                        id: node.id.clone(),
+                        label,
+                        true_label,
+                        false_label,
+                        value: match visible {
+                            Some(MenuSubmissionValue::Boolean(flag)) => Some(*flag),
+                            _ => None,
+                        },
+                    });
+                }
             }
             project_nodes(&node.children, ctx, out);
         }
@@ -441,10 +478,15 @@ pub fn project_workspace_view(
     let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
     menu.validate_approved(&approved)?;
     document.validate_for_version(menu, &approved, document.version)?;
+    if !id_ok(&document.id) || !id_ok(&document.title) {
+        return Err(invalid(
+            "Provide a schema-safe supplementary workspace document title.",
+        ));
+    }
     let mut owned = menu.clone();
     owned.materialize_audiences();
     let visible = owned.visible_values(
-        &input.approved_extension_fields,
+        approved.fields(),
         &input.actor_roles,
         &input.authorized_fields,
         input.money_allowed,
@@ -459,9 +501,13 @@ pub fn project_workspace_view(
             .collect(),
         visible: &visible,
         input,
+        approved: &approved,
     };
     let mut pages = Vec::new();
     for page in &document.pages {
+        if !id_ok(&page.id) || !id_ok(&page.title) {
+            continue;
+        }
         let mut nodes = Vec::new();
         project_nodes(&page.children, &ctx, &mut nodes);
         if !nodes.is_empty() {
@@ -1850,6 +1896,54 @@ mod tests {
     }
 
     #[test]
+    fn permitted_field_under_denied_parent_is_not_projected() {
+        let mut wrapper = node("node-note-wrap", "text");
+        wrapper.children = vec![bound(
+            "node-note-amount",
+            "menu_field_value",
+            "amount",
+            "Nested amount label",
+        )];
+        let mut note = bound("node-note", "menu_field_value", "note", "Restricted note heading");
+        note.children = vec![
+            bound("node-note-hours", "menu_field_value", "hours", "Nested hours label"),
+            wrapper,
+        ];
+        let mut section = node("node-note-section", "section");
+        section.label = Some("Manager notes".to_owned());
+        section.children = vec![note];
+        let mut document = document();
+        document.pages[0].children = vec![section];
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert!(view.pages.is_empty());
+        for id in ["node-note-section", "node-note", "node-note-hours", "node-note-amount"] {
+            assert!(find(&view, id).is_none(), "{id}");
+        }
+        let text = wire(&view);
+        for denied in ["987", "500", "hello-note", "Nested hours label", "Nested amount label"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+        let granted = project_workspace_view(&document, &menu(), &base_input()).unwrap();
+        assert!(find(&granted, "node-note").is_some());
+        assert!(matches!(
+            find(&granted, "node-note-hours"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(987)),
+                ..
+            })
+        ));
+        assert!(matches!(
+            find(&granted, "node-note-amount"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(500)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn denied_form_inside_text_wrapper_is_removed() {
         let mut form = node("node-form", "menu_form");
         form.label = Some("Shift form".to_owned());
@@ -1913,5 +2007,217 @@ mod tests {
         for denied in ["Outer restricted", "Inner restricted", "Restricted", "hello-note"] {
             assert!(!text.contains(denied), "{denied} in {text}");
         }
+    }
+
+    #[test]
+    fn overlong_titles_never_reach_the_wire() {
+        let mut doc = document();
+        doc.title = "x".repeat(181);
+        let error = project_workspace_view(&doc, &menu(), &base_input()).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PROJECTION_INVALID");
+        assert!(!error.message.contains("xxx"), "{}", error.message);
+        let mut doc = document();
+        doc.pages[0].title = "y".repeat(181);
+        let view = project_workspace_view(&doc, &menu(), &base_input()).unwrap();
+        assert!(view.pages.is_empty());
+        let text = wire(&view);
+        assert!(!text.contains("ext/shift-record"), "{text}");
+        assert!(!text.contains("yyy"), "{text}");
+    }
+
+    #[test]
+    fn unsafe_ids_and_link_labels_are_suppressed() {
+        let mut doc = document();
+        doc.pages[0].children[0].id = " node-details ".to_owned();
+        let view = project_workspace_view(&doc, &menu(), &base_input()).unwrap();
+        assert!(find(&view, "node-hours").is_some());
+        let text = wire(&view);
+        assert!(!text.contains("node-details"), "{text}");
+        assert_eq!(parse_projected_document(&text).unwrap(), view);
+        let mut doc = document();
+        let link = &mut doc.pages[0].children[0].children[4];
+        link.props.insert(
+            "label".to_owned(),
+            NodePropValue::Text(" Open record ".to_owned()),
+        );
+        let view = project_workspace_view(&doc, &menu(), &base_input()).unwrap();
+        assert!(find(&view, "node-open").is_none());
+        let text = wire(&view);
+        assert!(!text.contains("/menus/shift"), "{text}");
+        assert_eq!(parse_projected_document(&text).unwrap(), view);
+    }
+
+    #[test]
+    fn denied_field_bound_only_via_props_is_omitted_from_node_and_form() {
+        let mut document = document();
+        document.pages[0].children[1].children[0].field = None;
+        let granted = project_workspace_view(&document, &menu(), &base_input()).unwrap();
+        assert!(matches!(
+            find(&granted, "node-note"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Text(text)),
+                ..
+            }) if text == "hello-note"
+        ));
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert!(find(&view, "node-note").is_none());
+        assert!(find(&view, "node-manager").is_none());
+        let text = wire(&view);
+        for denied in ["hello-note", "Restricted", "Manager notes"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+        let mut hours = bound("node-form-hours", "menu_field_value", "hours", "Form hours label");
+        hours.field = None;
+        let mut note = bound("node-form-note", "menu_field_value", "note", "Form note label");
+        note.field = None;
+        let grouped = form_document(vec![hours, note]);
+        let granted = project_workspace_view(&grouped, &menu(), &base_input()).unwrap();
+        assert!(matches!(
+            find(&granted, "node-form-hours"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(987)),
+                ..
+            })
+        ));
+        let view = project_workspace_view(&grouped, &menu(), &input).unwrap();
+        assert_form_absent(&view);
+        assert!(!wire(&view).contains("987"));
+    }
+
+    #[test]
+    fn conflicting_field_alias_locations_fail_closed_without_leaking() {
+        for (field, prop) in [("hours", "note"), ("note", "hours")] {
+            let mut document = document();
+            let node = &mut document.pages[0].children[0].children[1];
+            node.field = Some(field.to_owned());
+            node.props
+                .insert("field".to_owned(), NodePropValue::Text(prop.to_owned()));
+            let error = project_workspace_view(&document, &menu(), &base_input()).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_DOCUMENT_INVALID", "{field}/{prop}");
+            assert!(!error.message.contains("987"), "{}", error.message);
+            assert!(!error.message.contains("hello-note"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn chart_rejects_extension_and_label_aliases_indistinguishably() {
+        let unknown = project_approved_chart(&menu(), &base_input(), &["salary".to_owned()])
+            .unwrap_err();
+        for requested in [
+            vec!["shift.hours".to_owned()],
+            vec!["Hours".to_owned()],
+            vec!["hours".to_owned(), "shift.amount".to_owned()],
+        ] {
+            let error = project_approved_chart(&menu(), &base_input(), &requested).unwrap_err();
+            assert_eq!(error.code, unknown.code);
+            assert_eq!(error.message, unknown.message);
+            assert!(!error.message.contains("987"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn approved_mask_gates_field_permission_before_nested_or_chart_output() {
+        let hours = menu()
+            .fields
+            .into_iter()
+            .find(|field| field.name == "hours")
+            .unwrap();
+        let approved = ApprovedFields::new(["shift.hours".to_owned()]);
+        assert!(field_permitted(&hours, &base_input(), &approved));
+        let revoked = ApprovedFields::new(["shift.amount".to_owned()]);
+        assert!(!field_permitted(&hours, &base_input(), &revoked));
+        let mut narrower = base_input();
+        narrower.authorized_fields.remove("hours");
+        assert!(!field_permitted(&hours, &narrower, &approved));
+    }
+
+    #[test]
+    fn chart_mask_failures_precede_unapproved_menu_state_without_leaking() {
+        let mut bad_menu = menu();
+        bad_menu.fields[1].extension_field = "shift.other".to_owned();
+        bad_menu.fields[2].label = "SecretAmountLabel".to_owned();
+        let unknown =
+            project_approved_chart(&bad_menu, &base_input(), &["salary".to_owned()])
+                .unwrap_err();
+        assert_eq!(unknown.code, "WORKSPACE_CHART_INVALID");
+        let mut hidden = base_input();
+        hidden.authorized_fields.remove("amount");
+        let error =
+            project_approved_chart(&bad_menu, &hidden, &["amount".to_owned()]).unwrap_err();
+        assert_eq!(error.code, unknown.code);
+        assert_eq!(error.message, unknown.message);
+        for leaked in ["500", "987", "SecretAmountLabel", "shift.other"] {
+            assert!(!error.message.contains(leaked), "{leaked} in {}", error.message);
+            assert!(!unknown.message.contains(leaked), "{leaked} in {}", unknown.message);
+        }
+        let unapproved = project_approved_chart(&bad_menu, &base_input(), &["amount".to_owned()])
+            .unwrap_err();
+        assert_eq!(unapproved.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+    }
+
+    #[test]
+    fn field_nodes_with_unsafe_labels_are_dropped_before_derivation() {
+        let mut owned = menu();
+        owned.materialize_audiences();
+        let approved = ApprovedFields::new(approved());
+        let input = base_input();
+        let visible = owned
+            .visible_values(
+                approved.fields(),
+                &input.actor_roles,
+                &input.authorized_fields,
+                input.money_allowed,
+                false,
+                &input.stored_values,
+            )
+            .unwrap();
+        let ctx = ProjectCtx {
+            fields: owned
+                .fields
+                .iter()
+                .map(|field| (field.name.as_str(), field))
+                .collect(),
+            visible: &visible,
+            input: &input,
+            approved: &approved,
+        };
+        let unsafe_hours = bound(
+            "node-unsafe-hours",
+            "menu_field_value",
+            "hours",
+            &"x".repeat(501),
+        );
+        let amount = bound("node-amount", "menu_field_value", "amount", "Amount");
+        let mut unsafe_status = bound("node-unsafe-status", "menu_status", "reviewed", "Reviewed");
+        unsafe_status.props.insert(
+            "true_label".to_owned(),
+            NodePropValue::Text("y".repeat(501)),
+        );
+        let mut safe_status = bound("node-safe-status", "menu_status", "reviewed", "Reviewed");
+        safe_status
+            .props
+            .insert("true_label".to_owned(), NodePropValue::Text("Done".to_owned()));
+        let nodes = vec![unsafe_hours, amount, unsafe_status, safe_status];
+        let mut out = Vec::new();
+        project_nodes(&nodes, &ctx, &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(matches!(
+            &out[0],
+            ProjectedWorkspaceNode::FieldValue {
+                label,
+                value: Some(ProjectedFieldValue::Number(500)),
+                ..
+            } if label.as_deref() == Some("Amount")
+        ));
+        assert!(matches!(
+            &out[1],
+            ProjectedWorkspaceNode::Status { value: Some(true), .. }
+        ));
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains("987"), "{text}");
+        assert!(!text.contains("xxxxx"), "{text}");
+        assert!(!text.contains("yyyyy"), "{text}");
     }
 }
