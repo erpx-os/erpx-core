@@ -13061,6 +13061,50 @@ fn selected_product_pool(
     )
 }
 
+fn same_pool(left: &DatabasePool, right: &DatabasePool) -> bool {
+    std::sync::Arc::ptr_eq(
+        &left.raw().connect_options(),
+        &right.raw().connect_options(),
+    )
+}
+
+fn document_derivative_route_allowed(
+    scoped_finance: Option<&DatabasePool>,
+    holding: &DatabasePool,
+) -> bool {
+    matches!(scoped_finance, None)
+        || scoped_finance.is_some_and(|finance| same_pool(holding, finance))
+}
+
+fn resolve_scoped_product_pool<T: Clone>(
+    selection: Result<&ScopedProductDatabaseBinding, PersistenceError>,
+    product_pool: impl FnOnce(&str) -> Option<T>,
+) -> Result<Option<T>, &'static str> {
+    match selection {
+        Ok(binding) => product_pool(binding.scope().product())
+            .map(Some)
+            .ok_or("SCOPED_PRODUCT_DATABASE_REQUIRED"),
+        Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => Ok(None),
+        Err(_) => Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
+    }
+}
+
+fn selected_scoped_product_pool(
+    config: &DevelopmentApiConfiguration,
+    holding_product_pools: &BTreeMap<(HoldingId, String), DatabasePool>,
+    holding: &HoldingId,
+    product: &str,
+) -> Result<Option<DatabasePool>, &'static str> {
+    resolve_scoped_product_pool(
+        config.scoped_product_database(holding, product),
+        |scoped| {
+            holding_product_pools
+                .get(&(holding.clone(), scoped.to_owned()))
+                .cloned()
+        },
+    )
+}
+
 fn crm_fallback_pool<T: Clone>(holding_pools: &BTreeMap<HoldingId, T>, control: T) -> T {
     if holding_pools.len() == 1 {
         holding_pools.values().next().cloned().unwrap_or(control)
@@ -15057,14 +15101,22 @@ fn account_launch_mount(
         let mut billing_retry_targets = Vec::new();
         let mut billing_evidence_targets = Vec::new();
         let mut document_derivative_targets = Vec::new();
-        let document_derivative_ports = {
+        let (
+            document_derivative_ports,
+            document_derivative_read_only,
+            document_derivative_uploads_frozen,
+        ) = {
             let attachments_v2 = std::env::var("ERPX_ATTACHMENTS_V2").as_deref() == Ok("true");
             let read_only = !attachments_v2
                 && std::env::var("ERPX_ATTACHMENTS_READ_ONLY").as_deref() == Ok("true");
             let uploads_frozen =
                 std::env::var("ERPX_ATTACHMENT_UPLOAD_FREEZE").as_deref() == Ok("true");
-            erpx_files_server::public::document_derivative::PgDocumentDerivativePorts::new(
-                erpx_files_server::public::document_derivative::PgExpenseDerivativeAuthority,
+            (
+                erpx_files_server::public::document_derivative::PgDocumentDerivativePorts::new(
+                    erpx_files_server::public::document_derivative::PgExpenseDerivativeAuthority,
+                    read_only,
+                    uploads_frozen,
+                ),
                 read_only,
                 uploads_frozen,
             )
@@ -16747,22 +16799,45 @@ fn account_launch_mount(
                             erpx_files_server::public::document_derivative::UnavailableDocumentDerivativeByteStore,
                         ),
                     };
-                    document_derivative_targets.push(
-                        erpx_files_server::public::document_derivative::DocumentDerivativeTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: Arc::new(
-                                erpx_files_server::public::document_derivative::PgDocumentDerivativeBackend::new(
+                    let scoped_finance = selected_scoped_product_pool(
+                        config,
+                        holding_product_pools,
+                        &holding_id,
+                        "finance",
+                    )?;
+                    if document_derivative_route_allowed(
+                        scoped_finance.as_ref(),
+                        &pools[i + 1],
+                    ) {
+                        let backend = match scoped_finance {
+                            Some(finance_pool) => {
+                                erpx_files_server::public::document_derivative::PgDocumentDerivativeBackend::new_with_finance_pool(
                                     pools[i + 1].clone(),
-                                    document_derivative_ports.clone(),
+                                    finance_pool,
+                                    document_derivative_read_only,
+                                    document_derivative_uploads_frozen,
                                     store,
                                     resolver,
                                     holding_id.as_str().to_owned(),
-                                ),
+                                )
+                            }
+                            None => erpx_files_server::public::document_derivative::PgDocumentDerivativeBackend::new(
+                                pools[i + 1].clone(),
+                                document_derivative_ports.clone(),
+                                store,
+                                resolver,
+                                holding_id.as_str().to_owned(),
                             ),
-                        },
-                    );
+                        };
+                        document_derivative_targets.push(
+                            erpx_files_server::public::document_derivative::DocumentDerivativeTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                origin: format!("https://{}", holding.host),
+                                backend: Arc::new(backend),
+                            },
+                        );
+                    }
                 }
                 if let (Some(intake), Some(root)) =
                     (&billing_evidence_intake, &billing_evidence_root)
@@ -39398,6 +39473,85 @@ mod development_binding_tests {
             ),
             Ok("legacy".to_owned())
         );
+    }
+
+    #[test]
+    fn selected_scoped_product_pool_distinguishes_scoped_from_legacy() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("finance", "erpx_dev_h001_finance")]);
+        let parsed = parse(&valid).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let other = parsed.holdings[1].registration.holding_id.clone();
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([(
+            (holding.clone(), "finance".to_owned()),
+            "finance-pool".to_owned(),
+        )]);
+        let lookup = |pools: &BTreeMap<(HoldingId, String), String>,
+                      holding: &HoldingId,
+                      product: &str| {
+            pools
+                .get(&(holding.clone(), product.to_owned()))
+                .cloned()
+        };
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.scoped_product_database(&holding, "finance"),
+                |product| lookup(&pools, &holding, product),
+            ),
+            Ok(Some("finance-pool".to_owned()))
+        );
+        let empty: BTreeMap<(HoldingId, String), String> = BTreeMap::new();
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.scoped_product_database(&holding, "finance"),
+                |product| lookup(&empty, &holding, product),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.scoped_product_database(&holding, "crm"),
+                |product| lookup(&pools, &holding, product),
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.scoped_product_database(&other, "finance"),
+                |product| lookup(&pools, &other, product),
+            ),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn same_pool_distinguishes_shared_from_independent() {
+        use erpx_platform_runtime_server::public::postgres::connect_pool_lazy;
+
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let holding = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        assert!(same_pool(&holding, &holding.clone()));
+        let other = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        assert!(!same_pool(&holding, &other));
+    }
+
+    #[test]
+    fn document_derivative_route_allowed_only_for_shared_or_unscoped_finance() {
+        use erpx_platform_runtime_server::public::postgres::connect_pool_lazy;
+
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let holding = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        let shared = holding.clone();
+        let distinct = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        assert!(document_derivative_route_allowed(None, &holding));
+        assert!(document_derivative_route_allowed(Some(&shared), &holding));
+        assert!(!document_derivative_route_allowed(Some(&distinct), &holding));
     }
 
     #[test]
