@@ -6260,6 +6260,795 @@ fn assets_raw_route(slug: &str) -> Option<String> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InboxEntry {
+    Nav,
+    Tasks,
+    Messages,
+    Notifications,
+    Teams,
+    Unavailable,
+}
+
+fn inbox_tail_entry(tail: &[&str]) -> InboxEntry {
+    match tail {
+        [] => InboxEntry::Tasks,
+        ["messages"] => InboxEntry::Messages,
+        ["notifications"] => InboxEntry::Notifications,
+        ["teams"] => InboxEntry::Teams,
+        _ => InboxEntry::Unavailable,
+    }
+}
+
+fn inbox_seed(
+    entry: InboxEntry,
+    initial: Option<String>,
+    land: Option<String>,
+) -> Option<String> {
+    match entry {
+        InboxEntry::Tasks | InboxEntry::Unavailable => None,
+        _ => initial.or(land),
+    }
+}
+
+fn inbox_notice(entry: InboxEntry) -> Option<String> {
+    match entry {
+        InboxEntry::Messages => {
+            Some("Messages aren't available in this Dioxus shell yet.".to_owned())
+        }
+        InboxEntry::Notifications => {
+            Some("Notifications aren't available in this Dioxus shell yet.".to_owned())
+        }
+        InboxEntry::Teams => Some("Teams aren't available in this Dioxus shell yet.".to_owned()),
+        InboxEntry::Nav | InboxEntry::Tasks | InboxEntry::Unavailable => None,
+    }
+}
+
+fn inbox_entry(slug: &str, raw: Option<String>) -> InboxEntry {
+    let Some(raw) = raw else {
+        return InboxEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[1] != "holdings" || parts[3] != "inbox" {
+        return InboxEntry::Nav;
+    }
+    let Some(decoded_slug) = pct_decode(parts[2]) else {
+        return InboxEntry::Unavailable;
+    };
+    if slug.is_empty() || decoded_slug != slug {
+        return InboxEntry::Unavailable;
+    }
+    let Some(decoded) = pct_decode(&raw) else {
+        return InboxEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return InboxEntry::Unavailable;
+    }
+    let mut tail: Vec<String> = Vec::with_capacity(parts.len() - 4);
+    for part in &parts[4..] {
+        let Some(decoded_part) = pct_decode(part) else {
+            return InboxEntry::Unavailable;
+        };
+        tail.push(decoded_part);
+    }
+    let tail_refs: Vec<&str> = tail.iter().map(String::as_str).collect();
+    inbox_tail_entry(&tail_refs)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InsightsEntry {
+    Nav,
+    Insights,
+    Unavailable,
+}
+
+fn insights_seed(entry: InsightsEntry, initial: Option<String>) -> Option<String> {
+    match entry {
+        InsightsEntry::Insights => initial.or_else(|| Some("insights".to_owned())),
+        InsightsEntry::Unavailable => None,
+        InsightsEntry::Nav => initial,
+    }
+}
+
+fn insights_entry(slug: &str, raw: Option<String>) -> InsightsEntry {
+    let Some(raw) = raw else {
+        return InsightsEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[0] != "" || parts[1] != "holdings" || parts[3] != "insights" {
+        return InsightsEntry::Nav;
+    }
+    if parts.len() > 4 && !parts[4].is_empty() {
+        return InsightsEntry::Nav;
+    }
+    let Some(decoded_slug) = pct_decode(parts[2]) else {
+        return InsightsEntry::Unavailable;
+    };
+    if slug.is_empty() || decoded_slug != slug || parts.len() != 4 {
+        return InsightsEntry::Unavailable;
+    }
+    let Some(decoded) = pct_decode(&raw) else {
+        return InsightsEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return InsightsEntry::Unavailable;
+    }
+    InsightsEntry::Insights
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TasksEntry {
+    Nav,
+    Index,
+    Unavailable,
+}
+
+fn tasks_entry(slug: &str, raw: Option<String>) -> TasksEntry {
+    let Some(raw) = raw else {
+        return TasksEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[0] != "" || parts[1] != "holdings" || parts[3] != "tasks" {
+        return TasksEntry::Nav;
+    }
+    if parts.len() > 4 && !parts[4].is_empty() {
+        return TasksEntry::Nav;
+    }
+    let Some(decoded_slug) = pct_decode(parts[2]) else {
+        return TasksEntry::Unavailable;
+    };
+    if slug.is_empty() || decoded_slug != slug || parts.len() != 4 {
+        return TasksEntry::Unavailable;
+    }
+    let Some(decoded) = pct_decode(&raw) else {
+        return TasksEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return TasksEntry::Unavailable;
+    }
+    TasksEntry::Index
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordDetailsEntry {
+    Nav,
+    Index,
+    Unavailable,
+}
+
+fn record_details_entry(slug: &str, raw: Option<String>) -> RecordDetailsEntry {
+    let Some(raw) = raw else {
+        return RecordDetailsEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4
+        || parts[0] != ""
+        || parts[1] != "holdings"
+        || parts[3] != "record-details"
+    {
+        return RecordDetailsEntry::Nav;
+    }
+    if parts.len() > 4 && !parts[4].is_empty() {
+        return RecordDetailsEntry::Nav;
+    }
+    let Some(decoded_slug) = pct_decode(parts[2]) else {
+        return RecordDetailsEntry::Unavailable;
+    };
+    if slug.is_empty() || decoded_slug != slug || parts.len() != 4 {
+        return RecordDetailsEntry::Unavailable;
+    }
+    let Some(decoded) = pct_decode(&raw) else {
+        return RecordDetailsEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return RecordDetailsEntry::Unavailable;
+    }
+    RecordDetailsEntry::Index
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripeEntry {
+    Nav,
+    Stripe,
+    Unavailable,
+}
+
+fn stripe_entry(slug: &str, raw: Option<String>) -> StripeEntry {
+    let Some(raw) = raw else {
+        return StripeEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let seg = |index: usize| -> String {
+        parts
+            .get(index)
+            .and_then(|part| pct_decode(part))
+            .unwrap_or_default()
+    };
+    if parts.len() >= 7
+        && parts.first() == Some(&"")
+        && parts[1] == "holdings"
+        && seg(parts.len() - 1) == "stripe"
+        && matches!(seg(parts.len() - 2).as_str(), "administration" | "settings")
+    {
+        return StripeEntry::Unavailable;
+    }
+    if parts.len() < 5
+        || parts[1] != "holdings"
+        || !matches!(seg(3).as_str(), "administration" | "settings")
+        || seg(4) != "stripe"
+    {
+        return StripeEntry::Nav;
+    }
+    let decoded_slug = seg(2);
+    if slug.is_empty() || decoded_slug.is_empty() || decoded_slug != slug || parts.len() != 5 {
+        return StripeEntry::Unavailable;
+    }
+    let Some(decoded) = pct_decode(&raw) else {
+        return StripeEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return StripeEntry::Unavailable;
+    }
+    StripeEntry::Stripe
+}
+
+fn stripe_allowed(work: Option<&erpx_client::WorkContext>) -> bool {
+    let Some(work) = work.filter(|work| context_live(work)) else {
+        return false;
+    };
+    work.branch_slug().is_none()
+        && work.department_slug().is_none()
+        && work.permissions().iter().any(|permission| {
+            permission == "pos.payments.configure" || permission == "finance.approve"
+        })
+}
+
+fn inbox_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = slug;
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = slug;
+        setting("ERPX_INBOX_ROUTE")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn insights_entry_opens_the_bare_holdings_insights_route_in_the_matching_holding() {
+    assert_eq!(insights_entry("acme", None), InsightsEntry::Nav);
+    assert_eq!(insights_entry("acme", Some("/".to_owned())), InsightsEntry::Nav);
+    assert_eq!(
+        insights_entry("acme", Some("/holdings/acme/finance/journals".to_owned())),
+        InsightsEntry::Nav
+    );
+    assert_eq!(
+        insights_entry("acme", Some("/insights".to_owned())),
+        InsightsEntry::Nav
+    );
+    assert_eq!(
+        insights_entry(
+            "acme",
+            Some("/holdings/acme/insights/executive".to_owned())
+        ),
+        InsightsEntry::Nav
+    );
+    for raw in [
+        "/holdings/acme/insights",
+        "/holdings/acme/insights?area=insights",
+        "/holdings/acme/insights#top",
+        "/holdings/ac%6de/insights",
+    ] {
+        assert_eq!(
+            insights_entry("acme", Some(raw.to_owned())),
+            InsightsEntry::Insights,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        insights_seed(InsightsEntry::Insights, None),
+        Some("insights".to_owned())
+    );
+    assert_eq!(
+        insights_seed(InsightsEntry::Insights, Some("finance".to_owned())),
+        Some("finance".to_owned())
+    );
+    assert_eq!(insights_seed(InsightsEntry::Nav, None), None);
+}
+
+#[cfg(test)]
+#[test]
+fn insights_entry_fails_closed_outside_the_matching_holding() {
+    for raw in [
+        "/holdings/other/insights",
+        "/holdings/ACME/insights",
+        "/holdings/acme/insights/",
+        "/holdings//insights",
+        "/holdings/%zz/insights",
+        "/holdings/acme/insights?x=%zz",
+    ] {
+        assert_eq!(
+            insights_entry("acme", Some(raw.to_owned())),
+            InsightsEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        insights_entry("", Some("/holdings/acme/insights".to_owned())),
+        InsightsEntry::Unavailable
+    );
+    assert_eq!(
+        insights_seed(InsightsEntry::Unavailable, Some("finance".to_owned())),
+        None
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn tasks_entry_opens_the_bare_holdings_tasks_route_in_the_matching_holding() {
+    assert_eq!(tasks_entry("acme", None), TasksEntry::Nav);
+    assert_eq!(tasks_entry("acme", Some("/".to_owned())), TasksEntry::Nav);
+    assert_eq!(
+        tasks_entry("acme", Some("/holdings/acme/inbox".to_owned())),
+        TasksEntry::Nav
+    );
+    assert_eq!(
+        tasks_entry("acme", Some("/tasks".to_owned())),
+        TasksEntry::Nav
+    );
+    assert_eq!(
+        tasks_entry(
+            "acme",
+            Some("/holdings/acme/tasks/people_payroll".to_owned())
+        ),
+        TasksEntry::Nav
+    );
+    for raw in [
+        "/holdings/acme/tasks",
+        "/holdings/acme/tasks?area=tasks",
+        "/holdings/acme/tasks#top",
+        "/holdings/ac%6de/tasks",
+    ] {
+        assert_eq!(tasks_entry("acme", Some(raw.to_owned())), TasksEntry::Index, "{raw}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tasks_entry_fails_closed_outside_the_matching_holding() {
+    for raw in [
+        "/holdings/other/tasks",
+        "/holdings/ACME/tasks",
+        "/holdings/acme/tasks/",
+        "/holdings//tasks",
+        "/holdings/%zz/tasks",
+        "/holdings/acme/tasks?x=%zz",
+    ] {
+        assert_eq!(
+            tasks_entry("acme", Some(raw.to_owned())),
+            TasksEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        tasks_entry("", Some("/holdings/acme/tasks".to_owned())),
+        TasksEntry::Unavailable
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn record_details_entry_opens_the_bare_index_in_the_matching_holding_only() {
+    assert_eq!(record_details_entry("acme", None), RecordDetailsEntry::Nav);
+    assert_eq!(
+        record_details_entry("acme", Some("/".to_owned())),
+        RecordDetailsEntry::Nav
+    );
+    assert_eq!(
+        record_details_entry(
+            "acme",
+            Some("/holdings/acme/record-details/finance_instrument/inst-1".to_owned())
+        ),
+        RecordDetailsEntry::Nav
+    );
+    assert_eq!(
+        record_details_entry("acme", Some("/record-details".to_owned())),
+        RecordDetailsEntry::Nav
+    );
+    for raw in [
+        "/holdings/acme/record-details",
+        "/holdings/acme/record-details?area=finance",
+        "/holdings/acme/record-details#top",
+        "/holdings/ac%6de/record-details",
+    ] {
+        assert_eq!(
+            record_details_entry("acme", Some(raw.to_owned())),
+            RecordDetailsEntry::Index,
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/record-details",
+        "/holdings/ACME/record-details",
+        "/holdings/acme/record-details/",
+        "/holdings//record-details",
+        "/holdings/%zz/record-details",
+        "/holdings/acme/record-details?x=%zz",
+    ] {
+        assert_eq!(
+            record_details_entry("acme", Some(raw.to_owned())),
+            RecordDetailsEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        record_details_entry("", Some("/holdings/acme/record-details".to_owned())),
+        RecordDetailsEntry::Unavailable
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn marketing_path_matches_only_the_exact_public_route() {
+    assert!(marketing_path(Some("/marketing")));
+    assert!(marketing_path(Some("/marketing?from=home")));
+    assert!(marketing_path(Some("/marketing#work")));
+    for raw in [
+        "/marketing/",
+        "/Marketing",
+        "/marketingx",
+        "/holdings/acme/marketing",
+        "",
+        "//marketing",
+        "https://evil.test/marketing",
+    ] {
+        assert!(!marketing_path(Some(raw)), "{raw}");
+    }
+    assert!(!marketing_path(None));
+}
+
+#[cfg(test)]
+#[test]
+fn inbox_entry_opens_the_four_holding_inbox_routes_in_the_matching_holding() {
+    assert_eq!(inbox_entry("acme", None), InboxEntry::Nav);
+    assert_eq!(inbox_entry("acme", Some("/".to_owned())), InboxEntry::Nav);
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/finance/journals".to_owned())),
+        InboxEntry::Nav
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/inbox".to_owned())),
+        InboxEntry::Nav
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox".to_owned())),
+        InboxEntry::Tasks
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/messages".to_owned())),
+        InboxEntry::Messages
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/notifications".to_owned())),
+        InboxEntry::Notifications
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/teams".to_owned())),
+        InboxEntry::Teams
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox?task=t1".to_owned())),
+        InboxEntry::Tasks
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/teams?room=r1#top".to_owned())),
+        InboxEntry::Teams
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/ac%6de/inbox/messages".to_owned())),
+        InboxEntry::Messages
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/mess%61ges".to_owned())),
+        InboxEntry::Messages
+    );
+    assert_eq!(
+        inbox_entry(
+            "acme",
+            Some("/holdings/acme/inbox/notific%61tions".to_owned())
+        ),
+        InboxEntry::Notifications
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/te%61ms".to_owned())),
+        InboxEntry::Teams
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn stripe_entry_opens_provider_payments_in_the_matching_holding() {
+    for raw in [
+        "/holdings/acme/administration/stripe",
+        "/holdings/acme/administration/stripe?tab=settings",
+        "/holdings/acme/administration/stripe#top",
+        "/holdings/acme/settings/stripe",
+        "/holdings/acme/settings/stripe?tab=settings",
+        "/holdings/ac%6de/administration/stripe",
+    ] {
+        assert_eq!(
+            stripe_entry("acme", Some(raw.to_owned())),
+            StripeEntry::Stripe,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stripe_entry_fails_closed_on_wrong_holding_or_scoped_path() {
+    for raw in [
+        "/holdings/other/administration/stripe",
+        "/holdings/other/settings/stripe",
+        "/holdings/ACME/administration/stripe",
+        "/holdings/acme/administration/stripe/",
+        "/holdings/acme/administration/stripe/extra",
+        "/holdings/acme/settings/stripe/extra",
+        "/holdings//administration/stripe",
+        "/holdings/acme/branches/bangkok/administration/stripe",
+        "/holdings/acme/branches/bangkok/settings/stripe",
+        "/holdings/acme/departments/sales/administration/stripe",
+        "/holdings/acme/branches/bangkok/departments/sales/administration/stripe",
+        "/holdings/acme/branches/bangkok/departments/sales/settings/stripe",
+        "/holdings/other/branches/bangkok/administration/stripe",
+    ] {
+        assert_eq!(
+            stripe_entry("acme", Some(raw.to_owned())),
+            StripeEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/acme/administration/stripe",
+        "/holdings/acme/settings/stripe",
+        "/holdings/acme/branches/bangkok/administration/stripe",
+    ] {
+        assert_eq!(
+            stripe_entry("", Some(raw.to_owned())),
+            StripeEntry::Unavailable,
+            "empty slug {raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stripe_entry_ignores_non_stripe_routes() {
+    assert_eq!(stripe_entry("acme", None), StripeEntry::Nav);
+    for raw in [
+        "/",
+        "/holdings/acme/finance/journals",
+        "/holdings/acme/administration",
+        "/holdings/acme/settings",
+        "/holdings/acme/administration/technology",
+        "/holdings/acme/administration/Stripe",
+    ] {
+        assert_eq!(
+            stripe_entry("acme", Some(raw.to_owned())),
+            StripeEntry::Nav,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stripe_allowed_requires_a_live_holding_scope_and_a_configure_permission() {
+    let allowed = |permissions: &[&str], branch: Option<&str>, department: Option<&str>| {
+        erpx_client::WorkContext::new(
+            true,
+            permissions
+                .iter()
+                .map(|permission| permission.to_string())
+                .collect(),
+            Vec::new(),
+            None,
+            branch.map(str::to_owned),
+            department.map(str::to_owned),
+            Some(1893456000000),
+        )
+    };
+    assert!(stripe_allowed(Some(&allowed(
+        &["pos.payments.configure"],
+        None,
+        None
+    ))));
+    assert!(stripe_allowed(Some(&allowed(&["finance.approve"], None, None))));
+    assert!(!stripe_allowed(Some(&allowed(&["pos.read"], None, None))));
+    assert!(!stripe_allowed(Some(&allowed(&[], None, None))));
+    assert!(!stripe_allowed(Some(&allowed(
+        &["pos.payments.configure"],
+        Some("bangkok"),
+        None
+    ))));
+    assert!(!stripe_allowed(Some(&allowed(
+        &["finance.approve"],
+        None,
+        Some("sales")
+    ))));
+    let expired = erpx_client::WorkContext::new(
+        true,
+        vec!["pos.payments.configure".to_owned()],
+        Vec::new(),
+        None,
+        None,
+        None,
+        Some(1),
+    );
+    assert!(!stripe_allowed(Some(&expired)));
+    let invalid = erpx_client::WorkContext::new(
+        false,
+        vec!["pos.payments.configure".to_owned()],
+        Vec::new(),
+        None,
+        None,
+        None,
+        Some(1893456000000),
+    );
+    assert!(!stripe_allowed(Some(&invalid)));
+    assert!(!stripe_allowed(None));
+}
+
+#[cfg(test)]
+#[test]
+fn shell_mounts_provider_payments_only_behind_the_stripe_gate() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains(
+        "stripe_entry_now == StripeEntry::Stripe && stripe_allowed_now && ports_fresh"
+    ));
+    assert!(source
+        .contains("PosProviderPaymentsView { port: pos.clone(), slug: panel_slug.clone() }"));
+    assert!(source.contains("if pos_on && !stripe_on"));
+}
+
+#[cfg(test)]
+#[test]
+fn shell_derives_pms_front_session_from_the_snapshot_holding_slug() {
+    let source = include_str!("foundation.rs");
+    let mount_at = source
+        .find(concat!("learn_port.set(live_learn_port(learn_now", "));"))
+        .expect("mount body");
+    let body = &source[mount_at..];
+    let decl_at = body.find("let (work, panel_slug) = {").expect("snapshot");
+    let call_at = body
+        .find("session_front_choice(Some(work), &panel_slug)")
+        .expect("front session call");
+    assert!(decl_at < call_at);
+    assert!(body.contains("(guard.0.work_context().cloned(), guard.2.clone())"));
+    assert!(body.contains("let slug = panel_slug.clone();"));
+    assert!(!body.contains("let panel_slug = slug.clone();"));
+}
+
+#[cfg(test)]
+#[test]
+fn inbox_seed_and_notice_keep_non_task_entries_distinct() {
+    assert_eq!(
+        inbox_seed(
+            InboxEntry::Tasks,
+            Some("finance".to_owned()),
+            Some("payroll".to_owned())
+        ),
+        None
+    );
+    assert_eq!(
+        inbox_seed(
+            InboxEntry::Unavailable,
+            Some("finance".to_owned()),
+            Some("payroll".to_owned())
+        ),
+        None
+    );
+    assert_eq!(
+        inbox_seed(
+            InboxEntry::Messages,
+            Some("finance".to_owned()),
+            Some("payroll".to_owned())
+        ),
+        Some("finance".to_owned())
+    );
+    assert_eq!(
+        inbox_seed(
+            InboxEntry::Notifications,
+            None,
+            Some("payroll".to_owned())
+        ),
+        Some("payroll".to_owned())
+    );
+    assert_eq!(inbox_seed(InboxEntry::Teams, None, None), None);
+    assert_eq!(inbox_seed(InboxEntry::Nav, None, None), None);
+    assert_eq!(
+        inbox_notice(InboxEntry::Messages),
+        Some("Messages aren't available in this Dioxus shell yet.".to_owned())
+    );
+    assert_eq!(
+        inbox_notice(InboxEntry::Notifications),
+        Some("Notifications aren't available in this Dioxus shell yet.".to_owned())
+    );
+    assert_eq!(
+        inbox_notice(InboxEntry::Teams),
+        Some("Teams aren't available in this Dioxus shell yet.".to_owned())
+    );
+    assert_eq!(inbox_notice(InboxEntry::Tasks), None);
+    assert_eq!(inbox_notice(InboxEntry::Nav), None);
+    assert_eq!(inbox_notice(InboxEntry::Unavailable), None);
+}
+
+#[cfg(test)]
+#[test]
+fn inbox_entry_fails_closed_outside_the_matching_holding() {
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/other/inbox".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("", Some("/holdings/acme/inbox".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/bogus".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/messages/extra".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/%2e%2e/inbox".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/has space".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/mess%zzges".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme/inbox/bog%75s".to_owned())),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry(
+            "acme",
+            Some("/holdings/acme/inbox/mess%2561ges".to_owned())
+        ),
+        InboxEntry::Unavailable
+    );
+    assert_eq!(
+        inbox_entry("acme", Some("/holdings/acme\\inbox".to_owned())),
+        InboxEntry::Nav
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn assets_clean_id_decodes_encoded_ids_and_rejects_unsafe_text() {
@@ -15939,6 +16728,113 @@ fn verify_email_param(raw: &str, key: &str) -> Option<String> {
         }
     }
     found
+}
+
+fn marketing_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/marketing")
+}
+
+fn marketing_raw_route() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(route) = setting("ERPX_MARKETING_ROUTE") {
+        return route;
+    }
+    role_next()
+}
+
+#[component]
+fn MarketingView() -> Element {
+    rsx! {
+        div { class: "fx-root",
+            style { "{CSS}" }
+            a { href: "#main", "Skip to content" }
+            header { class: "fx-hero",
+                Aurora {}
+                div { class: "fx-hero-inner",
+                    div { class: "fx-top",
+                        strong { class: "fx-brand", i { aria_hidden: "true" } "ERPX" }
+                        nav { aria_label: "Sections",
+                            a { href: "#work", "Work" }
+                            a { href: "#people", "People" }
+                            a { href: "#operations", "Operations" }
+                            a { href: "#finance", "Finance" }
+                        }
+                        a { class: "fx-btn fx-btn-ghost", href: "/", "Open console" }
+                    }
+                }
+            }
+            main { id: "main", class: "fx-main",
+                section { class: "fx-card",
+                    p { class: "fx-eyebrow fx-eyebrow-dark", "EARLY-ACCESS PREVIEW" }
+                    h1 { class: "fx-title", "Bring the whole day into view." }
+                    p { class: "fx-muted",
+                        "Work moves better when everyone can see how it connects. ERPX gives your people, operations, and finances one place to move forward together."
+                    }
+                    div { class: "fx-actions",
+                        a { class: "fx-btn fx-btn-primary", href: "/", "Open console" }
+                        a { class: "fx-btn fx-btn-ghost", href: "#explore", "Explore ERPX" }
+                    }
+                    p { class: "fx-muted", "A connected workspace, taking shape with early users." }
+                }
+                section { class: "fx-card", aria_label: "Illustrative ERPX console preview with synthetic data",
+                    p { class: "fx-eyebrow fx-eyebrow-dark", "MONDAY · SAMPLE WORKSPACE" }
+                    p { class: "fx-h2", "A clearer day starts here." }
+                    ul { class: "fx-list",
+                        li { "IN MOTION · 24 · items across teams" }
+                        li { "READY TO REVIEW · 08 · decisions to make" }
+                        li { "COMING UP · 12 · planned activities" }
+                    }
+                    ul { class: "fx-list",
+                        li { "Review the weekly team plan · People" }
+                        li { "Confirm supplier request · Operations" }
+                        li { "Check pending expenses · Finance" }
+                    }
+                    p { class: "fx-muted", "Illustrative preview · Synthetic data" }
+                }
+                section { id: "explore", class: "fx-card",
+                    p { class: "fx-eyebrow fx-eyebrow-dark", "ONE CONNECTED WORKSPACE" }
+                    h2 { class: "fx-h2", "Less searching for context. More room to do good work." }
+                    p { class: "fx-muted",
+                        "ERPX brings the parts of a working day closer together. Explore how teams can move from an update to a decision, and from a decision to action."
+                    }
+                }
+                section { class: "fx-card", aria_label: "Explore ERPX capabilities",
+                    article { id: "work",
+                        h3 { class: "fx-h2", "Work" }
+                        p { class: "fx-muted", "01 / 04 · Keep the next step in sight." }
+                        p { "Bring requests, decisions, and follow-through into a shared view, so teams can see what needs attention." }
+                    }
+                    article { id: "people",
+                        h3 { class: "fx-h2", "People" }
+                        p { class: "fx-muted", "02 / 04 · Make room for better teamwork." }
+                        p { "Connect roles, schedules, and everyday people processes with the work happening around them." }
+                    }
+                    article { id: "operations",
+                        h3 { class: "fx-h2", "Operations" }
+                        p { class: "fx-muted", "03 / 04 · See the day as it unfolds." }
+                        p { "Give teams a clearer view of service, stock, and operational handoffs across their workspace." }
+                    }
+                    article { id: "finance",
+                        h3 { class: "fx-h2", "Finance" }
+                        p { class: "fx-muted", "04 / 04 · Bring context to every number." }
+                        p { "Follow spending, approvals, and financial activity alongside the decisions that move them forward." }
+                    }
+                }
+                section { class: "fx-card",
+                    p { class: "fx-eyebrow fx-eyebrow-dark", "THE NEXT STEP" }
+                    h2 { class: "fx-h2", "See the work behind the work." }
+                    p { class: "fx-muted", "Take a look around the early-access console and see how the pieces fit together." }
+                    div { class: "fx-actions",
+                        a { class: "fx-btn fx-btn-primary", href: "/", "Open console" }
+                    }
+                }
+            }
+            footer { class: "fx-card",
+                p { class: "fx-muted", "ERPX · Early-access preview" }
+                a { class: "fx-btn fx-btn-ghost", href: "/", "Open console" }
+            }
+        }
+    }
 }
 
 #[component]
@@ -29751,6 +30647,66 @@ fn catalog_state(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IndexState {
+    Unavailable,
+    Ready(&'static str),
+}
+
+fn index_state(work: Option<&erpx_client::WorkContext>, title: &'static str) -> IndexState {
+    if work.filter(|work| context_live(work)).is_some() {
+        IndexState::Ready(title)
+    } else {
+        IndexState::Unavailable
+    }
+}
+
+#[component]
+fn TasksIndexPanel(work: Option<erpx_client::WorkContext>) -> Element {
+    match index_state(work.as_ref(), "tasks") {
+        IndexState::Unavailable => rsx! {
+            section { class: "fx-card", aria_label: "Tasks",
+                p { class: "fx-muted", "Tasks index is unavailable for this workspace." }
+            }
+        },
+        IndexState::Ready(title) => rsx! {
+            section { class: "fx-card", aria_label: "{title}",
+                h2 { class: "fx-h2", "{title}" }
+                p { class: "fx-muted", "Choose a page in your current work scope." }
+                p { "No pages are available for your selected work role." }
+            }
+        },
+    }
+}
+
+#[component]
+fn RecordDetailsIndexPanel(work: Option<erpx_client::WorkContext>) -> Element {
+    match index_state(work.as_ref(), "record-details") {
+        IndexState::Unavailable => rsx! {
+            section { class: "fx-card", aria_label: "Record details",
+                p { class: "fx-muted", "Record details index is unavailable for this workspace." }
+            }
+        },
+        IndexState::Ready(title) => rsx! {
+            section { class: "fx-card", aria_label: "{title}",
+                h2 { class: "fx-h2", "{title}" }
+                p { class: "fx-muted", "Choose a page in your current work scope." }
+                p { "No pages are available for your selected work role." }
+            }
+        },
+    }
+}
+
+#[component]
+fn InsightsPanel(port: AppsPort, slug: String) -> Element {
+    rsx! {
+        section { class: "fx-card", aria_label: "Insights",
+            h2 { class: "fx-h2", "Insights" }
+            ApsExecutiveListView { port: port, slug: slug }
+        }
+    }
+}
+
 #[component]
 fn CataloguePanel(
     work: Option<erpx_client::WorkContext>,
@@ -30188,6 +31144,33 @@ pub fn FoundationScreen() -> Element {
             loading.set(false);
         });
     });
+    #[cfg(target_arch = "wasm32")]
+    let login_host = location_host();
+    #[cfg(not(target_arch = "wasm32"))]
+    let login_host: Option<String> = None;
+    let login_raw = portal_login_raw();
+    let verify_raw = verify_email_raw();
+    let marketing_raw = marketing_raw_route();
+    if verify_email_path(Some(&verify_raw)) {
+        return rsx! {
+            VerifyEmailView { raw: verify_raw }
+        };
+    }
+    if marketing_path(Some(&marketing_raw)) {
+        return rsx! {
+            MarketingView {}
+        };
+    }
+    if portal_login_path(Some(&login_raw)) && portal_login_host_ok(login_host.as_deref()) {
+        let signed_in = {
+            let guard = state.read();
+            guard.0.work_context().is_some_and(|work| context_live(work))
+                && !guard.0.session_expired()
+        };
+        return rsx! {
+            PortalLoginView { raw: login_raw, signed_in }
+        };
+    }
     if *loading.read() {
         rsx! { InboxLoading {} }
     } else {
@@ -30339,7 +31322,42 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .preference()
         .map(|saved| saved.revision())
         .unwrap_or(0);
-    let mut area = use_signal(|| initial_area.clone().or_else(|| land.clone()));
+    let inbox_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        inbox_entry(&slug_now, inbox_raw_route(&slug_now))
+    });
+    let inbox_entry_now = *inbox_now.read();
+    let stripe_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        stripe_entry(&slug_now, inbox_raw_route(&slug_now))
+    });
+    let stripe_entry_now = *stripe_now.read();
+    let insights_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        insights_entry(&slug_now, inbox_raw_route(&slug_now))
+    });
+    let insights_entry_now = *insights_now.read();
+    let tasks_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        tasks_entry(&slug_now, inbox_raw_route(&slug_now))
+    });
+    let tasks_entry_now = *tasks_now.read();
+    let record_details_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        record_details_entry(&slug_now, inbox_raw_route(&slug_now))
+    });
+    let record_details_entry_now = *record_details_now.read();
+    let mut inbox_denied = use_signal(|| inbox_entry_now == InboxEntry::Unavailable);
+    let mut insights_denied = use_signal(|| insights_entry_now == InsightsEntry::Unavailable);
+    let mut tasks_denied = use_signal(|| tasks_entry_now == TasksEntry::Unavailable);
+    let mut record_details_denied =
+        use_signal(|| record_details_entry_now == RecordDetailsEntry::Unavailable);
+    let mut area = use_signal(|| {
+        insights_seed(
+            insights_entry_now,
+            inbox_seed(inbox_entry_now, initial_area.clone(), land.clone()),
+        )
+    });
     let dirty = use_signal(|| 0usize);
     use_context_provider(move || erpx_apps_product_ui::compose::DraftCount(dirty));
     let mut pending_switch: PendingSwitch = use_signal(|| None);
@@ -30947,7 +31965,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             learn_port.set(live_learn_port(learn_now));
         }
     });
-    let work = state.read().0.work_context().cloned();
+    let (work, panel_slug) = {
+        let guard = state.read();
+        (guard.0.work_context().cloned(), guard.2.clone())
+    };
     let tiles = area_tiles(work.as_ref());
     let held_preference = state.read().0.preference().cloned();
     let sections = ordered_sections(work.as_ref(), held_preference.as_ref());
@@ -31036,14 +32057,17 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let assets = assets_port.read().clone();
     let pos_on = pos_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let pos = pos_port.read().clone();
+    let stripe_allowed_now = stripe_allowed(work.as_ref());
+    let stripe_on =
+        stripe_entry_now == StripeEntry::Stripe && stripe_allowed_now && ports_fresh;
+    let stripe_denied = stripe_entry_now == StripeEntry::Unavailable
+        || (stripe_entry_now == StripeEntry::Stripe && !stripe_allowed_now);
     let projects_on = projects_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let projects = projects_port.read().clone();
     let support_on = support_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let support = support_port.read().clone();
     let mfg_on = manufacturing_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let manufacturing = manufacturing_port.read().clone();
-    let slug = state.read().2.clone();
-    let panel_slug = slug.clone();
     let pms_on = pms_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let pms = pms_port.read().clone();
     let pms_frontdesk = work
@@ -31083,7 +32107,6 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let pms_locations = pms_front_session
         .map(|session| vec![session.location])
         .unwrap_or_default();
-
     let crm_on = crm_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let crm = crm_port.read().clone();
     let customer_on = customer_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -31128,6 +32151,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let agent = agent_port.read().clone();
     let agent_workspace = agent_workspace_port.read().clone();
     let catalog_on = catalog_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
+    let insights_on = insights_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
+    let tasks_index_on = tasks_entry_now == TasksEntry::Index && ports_fresh;
+    let record_details_index_on =
+        record_details_entry_now == RecordDetailsEntry::Index && ports_fresh;
     let draft_choice = if rows_ok {
         visible_draft(
             draft.read().as_deref(),
@@ -31140,7 +32167,17 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let recovery = needs_recovery(work.as_ref());
     let ctx_nav = nav_items(work.as_ref(), held_preference.as_ref());
     let denied = denied_area(area.read().as_deref(), work.as_ref(), held_preference.as_ref());
-    let denied_line = denied_line(denied.as_deref());
+    let denied_line = if *inbox_denied.read() && area.read().is_none() {
+        "This inbox link isn't available for your holding. Your permitted areas are offered above instead.".to_owned()
+    } else if *insights_denied.read() && area.read().is_none() {
+        "This insights link isn't available for your holding. Your permitted areas are offered above instead.".to_owned()
+    } else if *tasks_denied.read() && area.read().is_none() {
+        "This tasks link isn't available for your holding. Your permitted areas are offered above instead.".to_owned()
+    } else if *record_details_denied.read() && area.read().is_none() {
+        "This record details link isn't available for your holding. Your permitted areas are offered above instead.".to_owned()
+    } else {
+        denied_line(denied.as_deref())
+    };
     let start_term = landing(work.as_ref(), held_preference.as_ref());
     let start_label = start_term
         .as_ref()
@@ -31153,11 +32190,64 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .filter(|message| is_origin_error(message))
         .map(str::to_owned);
     let area_denied = denied.clone();
+    let inbox_forced = *inbox_denied.read()
+        && area.read().is_none()
+        && !recovery
+        && !expired
+        && !conflict
+        && origin_error.is_none();
     let denied = if recovery || expired || conflict || origin_error.is_some() {
         None
     } else {
         denied
     };
+    let denied = if inbox_forced && denied.is_none() {
+        Some("inbox".to_owned())
+    } else {
+        denied
+    };
+    let area_denied = if inbox_forced { denied.clone() } else { area_denied };
+    let insights_forced = *insights_denied.read()
+        && area.read().is_none()
+        && !recovery
+        && !expired
+        && !conflict
+        && origin_error.is_none();
+    let denied = if insights_forced && denied.is_none() {
+        Some("insights".to_owned())
+    } else {
+        denied
+    };
+    let area_denied = if insights_forced { denied.clone() } else { area_denied };
+    let tasks_forced = *tasks_denied.read()
+        && area.read().is_none()
+        && !recovery
+        && !expired
+        && !conflict
+        && origin_error.is_none();
+    let denied = if tasks_forced && denied.is_none() {
+        Some("tasks".to_owned())
+    } else {
+        denied
+    };
+    let area_denied = if tasks_forced { denied.clone() } else { area_denied };
+    let record_details_forced = *record_details_denied.read()
+        && area.read().is_none()
+        && !recovery
+        && !expired
+        && !conflict
+        && origin_error.is_none();
+    let denied = if record_details_forced && denied.is_none() {
+        Some("record-details".to_owned())
+    } else {
+        denied
+    };
+    let area_denied = if record_details_forced {
+        denied.clone()
+    } else {
+        area_denied
+    };
+    let slug = panel_slug.clone();
     let user = if slug.is_empty() {
         "ERPX Shell".to_owned()
     } else {
@@ -31178,6 +32268,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         area_denied.as_deref(),
         *selected.read(),
     );
+    let active = if gone.read().is_some() { None } else { active };
     let active_crm = active.as_ref().and_then(|row| crm_destination(row, &panel_slug));
     let active_id = active.as_ref().map(|row| row.id);
     let active_title = active.as_ref().map(|row| row.title.clone()).unwrap_or_default();
@@ -31187,7 +32278,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let active_legal = active.as_ref().filter(|_| legal_allowed)
         .and_then(|row| legal_window_href(row, &panel_slug, &legal_scope));
     let active_href = active.as_ref().and_then(|row| fallback_href(row));
-    let active_record = active.as_ref().and_then(|row| finance_record(row, &panel_slug));
+    let active_record = active
+        .as_ref()
+        .and_then(|row| finance_record(row, &panel_slug));
     let active_support_record = active.as_ref().and_then(support_record);
     let active_pos_record = active.as_ref().and_then(|row| pos_record(row, &panel_slug));
     let active_sales_record = active.as_ref().and_then(sales_record);
@@ -31236,6 +32329,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     } else {
         None
     };
+    let inbox_notice_now = inbox_notice(inbox_entry_now);
     let retry: Option<EventHandler<MouseEvent>> = Some(EventHandler::new(move |_| {
         refresh_inbox_task(state, selected, error, notice, rows_stamp)
     }));
@@ -31441,6 +32535,18 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     }
                 }
             }
+            if let Some(text) = inbox_notice_now.clone() {
+                div { class: "fx-signin", role: "alert",
+                    p { class: "fx-signin-title", "Not available here yet" }
+                    p { class: "fx-muted", "{text}" }
+                }
+            }
+            if stripe_denied && !recovery && !expired && origin_error.is_none() {
+                div { class: "fx-signin", role: "alert",
+                    p { class: "fx-signin-title", "Provider payments unavailable" }
+                    p { class: "fx-muted", "This link is unavailable. It may belong to another workspace, or your role cannot configure provider payments." }
+                }
+            }
             if denied.is_some() {
                 div { class: "fx-signin", role: "alert",
                     p { class: "fx-signin-title", "Area not available" }
@@ -31449,6 +32555,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         button {
                             class: "fx-btn fx-btn-ghost",
                             onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
+                                inbox_denied.set(false);
+                                insights_denied.set(false);
+                                tasks_denied.set(false);
+                                record_details_denied.set(false);
                                 area.set(None);
                                 gone.set(None);
                                 focus_id(TASKS_ID);
@@ -31617,6 +32727,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 p { class: "fx-notice", role: "status", aria_live: "polite", "{message}" }
             }
             main { class: "fx-main",
+                if stripe_on {
+                    div { key: "stripe-{mount_stamp}",
+                        PosProviderPaymentsView { port: pos.clone(), slug: panel_slug.clone() }
+                    }
+                }
                 if fin_on {
                     div { key: "finance-{mount_stamp}",
                         FinancePanel { key: "{panel_slug}:{active_id:?}", port: finance.clone(), slug: panel_slug.clone(), record: active_record.clone() }
@@ -31632,7 +32747,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         AssetsPanel { port: assets.clone(), slug: panel_slug.clone() }
                     }
                 }
-                if pos_on {
+                if pos_on && !stripe_on {
                     div { key: "pos-{mount_stamp}",
                         PosPanel { port: pos.clone(), slug: panel_slug.clone(), record: active_pos_record.clone() }
                     }
@@ -31737,7 +32852,22 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         CataloguePanel { work: work.clone(), preference: held_preference.clone() }
                     }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
+                if insights_on {
+                    div { key: "insights-{mount_stamp}",
+                        InsightsPanel { port: apps.clone(), slug: panel_slug.clone() }
+                    }
+                }
+                if tasks_index_on {
+                    div { key: "tasks-index-{mount_stamp}",
+                        TasksIndexPanel { work: work.clone() }
+                    }
+                }
+                if record_details_index_on {
+                    div { key: "record-details-index-{mount_stamp}",
+                        RecordDetailsIndexPanel { work: work.clone() }
+                    }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -32020,7 +33150,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !tasks_index_on && !record_details_index_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -32099,7 +33229,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
+            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !tasks_index_on && !record_details_index_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -32231,6 +33361,17 @@ mod tests {
     }
 
     #[test]
+    fn denied_dismiss_clears_all_and_index_gates_hide_detail() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("inbox_denied.set(false)"));
+        assert!(source.contains("insights_denied.set(false)"));
+        assert!(source.contains("tasks_denied.set(false)"));
+        assert!(source.contains("record_details_denied.set(false)"));
+        let gate = format!("!{}_index_on && !{}_index_on", "tasks", "record_details");
+        assert_eq!(source.matches(&gate).count(), 3);
+    }
+
+    #[test]
     fn foundation_live_inbox_passes_config_anchor_origin() {
         let source = include_str!("foundation.rs");
         let with_start = source.find("fn live_inbox_with").expect("with");
@@ -32341,6 +33482,54 @@ mod tests {
         assert_eq!(tiles[0].caption(), "finance.read · finance.write");
         assert_eq!(tiles[1].permissions, vec!["inventory.read".to_owned()]);
         assert!(tiles.iter().all(|tile| tile.label != "Payroll"));
+    }
+
+    #[test]
+    fn partial_permission_role_tiles_hide_denied_and_module_areas() {
+        let work = work_context(
+            true,
+            &["module.finance.read", "module.sales.read", "payroll.read"],
+        )
+        .with_sections(vec![
+            erpx_client::Section::new("finance", "Finance", None),
+            erpx_client::Section::new("people_payroll", "People & Payroll", None),
+        ]);
+        let tiles = area_tiles(Some(&work));
+        let sections = ordered_sections(Some(&work), None);
+        let items = nav_items(Some(&work), None);
+
+        assert_eq!(
+            tiles
+                .iter()
+                .map(|tile| area_term(tile))
+                .collect::<Vec<_>>(),
+            vec!["payroll".to_owned()]
+        );
+        assert!(items
+            .iter()
+            .all(|item| item.term != "module" && item.term != "sales"));
+        assert_eq!(
+            denied_area(Some("sales"), Some(&work), None),
+            Some("sales".to_owned())
+        );
+        assert_eq!(visible_area(Some("sales"), Some(&work), None), None);
+        assert!(!sales_active(
+            visible_area(Some("sales"), Some(&work), None).as_deref(),
+            &sections,
+            &tiles
+        ));
+        assert_eq!(denied_area(Some("finance"), Some(&work), None), None);
+        assert_eq!(
+            visible_area(Some("finance"), Some(&work), None),
+            Some("finance".to_owned())
+        );
+        assert!(finance_active(
+            visible_area(Some("finance"), Some(&work), None).as_deref(),
+            &sections,
+            &tiles
+        ));
+        assert_eq!(denied_area(None, Some(&work), None), None);
+        assert!(!finance_active(None, &sections, &tiles));
     }
 
     #[test]
@@ -35144,6 +36333,46 @@ mod tests {
             1
         );
         assert!(sales_active(Some("sales"), &[], &tiles));
+    }
+
+    #[test]
+    fn index_state_requires_a_live_work_context() {
+        let live = work_context(true, &["finance.read"]);
+        let invalid = work_context(false, &["finance.read"]);
+        assert_eq!(index_state(Some(&live), "tasks"), IndexState::Ready("tasks"));
+        assert_eq!(
+            index_state(Some(&live), "record-details"),
+            IndexState::Ready("record-details")
+        );
+        assert_eq!(index_state(Some(&invalid), "tasks"), IndexState::Unavailable);
+        assert_eq!(index_state(None, "tasks"), IndexState::Unavailable);
+    }
+
+    #[test]
+    fn shell_mounts_tasks_and_record_details_indexes_behind_their_entries() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("tasks_entry(&slug_now, inbox_raw_route(&slug_now))"));
+        assert!(source.contains("record_details_entry(&slug_now, inbox_raw_route(&slug_now))"));
+        assert!(source.contains("tasks_entry_now == TasksEntry::Index && ports_fresh"));
+        assert!(source.contains("record_details_entry_now == RecordDetailsEntry::Index && ports_fresh"));
+        assert!(source.contains("TasksIndexPanel { work: work.clone() }"));
+        assert!(source.contains("RecordDetailsIndexPanel { work: work.clone() }"));
+        assert!(source.contains("marketing_path(Some(&marketing_raw))"));
+        assert!(source.contains("MarketingView {}"));
+    }
+
+    #[test]
+    fn insights_panel_mounts_the_executive_list_in_the_shell() {
+        let source = include_str!("foundation.rs");
+        let panel_at = source.find("fn InsightsPanel(").expect("insights panel");
+        let next_at = source[panel_at..]
+            .find("fn CataloguePanel(")
+            .expect("catalogue panel");
+        let panel = &source[panel_at..panel_at + next_at];
+        assert!(panel.contains("ApsExecutiveListView { port: port, slug: slug }"));
+        assert!(source.contains("insights_entry(&slug_now, inbox_raw_route(&slug_now))"));
+        assert!(source.contains("insights_active(area_now.as_deref(), &sections, &tiles) && ports_fresh"));
+        assert!(source.contains("InsightsPanel { port: apps.clone(), slug: panel_slug.clone() }"));
     }
 
     #[test]
@@ -41022,6 +42251,88 @@ mod tests {
         assert!(!text.contains("Beta first task"), "{text}");
         assert!(!text.contains("n-b2"), "{text}");
         assert!(!hrefs(&alpha).iter().any(|href| href.contains("/beta/")));
+    }
+
+    #[test]
+    fn denied_task_deep_link_selects_no_row_and_offers_no_command() {
+        let live = PanelLive::start(
+            denied_shell_root,
+            DeniedShellProps {
+                search: "?area=payroll&task=n-1&filter=all".to_owned(),
+                saved: true,
+            },
+        );
+        let text = live.text();
+        assert!(text.contains("Task not found"), "{text}");
+        assert!(text.contains(TASK_GONE_TEXT), "{text}");
+        assert!(
+            text.contains("Select a task from the inbox to see its details here."),
+            "{text}"
+        );
+        assert!(!text.contains("Mark read"), "{text}");
+        assert_eq!(text.matches("File the signed contract").count(), 1, "{text}");
+    }
+
+    fn rejected_complete_state() -> (
+        erpx_client::Inbox<erpx_client::HttpInbox<Mock>>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    ) {
+        let denied = Ok(erpx_client::TransportResponse {
+            status: 403,
+            body: r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"origin denied"}}"#
+                .to_owned(),
+        });
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(
+                vec![ok(&user_context("us-a")), ok(USER_A_PAGE)],
+                vec![denied],
+            ),
+        );
+        let _ = http.fetch_work_context();
+        let _ = http.refresh();
+        (erpx_client::Inbox::new(http), None, "acme".to_owned(), None)
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RejectedCompleteProps {
+        search: String,
+    }
+
+    fn rejected_complete_root(props: RejectedCompleteProps) -> Element {
+        let state = use_signal(rejected_complete_state);
+        screen_with(state, props.search.clone())
+    }
+
+    #[test]
+    fn server_rejection_keeps_intended_task_with_error_and_no_success_notice() {
+        let mut live = PanelLive::start(
+            rejected_complete_root,
+            RejectedCompleteProps {
+                search: "?task=n-a2".to_owned(),
+            },
+        );
+        let text = live.text();
+        assert_eq!(text.matches("Alpha second task").count(), 2, "{text}");
+        assert!(!text.contains("Task read ·"), "{text}");
+
+        live.click_text("Mark read");
+
+        let text = live.text();
+        assert_eq!(text.matches("Alpha second task").count(), 2, "{text}");
+        assert!(
+            text.contains("http 403 ORIGIN_FORBIDDEN: origin denied"),
+            "{text}"
+        );
+        assert!(!text.contains("Task read ·"), "{text}");
+        assert!(
+            !text.contains("Select a task from the inbox to see its details here."),
+            "{text}"
+        );
     }
 
     #[test]
