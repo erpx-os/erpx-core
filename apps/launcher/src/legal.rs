@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_legal_product_ui::{
-    CitationList, CitationRecord, ComplianceRecord, ComplianceSectionRecord, ContractList,
+    CitationList, CitationRecordAt, ComplianceRecord, ComplianceSectionRecord, ContractList,
     ContractRecord, DeadlineList, HttpLegalPort, KINDS, KindCreate, KindList, KindRecord,
     KindSectionRecord, KnowledgeList, LawsList, LegalHome, LegalPort, MatterList, MatterRecord,
     MineList, RECORD_SECTIONS, ReleasesList, ReportsList, RequestList, RequestRecord,
-    ThailandList, checked_target, kind_title, record_section, valid_kind,
+    ThailandList, checked_target, kind_title, record_section, valid_citation_date, valid_kind,
 };
 
 use crate::select::{Gate, gate, record_section_from_raw};
@@ -113,6 +113,7 @@ fn clean_id(text: &str) -> Option<String> {
     checked_target(text)
 }
 
+#[allow(dead_code)]
 fn section_query(raw: &str) -> Result<Option<&'static str>, ()> {
     match record_section_from_raw(raw, &RECORD_SECTIONS) {
         Ok(Some(value)) => record_section(&value).map(Some).ok_or(()),
@@ -121,11 +122,102 @@ fn section_query(raw: &str) -> Result<Option<&'static str>, ()> {
     }
 }
 
+#[allow(dead_code)]
 fn section_link_ok(raw: &str, section: &str) -> bool {
     match record_section_from_raw(raw, &RECORD_SECTIONS) {
         Ok(Some(query)) => query.as_str() == section,
         Ok(None) => true,
         Err(()) => false,
+    }
+}
+
+fn section_query_raw(raw: &str) -> Result<Option<String>, ()> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return Ok(None);
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = pct_part(name).ok_or(())?;
+        if name != "section" && name != "recordSection" {
+            continue;
+        }
+        if section.is_some() {
+            return Err(());
+        }
+        let value = pct_part(value).ok_or(())?;
+        if value.is_empty() {
+            return Err(());
+        }
+        section = Some(value);
+    }
+    Ok(section)
+}
+
+fn citation_as_of(raw: &str) -> Result<String, ()> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return Ok(String::new());
+    };
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = pct_part(name).ok_or(())?;
+        if name != "asOf" {
+            continue;
+        }
+        if found.is_some() {
+            return Err(());
+        }
+        let value = pct_part(value).ok_or(())?;
+        if !value.is_empty() && !valid_citation_date(&value) {
+            return Err(());
+        }
+        found = Some(value);
+    }
+    Ok(found.unwrap_or_default())
+}
+
+fn citation_link(id: String, raw: &str) -> Entry {
+    match citation_as_of(raw) {
+        Ok(as_of) => Entry::Link(Link::Citation(id, as_of)),
+        Err(()) => Entry::Unavailable,
+    }
+}
+
+fn record_query_entry(kind: &'static str, id: String, raw: &str) -> Entry {
+    let section = match section_query_raw(raw) {
+        Ok(section) => section,
+        Err(()) => return Entry::Unavailable,
+    };
+    match section {
+        None => record_entry(kind, id, None),
+        Some(section) => match record_section(&section) {
+            Some(valid) => record_entry(kind, id, Some(valid)),
+            None => Entry::Link(Link::BadSection(kind, id, section)),
+        },
+    }
+}
+
+fn section_path_entry(kind: &'static str, id: String, section: String, raw: &str) -> Entry {
+    if section.is_empty() {
+        return Entry::Unavailable;
+    }
+    match section_query_raw(raw) {
+        Ok(None) => {}
+        Ok(Some(query)) if query == section => {}
+        _ => return Entry::Unavailable,
+    }
+    match record_section(&section) {
+        Some(valid) => Entry::Link(Link::Section(kind, id, valid)),
+        None => Entry::Link(Link::BadSection(kind, id, section)),
     }
 }
 
@@ -237,7 +329,7 @@ fn tenant_key(context: &erpx_client::Context) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
-    Citation(String),
+    Citation(String, String),
     Request(String),
     Matter(String),
     Contract(String),
@@ -246,6 +338,7 @@ enum Link {
     Template(String),
     Kind(&'static str, String),
     Section(&'static str, String, &'static str),
+    BadSection(&'static str, String, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,6 +367,21 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if path.starts_with("/holdings/") {
         return canonical_entry(path, slug, &raw);
     }
+    if path == "/product-entry" {
+        return Entry::Nav;
+    }
+    if launch_path_ok(path) {
+        return launch_entry(slug, &raw);
+    }
+    if path.starts_with("/launch/")
+        || path.starts_with("/dom/launch/")
+        || path.starts_with("/blitz/launch/")
+    {
+        return Entry::Unavailable;
+    }
+    if path == "/login" || path.starts_with("/login/") || path.starts_with("/product-entry/") {
+        return Entry::Unavailable;
+    }
     if !path.starts_with("/legal/") {
         return Entry::Nav;
     }
@@ -282,10 +390,13 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return query_entry(&raw);
     }
     if parts.len() == 4 && parts[0] == "" && parts[1] == "legal" && parts[2] == slug {
-        if let Some(kind) = KINDS.iter().copied().find(|known| *known == parts[3]) {
+        let Some(tail) = pct_part(parts[3]) else {
+            return Entry::Unavailable;
+        };
+        if let Some(kind) = KINDS.iter().copied().find(|known| *known == tail) {
             return Entry::KindList(kind);
         }
-        return match parts[3] {
+        return match tail.as_str() {
             "deadlines" => Entry::Screen(Screen::Deadlines),
             "mine" => Entry::Screen(Screen::Mine),
             "citations" => Entry::Screen(Screen::Citations),
@@ -298,49 +409,47 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         };
     }
     if parts.len() == 6 && parts[0] == "" && parts[1] == "legal" && parts[2] == slug {
-        let id = parts[4];
-        if !id_ok(id) {
+        let Some(kind_raw) = pct_part(parts[3]) else {
+            return Entry::Unavailable;
+        };
+        let Some(id) = pct_part(parts[4]) else {
+            return Entry::Unavailable;
+        };
+        let Some(section_raw) = pct_part(parts[5]) else {
+            return Entry::Unavailable;
+        };
+        if !id_ok(&id) {
             return Entry::Unavailable;
         }
-        let Some(kind) = KINDS.iter().copied().find(|known| *known == parts[3]) else {
+        let Some(kind) = KINDS.iter().copied().find(|known| *known == kind_raw) else {
             return Entry::Unavailable;
         };
-        return match record_section(parts[5]) {
-            Some(section) if section_link_ok(&raw, section) => {
-                Entry::Link(Link::Section(kind, id.to_owned(), section))
-            }
-            _ => Entry::Unavailable,
-        };
+        return section_path_entry(kind, id, section_raw, &raw);
     }
     if parts.len() != 5 || parts[0] != "" || parts[1] != "legal" || parts[2] != slug {
         return Entry::Unavailable;
     }
-    let id = parts[4];
-    if !id_ok(id) {
+    let Some(kind_raw) = pct_part(parts[3]) else {
+        return Entry::Unavailable;
+    };
+    let Some(id) = pct_part(parts[4]) else {
+        return Entry::Unavailable;
+    };
+    if !id_ok(&id) {
         return Entry::Unavailable;
     }
-    let section = if parts[3] != "citation" && parts[3] != "citations" {
-        match section_query(&raw) {
-            Ok(section) => section,
-            Err(()) => return Entry::Unavailable,
-        }
-    } else {
-        None
-    };
-    match parts[3] {
-        "citation" | "citations" => Entry::Link(Link::Citation(id.to_owned())),
-        "request" => record_entry("request", id.to_owned(), section),
-        "matter" => record_entry("matter", id.to_owned(), section),
-        "contract" => record_entry("contract", id.to_owned(), section),
-        "license" => record_entry("license", id.to_owned(), section),
-        "template" => record_entry("template", id.to_owned(), section),
+    match kind_raw.as_str() {
+        "citation" | "citations" => citation_link(id, &raw),
+        "request" => record_query_entry("request", id, &raw),
+        "matter" => record_query_entry("matter", id, &raw),
+        "contract" => record_query_entry("contract", id, &raw),
+        "license" => record_query_entry("license", id, &raw),
+        "template" => record_query_entry("template", id, &raw),
         kind if valid_kind(kind) => {
-            let kind = KINDS
-                .iter()
-                .copied()
-                .find(|known| *known == kind)
-                .unwrap_or("request");
-            record_entry(kind, id.to_owned(), section)
+            let Some(kind) = KINDS.iter().copied().find(|known| *known == kind) else {
+                return Entry::Unavailable;
+            };
+            record_query_entry(kind, id, &raw)
         }
         _ => Entry::Unavailable,
     }
@@ -424,7 +533,7 @@ fn canonical_entry(path: &str, slug: &str, raw: &str) -> Entry {
             if section.is_some() {
                 Entry::Unavailable
             } else {
-                Entry::Link(Link::Citation(id))
+                citation_link(id, raw)
             }
         }
         _ => {
@@ -436,20 +545,145 @@ fn canonical_entry(path: &str, slug: &str, raw: &str) -> Entry {
                     let Some(section) = pct_part(section) else {
                         return Entry::Unavailable;
                     };
-                    match record_section(&section) {
-                        Some(section) if section_link_ok(raw, section) => {
-                            Entry::Link(Link::Section(kind, id, section))
-                        }
-                        _ => Entry::Unavailable,
-                    }
+                    section_path_entry(kind, id, section, raw)
                 }
-                None => match section_query(raw) {
-                    Ok(section) => record_entry(kind, id, section),
-                    Err(()) => Entry::Unavailable,
-                },
+                None => record_query_entry(kind, id, raw),
             }
         }
     }
+}
+
+fn launch_path_ok(path: &str) -> bool {
+    matches!(path, "/launch" | "/dom/launch" | "/blitz/launch")
+}
+
+fn launch_params(raw: &str) -> Option<(String, String)> {
+    if raw.contains('#') {
+        return None;
+    }
+    let query = raw.split_once('?')?.1;
+    let mut company: Option<String> = None;
+    let mut next: Option<String> = None;
+    let mut product: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = pct_part(name)?;
+        if name == "product" {
+            if product.is_some() {
+                return None;
+            }
+            let value = pct_part(value)?;
+            if value != "legal" {
+                return None;
+            }
+            product = Some(value);
+            continue;
+        }
+        let slot = match name.as_str() {
+            "companyId" => &mut company,
+            "next" => &mut next,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(pct_part(value)?);
+    }
+    Some((company?, next?))
+}
+
+fn launch_company_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn launch_next_has_company(next: &str) -> bool {
+    let Some(start) = next.find(['?', '#']) else {
+        return false;
+    };
+    next[start..]
+        .split(['?', '#', '&'])
+        .filter_map(|pair| pair.split('=').next())
+        .any(|key| pct_part(key).is_some_and(|key| key.eq_ignore_ascii_case("companyId")))
+}
+
+fn launch_next_ok(next: &str) -> bool {
+    if next.is_empty()
+        || next.len() > 2000
+        || next.chars().any(|ch| ch <= ' ' || ch == '\u{7f}')
+        || has_credential_param(next)
+        || launch_next_has_company(next)
+    {
+        return false;
+    }
+    let path = next.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/holdings/") || path.contains('\\') {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let Some(pair) = path.get(index + 1..index + 3) else {
+                return false;
+            };
+            let Ok(byte) = u8::from_str_radix(pair, 16) else {
+                return false;
+            };
+            if byte == b'/' || byte == b'\\' || byte < 0x20 {
+                return false;
+            }
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.len() >= 4
+        && parts[0].is_empty()
+        && parts[1] == "holdings"
+        && parts[1..]
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != "..")
+}
+
+fn launch_legal_home(path: &str, slug: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.len() >= 5
+        && parts[0].is_empty()
+        && parts[1] == "holdings"
+        && parts[2] == slug
+        && parts[parts.len() - 2] == "services"
+        && parts[parts.len() - 1] == "legal"
+}
+
+fn launch_entry(slug: &str, raw: &str) -> Entry {
+    let Some((company, next)) = launch_params(raw) else {
+        return Entry::Unavailable;
+    };
+    if !launch_company_ok(&company) || !launch_next_ok(&next) {
+        return Entry::Unavailable;
+    }
+    let legal_home = launch_legal_home(next.split(['?', '#']).next().unwrap_or_default(), slug);
+    match entry_for(slug, Some(next)) {
+        Entry::Nav if legal_home => Entry::Nav,
+        Entry::Nav | Entry::Unavailable => Entry::Unavailable,
+        resolved => resolved,
+    }
+}
+
+fn launch_company(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if !launch_path_ok(raw.split(['?', '#']).next().unwrap_or_default()) {
+        return None;
+    }
+    launch_params(raw).map(|(company, _)| company)
 }
 
 fn pct_part(value: &str) -> Option<String> {
@@ -517,10 +751,7 @@ fn query_entry(raw: &str) -> Entry {
             if !id_ok(&id) {
                 return Entry::Unavailable;
             }
-            match section_query(raw) {
-                Ok(section) => record_entry(kind, id, section),
-                Err(()) => Entry::Unavailable,
-            }
+            record_query_entry(kind, id, raw)
         }
     }
 }
@@ -530,8 +761,8 @@ struct FollowNav {
     screen: Screen,
     kind: Option<&'static str>,
     record: Option<String>,
-    citation: Option<String>,
-    section: Option<&'static str>,
+    citation: Option<(String, String)>,
+    section: Option<String>,
 }
 
 fn follow(prev: &Entry, next: &Entry) -> Option<FollowNav> {
@@ -561,11 +792,11 @@ fn follow(prev: &Entry, next: &Entry) -> Option<FollowNav> {
             citation: None,
             section: None,
         }),
-        Entry::Link(Link::Citation(id)) => Some(FollowNav {
+        Entry::Link(Link::Citation(id, as_of)) => Some(FollowNav {
             screen: Screen::Citation,
             kind: Some("request"),
-            record: Some(id.clone()),
-            citation: Some(id.clone()),
+            record: None,
+            citation: Some((id.clone(), as_of.clone())),
             section: None,
         }),
         Entry::Link(Link::Request(id)) => Some(FollowNav {
@@ -622,10 +853,105 @@ fn follow(prev: &Entry, next: &Entry) -> Option<FollowNav> {
             kind: Some(*kind),
             record: Some(id.clone()),
             citation: None,
-            section: Some(*section),
+            section: Some((*section).to_owned()),
+        }),
+        Entry::Link(Link::BadSection(kind, id, section)) => Some(FollowNav {
+            screen: Screen::Record,
+            kind: Some(*kind),
+            record: Some(id.clone()),
+            citation: None,
+            section: Some(section.clone()),
         }),
     }
 }
+
+fn list_nav(entry: &Entry) -> Option<FollowNav> {
+    match entry {
+        Entry::KindList(kind) => Some(FollowNav {
+            screen: Screen::Kinds,
+            kind: Some(*kind),
+            record: None,
+            citation: None,
+            section: None,
+        }),
+        _ => None,
+    }
+}
+
+fn link_kind(link: &Link) -> Option<&'static str> {
+    match link {
+        Link::Citation(..) => None,
+        Link::Request(_) => Some("request"),
+        Link::Matter(_) => Some("matter"),
+        Link::Contract(_) => Some("contract"),
+        Link::Compliance(_) => Some("compliance"),
+        Link::License(_) => Some("license"),
+        Link::Template(_) => Some("template"),
+        Link::Kind(kind, _) => Some(*kind),
+        Link::Section(kind, _, _) => Some(*kind),
+        Link::BadSection(kind, _, _) => Some(*kind),
+    }
+}
+
+fn drawer_for(prev: &Entry, next: &Entry) -> Option<FollowNav> {
+    if prev == next {
+        return None;
+    }
+    let back = list_nav(prev)?;
+    let Entry::Link(link) = next else {
+        return None;
+    };
+    (back.kind == link_kind(link)).then_some(back)
+}
+
+fn drawer_screen(screen: Screen, kind: &'static str, next: &Entry) -> Option<FollowNav> {
+    let Entry::Link(link) = next else {
+        return None;
+    };
+    let (screen, kind) = match screen {
+        Screen::Requests => (Screen::Requests, "request"),
+        Screen::Matters => (Screen::Matters, "matter"),
+        Screen::Contracts => (Screen::Contracts, "contract"),
+        Screen::Kinds => (Screen::Kinds, kind),
+        _ => return None,
+    };
+    (link_kind(link) == Some(kind)).then_some(FollowNav {
+        screen,
+        kind: Some(kind),
+        record: None,
+        citation: None,
+        section: None,
+    })
+}
+
+fn drawer_next(
+    current: &Option<FollowNav>,
+    prev: &Entry,
+    next: &Entry,
+    screen: Screen,
+    kind: &'static str,
+) -> Option<FollowNav> {
+    if matches!(prev, Entry::Link(_)) {
+        if let (Some(back), Entry::Link(link)) = (current, next) {
+            if back.kind == link_kind(link) {
+                return Some(back.clone());
+            }
+        }
+    }
+    drawer_for(prev, next).or_else(|| drawer_screen(screen, kind, next))
+}
+
+const DRAWER_ID: &str = "legal-drawer";
+
+#[cfg(target_arch = "wasm32")]
+fn trap_focus(reverse: bool) {
+    document::eval(&format!(
+        "(()=>{{const root=document.getElementById({DRAWER_ID:?});if(!root)return;const items=[...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex=\"-1\"])')].filter(el=>el.offsetParent!==null);if(!items.length)return;const at=items.indexOf(document.activeElement);const next={reverse}?(at<=0?items.length-1:at-1):(at<0||at>=items.length-1?0:at+1);items[next].focus();}})();"
+    ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn trap_focus(_reverse: bool) {}
 
 fn raw_route(slug: &str) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
@@ -688,8 +1014,8 @@ fn CitationsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn CitationView(port: Port, slug: String, id: String) -> Element {
-    CitationRecord(port.0, slug, id)
+fn CitationView(port: Port, slug: String, id: String, as_of: String) -> Element {
+    CitationRecordAt(port.0, slug, id, as_of)
 }
 
 #[component]
@@ -797,12 +1123,149 @@ fn TemplateSectionView(port: Port, slug: String, id: String, section: String) ->
     KindSectionRecord(port.0, slug, "template", id, section)
 }
 
+fn login_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/login")
+}
+
+fn query_param(raw: &str, key: &str) -> Option<String> {
+    let query = raw.split('#').next()?.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    let mut seen = false;
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if pct_part(name).as_deref() == Some(key) {
+            if seen {
+                return None;
+            }
+            seen = true;
+            found = pct_part(value);
+        }
+    }
+    found
+}
+
+fn login_next(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return Some(raw.to_owned());
+    }
+    query_param(raw, "next").filter(|value| !value.is_empty())
+}
+
+fn login_expired(raw: Option<&str>) -> Option<bool> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return None;
+    }
+    (query_param(raw, "reason").as_deref() == Some("sign_in")).then_some(true)
+}
+
+fn pct_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn has_credential_param(value: &str) -> bool {
+    let query = match value
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+    {
+        Some((_, query)) => query,
+        None => return false,
+    };
+    query.split('&').any(|pair| {
+        let name = pair.split('=').next().unwrap_or(pair);
+        let name = pct_part(name).unwrap_or_default();
+        let name = name.trim();
+        ["code", "state", "token", "session_token", "error", "_rsc"]
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
+    })
+}
+
+fn account_login_href(next: Option<String>) -> String {
+    let origin = crate::select::ACCOUNT_ORIGIN;
+    match next.filter(|value| {
+        if !erpx_ui::valid_return_path(value) || has_credential_param(value) {
+            return false;
+        }
+        let Some(decoded) = pct_part(
+            value
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split('?')
+                .next()
+                .unwrap_or_default(),
+        ) else {
+            return false;
+        };
+        decoded != "/login"
+            && !matches!(
+                decoded.split('/').nth(1),
+                Some("sso" | "api" | "login" | "product-entry")
+            )
+    }) {
+        Some(next) => format!("{origin}/login?next={}", pct_encode(&next)),
+        None => format!("{origin}/login"),
+    }
+}
+
+fn sign_in_required(raw: Option<String>) -> Element {
+    let front =
+        crate::select::account_origin().and_then(|origin| erpx_ui::live_front_access(&origin));
+    let next = login_next(raw.as_deref());
+    let expired = login_expired(raw.as_deref());
+    match front {
+        Some(port) => rsx! {
+            div { class: "leg-root",
+                erpx_ui::Login {
+                    port: port,
+                    next: next,
+                    forgot_href: None,
+                    verify_href: None,
+                    session_expired: expired,
+                }
+            }
+        },
+        None => {
+            let href = account_login_href(next);
+            rsx! {
+                div { class: "leg-root",
+                    section { class: "leg-card", aria_label: "Legal sign in required",
+                        h2 { class: "leg-h2", "Sign in required" }
+                        p { class: "leg-muted", "Sign in and choose a company workspace to open Legal." }
+                        a { class: "leg-btn", href: "{href}", "Sign in to Account" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn LegalStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let _seen_route = route_tick;
     let stand = crate::select::stand("LEGAL");
     let fallback = crate::select::context("LEGAL");
+    let raw = raw_route(&stand.slug);
+    if login_path(raw.as_deref()) {
+        return sign_in_required(raw);
+    }
     let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
     let held_context = crate::select::resolve_context(held_context, fallback, denied)
         .ok()
@@ -824,16 +1287,10 @@ pub fn LegalStandalone() -> Element {
         move || (key, None::<Arc<dyn LegalPort>>)
     });
     let Gate::Open(context) = opened else {
-        return rsx! {
-            div { class: "leg-root",
-                section { class: "leg-card", aria_label: "Legal sign in required",
-                    h2 { class: "leg-h2", "Sign in required" }
-                    p { class: "leg-muted", "Sign in and choose a company workspace to open Legal." }
-                }
-            }
-        };
+        return sign_in_required(raw);
     };
     let tenant = tenant_key(&context);
+    let company = context.company().to_owned();
     let current = port_memo.read().clone();
     if current.0 != key || current.1.is_none() {
         let mut http = HttpLegalPort::new(
@@ -855,9 +1312,13 @@ pub fn LegalStandalone() -> Element {
         .1
         .expect("memoized legal port");
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
+    let entry = match launch_company(raw_route(&stand.slug).as_deref()) {
+        Some(launch) if launch != company => Entry::Unavailable,
+        _ => entry,
+    };
     let slug = stand.slug;
     let linked_kind = match &entry {
-        Entry::Link(Link::Citation(_)) => "request",
+        Entry::Link(Link::Citation(..)) => "request",
         Entry::Link(Link::Request(_)) => "request",
         Entry::Link(Link::Matter(_)) => "matter",
         Entry::Link(Link::Contract(_)) => "contract",
@@ -866,23 +1327,24 @@ pub fn LegalStandalone() -> Element {
         Entry::Link(Link::Template(_)) => "template",
         Entry::Link(Link::Kind(kind, _)) => *kind,
         Entry::Link(Link::Section(kind, _, _)) => *kind,
+        Entry::Link(Link::BadSection(kind, _, _)) => *kind,
         Entry::KindList(kind) => *kind,
         Entry::Nav | Entry::Screen(_) | Entry::Unavailable => "request",
     };
     let linked_citation = match &entry {
-        Entry::Link(Link::Citation(id)) => Some(id.clone()),
+        Entry::Link(Link::Citation(id, as_of)) => Some((id.clone(), as_of.clone())),
         Entry::Nav | Entry::Link(_) | Entry::Screen(_) | Entry::KindList(_) | Entry::Unavailable => {
             None
         }
     };
     let linked_section = match &entry {
-        Entry::Link(Link::Section(_, _, section)) => Some(*section),
+        Entry::Link(Link::Section(_, _, section)) => Some((*section).to_owned()),
+        Entry::Link(Link::BadSection(_, _, section)) => Some(section.clone()),
         Entry::Nav | Entry::Link(_) | Entry::Screen(_) | Entry::KindList(_) | Entry::Unavailable => {
             None
         }
     };
     let linked_id = match &entry {
-        Entry::Link(Link::Citation(id)) => Some(id.clone()),
         Entry::Link(
             Link::Request(id)
             | Link::Matter(id)
@@ -893,10 +1355,15 @@ pub fn LegalStandalone() -> Element {
         ) => Some(id.clone()),
         Entry::Link(Link::Kind(_, id)) => Some(id.clone()),
         Entry::Link(Link::Section(_, id, _)) => Some(id.clone()),
-        Entry::Nav | Entry::Screen(_) | Entry::KindList(_) | Entry::Unavailable => None,
+        Entry::Link(Link::BadSection(_, id, _)) => Some(id.clone()),
+        Entry::Link(Link::Citation(..))
+        | Entry::Nav
+        | Entry::Screen(_)
+        | Entry::KindList(_)
+        | Entry::Unavailable => None,
     };
     let linked_screen = match &entry {
-        Entry::Link(Link::Citation(_)) => Screen::Citation,
+        Entry::Link(Link::Citation(..)) => Screen::Citation,
         Entry::Link(_) => Screen::Record,
         Entry::Screen(tab) => *tab,
         Entry::KindList(_) => Screen::Kinds,
@@ -907,15 +1374,39 @@ pub fn LegalStandalone() -> Element {
     let mut record_kind = use_signal(|| linked_kind);
     let mut record_text = use_signal(|| linked_id.clone().unwrap_or_default());
     let mut record_id = use_signal(|| linked_id.clone());
-    let mut citation_text = use_signal(|| linked_citation.clone().unwrap_or_default());
-    let mut citation_id = use_signal(|| linked_citation);
+    let linked_citation_id = linked_citation
+        .as_ref()
+        .map(|(id, _)| id.clone());
+    let linked_as_of = linked_citation
+        .as_ref()
+        .map(|(_, as_of)| as_of.clone())
+        .unwrap_or_default();
+    let mut citation_text = use_signal(|| linked_citation_id.clone().unwrap_or_default());
+    let mut citation_id = use_signal(|| linked_citation_id.clone());
+    let mut citation_as_of = use_signal(|| linked_as_of.clone());
     let mut section_pick = use_signal(|| linked_section);
     let mut seen_entry = use_signal(|| entry.clone());
+    let mut drawer = use_signal(|| None::<FollowNav>);
+    let mut seen_company = use_signal(|| company.clone());
     let effect_entry = entry.clone();
+    let effect_company = company.clone();
     use_effect(move || {
+        let prev_company = seen_company.read().clone();
+        if prev_company != effect_company {
+            seen_company.set(effect_company.clone());
+            drawer.set(None);
+            record_id.set(None);
+            citation_id.set(None);
+            citation_as_of.set(String::new());
+            section_pick.set(None);
+        }
         let prev = seen_entry.read().clone();
         if prev != effect_entry {
             seen_entry.set(effect_entry.clone());
+            let open_drawer = drawer.read().clone();
+            let live_screen = *screen.read();
+            let live_kind = *kind_pick.read();
+            drawer.set(drawer_next(&open_drawer, &prev, &effect_entry, live_screen, live_kind));
             if let Some(nav) = follow(&prev, &effect_entry) {
                 screen.set(nav.screen);
                 section_pick.set(nav.section);
@@ -926,10 +1417,16 @@ pub fn LegalStandalone() -> Element {
                 if let Some(id) = &nav.record {
                     record_text.set(id.clone());
                     record_id.set(Some(id.clone()));
+                } else {
+                    record_id.set(None);
                 }
-                if let Some(id) = &nav.citation {
+                if let Some((id, as_of)) = &nav.citation {
                     citation_text.set(id.clone());
                     citation_id.set(Some(id.clone()));
+                    citation_as_of.set(as_of.clone());
+                } else {
+                    citation_id.set(None);
+                    citation_as_of.set(String::new());
                 }
             }
         }
@@ -941,7 +1438,82 @@ pub fn LegalStandalone() -> Element {
     let open_record = record_id.read().clone();
     let citation_value = citation_text.read().clone();
     let open_citation = citation_id.read().clone();
-    let section_now = *section_pick.read();
+    let citation_as_of_now = citation_as_of.read().clone();
+    let section_now = section_pick.read().clone();
+    let seen_now = seen_entry.read().clone();
+    let pending_nav = (seen_now != entry)
+        .then(|| follow(&seen_now, &entry))
+        .flatten();
+    let company_changed = seen_company.read().clone() != company;
+    let active = pending_nav.as_ref().map(|nav| nav.screen).unwrap_or(active);
+    let kind_now = pending_nav
+        .as_ref()
+        .and_then(|nav| nav.kind)
+        .unwrap_or(kind_now);
+    let record_kind_now = pending_nav
+        .as_ref()
+        .and_then(|nav| nav.kind)
+        .unwrap_or(record_kind_now);
+    let record_value = pending_nav
+        .as_ref()
+        .and_then(|nav| nav.record.clone())
+        .unwrap_or(record_value);
+    let citation_value = pending_nav
+        .as_ref()
+        .and_then(|nav| nav.citation.clone())
+        .map(|(id, _)| id)
+        .unwrap_or(citation_value);
+    let open_record = match &pending_nav {
+        Some(nav) => nav.record.clone(),
+        None if company_changed => None,
+        None => open_record,
+    };
+    let open_citation = match &pending_nav {
+        Some(nav) => nav.citation.as_ref().map(|(id, _)| id.clone()),
+        None if company_changed => None,
+        None => open_citation,
+    };
+    let open_citation_as_of = match &pending_nav {
+        Some(nav) => nav
+            .citation
+            .as_ref()
+            .map(|(_, as_of)| as_of.clone())
+            .unwrap_or_default(),
+        None if company_changed => String::new(),
+        None => citation_as_of_now,
+    };
+    let section_now = match &pending_nav {
+        Some(nav) => nav.section.clone(),
+        None if company_changed => None,
+        None => section_now,
+    };
+    let drawer_back = drawer.read().clone();
+    let drawer_back = if company_changed {
+        if seen_now != entry {
+            drawer_next(
+                &None::<FollowNav>,
+                &seen_now,
+                &entry,
+                *screen.read(),
+                *kind_pick.read(),
+            )
+        } else {
+            None
+        }
+    } else if seen_now != entry {
+        drawer_next(
+            &drawer_back,
+            &seen_now,
+            &entry,
+            *screen.read(),
+            *kind_pick.read(),
+        )
+    } else {
+        drawer_back
+    };
+    let record_drawer = drawer_back.is_some() && open_record.is_some();
+    let back_screen = drawer_back.as_ref().map(|nav| nav.screen);
+    let back_kind = drawer_back.as_ref().and_then(|nav| nav.kind);
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -988,6 +1560,7 @@ pub fn LegalStandalone() -> Element {
                             if event.key() == Key::Named(NamedKey::Enter) {
                                 if let Some(query) = clean_id(&citation_text.read()) {
                                     citation_id.set(Some(query));
+                                    citation_as_of.set(String::new());
                                 }
                             }
                         },
@@ -999,14 +1572,15 @@ pub fn LegalStandalone() -> Element {
                         onclick: move |_| {
                             if let Some(query) = clean_id(&citation_text.read()) {
                                 citation_id.set(Some(query));
+                                citation_as_of.set(String::new());
                             }
                         },
                         "Open citation"
                     }
                 }
                 if let Some(id) = &open_citation {
-                    div { key: "legal-citation-{tenant}-{id}",
-                        CitationView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    div { key: "legal-citation-{tenant}-{id}-{open_citation_as_of}",
+                        CitationView { port: view.clone(), slug: slug.clone(), id: id.clone(), as_of: open_citation_as_of.clone() }
                     }
                 }
             }
@@ -1088,6 +1662,173 @@ pub fn LegalStandalone() -> Element {
             }
         },
         Screen::Record => rsx! {
+            if record_drawer {
+                if back_screen == Some(Screen::Kinds) {
+                    div { key: "legal-kind-{tenant}-{back_kind.unwrap_or_default()}",
+                        KindsView { port: view.clone(), slug: slug.clone(), kind: back_kind.unwrap_or("request") }
+                    }
+                }
+                if back_screen == Some(Screen::Requests) {
+                    div { key: "legal-requests-{tenant}",
+                        RequestsView { port: view.clone(), slug: slug.clone() }
+                    }
+                }
+                if back_screen == Some(Screen::Matters) {
+                    div { key: "legal-matters-{tenant}",
+                        MattersView { port: view.clone(), slug: slug.clone() }
+                    }
+                }
+                if back_screen == Some(Screen::Contracts) {
+                    div { key: "legal-contracts-{tenant}",
+                        ContractsView { port: view.clone(), slug: slug.clone() }
+                    }
+                }
+                div {
+                    class: "fx-backdrop",
+                    aria_hidden: "true",
+                    onclick: move |_| {
+                        drawer.set(None);
+                        if let Some(s) = back_screen { screen.set(s); }
+                        if let Some(k) = back_kind { kind_pick.set(k); }
+                        if let Some(k) = back_kind { record_kind.set(k); }
+                        record_id.set(None);
+                        section_pick.set(None);
+                    },
+                }
+                aside {
+                    class: "fx-drawer",
+                    id: DRAWER_ID,
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Legal record",
+                    onkeydown: move |evt| {
+                        if evt.key() == Key::Named(NamedKey::Escape) {
+                            drawer.set(None);
+                            if let Some(s) = back_screen { screen.set(s); }
+                            if let Some(k) = back_kind { kind_pick.set(k); }
+                            if let Some(k) = back_kind { record_kind.set(k); }
+                            record_id.set(None);
+                            section_pick.set(None);
+                        }
+                        if evt.key() == Key::Named(NamedKey::Tab) {
+                            evt.prevent_default();
+                            trap_focus(evt.modifiers().contains(Modifiers::SHIFT));
+                        }
+                    },
+                    div { class: "fx-drawer-head",
+                        h2 { class: "fx-h2", "Legal record" }
+                        button {
+                            class: "fx-close",
+                            autofocus: true,
+                            r#type: "button",
+                            aria_label: "Close legal record",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                if let Some(s) = back_screen { screen.set(s); }
+                                if let Some(k) = back_kind { kind_pick.set(k); }
+                                if let Some(k) = back_kind { record_kind.set(k); }
+                                record_id.set(None);
+                                section_pick.set(None);
+                            },
+                            "×"
+                        }
+                    }
+                    div { class: "fx-drawer-body",
+                        if let Some(id) = &open_record {
+                            match &section_now {
+                                Some(sec) => match record_kind_now {
+                                    "compliance" => rsx! {
+                                        div { key: "legal-section-{tenant}-{record_kind_now}-{sec}-{id}",
+                                            ComplianceSectionView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: sec.to_owned() }
+                                        }
+                                    },
+                                    "license" => rsx! {
+                                        div { key: "legal-section-{tenant}-{record_kind_now}-{sec}-{id}",
+                                            LicenseSectionView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: sec.to_owned() }
+                                        }
+                                    },
+                                    "template" => rsx! {
+                                        div { key: "legal-section-{tenant}-{record_kind_now}-{sec}-{id}",
+                                            TemplateSectionView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: sec.to_owned() }
+                                        }
+                                    },
+                                    _ => rsx! {
+                                        div { key: "legal-section-{tenant}-{record_kind_now}-{sec}-{id}",
+                                            SectionView { port: view.clone(), slug: slug.clone(), kind: record_kind_now, id: id.clone(), section: sec.to_owned() }
+                                        }
+                                    },
+                                },
+                                None => match record_kind_now {
+                                    "request" => rsx! {
+                                        div { key: "legal-record-{tenant}-request-{id}",
+                                            RequestView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                                        }
+                                    },
+                                    "matter" => rsx! {
+                                        div { key: "legal-record-{tenant}-matter-{id}",
+                                            MatterView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                                        }
+                                    },
+                                    "contract" => rsx! {
+                                        div { key: "legal-record-{tenant}-contract-{id}",
+                                            ContractView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                                        }
+                                    },
+                                    "compliance" => rsx! {
+                                        div { key: "legal-record-{tenant}-compliance-{id}",
+                                            ComplianceView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                                        }
+                                    },
+                                    "license" => rsx! {
+                                        div { key: "legal-record-{tenant}-license-{id}",
+                                            LicenseView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                                        }
+                                    },
+                                    "template" => rsx! {
+                                        div { key: "legal-record-{tenant}-template-{id}",
+                                            TemplateView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                                        }
+                                    },
+                                    kind => rsx! {
+                                        div { key: "legal-record-{tenant}-{kind}-{id}",
+                                            KindView { port: view.clone(), slug: slug.clone(), kind, id: id.clone() }
+                                        }
+                                    },
+                                },
+                            }
+                        }
+                    }
+                    div { class: "fx-drawer-foot",
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                if let Some(s) = back_screen { screen.set(s); }
+                                if let Some(k) = back_kind { kind_pick.set(k); }
+                                if let Some(k) = back_kind { record_kind.set(k); }
+                                record_id.set(None);
+                                section_pick.set(None);
+                            },
+                            "Back to list"
+                        }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            onclick: move |_| {
+                                drawer.set(None);
+                                if let Some(s) = back_screen { screen.set(s); }
+                                if let Some(k) = back_kind { kind_pick.set(k); }
+                                if let Some(k) = back_kind { record_kind.set(k); }
+                                record_id.set(None);
+                                section_pick.set(None);
+                            },
+                            "Close"
+                        }
+                    }
+                }
+            }
+            if !record_drawer {
             div { class: "leg-root",
                 section { class: "leg-card", aria_label: "Legal record",
                     h2 { class: "leg-h2", "Legal record" }
@@ -1139,7 +1880,7 @@ pub fn LegalStandalone() -> Element {
                 }
             }
             if let Some(id) = &open_record {
-                match section_now {
+                match &section_now {
                     Some(sec) => match record_kind_now {
                         "compliance" => rsx! {
                             div { key: "legal-section-{tenant}-{record_kind_now}-{sec}-{id}",
@@ -1201,6 +1942,7 @@ pub fn LegalStandalone() -> Element {
                     },
                 }
             }
+            }
         },
     };
     rsx! {
@@ -1223,8 +1965,10 @@ pub fn LegalStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, FollowNav, Gate, Link, Screen, clean_id, entry_for, follow, gate, lookup_ready,
-        port_key, section_link_ok, section_query, tenant_key,
+        Entry, FollowNav, Gate, Link, Screen, account_login_href, clean_id, drawer_for,
+        drawer_next, drawer_screen, entry_for, follow, gate, launch_company, login_expired,
+        login_next, login_path, lookup_ready, port_key, section_link_ok, section_query,
+        tenant_key,
     };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
     use dioxus::prelude::Element;
@@ -1244,6 +1988,337 @@ mod tests {
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
             assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
         }
+    }
+
+    #[test]
+    fn login_route_is_exact_and_product_entry_opens_workspace() {
+        assert!(login_path(Some("/login")));
+        assert!(login_path(Some("/login?reason=sign_in")));
+        assert!(login_path(Some("/login?next=%2Flegal%2Facme#top")));
+        for route in ["/login/", "/loginx", "/LOGIN", "/legal/acme", "", "/product-entry"] {
+            assert!(!login_path(Some(route)), "{route}");
+        }
+        assert_eq!(
+            login_next(Some("/login?next=%2Fproduct-entry")).as_deref(),
+            Some("/product-entry")
+        );
+        assert_eq!(login_next(Some("/login")), None);
+        assert_eq!(login_next(Some("/login?next=")), None);
+        assert_eq!(
+            login_next(Some("/login#next=%2Flegal%2Facme")),
+            None
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Flegal%2Facme&next=%2Flogin")),
+            None
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%zz&next=%2Flegal%2Facme")),
+            None
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Flegal%2Facme&next=%zz")),
+            None
+        );
+        assert_eq!(login_next(Some("/login?next=%zz")), None);
+        assert_eq!(
+            login_expired(Some("/login?reason=%zz&reason=sign_in")),
+            None
+        );
+        assert_eq!(
+            login_next(Some("/product-entry")).as_deref(),
+            Some("/product-entry")
+        );
+        assert_eq!(
+            login_expired(Some("/login?reason=sign_in&next=%2Flegal%2Facme")),
+            Some(true)
+        );
+        assert_eq!(login_expired(Some("/login?reason=other")), None);
+        assert_eq!(login_expired(Some("/product-entry")), None);
+        assert_eq!(
+            entry_for("acme", Some("/product-entry".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/product-entry/extra".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/login".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/login/".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn login_route_renders_sign_in_before_any_workspace_data() {
+        let source = include_str!("legal.rs");
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let login_at = mount.find("login_path(raw.as_deref())").expect("login route");
+        let gate_at = mount.find("Gate::Open(context) = opened").expect("gate");
+        let port_at = mount.find("HttpLegalPort::new").expect("port");
+        assert!(login_at < gate_at && gate_at < port_at);
+        assert!(source.contains("erpx_ui::Login"));
+        assert!(source.contains("erpx_ui::live_front_access"));
+    }
+
+    #[test]
+    fn launch_routes_only_to_the_validated_legal_workspace() {
+        let launch = |next: &str| {
+            entry_for(
+                "acme",
+                Some(format!("/launch?companyId=co-acme&next={next}")),
+            )
+        };
+        assert_eq!(
+            launch("%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1"),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/launch?companyId=co-acme&next=/holdings/acme/services/legal/request/r1"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/launch?next=%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1&companyId=co-acme"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            launch("%2Fholdings%2Facme%2Fservices%2Flegal"),
+            Entry::Nav
+        );
+        assert_eq!(
+            launch(
+                "%2Fholdings%2Facme%2Fbranches%2Fmain%2Fdepartments%2Fops%2Fservices%2Flegal%2Fmatter%2Fm1"
+            ),
+            Entry::Link(Link::Matter("m1".to_owned()))
+        );
+        assert_eq!(
+            launch("%2Fholdings%2Facme%2F%40record%2Fservices%2Flegal%2Fdeadlines"),
+            Entry::Screen(Screen::Deadlines)
+        );
+        assert_eq!(
+            launch("%2Fholdings%2Facme%2Fservices%2Flegal%2Fobligation"),
+            Entry::KindList("obligation")
+        );
+        assert_eq!(
+            launch("%2Fholdings%2Facme%2Fservices%2Flegal%2Fcompliance%2Fk1%2Foverview"),
+            Entry::Link(Link::Section(
+                "compliance",
+                "k1".to_owned(),
+                "overview"
+            ))
+        );
+        assert_eq!(
+            launch(
+                "%2Fholdings%2Facme%2Fservices%2Flegal%3Frecord%3Dr1%26kind%3Drequest"
+            ),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &launch("%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1")
+            ),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("request"),
+                record: Some("r1".to_owned()),
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            launch_company(Some(
+                "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal"
+            )),
+            Some("co-acme".to_owned())
+        );
+        assert_eq!(launch_company(Some("/legal/acme")), None);
+        assert_eq!(launch_company(None), None);
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/launch?product=legal&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1&product=legal"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        for prefix in ["/launch", "/dom/launch", "/blitz/launch"] {
+            assert_eq!(
+                entry_for(
+                    "acme",
+                    Some(format!(
+                        "{prefix}?product=legal&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1"
+                    ))
+                ),
+                Entry::Link(Link::Request("r1".to_owned())),
+                "{prefix}"
+            );
+            assert_eq!(
+                entry_for(
+                    "acme",
+                    Some(format!(
+                        "{prefix}?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal"
+                    ))
+                ),
+                Entry::Nav,
+                "{prefix}"
+            );
+            assert_eq!(
+                launch_company(Some(&format!(
+                    "{prefix}?product=legal&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal"
+                ))),
+                Some("co-acme".to_owned()),
+                "{prefix}"
+            );
+        }
+        assert_eq!(
+            launch_company(Some(
+                "/launch?product=legal&companyId=co-other&next=%2Fholdings%2Facme%2Fservices%2Flegal"
+            )),
+            Some("co-other".to_owned())
+        );
+        assert_eq!(
+            launch_company(Some(
+                "/dom/launch?product=legal&companyId=co-other&next=%2Fholdings%2Facme%2Fservices%2Flegal"
+            )),
+            Some("co-other".to_owned())
+        );
+        assert_eq!(
+            launch_company(Some(
+                "/launch?product=finance&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal"
+            )),
+            None
+        );
+        let signed_out = "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal";
+        assert_eq!(
+            login_next(Some(signed_out)).as_deref(),
+            Some(signed_out)
+        );
+        assert_eq!(
+            account_login_href(Some(signed_out.to_owned())),
+            format!(
+                "{}/login?next=/launch%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Flegal",
+                crate::select::ACCOUNT_ORIGIN
+            )
+        );
+        for raw in [
+            "/launch".to_owned(),
+            "/launch?".to_owned(),
+            "/launch?companyId=co-acme".to_owned(),
+            "/launch?next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?companyId=&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?companyId=co%20acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?companyId=co-acme&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal&x=1".to_owned(),
+            "/launch?product=legal&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal&x=1".to_owned(),
+            "/launch?product=legal&product=legal&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?product=finance&product=legal&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?product=legal&product=finance&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?product=finance&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?product=&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?product&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal#top".to_owned(),
+            "/launch/?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/launch/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/dom/launch".to_owned(),
+            "/dom/launch?".to_owned(),
+            "/dom/launch?companyId=co-acme".to_owned(),
+            "/dom/launch?product=finance&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/dom/launch/?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/dom/launch/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/blitz/launch".to_owned(),
+            "/blitz/launch/?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            "/blitz/launch/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal".to_owned(),
+            format!(
+                "/launch?companyId={}&next=%2Fholdings%2Facme%2Fservices%2Flegal",
+                "x".repeat(129)
+            ),
+        ] {
+            let rejected = entry_for("acme", Some(raw.clone()));
+            assert_eq!(rejected, Entry::Unavailable, "{raw}");
+            assert_eq!(follow(&Entry::Nav, &rejected), None, "{raw}");
+        }
+        for next in [
+            "https%3A%2F%2Fevil.example%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1",
+            "%2F%2Fevil.example%2Fholdings%2Facme%2Fservices%2Flegal",
+            "%2Fholdings%2Fother%2Fservices%2Flegal%2Frequest%2Fr1",
+            "%2Fholdings%2Facme%2Fhome",
+            "%2Fholdings%2Facme%2Ffinance%2Fhome",
+            "%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1%3Fcode%3Dsecret",
+            "%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1%3FcompanyId%3Dco-other",
+            "%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2Fr1%23companyId%3Dco-other",
+            "%2Fholdings%2Facme%2Fservices%2Flegal%252Frequest%252Fr1",
+            "%2Flaunch%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Flegal",
+            "%2Fholdings%2Facme%2Fservices%2Flegal%2Fbogus",
+            "%2Fholdings%2Facme%2Fservices%2Flegal%2Frequest%2F",
+            "%2Fholdings%2Facme%2Fbranches%2F..%2Fservices%2Flegal",
+        ] {
+            let rejected = launch(next);
+            assert_eq!(rejected, Entry::Unavailable, "{next}");
+            assert_eq!(follow(&Entry::Nav, &rejected), None, "{next}");
+        }
+        let long_next = format!(
+            "%%2Fholdings%%2Facme%%2Fservices%%2Flegal%%2Frequest%%2F{}",
+            "x".repeat(2000)
+        );
+        assert_eq!(launch(&long_next), Entry::Unavailable);
+    }
+
+    #[test]
+    fn account_login_href_carries_only_validated_legal_returns() {
+        let origin = crate::select::ACCOUNT_ORIGIN;
+        assert_eq!(
+            account_login_href(Some("/legal/acme/request/r1".to_owned())),
+            format!("{origin}/login?next=/legal/acme/request/r1")
+        );
+        assert_eq!(
+            account_login_href(Some("/legal/acme?code=secret".to_owned())),
+            format!("{origin}/login")
+        );
+        assert_eq!(
+            account_login_href(Some("/login".to_owned())),
+            format!("{origin}/login")
+        );
+        assert_eq!(
+            account_login_href(Some("/product-entry".to_owned())),
+            format!("{origin}/login")
+        );
+        assert_eq!(
+            account_login_href(Some("https://evil.example/login".to_owned())),
+            format!("{origin}/login")
+        );
     }
 
     #[test]
@@ -1303,64 +2378,6 @@ mod tests {
             entry_for("acme", Some("/legal/acme/obligation/".to_owned())),
             Entry::Unavailable
         );
-    }
-
-    #[test]
-    fn canonical_entry_opens_authorized_tab_routes_in_the_matching_workspace() {
-        for (raw, screen) in [
-            ("/holdings/acme/services/legal/deadlines", Screen::Deadlines),
-            ("/holdings/acme/services/legal/mine", Screen::Mine),
-            ("/holdings/acme/services/legal/citations", Screen::Citations),
-            ("/holdings/acme/services/legal/knowledge", Screen::Knowledge),
-            ("/holdings/acme/services/legal/laws", Screen::Laws),
-            ("/holdings/acme/services/legal/thailand", Screen::Thailand),
-            ("/holdings/acme/services/legal/reports", Screen::Reports),
-            ("/holdings/acme/services/legal/release", Screen::Releases),
-            (
-                "/holdings/acme/@record/services/legal/mine",
-                Screen::Mine,
-            ),
-            (
-                "/holdings/acme/branches/main/services/legal/reports",
-                Screen::Reports,
-            ),
-            (
-                "/holdings/acme/departments/ops/services/legal/release",
-                Screen::Releases,
-            ),
-        ] {
-            assert_eq!(
-                entry_for("acme", Some(raw.to_owned())),
-                Entry::Screen(screen),
-                "{raw}"
-            );
-        }
-        assert_eq!(
-            entry_for(
-                "acme",
-                Some("/holdings/acme/services/legal/compliance".to_owned())
-            ),
-            Entry::KindList("compliance")
-        );
-        assert_eq!(
-            entry_for(
-                "acme",
-                Some("/holdings/acme/services/legal".to_owned())
-            ),
-            Entry::Nav
-        );
-        for raw in [
-            "/holdings/acme/services/legal/bogus",
-            "/holdings/acme/services/legal/releases",
-            "/holdings/other/services/legal/mine",
-            "/holdings/acme/services/legal/mine/",
-        ] {
-            assert_eq!(
-                entry_for("acme", Some(raw.to_owned())),
-                Entry::Unavailable,
-                "{raw}"
-            );
-        }
     }
 
     #[test]
@@ -1800,14 +2817,14 @@ mod tests {
     fn second_window_citation_route_uses_shared_record_behind_the_gate() {
         assert_eq!(
             entry_for("northstar", Some("/legal/northstar/citation/c9".to_owned())),
-            Entry::Link(Link::Citation("c9".to_owned()))
+            Entry::Link(Link::Citation("c9".to_owned(), String::new()))
         );
         assert_eq!(
             entry_for(
                 "northstar",
                 Some("/legal/northstar/citation/c9?tab=source".to_owned())
             ),
-            Entry::Link(Link::Citation("c9".to_owned()))
+            Entry::Link(Link::Citation("c9".to_owned(), String::new()))
         );
         assert_eq!(
             entry_for("acme", Some("/legal/northstar/citation/c9".to_owned())),
@@ -1820,7 +2837,7 @@ mod tests {
         assert_eq!(Screen::Citation.key(), "legal-citation");
         assert_eq!(Screen::Citation.label(), "Citation");
         let source = include_str!("legal.rs");
-        assert!(source.contains("CitationRecord(port.0, slug, id)"));
+        assert!(source.contains("CitationRecordAt(port.0, slug, id, as_of)"));
         let start = source.find("pub fn LegalStandalone").expect("mount");
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
@@ -1828,12 +2845,18 @@ mod tests {
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpLegalPort::new").expect("port");
         let view = mount
-            .find("CitationView { port: view.clone(), slug: slug.clone(), id: id.clone() }")
+            .find("CitationView { port: view.clone(), slug: slug.clone(), id: id.clone(), as_of: open_citation_as_of.clone() }")
             .expect("citation view behind the gate");
         assert!(gate_at < port && port < view);
-        assert!(mount.contains("Entry::Link(Link::Citation(_)) => Screen::Citation"));
+        assert!(mount.contains("Entry::Link(Link::Citation(..)) => Screen::Citation"));
         assert!(mount.contains("Screen::Citation =>"));
         assert!(mount.contains("legal-citation-{tenant}-{id}"));
+        assert_eq!(
+            mount
+                .matches("Entry::Link(Link::Citation(id, as_of)) => Some((id.clone(), as_of.clone())),")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1882,6 +2905,71 @@ mod tests {
     }
 
     #[test]
+    fn app_root_opens_legal_home_and_fails_closed_on_invalid_scope() {
+        for raw in [
+            "/",
+            "/legal/acme",
+            "/holdings/acme/services/legal",
+            "/holdings/acme/@record/services/legal",
+            "/holdings/acme/branches/main/services/legal",
+            "/holdings/acme/departments/ops/services/legal",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Request("r1".to_owned())),
+                &entry_for("acme", Some("/".to_owned()))
+            ),
+            Some(FollowNav {
+                screen: Screen::Home,
+                kind: None,
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for raw in [
+            "/legal/other",
+            "/legal/acme/",
+            "/holdings/other/services/legal",
+            "/holdings/acme/bogus/services/legal",
+            "/holdings/acme/departments/ops/branches/main/services/legal",
+            "/holdings/acme/branches/main%2Fevil/services/legal",
+            "/holdings/acme/branches//services/legal",
+            "/holdings/acme/branches/../services/legal",
+            "/holdings/acme/branches/main/branches/east/services/legal",
+            "/holdings/acme/services/legal/",
+        ] {
+            let rejected = entry_for("acme", Some(raw.to_owned()));
+            assert_eq!(rejected, Entry::Unavailable, "{raw}");
+            assert_eq!(follow(&Entry::Nav, &rejected), None, "{raw}");
+        }
+        assert_eq!(Screen::Home.key(), "legal-home");
+        assert_eq!(Screen::Home.label(), "Home");
+        let source = include_str!("legal.rs");
+        assert!(source.contains("LegalHome(port.0, slug)"));
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port_at = mount.find("HttpLegalPort::new").expect("port");
+        let home_at = mount
+            .find("HomeView { port: view.clone(), slug: slug.clone() }")
+            .expect("home view behind the gate");
+        assert!(gate_at < port_at && port_at < home_at);
+        assert!(mount.contains("Entry::Nav | Entry::Unavailable => Screen::Home"));
+        assert!(mount.contains("Screen::Home =>"));
+        assert!(mount.contains("sign_in_required(raw)"));
+        assert!(source.contains("fn sign_in_required(raw: Option<String>)"));
+        assert!(!source.contains(concat!("location_", "path")));
+        assert!(source.contains("Sign in required"));
+    }
+
+    #[test]
     fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
         assert_eq!(
             entry_for("acme", Some("/legal/other/request/r1".to_owned())),
@@ -1918,6 +3006,42 @@ mod tests {
             ),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn invalid_kind_record_link_never_falls_through_to_a_request_record() {
+        for raw in [
+            "/legal/acme/bogus/r1",
+            "/legal/acme/Request/r1",
+            "/legal/acme/requests/r1",
+            "/legal/acme/bogus/r1?section=holds",
+            "/legal/acme/%62ogus/r1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/obligation/o1".to_owned())),
+            Entry::Link(Link::Kind("obligation", "o1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/compliance/k1".to_owned())),
+            Entry::Link(Link::Compliance("k1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/rule/g1?section=holds".to_owned())),
+            Entry::Link(Link::Section("rule", "g1".to_owned(), "holds"))
+        );
+        let source = include_str!("legal.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("tests")];
+        let start = production.find("fn entry_for").expect("entry");
+        let end = production.find("fn scope_segment_ok").expect("scope");
+        let entry_slice = &production[start..end];
+        assert!(entry_slice.contains("let Some(kind) = KINDS"));
+        assert!(!entry_slice.contains(".unwrap_or(\"request\")"));
     }
 
     #[test]
@@ -1983,6 +3107,120 @@ mod tests {
     }
 
     #[test]
+    fn canonical_bare_query_and_legacy_pct_segments_open_decoded_records() {
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal?record=r1&kind=request".to_owned())
+            ),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/services/legal?record=m1&kind=matter".to_owned())
+            ),
+            Entry::Link(Link::Matter("m1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/branches/main/departments/ops/services/legal?record=o1&kind=obligation"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::Kind("obligation", "o1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal?record=r1&kind=request&section=holds".to_owned())
+            ),
+            Entry::Link(Link::Section("request", "r1".to_owned(), "holds"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal?kind=rule".to_owned())
+            ),
+            Entry::KindList("rule")
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal?tab=work".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal#?record=r1&kind=request".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request/r%2D1".to_owned())),
+            Entry::Link(Link::Request("r-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/r%65quest/r1".to_owned())),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/citation/c%2D9".to_owned())),
+            Entry::Link(Link::Citation("c-9".to_owned(), String::new()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/legal/acme/request/%E0%B8%81".to_owned())
+            ),
+            Entry::Link(Link::Request("\u{0e01}".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/m%69ne".to_owned())),
+            Entry::Screen(Screen::Mine)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/l%69cense".to_owned())),
+            Entry::KindList("license")
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request/r1/h%6Flds".to_owned())),
+            Entry::Link(Link::Section("request", "r1".to_owned(), "holds"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/legal/acme/compliance/k%2D1/%6Fverview".to_owned())
+            ),
+            Entry::Link(Link::Section("compliance", "k-1".to_owned(), "overview"))
+        );
+        for raw in [
+            "/holdings/acme/services/legal?record=r1",
+            "/holdings/acme/services/legal?record=r1&record=r2&kind=request",
+            "/holdings/acme/services/legal?record=%2E%2E&kind=request",
+            "/holdings/other/services/legal?record=r1&kind=request",
+            "/legal/acme/request/r%2F1",
+            "/legal/acme/request/%2E%2E",
+            "/legal/acme/request/%2e%2e",
+            "/legal/acme/request/r%zz",
+            "/legal/acme/request/r%201",
+            "/legal/acme/request/r1/ho%zzlds",
+            "/legal/acme/m%zzne",
+            "/legal/acme/re%2Fquest/r1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn follow_replaces_stale_record_on_same_window_change_and_back() {
         let first = Entry::Link(Link::Request("r1".to_owned()));
         let second = Entry::Link(Link::Request("r2".to_owned()));
@@ -2017,12 +3255,12 @@ mod tests {
             Some(Some("r2".to_owned()))
         );
         assert_eq!(
-            follow(&Entry::Nav, &Entry::Link(Link::Citation("c9".to_owned()))),
+            follow(&Entry::Nav, &Entry::Link(Link::Citation("c9".to_owned(), String::new()))),
             Some(FollowNav {
                 screen: Screen::Citation,
                 kind: Some("request"),
-                record: Some("c9".to_owned()),
-                citation: Some("c9".to_owned()),
+                record: None,
+                citation: Some(("c9".to_owned(), String::new())),
                 section: None,
             })
         );
@@ -2070,6 +3308,47 @@ mod tests {
                 section: None,
             })
         );
+    }
+
+    #[test]
+    fn matter_id_change_derives_new_detail_before_effect_sync() {
+        let first = entry_for("acme", Some("/legal/acme/matter/m1".to_owned()));
+        let second = entry_for("acme", Some("/legal/acme/matter/m2".to_owned()));
+        assert_eq!(
+            follow(&first, &second),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("matter"),
+                record: Some("m2".to_owned()),
+                citation: None,
+                section: None,
+            })
+        );
+        let list = entry_for("acme", Some("/legal/acme/matter".to_owned()));
+        let open = drawer_for(&list, &first);
+        assert!(open.is_some());
+        assert_eq!(
+            drawer_next(&open, &first, &second, Screen::Record, "matter"),
+            open
+        );
+        let source = include_str!("legal.rs");
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port_at = mount.find("HttpLegalPort::new").expect("port");
+        let pending_at = mount
+            .find("let pending_nav = (seen_now != entry)")
+            .expect("pending nav derivation");
+        let body_at = mount.find("let body = match active").expect("body");
+        assert!(gate_at < port_at && port_at < pending_at && pending_at < body_at);
+        assert!(mount.contains(".then(|| follow(&seen_now, &entry))"));
+        assert!(mount.contains("Some(nav) => nav.record.clone(),"));
+        assert!(mount.contains("None if company_changed => None,"));
+        assert!(mount.contains("seen_company.read().clone() != company"));
+        assert!(mount.contains("let _seen_route = route_tick;"));
+        assert!(mount.contains("if prev != effect_entry"));
     }
 
     #[test]
@@ -2416,7 +3695,7 @@ mod tests {
         assert!(!source.contains(concat!("fn company_", "selector()")));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
-        assert!(mount.contains("Sign in required"));
+        assert!(mount.contains("sign_in_required(raw)"));
     }
 
     #[test]
@@ -2483,7 +3762,7 @@ mod tests {
         );
         assert_eq!(
             entry_for("acme", Some("/legal/acme/request/r1/bogus".to_owned())),
-            Entry::Unavailable
+            Entry::Link(Link::BadSection("request", "r1".to_owned(), "bogus".to_owned()))
         );
         assert_eq!(
             entry_for("acme", Some("/legal/acme/citations/c9/holds".to_owned())),
@@ -2505,7 +3784,7 @@ mod tests {
                 kind: Some("request"),
                 record: Some("r1".to_owned()),
                 citation: None,
-                section: Some("holds"),
+                section: Some("holds".to_owned()),
             })
         );
         assert_eq!(
@@ -2537,26 +3816,50 @@ mod tests {
     #[test]
     fn record_section_query_rejects_conflicts_repeats_and_bad_encoding() {
         for raw in [
-            "/legal/acme/request/r1?recordSection=bogus",
             "/legal/acme/request/r1?recordSection=",
             "/legal/acme/request/r1?recordSection=%zz",
             "/legal/acme/request/r1?section=holds&section=holds",
             "/legal/acme/request/r1?recordSection=holds&record%53ection=holds",
-            "/legal/acme/matter/m1?%73ection=bogus",
             "/legal/acme/obligation/o1?recordSection=overview&section=overview",
             "/legal/acme/request/r1/holds?section=documents",
             "/legal/acme/request/r1/holds?%73ection=documents",
             "/legal/acme/request/r1/holds?section=holds&recordSection=holds",
             "/legal/acme/request/r1/holds?recordSection=%zz",
-            "/legal/acme?record=r1&kind=request&section=bogus",
             "/legal/acme?record=r1&kind=request&section=holds&section=holds",
-            "/holdings/acme/services/legal/request/r1?recordSection=bogus",
             "/holdings/acme/@record/services/legal/compliance/k1/overview?section=documents",
             "/holdings/acme/services/legal/compliance/k1?section=overview&recordSection=overview",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
                 Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for (raw, kind, id) in [
+            (
+                "/legal/acme/request/r1?recordSection=bogus",
+                "request",
+                "r1",
+            ),
+            (
+                "/legal/acme/matter/m1?%73ection=bogus",
+                "matter",
+                "m1",
+            ),
+            (
+                "/legal/acme?record=r1&kind=request&section=bogus",
+                "request",
+                "r1",
+            ),
+            (
+                "/holdings/acme/services/legal/request/r1?recordSection=bogus",
+                "request",
+                "r1",
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::BadSection(kind, id.to_owned(), "bogus".to_owned())),
                 "{raw}"
             );
         }
@@ -2591,7 +3894,7 @@ mod tests {
         );
         assert_eq!(
             follow(&Entry::Nav, &queried_section).map(|nav| nav.section),
-            Some(Some("documents"))
+            Some(Some("documents".to_owned()))
         );
         assert_eq!(
             entry_for(
@@ -2629,8 +3932,8 @@ mod tests {
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
         assert!(production.contains("record_section_from_raw(raw, &RECORD_SECTIONS)"));
-        assert!(production.contains("record_entry(kind, id.to_owned(), section)"));
-        assert!(production.contains("record_entry(kind, id, section)"));
+        assert!(production.contains("record_entry(kind, id, Some(valid))"));
+        assert!(production.contains("Link::BadSection(kind, id, section)"));
     }
 
     #[test]
@@ -2682,7 +3985,7 @@ mod tests {
                 "acme",
                 Some("/holdings/acme/services/legal/citations/c9".to_owned())
             ),
-            Entry::Link(Link::Citation("c9".to_owned()))
+            Entry::Link(Link::Citation("c9".to_owned(), String::new()))
         );
         let sectioned = entry_for(
             "acme",
@@ -2710,7 +4013,7 @@ mod tests {
                 kind: Some("compliance"),
                 record: Some("k1".to_owned()),
                 citation: None,
-                section: Some("overview"),
+                section: Some("overview".to_owned()),
             })
         );
         assert_eq!(
@@ -2719,7 +4022,7 @@ mod tests {
         );
         assert_eq!(
             follow(&plain, &sectioned).map(|nav| nav.section),
-            Some(Some("overview"))
+            Some(Some("overview".to_owned()))
         );
         assert_eq!(
             follow(&sectioned, &Entry::Nav),
@@ -2734,6 +4037,178 @@ mod tests {
     }
 
     #[test]
+    fn exit_next_aliases_open_citation_compliance_obligation_rule_and_contract() {
+        for raw in [
+            "/holdings/acme/services/legal/citations/c9",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/citations/c9",
+            "/legal/acme/citations/c9",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Citation("c9".to_owned(), String::new())),
+                "{raw}"
+            );
+        }
+        let citation = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/citations/c9".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &citation).map(|nav| (nav.screen, nav.record, nav.citation)),
+            Some((
+                Screen::Citation,
+                None,
+                Some(("c9".to_owned(), String::new()))
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/citations/c9/overview".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/holdings/acme/services/legal/compliance",
+            "/holdings/acme/branches/main/@record/services/legal/compliance",
+            "/legal/acme/compliance",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::KindList("compliance"),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/compliance/".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &Entry::KindList("compliance"))
+                .map(|nav| (nav.screen, nav.kind, nav.record)),
+            Some((Screen::Kinds, Some("compliance"), None))
+        );
+        for (raw, section) in [
+            ("/holdings/acme/services/legal/obligation/o1/overview", "overview"),
+            (
+                "/holdings/acme/departments/ops/@record/services/legal/obligation/o1/holds",
+                "holds",
+            ),
+            ("/legal/acme/obligation/o1/overview", "overview"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Section("obligation", "o1".to_owned(), section)),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/obligation/o%2D1/overview".to_owned())
+            ),
+            Entry::Link(Link::Section("obligation", "o-1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/obligation/o1/bogus".to_owned())
+            ),
+            Entry::Link(Link::BadSection("obligation", "o1".to_owned(), "bogus".to_owned()))
+        );
+        for raw in [
+            "/holdings/acme/services/legal/rule/r1/documents",
+            "/holdings/acme/@record/services/legal/rule/r1/overview",
+            "/holdings/acme/branches/main/services/legal/rule/r1/holds?section=holds",
+            "/legal/acme/rule/r1/overview",
+        ] {
+            let section = entry_for("acme", Some(raw.to_owned()));
+            assert!(
+                matches!(section, Entry::Link(Link::Section("rule", _, _))),
+                "{raw}"
+            );
+        }
+        let rule_section = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/rule/r1/overview".to_owned()),
+        );
+        assert_eq!(
+            rule_section,
+            Entry::Link(Link::Section("rule", "r1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &rule_section).map(|nav| (nav.screen, nav.kind, nav.record, nav.section)),
+            Some((
+                Screen::Record,
+                Some("rule"),
+                Some("r1".to_owned()),
+                Some("overview".to_owned())
+            ))
+        );
+        assert_eq!(
+            drawer_next(
+                &None,
+                &Entry::KindList("rule"),
+                &rule_section,
+                Screen::Kinds,
+                "rule"
+            ),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("rule"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/rule/r1/bogus".to_owned())
+            ),
+            Entry::Link(Link::BadSection("rule", "r1".to_owned(), "bogus".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/other/services/legal/rule/r1/overview".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/holdings/acme/services/legal/contract/c1",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/contract/c1",
+            "/legal/acme/contract/c1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Contract("c1".to_owned())),
+                "{raw}"
+            );
+        }
+        let contract = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/contract/c1".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &contract).map(|nav| (nav.screen, nav.kind, nav.record, nav.section)),
+            Some((Screen::Record, Some("contract"), Some("c1".to_owned()), None))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/other/services/legal/contract/c1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        let source = include_str!("legal.rs");
+        assert!(source.contains("\"citation\" | \"citations\" => {"));
+    }
+
+    #[test]
     fn canonical_detail_fails_closed_and_unrelated_holdings_preserve_nav() {
         for raw in [
             "/holdings/other/services/legal/compliance/k1",
@@ -2744,16 +4219,34 @@ mod tests {
             "/holdings/acme/services/legal/compliance/has space",
             "/holdings/acme/services/legal/compliance/ k1",
             "/holdings/acme/services/legal/compliance/",
-            "/holdings/acme/services/legal/compliance/k1/bogus",
-            "/holdings/acme/services/legal/compliance/k1/Overview",
             "/holdings/acme/services/legal/compliance/k1/",
             "/holdings/acme/services/legal/compliance/k1/overview/extra",
             "/holdings/acme/services/legal/citations/c9/overview",
-            "/holdings/acme/@record/services/legal/compliance/k1/bogus",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
                 Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for (raw, section) in [
+            ("/holdings/acme/services/legal/compliance/k1/bogus", "bogus"),
+            (
+                "/holdings/acme/services/legal/compliance/k1/Overview",
+                "Overview",
+            ),
+            (
+                "/holdings/acme/@record/services/legal/compliance/k1/bogus",
+                "bogus",
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::BadSection(
+                    "compliance",
+                    "k1".to_owned(),
+                    section.to_owned()
+                )),
                 "{raw}"
             );
         }
@@ -2779,6 +4272,178 @@ mod tests {
             Some("/holdings/other/@record/services/legal/compliance/k1".to_owned()),
         );
         assert_eq!(follow(&Entry::Nav, &foreign), None);
+    }
+
+    #[test]
+    fn canonical_shell_tabs_and_kind_lists_open_matching_screens_across_scopes() {
+        for (tail, screen) in [
+            ("deadlines", Screen::Deadlines),
+            ("mine", Screen::Mine),
+            ("citations", Screen::Citations),
+            ("knowledge", Screen::Knowledge),
+            ("laws", Screen::Laws),
+            ("thailand", Screen::Thailand),
+            ("reports", Screen::Reports),
+            ("release", Screen::Releases),
+        ] {
+            for raw in [
+                format!("/holdings/acme/services/legal/{tail}"),
+                format!("/holdings/acme/@record/services/legal/{tail}"),
+                format!("/holdings/acme/branches/main/services/legal/{tail}"),
+                format!("/holdings/acme/departments/ops/services/legal/{tail}"),
+                format!(
+                    "/holdings/acme/branches/main/departments/ops/services/legal/{tail}"
+                ),
+                format!(
+                    "/holdings/acme/branches/main/departments/ops/@record/services/legal/{tail}"
+                ),
+                format!("/holdings/acme/services/legal/{tail}?tab=work"),
+            ] {
+                assert_eq!(
+                    entry_for("acme", Some(raw.clone())),
+                    Entry::Screen(screen),
+                    "{raw}"
+                );
+            }
+        }
+        for kind in erpx_legal_product_ui::KINDS {
+            for raw in [
+                format!("/holdings/acme/services/legal/{kind}"),
+                format!("/holdings/acme/branches/main/services/legal/{kind}"),
+                format!("/holdings/acme/departments/ops/@record/services/legal/{kind}"),
+            ] {
+                assert_eq!(
+                    entry_for("acme", Some(raw.clone())),
+                    Entry::KindList(kind),
+                    "{raw}"
+                );
+            }
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/compliance".to_owned())
+            ),
+            Entry::KindList("compliance")
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/services/legal/compliance".to_owned())
+            ),
+            Entry::KindList("compliance")
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/l%69cense".to_owned())
+            ),
+            Entry::KindList("license")
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/m%69ne".to_owned())
+            ),
+            Entry::Screen(Screen::Mine)
+        );
+        let landing = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/mine".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &landing),
+            Some(FollowNav {
+                screen: Screen::Mine,
+                kind: None,
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/services/legal/rule".to_owned())
+                )
+            ),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("rule"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/c%6Fntract".to_owned())
+            ),
+            Entry::KindList("contract")
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/services/legal/contract".to_owned())
+                )
+            ),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("contract"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for raw in [
+            "/holdings/acme/services/legal/bogus",
+            "/holdings/acme/services/legal/releases",
+            "/holdings/acme/services/legal/citation",
+            "/holdings/acme/services/legal/",
+            "/holdings/acme/services/legal/mine/",
+            "/holdings/acme/services/legal/mine/extra",
+            "/holdings/acme/services/legal/m%zzne",
+            "/holdings/other/services/legal/mine",
+            "/holdings/other/branches/main/services/legal/mine",
+            "/holdings/ACME/services/legal/mine",
+            "/holdings/acme/bogus/services/legal/mine",
+            "/holdings/acme/departments/ops/branches/main/services/legal/mine",
+            "/holdings/acme/branches/main%2Fevil/services/legal/mine",
+            "/holdings/acme/bogus/services/legal/deadlines",
+            "/holdings/acme/departments/ops/branches/main/services/legal/deadlines",
+            "/holdings/acme/branches/main%2Fevil/services/legal/deadlines",
+            "/holdings/other/services/legal/deadlines",
+            "/holdings/acme/branches//services/legal/request",
+            "/holdings/acme/services/legal/request/",
+            "/holdings/acme/services/legal/contract/",
+            "/holdings/acme/bogus/services/legal/contract",
+            "/holdings/acme/branches/main%2Fevil/services/legal/contract",
+            "/holdings/acme/branches//services/legal/contract",
+            "/holdings/other/services/legal/contract",
+            "/holdings/acme/services/legal/c%zzntract",
+            "/holdings/acme/departments/ops/branches/main/services/legal/contract",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/services/legal/bogus".to_owned())
+                )
+            ),
+            None
+        );
     }
 
     #[test]
@@ -2826,15 +4491,13 @@ mod tests {
                 kind: Some("compliance"),
                 record: Some("k1".to_owned()),
                 citation: None,
-                section: Some("documents"),
+                section: Some("documents".to_owned()),
             })
         );
         for raw in [
             "/holdings/other/branches/main/services/legal/compliance/k1/overview",
             "/holdings/acme/branches/main/services/legal/compliance//overview",
             "/holdings/acme/branches/main/services/legal/compliance/",
-            "/holdings/acme/branches/main/services/legal/compliance/k1/bogus",
-            "/holdings/acme/branches/main/services/legal/compliance/k1/Overview",
             "/holdings/acme/branches//services/legal/compliance/k1/overview",
             "/holdings/acme/branches/main%2Fevil/services/legal/compliance/k1/overview",
             "/holdings/acme/branches/../services/legal/compliance/k1/overview",
@@ -2875,11 +4538,11 @@ mod tests {
     fn legacy_plural_citations_route_opens_the_shared_citation_record() {
         assert_eq!(
             entry_for("acme", Some("/legal/acme/citations/c9".to_owned())),
-            Entry::Link(Link::Citation("c9".to_owned()))
+            Entry::Link(Link::Citation("c9".to_owned(), String::new()))
         );
         assert_eq!(
             entry_for("acme", Some("/legal/acme/citations/c9?asOf=2026-01-01".to_owned())),
-            Entry::Link(Link::Citation("c9".to_owned()))
+            Entry::Link(Link::Citation("c9".to_owned(), "2026-01-01".to_owned()))
         );
         assert_eq!(
             entry_for("acme", Some("/legal/other/citations/c9".to_owned())),
@@ -2892,10 +4555,90 @@ mod tests {
         let plural = entry_for("acme", Some("/legal/acme/citations/c9".to_owned()));
         assert_eq!(
             follow(&Entry::Nav, &plural).map(|nav| nav.citation),
-            Some(Some("c9".to_owned()))
+            Some(Some(("c9".to_owned(), String::new())))
         );
         let source = include_str!("legal.rs");
-        assert!(source.contains("\"citation\" | \"citations\" => Entry::Link(Link::Citation(id.to_owned()))"));
+        assert!(source.contains("\"citation\" | \"citations\" => citation_link(id, &raw),"));
+    }
+
+    #[test]
+    fn citation_as_of_route_valid_invalid_and_absent_on_every_scope() {
+        let dated = Entry::Link(Link::Citation("c9".to_owned(), "2026-01-01".to_owned()));
+        let plain = Entry::Link(Link::Citation("c9".to_owned(), String::new()));
+        for raw in [
+            "/legal/acme/citations/c9?asOf=2026-01-01",
+            "/legal/acme/citation/c9?asOf=2026-01-01",
+            "/legal/acme/citations/c9?tab=source&asOf=2026-01-01",
+            "/legal/acme/citations/c9?asOf=2026-01-01#top",
+            "/legal/acme/citations/c9?%61sOf=2026%2D01%2D01",
+            "/holdings/acme/services/legal/citations/c9?asOf=2026-01-01",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/citation/c9?asOf=2026-01-01",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), dated, "{raw}");
+        }
+        for raw in [
+            "/legal/acme/citations/c9",
+            "/legal/acme/citations/c9?tab=source",
+            "/legal/acme/citations/c9?asOf=",
+            "/holdings/acme/services/legal/citations/c9",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), plain, "{raw}");
+        }
+        for raw in [
+            "/legal/acme/citations/c9?asOf=2026-02-30",
+            "/legal/acme/citations/c9?asOf=2026-13-01",
+            "/legal/acme/citations/c9?asOf=2026-1-1",
+            "/legal/acme/citations/c9?asOf=not-a-date",
+            "/legal/acme/citations/c9?asOf=%zz",
+            "/legal/acme/citations/c9?asOf=2026-01-01&asOf=2026-01-02",
+            "/legal/acme/citations/c9?asOf=2026-01-01&%61sOf=2026-01-01",
+            "/legal/acme/citations/c9?asOf=2026-01-01&asOf=",
+            "/holdings/acme/services/legal/citations/c9?asOf=2026-02-29",
+            "/holdings/acme/services/legal/citations/c9?asOf=2026-01-01&asOf=2026-01-01",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let launch = |next: &str| {
+            entry_for(
+                "acme",
+                Some(format!("/launch?companyId=co-acme&next={next}")),
+            )
+        };
+        assert_eq!(
+            launch(
+                "%2Fholdings%2Facme%2Fservices%2Flegal%2Fcitations%2Fc9%3FasOf%3D2026-01-01"
+            ),
+            dated
+        );
+        assert_eq!(
+            launch("%2Fholdings%2Facme%2Fservices%2Flegal%2Fcitations%2Fc9"),
+            plain
+        );
+        assert_eq!(
+            launch(
+                "%2Fholdings%2Facme%2Fservices%2Flegal%2Fcitations%2Fc9%3FasOf%3D2026-02-30"
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            launch(
+                "%2Fholdings%2Facme%2Fservices%2Flegal%2Fcitations%2Fc9%3FasOf%3D2026-01-01%26asOf%3D2026-01-02"
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(follow(&plain, &plain), None);
+        assert_eq!(
+            follow(&plain, &dated).map(|nav| nav.citation),
+            Some(Some(("c9".to_owned(), "2026-01-01".to_owned())))
+        );
+        assert_eq!(
+            follow(&dated, &plain).map(|nav| nav.citation),
+            Some(Some(("c9".to_owned(), String::new())))
+        );
     }
 
     #[test]
@@ -3075,7 +4818,7 @@ mod tests {
         assert_eq!(mount.matches("Arc::new(http)").count(), 1);
         assert!(mount.contains("current.0 != key || current.1.is_none()"));
         let memo_at = mount.find("let mut port_memo = use_signal").expect("memo");
-        let signin_at = mount.find("Sign in required").expect("sign in view");
+        let signin_at = mount.rfind("sign_in_required(raw)").expect("sign in view");
         assert!(memo_at < signin_at);
     }
 
@@ -3266,20 +5009,35 @@ mod tests {
             );
         }
         for raw in [
-            "/legal/acme/compliance/k1/bogus",
-            "/legal/acme/compliance/k1/Overview",
-            "/legal/acme/compliance/k1?section=bogus",
             "/legal/acme/compliance/k1?section=overview&recordSection=overview",
             "/legal/acme/compliance/k1/overview?section=documents",
             "/legal/acme/compliance/has space",
             "/legal/other/compliance/k1",
-            "/holdings/acme/@record/services/legal/compliance/k1/bogus",
             "/holdings/acme/@record/services/legal/compliance/k1/overview?section=documents",
             "/holdings/other/@record/services/legal/compliance/k1/holds",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
                 Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for (raw, section) in [
+            ("/legal/acme/compliance/k1/bogus", "bogus"),
+            ("/legal/acme/compliance/k1/Overview", "Overview"),
+            ("/legal/acme/compliance/k1?section=bogus", "bogus"),
+            (
+                "/holdings/acme/@record/services/legal/compliance/k1/bogus",
+                "bogus",
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::BadSection(
+                    "compliance",
+                    "k1".to_owned(),
+                    section.to_owned()
+                )),
                 "{raw}"
             );
         }
@@ -3305,7 +5063,7 @@ mod tests {
                 kind: Some("compliance"),
                 record: Some("k1".to_owned()),
                 citation: None,
-                section: Some("holds"),
+                section: Some("holds".to_owned()),
             })
         );
         assert_eq!(
@@ -3375,21 +5133,36 @@ mod tests {
             );
         }
         for raw in [
-            "/legal/acme/license/l1/bogus",
-            "/legal/acme/license/l1/Overview",
-            "/legal/acme/license/l1?section=bogus",
             "/legal/acme/license/l1?section=overview&recordSection=overview",
             "/legal/acme/license/l1/overview?section=documents",
             "/legal/acme/license/has space",
             "/legal/other/license/l1",
             "/holdings/other/services/legal/license/l1",
-            "/holdings/acme/@record/services/legal/license/l1/bogus",
             "/holdings/acme/@record/services/legal/license/l1/overview?section=documents",
             "/holdings/other/@record/services/legal/license/l1/holds",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
                 Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for (raw, section) in [
+            ("/legal/acme/license/l1/bogus", "bogus"),
+            ("/legal/acme/license/l1/Overview", "Overview"),
+            ("/legal/acme/license/l1?section=bogus", "bogus"),
+            (
+                "/holdings/acme/@record/services/legal/license/l1/bogus",
+                "bogus",
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::BadSection(
+                    "license",
+                    "l1".to_owned(),
+                    section.to_owned()
+                )),
                 "{raw}"
             );
         }
@@ -3419,7 +5192,7 @@ mod tests {
                 kind: Some("license"),
                 record: Some("l1".to_owned()),
                 citation: None,
-                section: Some("holds"),
+                section: Some("holds".to_owned()),
             })
         );
         assert_eq!(
@@ -3550,8 +5323,6 @@ mod tests {
             Entry::Link(Link::Section("license", "l1".to_owned(), "overview"))
         );
         for raw in [
-            "/holdings/acme/services/legal/license/l1/bogus",
-            "/holdings/acme/services/legal/license/l1/Overview",
             "/holdings/acme/services/legal/license/l1/",
             "/holdings/acme/services/legal/license/l1/holds/extra",
             "/holdings/acme/services/legal/license/l1/holds?section=documents",
@@ -3587,7 +5358,7 @@ mod tests {
                 kind: Some("license"),
                 record: Some("l1".to_owned()),
                 citation: None,
-                section: Some("holds"),
+                section: Some("holds".to_owned()),
             })
         );
         let source = include_str!("legal.rs");
@@ -3604,6 +5375,257 @@ mod tests {
             mount.matches("entry_for(&stand.slug, raw_route(&stand.slug))").count(),
             1
         );
+    }
+
+    #[test]
+    fn contract_record_section_page_opens_typed_section_across_scopes_and_fails_closed() {
+        for section in erpx_legal_product_ui::RECORD_SECTIONS {
+            assert_eq!(
+                entry_for(
+                    "acme",
+                    Some(format!(
+                        "/holdings/acme/services/legal/contract/c1/{section}"
+                    ))
+                ),
+                Entry::Link(Link::Section("contract", "c1".to_owned(), section)),
+                "{section}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/@record/services/legal/contract/c1/holds",
+            "/holdings/acme/branches/main/services/legal/contract/c1/holds",
+            "/holdings/acme/departments/ops/services/legal/contract/c1/holds",
+            "/holdings/acme/branches/main/departments/ops/services/legal/contract/c1/holds",
+            "/holdings/acme/branches/main/@record/services/legal/contract/c1/holds",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/contract/c1/holds",
+            "/holdings/acme/services/legal/contract/c1/holds?recordSection=holds",
+            "/holdings/acme/services/legal/contract/c1/holds?section=holds",
+            "/legal/acme/contract/c1/holds",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Section("contract", "c1".to_owned(), "holds")),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/contract/c%2D1/%6Fverview".to_owned())
+            ),
+            Entry::Link(Link::Section("contract", "c-1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/c%6Fntract/c1/overview".to_owned())
+            ),
+            Entry::Link(Link::Section("contract", "c1".to_owned(), "overview"))
+        );
+        for raw in [
+            "/holdings/acme/services/legal/contract/c1/",
+            "/holdings/acme/services/legal/contract/c1/holds/extra",
+            "/holdings/acme/services/legal/contract/c1/holds?section=documents",
+            "/holdings/acme/services/legal/contract/c1/holds?recordSection=documents",
+            "/holdings/acme/services/legal/contract/c1/holds?section=holds&recordSection=holds",
+            "/holdings/other/services/legal/contract/c1/holds",
+            "/holdings/other/branches/main/services/legal/contract/c1/holds",
+            "/holdings/ACME/services/legal/contract/c1/holds",
+            "/holdings/acme/branches//services/legal/contract/c1/holds",
+            "/holdings/acme/branches/main%2Fevil/services/legal/contract/c1/holds",
+            "/holdings/acme/branches/../services/legal/contract/c1/holds",
+            "/holdings/acme/departments/ops/branches/main/services/legal/contract/c1/holds",
+            "/holdings/acme/bogus/services/legal/contract/c1/holds",
+            "/holdings/acme/services/legal/contract/c%2F1/holds",
+            "/holdings/acme/services/legal/contract/has%20space/holds",
+            "/holdings/acme/services/legal/contract/c%zz/holds",
+            "/holdings/acme/services/legal/contract/c1/ho%zzlds",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/services/legal/contract/{}/holds",
+                    "x".repeat(201)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        let sectioned = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/contract/c1/holds".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &sectioned),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("contract"),
+                record: Some("c1".to_owned()),
+                citation: None,
+                section: Some("holds".to_owned()),
+            })
+        );
+        let source = include_str!("legal.rs");
+        assert!(source.contains("KindSectionRecord(port.0, slug, kind, id, section)"));
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpLegalPort::new").expect("port");
+        let view = mount
+            .find("SectionView { port: view.clone(), slug: slug.clone(), kind: record_kind_now, id: id.clone(), section: sec.to_owned() }")
+            .expect("contract section view behind the gate");
+        assert!(gate_at < port && port < view);
+        assert_eq!(
+            mount.matches("entry_for(&stand.slug, raw_route(&stand.slug))").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn license_page_opens_kind_list_across_scopes_and_fails_closed_on_invalid_scope() {
+        for raw in [
+            "/holdings/acme/services/legal/license",
+            "/holdings/acme/@record/services/legal/license",
+            "/holdings/acme/branches/main/services/legal/license",
+            "/holdings/acme/branches/main/@record/services/legal/license",
+            "/holdings/acme/departments/ops/services/legal/license",
+            "/holdings/acme/departments/ops/@record/services/legal/license",
+            "/holdings/acme/branches/main/departments/ops/services/legal/license",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/license",
+            "/holdings/acme/branches/main/services/legal/l%69cense",
+            "/holdings/acme/services/legal/license?kind=matter",
+            "/holdings/acme/services/legal/license?tab=work",
+            "/legal/acme/license",
+            "/legal/acme?kind=license",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::KindList("license"),
+                "{raw}"
+            );
+        }
+        let listed = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/license".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &listed),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("license"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for raw in [
+            "/holdings/other/services/legal/license",
+            "/holdings/other/branches/main/services/legal/license",
+            "/holdings/ACME/services/legal/license",
+            "/holdings/acme/bogus/services/legal/license",
+            "/holdings/acme/branches/services/legal/license",
+            "/holdings/acme/branches//services/legal/license",
+            "/holdings/acme/branches/../services/legal/license",
+            "/holdings/acme/branches/main%2Fevil/services/legal/license",
+            "/holdings/acme/branches/main/departments/ops/branches/east/services/legal/license",
+            "/holdings/acme/departments/ops/branches/main/services/legal/license",
+            "/holdings/acme/services/legal/license/",
+            "/holdings/acme/services/legal/l%zzcense",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let source = include_str!("legal.rs");
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("Entry::KindList(kind) => *kind"));
+        assert!(mount.contains(
+            "KindsView { port: view.clone(), slug: slug.clone(), kind: kind_now }"
+        ));
+    }
+
+    #[test]
+    fn matter_page_opens_kind_list_across_scopes_and_fails_closed_on_invalid_scope() {
+        for raw in [
+            "/holdings/acme/services/legal/matter",
+            "/holdings/acme/@record/services/legal/matter",
+            "/holdings/acme/branches/main/services/legal/matter",
+            "/holdings/acme/branches/main/@record/services/legal/matter",
+            "/holdings/acme/departments/ops/services/legal/matter",
+            "/holdings/acme/departments/ops/@record/services/legal/matter",
+            "/holdings/acme/branches/main/departments/ops/services/legal/matter",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/matter",
+            "/holdings/acme/services/legal/m%61tter",
+            "/holdings/acme/services/legal/matter?kind=request",
+            "/holdings/acme/services/legal/matter?tab=work",
+            "/legal/acme/matter",
+            "/legal/acme?kind=matter",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::KindList("matter"),
+                "{raw}"
+            );
+        }
+        let listed = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/matter".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &listed),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("matter"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for raw in [
+            "/holdings/other/services/legal/matter",
+            "/holdings/other/branches/main/services/legal/matter",
+            "/holdings/ACME/services/legal/matter",
+            "/holdings/acme/bogus/services/legal/matter",
+            "/holdings/acme/branches/services/legal/matter",
+            "/holdings/acme/branches//services/legal/matter",
+            "/holdings/acme/branches/../services/legal/matter",
+            "/holdings/acme/branches/main%2Fevil/services/legal/matter",
+            "/holdings/acme/branches/main/departments/ops/branches/east/services/legal/matter",
+            "/holdings/acme/departments/ops/branches/main/services/legal/matter",
+            "/holdings/acme/services/legal/matter/",
+            "/holdings/acme/services/legal/m%zzatter",
+            "/holdings/acme/services/legal/m%69tter",
+            "/legal/other/matter",
+            "/legal/acme/matter/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let source = include_str!("legal.rs");
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("Entry::KindList(kind) => *kind"));
+        assert!(mount.contains(
+            "KindsView { port: view.clone(), slug: slug.clone(), kind: kind_now }"
+        ));
     }
 
     #[test]
@@ -3694,9 +5716,6 @@ mod tests {
             );
         }
         for raw in [
-            "/legal/acme/template/t1/bogus",
-            "/legal/acme/template/t1/Overview",
-            "/legal/acme/template/t1?section=bogus",
             "/legal/acme/template/t1?section=overview&recordSection=overview",
             "/legal/acme/template/t1/overview?section=documents",
             "/legal/acme/template/has space",
@@ -3716,8 +5735,6 @@ mod tests {
             "/legal/acme?record=t%5C1&kind=template",
             "/legal/acme?record=t\\1&kind=template",
             "/legal/other/template/t1/overview",
-            "/holdings/acme/services/legal/template/t1/bogus",
-            "/holdings/acme/services/legal/template/t1/Overview",
             "/holdings/acme/services/legal/template/t1/",
             "/holdings/acme/services/legal/template/t1/overview/extra",
             "/holdings/acme/services/legal/template/t1/overview?section=documents",
@@ -3771,7 +5788,7 @@ mod tests {
                 kind: Some("template"),
                 record: Some("t1".to_owned()),
                 citation: None,
-                section: Some("holds"),
+                section: Some("holds".to_owned()),
             })
         );
         assert_eq!(
@@ -3798,5 +5815,815 @@ mod tests {
         assert!(mount.contains("Entry::Link(Link::Template(_)) => \"template\""));
         assert!(mount.contains("legal-record-{tenant}-template-{id}"));
         assert!(mount.contains("\"template\" => rsx! {"));
+    }
+
+    #[test]
+    fn canonical_record_drawer_preserves_matching_list_and_section_on_open() {
+        let list = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/compliance".to_owned()),
+        );
+        assert_eq!(list, Entry::KindList("compliance"));
+        let sectioned = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/compliance/k1/overview".to_owned()),
+        );
+        assert_eq!(
+            drawer_for(&list, &sectioned),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("compliance"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            follow(&list, &sectioned).map(|nav| (nav.record, nav.section)),
+            Some((Some("k1".to_owned()), Some("overview".to_owned())))
+        );
+        let plain = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/license/l1".to_owned()),
+        );
+        let license_list = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/license".to_owned()),
+        );
+        assert_eq!(
+            drawer_for(&license_list, &plain),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("license"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            drawer_screen(
+                Screen::Requests,
+                "request",
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/services/legal/request/r1".to_owned())
+                )
+            ),
+            Some(FollowNav {
+                screen: Screen::Requests,
+                kind: Some("request"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            drawer_screen(
+                Screen::Contracts,
+                "compliance",
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/@record/services/legal/contract/c1/holds".to_owned())
+                )
+            ),
+            Some(FollowNav {
+                screen: Screen::Contracts,
+                kind: Some("contract"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            drawer_screen(
+                Screen::Matters,
+                "matter",
+                &Entry::Link(Link::Matter("m1".to_owned()))
+            ),
+            Some(FollowNav {
+                screen: Screen::Matters,
+                kind: Some("matter"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            drawer_screen(
+                Screen::Requests,
+                "request",
+                &Entry::Link(Link::Matter("m1".to_owned()))
+            ),
+            None
+        );
+        assert_eq!(
+            drawer_screen(
+                Screen::Home,
+                "request",
+                &Entry::Link(Link::Request("r1".to_owned()))
+            ),
+            None
+        );
+        assert_eq!(
+            drawer_screen(
+                Screen::Record,
+                "request",
+                &Entry::Link(Link::Request("r1".to_owned()))
+            ),
+            None
+        );
+        let open = drawer_for(&list, &sectioned);
+        let related = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/compliance/k2/overview".to_owned()),
+        );
+        assert_eq!(
+            drawer_next(&open, &sectioned, &related, Screen::Record, "compliance"),
+            open.clone()
+        );
+        assert_eq!(
+            drawer_next(&open, &sectioned, &plain, Screen::Record, "compliance"),
+            None
+        );
+        assert_eq!(
+            drawer_next(&open, &sectioned, &list, Screen::Record, "compliance"),
+            None
+        );
+        assert_eq!(
+            drawer_next(&None, &Entry::Nav, &plain, Screen::Requests, "request"),
+            None
+        );
+        assert_eq!(
+            drawer_next(&None, &Entry::Nav, &related, Screen::Kinds, "compliance"),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("compliance"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for (prev, next) in [
+            (Entry::Nav, sectioned.clone()),
+            (Entry::Nav, plain.clone()),
+            (list.clone(), Entry::Link(Link::Matter("m1".to_owned()))),
+            (
+                Entry::KindList("matter"),
+                Entry::Link(Link::Section("compliance", "k1".to_owned(), "overview")),
+            ),
+            (Entry::Screen(Screen::Mine), plain.clone()),
+            (Entry::Screen(Screen::Deadlines), sectioned.clone()),
+            (
+                Entry::KindList("request"),
+                Entry::Link(Link::Citation("c9".to_owned(), String::new())),
+            ),
+            (sectioned.clone(), list.clone()),
+            (sectioned.clone(), plain.clone()),
+            (list.clone(), list.clone()),
+            (list.clone(), Entry::Unavailable),
+            (Entry::Unavailable, plain.clone()),
+        ] {
+            assert_eq!(drawer_for(&prev, &next), None, "{prev:?} -> {next:?}");
+        }
+    }
+
+    #[test]
+    fn canonical_record_drawer_preserves_list_under_shared_drawer_and_restores_on_close() {
+        let source = include_str!("legal.rs");
+        assert!(source.contains("fn drawer_for(prev: &Entry, next: &Entry) -> Option<FollowNav>"));
+        assert!(source.contains("fn drawer_screen(screen: Screen, kind: &'static str, next: &Entry) -> Option<FollowNav>"));
+        assert!(source.contains("fn drawer_next("));
+        let prod_end = source.find("#[cfg(test)]").expect("tests");
+        assert!(!source[..prod_end].contains("Entry::Screen(Screen::Requests) => Some(FollowNav"));
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let mut drawer = use_signal(|| None::<FollowNav>);"));
+        assert!(mount.contains("let open_drawer = drawer.read().clone();"));
+        assert!(mount.contains("let live_screen = *screen.read();"));
+        assert!(mount.contains("let live_kind = *kind_pick.read();"));
+        assert!(mount.contains(
+            "drawer.set(drawer_next(&open_drawer, &prev, &effect_entry, live_screen, live_kind));"
+        ));
+        assert!(mount.contains("let drawer_back = drawer.read().clone();"));
+        assert!(mount.contains("let record_drawer = drawer_back.is_some() && open_record.is_some();"));
+        assert!(mount.contains("class: \"fx-backdrop\""));
+        assert!(mount.contains("class: \"fx-drawer\""));
+        assert!(mount.contains("role: \"dialog\""));
+        assert!(mount.contains("aria_modal: \"true\""));
+        assert!(mount.contains("NamedKey::Escape"));
+        assert!(mount.contains("drawer.set(None);"));
+        assert!(mount.contains("if let Some(s) = back_screen { screen.set(s); }"));
+        assert!(mount.contains("if let Some(k) = back_kind { kind_pick.set(k); }"));
+        assert!(mount.contains("section_pick.set(None);"));
+        assert!(mount.contains("autofocus: true"));
+        assert!(source.contains("fn trap_focus(reverse: bool)"));
+        assert!(mount.contains("id: DRAWER_ID"));
+        assert!(mount.contains("NamedKey::Tab"));
+        assert!(mount.contains("evt.prevent_default();"));
+        assert!(mount.contains("trap_focus(evt.modifiers().contains(Modifiers::SHIFT))"));
+        assert!(!mount.contains("drawer_return"));
+        assert!(!mount.contains("safe_nav_href"));
+        assert_eq!(mount.matches("\"Back to list\"").count(), 1);
+        assert_eq!(
+            mount
+                .matches("KindsView { port: view.clone(), slug: slug.clone(), kind: back_kind.unwrap_or(\"request\") }")
+                .count(),
+            1
+        );
+        let unavailable_at = mount.find("entry == Entry::Unavailable").expect("unavailable");
+        let drawer_at = mount.find("class: \"fx-drawer\"").expect("drawer");
+        let port_at = mount.find("HttpLegalPort::new").expect("scoped port");
+        assert!(unavailable_at < drawer_at);
+        assert!(port_at < drawer_at);
+    }
+
+    #[test]
+    fn drawer_back_drops_stale_record_across_company_and_kind_changes() {
+        let list = entry_for("acme", Some("/legal/acme/compliance".to_owned()));
+        let sectioned = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/compliance/k1/overview".to_owned()),
+        );
+        let open = drawer_for(&list, &sectioned);
+        let back = open.clone().expect("drawer back");
+        assert_eq!(
+            (back.record, back.citation, back.section),
+            (None, None, None)
+        );
+        let other_kind = entry_for("acme", Some("/legal/acme/license".to_owned()));
+        assert_eq!(other_kind, Entry::KindList("license"));
+        let nav = follow(&sectioned, &other_kind).expect("kind change nav");
+        assert_eq!(
+            (nav.kind, nav.record, nav.citation),
+            (Some("license"), None, None)
+        );
+        assert_eq!(
+            drawer_next(&open, &sectioned, &other_kind, Screen::Record, "compliance"),
+            None
+        );
+        let foreign = entry_for(
+            "northstar",
+            Some("/holdings/acme/@record/services/legal/compliance/k1/overview".to_owned()),
+        );
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(follow(&sectioned, &foreign), None);
+        assert_eq!(
+            drawer_next(&open, &sectioned, &foreign, Screen::Record, "compliance"),
+            None
+        );
+        let northstar_list = entry_for("northstar", Some("/legal/northstar/license".to_owned()));
+        let nav = follow(&sectioned, &northstar_list).expect("company change nav");
+        assert_eq!(
+            (nav.kind, nav.record, nav.citation),
+            (Some("license"), None, None)
+        );
+        let source = include_str!("legal.rs");
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("context.company().to_owned()"));
+        assert!(mount.contains("prev_company != effect_company"));
+        assert!(mount.contains("citation_id.set(None);"));
+        assert_eq!(mount.matches("record_id.set(None);").count(), 8);
+        assert_eq!(
+            mount
+                .matches("if let Some(k) = back_kind { record_kind.set(k); }")
+                .count(),
+            5
+        );
+    }
+
+    #[test]
+    fn privacy_record_section_page_opens_typed_section_across_scopes_and_fails_closed() {
+        for section in erpx_legal_product_ui::RECORD_SECTIONS {
+            assert_eq!(
+                entry_for(
+                    "acme",
+                    Some(format!("/holdings/acme/services/legal/privacy/p1/{section}"))
+                ),
+                Entry::Link(Link::Section("privacy", "p1".to_owned(), section)),
+                "{section}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/@record/services/legal/privacy/p1/holds",
+            "/holdings/acme/branches/main/services/legal/privacy/p1/holds",
+            "/holdings/acme/departments/ops/services/legal/privacy/p1/holds",
+            "/holdings/acme/branches/main/departments/ops/services/legal/privacy/p1/holds",
+            "/holdings/acme/branches/main/@record/services/legal/privacy/p1/holds",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/privacy/p1/holds",
+            "/holdings/acme/services/legal/privacy/p1/holds?recordSection=holds",
+            "/holdings/acme/services/legal/privacy/p1/holds?section=holds",
+            "/legal/acme/privacy/p1/holds",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Section("privacy", "p1".to_owned(), "holds")),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/privacy/p%2D1/%6Fverview".to_owned())
+            ),
+            Entry::Link(Link::Section("privacy", "p-1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/p%72ivacy/p1/overview".to_owned())
+            ),
+            Entry::Link(Link::Section("privacy", "p1".to_owned(), "overview"))
+        );
+        let plain = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/privacy/p1".to_owned()),
+        );
+        assert_eq!(plain, Entry::Link(Link::Kind("privacy", "p1".to_owned())));
+        for raw in [
+            "/holdings/acme/services/legal/privacy/p1/",
+            "/holdings/acme/services/legal/privacy/p1/holds/extra",
+            "/holdings/acme/services/legal/privacy/p1/holds?section=documents",
+            "/holdings/acme/services/legal/privacy/p1/holds?recordSection=documents",
+            "/holdings/acme/services/legal/privacy/p1/holds?section=holds&recordSection=holds",
+            "/holdings/other/services/legal/privacy/p1/holds",
+            "/holdings/other/branches/main/services/legal/privacy/p1/holds",
+            "/holdings/ACME/services/legal/privacy/p1/holds",
+            "/holdings/acme/branches//services/legal/privacy/p1/holds",
+            "/holdings/acme/branches/main%2Fevil/services/legal/privacy/p1/holds",
+            "/holdings/acme/branches/../services/legal/privacy/p1/holds",
+            "/holdings/acme/departments/ops/branches/main/services/legal/privacy/p1/holds",
+            "/holdings/acme/bogus/services/legal/privacy/p1/holds",
+            "/holdings/acme/services/legal/privacy/p%2F1/holds",
+            "/holdings/acme/services/legal/privacy/has%20space/holds",
+            "/holdings/acme/services/legal/privacy/p%zz/holds",
+            "/holdings/acme/services/legal/privacy/p1/ho%zzlds",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/services/legal/privacy/{}/holds",
+                    "x".repeat(201)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        let sectioned = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/privacy/p1/holds".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &sectioned),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("privacy"),
+                record: Some("p1".to_owned()),
+                citation: None,
+                section: Some("holds".to_owned()),
+            })
+        );
+        assert_eq!(
+            follow(&sectioned, &plain).map(|nav| nav.section),
+            Some(None)
+        );
+        let source = include_str!("legal.rs");
+        assert!(source.contains("KindSectionRecord(port.0, slug, kind, id, section)"));
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpLegalPort::new").expect("port");
+        let view = mount
+            .find("SectionView { port: view.clone(), slug: slug.clone(), kind: record_kind_now, id: id.clone(), section: sec.to_owned() }")
+            .expect("privacy section view behind the gate");
+        assert!(gate_at < port && port < view);
+        assert_eq!(
+            mount.matches("entry_for(&stand.slug, raw_route(&stand.slug))").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn invalid_section_routes_bind_typed_recovery_behind_the_gate() {
+        for (raw, kind, id, section) in [
+            (
+                "/legal/acme/request/r1/bogus",
+                "request",
+                "r1",
+                "bogus",
+            ),
+            (
+                "/legal/acme/compliance/k1/Overview",
+                "compliance",
+                "k1",
+                "Overview",
+            ),
+            (
+                "/legal/acme/license/l1?section=bogus",
+                "license",
+                "l1",
+                "bogus",
+            ),
+            (
+                "/legal/acme/template/t1/bogus",
+                "template",
+                "t1",
+                "bogus",
+            ),
+            (
+                "/legal/acme/template/t1?section=bogus",
+                "template",
+                "t1",
+                "bogus",
+            ),
+            (
+                "/holdings/acme/services/legal/template/t1/Overview",
+                "template",
+                "t1",
+                "Overview",
+            ),
+            (
+                "/holdings/acme/branches/main/services/legal/compliance/k1/bogus",
+                "compliance",
+                "k1",
+                "bogus",
+            ),
+            (
+                "/holdings/acme/branches/main/services/legal/compliance/k1/Overview",
+                "compliance",
+                "k1",
+                "Overview",
+            ),
+            (
+                "/holdings/acme/services/legal/license/l1/bogus",
+                "license",
+                "l1",
+                "bogus",
+            ),
+            (
+                "/holdings/acme/services/legal/license/l1/Overview",
+                "license",
+                "l1",
+                "Overview",
+            ),
+            (
+                "/holdings/acme/services/legal/contract/c1/bogus",
+                "contract",
+                "c1",
+                "bogus",
+            ),
+            (
+                "/holdings/acme/services/legal/contract/c1/Overview",
+                "contract",
+                "c1",
+                "Overview",
+            ),
+            (
+                "/holdings/acme/services/legal/privacy/p1/bogus",
+                "privacy",
+                "p1",
+                "bogus",
+            ),
+            (
+                "/holdings/acme/services/legal/privacy/p1/Overview",
+                "privacy",
+                "p1",
+                "Overview",
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::BadSection(
+                    kind,
+                    id.to_owned(),
+                    section.to_owned()
+                )),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/legal/other/request/r1/bogus",
+            "/holdings/other/services/legal/request/r1/bogus",
+            "/legal/acme/request/r1/bogus?section=holds",
+            "/legal/acme/request/r1?section=bogus&section=bogus",
+            "/legal/acme/request/r1?section=",
+            "/legal/acme/request/r1?section=%zz",
+            "/legal/acme/citations/c9/bogus",
+            "/legal/acme/request/r1/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let bad = entry_for("acme", Some("/legal/acme/request/r1/bogus".to_owned()));
+        assert_eq!(
+            follow(&Entry::Nav, &bad),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("request"),
+                record: Some("r1".to_owned()),
+                citation: None,
+                section: Some("bogus".to_owned()),
+            })
+        );
+        assert_eq!(
+            drawer_for(&Entry::KindList("request"), &bad),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("request"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        let source = include_str!("legal.rs");
+        assert!(source.contains("KindSectionRecord(port.0, slug, kind, id, section)"));
+        assert!(source.contains("ComplianceSectionRecord(port.0, slug, id, section)"));
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpLegalPort::new").expect("port");
+        for view in [
+            "SectionView { port: view.clone(), slug: slug.clone(), kind: record_kind_now, id: id.clone(), section: sec.to_owned() }",
+            "ComplianceSectionView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: sec.to_owned() }",
+        ] {
+            let at = mount.find(view).expect("section view behind the gate");
+            assert!(gate_at < port && port < at, "{view}");
+        }
+        assert!(mount.contains("Entry::Link(Link::BadSection(_, _, section)) => Some(section.clone())"));
+    }
+
+    #[test]
+    fn request_page_opens_kind_list_across_scopes_and_fails_closed_on_invalid_scope() {
+        for raw in [
+            "/holdings/acme/services/legal/request",
+            "/holdings/acme/@record/services/legal/request",
+            "/holdings/acme/branches/main/services/legal/request",
+            "/holdings/acme/branches/main/@record/services/legal/request",
+            "/holdings/acme/departments/ops/services/legal/request",
+            "/holdings/acme/departments/ops/@record/services/legal/request",
+            "/holdings/acme/branches/main/departments/ops/services/legal/request",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/request",
+            "/holdings/acme/branches/main/services/legal/requ%65st",
+            "/holdings/acme/services/legal/request?kind=matter",
+            "/holdings/acme/services/legal/request?tab=work",
+            "/legal/acme/request",
+            "/legal/acme?kind=request",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::KindList("request"),
+                "{raw}"
+            );
+        }
+        let listed = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/request".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &listed),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("request"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for raw in [
+            "/holdings/other/services/legal/request",
+            "/holdings/other/branches/main/services/legal/request",
+            "/holdings/ACME/services/legal/request",
+            "/holdings/acme/bogus/services/legal/request",
+            "/holdings/acme/branches/services/legal/request",
+            "/holdings/acme/branches//services/legal/request",
+            "/holdings/acme/branches/../services/legal/request",
+            "/holdings/acme/branches/main%2Fevil/services/legal/request",
+            "/holdings/acme/branches/main/departments/ops/branches/east/services/legal/request",
+            "/holdings/acme/departments/ops/branches/main/services/legal/request",
+            "/holdings/acme/services/legal/request/",
+            "/holdings/acme/services/legal/requ%zzst",
+            "/legal/other/request",
+            "/legal/acme/request/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn counsel_record_section_page_opens_typed_section_across_scopes_and_fails_closed() {
+        for section in erpx_legal_product_ui::RECORD_SECTIONS {
+            assert_eq!(
+                entry_for(
+                    "acme",
+                    Some(format!(
+                        "/holdings/acme/services/legal/counsel/c1/{section}"
+                    ))
+                ),
+                Entry::Link(Link::Section("counsel", "c1".to_owned(), section)),
+                "{section}"
+            );
+        }
+        for raw in [
+            "/legal/acme/counsel/c1/holds",
+            "/legal/acme/counsel/c1?section=holds",
+            "/legal/acme?record=c1&kind=counsel&section=holds",
+            "/holdings/acme/@record/services/legal/counsel/c1/holds",
+            "/holdings/acme/branches/main/services/legal/counsel/c1/holds",
+            "/holdings/acme/departments/ops/services/legal/counsel/c1/holds",
+            "/holdings/acme/branches/main/departments/ops/services/legal/counsel/c1/holds",
+            "/holdings/acme/branches/main/@record/services/legal/counsel/c1/holds",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/counsel/c1/holds",
+            "/holdings/acme/services/legal/counsel/c1/holds?recordSection=holds",
+            "/holdings/acme/services/legal/counsel/c1/holds?section=holds",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Section("counsel", "c1".to_owned(), "holds")),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/legal/acme/counsel/c1",
+            "/legal/acme?record=c1&kind=counsel",
+            "/holdings/acme/services/legal/counsel/c1",
+            "/holdings/acme/@record/services/legal/counsel/c1",
+            "/holdings/acme/services/legal/counsel/c1?tab=docs",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Kind("counsel", "c1".to_owned())),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/counsel/c%2D1/%6Fverview".to_owned())
+            ),
+            Entry::Link(Link::Section("counsel", "c-1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/c%6Funsel/c1/overview".to_owned())
+            ),
+            Entry::Link(Link::Section("counsel", "c1".to_owned(), "overview"))
+        );
+        for (raw, section) in [
+            ("/legal/acme/counsel/c1/bogus", "bogus"),
+            ("/legal/acme/counsel/c1/Overview", "Overview"),
+            ("/legal/acme/counsel/c1?section=bogus", "bogus"),
+            (
+                "/holdings/acme/services/legal/counsel/c1/bogus",
+                "bogus",
+            ),
+            (
+                "/holdings/acme/services/legal/counsel/c1/Overview",
+                "Overview",
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::BadSection(
+                    "counsel",
+                    "c1".to_owned(),
+                    section.to_owned()
+                )),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/services/legal/counsel/c1/",
+            "/holdings/acme/services/legal/counsel/c1/holds/extra",
+            "/holdings/acme/services/legal/counsel/c1/holds?section=documents",
+            "/holdings/acme/services/legal/counsel/c1/holds?recordSection=documents",
+            "/holdings/acme/services/legal/counsel/c1/holds?section=holds&recordSection=holds",
+            "/holdings/other/services/legal/counsel/c1/holds",
+            "/holdings/other/branches/main/services/legal/counsel/c1/holds",
+            "/holdings/ACME/services/legal/counsel/c1/holds",
+            "/legal/other/counsel/c1/holds",
+            "/holdings/acme/branches//services/legal/counsel/c1/holds",
+            "/holdings/acme/branches/main%2Fevil/services/legal/counsel/c1/holds",
+            "/holdings/acme/branches/../services/legal/counsel/c1/holds",
+            "/holdings/acme/departments/ops/branches/main/services/legal/counsel/c1/holds",
+            "/holdings/acme/bogus/services/legal/counsel/c1/holds",
+            "/holdings/acme/services/legal/counsel/c%2F1/holds",
+            "/holdings/acme/services/legal/counsel/has%20space/holds",
+            "/holdings/acme/services/legal/counsel/c%zz/holds",
+            "/holdings/acme/services/legal/counsel/c1/ho%zzlds",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let sectioned = entry_for(
+            "acme",
+            Some("/holdings/acme/services/legal/counsel/c1/holds".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &sectioned),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("counsel"),
+                record: Some("c1".to_owned()),
+                citation: None,
+                section: Some("holds".to_owned()),
+            })
+        );
+        let plain = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/counsel/c1".to_owned()),
+        );
+        assert_eq!(
+            follow(&sectioned, &plain).map(|nav| (nav.record, nav.section)),
+            Some((Some("c1".to_owned()), None))
+        );
+        assert_eq!(
+            drawer_for(&Entry::KindList("counsel"), &sectioned),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("counsel"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+    }
+
+    #[test]
+    fn template_record_alias_opens_drawer_over_matching_list_and_fails_closed() {
+        for raw in [
+            "/holdings/acme/services/legal/template/t1",
+            "/holdings/acme/@record/services/legal/template/t1",
+            "/holdings/acme/branches/main/@record/services/legal/template/t1",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/template/t1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Template("t1".to_owned())),
+                "{raw}"
+            );
+        }
+        let aliased = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/services/legal/template/t1".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &aliased),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("template"),
+                record: Some("t1".to_owned()),
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            drawer_for(&Entry::KindList("template"), &aliased),
+            Some(FollowNav {
+                screen: Screen::Kinds,
+                kind: Some("template"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for raw in [
+            "/holdings/other/@record/services/legal/template/t1",
+            "/holdings/ACME/@record/services/legal/template/t1",
+            "/holdings/acme/@record/bogus/services/legal/template/t1",
+            "/holdings/acme/@record/services/legal/template/t1/",
+            "/holdings/acme/@record/services/legal/template/has%20space",
+            "/holdings/acme/@record/services/legal/template/t%zz",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
     }
 }
