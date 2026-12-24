@@ -1845,6 +1845,14 @@ fn assignment_switch_root(props: SwitchProps) -> Element {
     }
 }
 
+fn course_record_switch_root(props: SwitchProps) -> Element {
+    if props.gate.load(Ordering::Relaxed) {
+        CourseRecord(props.second.0, "other".to_owned(), "c2".to_owned())
+    } else {
+        CourseRecord(props.first.0, "acme".to_owned(), "c1".to_owned())
+    }
+}
+
 struct Live {
     dom: VirtualDom,
     tree: Tree,
@@ -1853,11 +1861,15 @@ struct Live {
 
 impl Live {
     fn start(first: Fake, second: Fake) -> Self {
+        Self::start_with(assignment_switch_root, first, second)
+    }
+
+    fn start_with(root: fn(SwitchProps) -> Element, first: Fake, second: Fake) -> Self {
         install_converter();
         let gate = Arc::new(AtomicBool::new(false));
         let mut live = Self {
             dom: VirtualDom::new_with_props(
-                assignment_switch_root,
+                root,
                 SwitchProps {
                     first: Port(Arc::new(first)),
                     second: Port(Arc::new(second)),
@@ -2074,4 +2086,48 @@ fn deferred_old_session_write_resolving_after_scope_switch_never_presents() {
     assert_eq!(first_calls.load(Ordering::Relaxed), 1);
     assert!(live.showing("Learning service is unavailable."));
     assert!(!live.showing("STALE-OLD-SESSION-ERROR"));
+}
+
+#[test]
+fn denied_roles_drive_signed_out_other_holding_non_learner_and_allowed() {
+    let allowed = render(course_record_root, props(Fake::sample(), "c1"));
+    assert_has(&allowed, "Safety basics");
+    assert_has(&allowed, "Choose learner");
+    assert_has(&allowed, "Enroll learner");
+    assert_lacks(&allowed, "Sign-in required");
+
+    let signed_out = render(
+        course_record_root,
+        props(Fake::failing(LearnError::Unauthorized), "c1"),
+    );
+    assert_has(&signed_out, "Sign-in required");
+    assert_has(&signed_out, "session has expired");
+    assert_lacks(&signed_out, "Safety basics");
+    assert_lacks(&signed_out, "Choose learner");
+
+    let non_learner = render(course_record_root, props(Fake::denied_role(), "c1"));
+    assert_has(
+        &non_learner,
+        "Only a reviewer with write access can review this course.",
+    );
+    assert_has(
+        &non_learner,
+        "Only a reviewer with write access can enroll learners.",
+    );
+    assert_lacks(&non_learner, "Choose learner");
+    assert_lacks(&non_learner, "Enroll learner");
+    assert_lacks(&non_learner, "Sign-in required");
+
+    let mut live = Live::start_with(
+        course_record_switch_root,
+        Fake::sample(),
+        Fake::sample(),
+    );
+    assert!(live.showing("Safety basics"));
+    assert!(live.showing("Learn · acme"));
+    live.flip();
+    assert!(live.showing("Learn · other"));
+    assert!(live.showing("Privacy"));
+    assert!(!live.showing("Safety basics"));
+    assert!(!live.showing("Sign-in required"));
 }
