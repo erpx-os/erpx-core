@@ -2422,11 +2422,15 @@ it("charges only fresh linen above already-charged clean stock on issue", async 
     .bind(product).first("n");
 
   const within = await seedCharged();
+  const inventoryWithin = await balance(accounts.inventory);
+  const consumptionWithin = await balance(accounts.consumption);
   await cmd("linen.issue", {itemId:within.item,quantity:3,roomId},within.cleaner);
   expect(record(await snapshot(),"item",within.item).data).toMatchObject({clean:7,issued:3,laundry:0,lost:0,fresh:5});
   expect(await pool(within.item)).toMatchObject({fresh_units:5,deducted_units:9,legacy_deducted_units:9,version:2});
   expect(await stock(within.warehouse,within.product)).toMatchObject({quantity_milli:10000,value_minor:2000});
   expect(await ledger(within.product)).toBe(0);
+  expect((await balance(accounts.inventory)) - inventoryWithin).toBe(0);
+  expect((await balance(accounts.consumption)) - consumptionWithin).toBe(0);
 
   const excess = await seedCharged();
   const inventoryBefore = await balance(accounts.inventory);
@@ -2438,6 +2442,35 @@ it("charges only fresh linen above already-charged clean stock on issue", async 
   expect(await ledger(excess.product)).toBe(1);
   expect((await balance(accounts.inventory)) - inventoryBefore).toBe(-400);
   expect((await balance(accounts.consumption)) - consumptionBefore).toBe(400);
+
+  const shorted = await seedCharged();
+  const shortedInventory = await balance(accounts.inventory);
+  const shortedConsumption = await balance(accounts.consumption);
+  const shortedBefore = record(await snapshot(),"item",shorted.item);
+  await expect(cmd("linen.issue", {itemId:shorted.item,quantity:11,roomId},shorted.cleaner)).rejects.toMatchObject({code:"PMS_LINEN_SHORT"});
+  expect(record(await snapshot(),"item",shorted.item)).toEqual(shortedBefore);
+  expect(await pool(shorted.item)).toMatchObject({fresh_units:5,deducted_units:9,legacy_deducted_units:9,version:2});
+  expect(await stock(shorted.warehouse,shorted.product)).toMatchObject({quantity_milli:10000,value_minor:2000});
+  expect(await ledger(shorted.product)).toBe(0);
+  expect((await balance(accounts.inventory)) - shortedInventory).toBe(0);
+  expect((await balance(accounts.consumption)) - shortedConsumption).toBe(0);
+
+  const replayed = await seedCharged();
+  const replayInventory = await balance(accounts.inventory);
+  const replayConsumption = await balance(accounts.consumption);
+  const replayBase = await snapshot();
+  const issueBody = {propertyId, expectedVersion:replayBase.property.version, operation:"linen.issue", input:{itemId:replayed.item,quantity:7,roomId}};
+  const issueKey = key();
+  const firstIssue = await pmsCommand(db, replayed.cleaner, issueBody, issueKey);
+  const afterFirst = await snapshot();
+  expect(await pmsCommand(db, replayed.cleaner, issueBody, issueKey)).toEqual(firstIssue);
+  expect((await snapshot()).property.version).toBe(afterFirst.property.version);
+  expect(record(await snapshot(),"item",replayed.item).data).toMatchObject({clean:3,issued:7,laundry:0,lost:0,fresh:3});
+  expect(await pool(replayed.item)).toMatchObject({fresh_units:3,deducted_units:11,legacy_deducted_units:9,version:3});
+  expect(await stock(replayed.warehouse,replayed.product)).toMatchObject({quantity_milli:8000,value_minor:1600});
+  expect(await ledger(replayed.product)).toBe(1);
+  expect((await balance(accounts.inventory)) - replayInventory).toBe(-400);
+  expect((await balance(accounts.consumption)) - replayConsumption).toBe(400);
 });
 
 it("releases unused future room nights on early departure without duplicate revenue or checkout", async () => {
