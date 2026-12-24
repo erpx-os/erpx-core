@@ -31,7 +31,10 @@ use erpx_platform_shared_server::public::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub const SUBMIT_PERMISSION: &str = "workspace.submission.write";
 pub const SUBMIT_DESTINATION: &str = "workspace/submission";
@@ -281,6 +284,15 @@ fn receipt(
     })
 }
 
+fn approved_scope(
+    company: &CompanyId,
+    fields: &Option<BTreeSet<String>>,
+) -> Option<(String, BTreeSet<String>)> {
+    fields
+        .as_ref()
+        .map(|fields| (company.as_str().to_owned(), fields.clone()))
+}
+
 async fn gated_submit<P: FormPort>(
     port: &mut P,
     request: &WorkspaceFormSubmitRequest,
@@ -321,6 +333,7 @@ pub struct WorkspaceSubmissionHttpService {
     pub authorizer: Arc<HoldingWorkAuthorizer>,
     pub holding: HoldingId,
     pub company: CompanyId,
+    pub approved_fields: Option<BTreeSet<String>>,
     pub pool: Option<DatabasePool>,
 }
 
@@ -335,8 +348,14 @@ impl WorkspaceSubmissionHttpService {
             authorizer,
             holding,
             company,
+            approved_fields: None,
             pool: Some(pool),
         }
+    }
+
+    pub fn with_approved_fields(mut self, fields: BTreeSet<String>) -> Self {
+        self.approved_fields = Some(fields);
+        self
     }
 
     pub fn company_id(&self) -> &CompanyId {
@@ -444,6 +463,11 @@ impl WorkspaceSubmissionHttpService {
                             let form_id =
                                 prepared.request.form.form_id.clone().unwrap_or_default();
                             let mut port = PgWorkspaceForm::new(&mut *connection);
+                            if let Some((approval_company, approval_fields)) =
+                                approved_scope(&service.company, &service.approved_fields)
+                            {
+                                port = port.with_approved_fields(&approval_company, approval_fields);
+                            }
                             let validated = gated_submit(&mut port, &prepared.request).await.map_err(
                                 |error| match error {
                                     PgTransactionError::Business(error) => {
@@ -482,6 +506,7 @@ pub struct WorkspaceSubmissionRegistration {
     pub holding: HoldingId,
     pub company: CompanyId,
     pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub approved_fields: Option<BTreeSet<String>>,
     pub pool: DatabasePool,
 }
 
@@ -500,23 +525,34 @@ impl WorkspaceSubmissionRegistration {
             holding: holding_id,
             company,
             authorizer,
+            approved_fields: None,
             pool,
         }
+    }
+
+    pub fn with_approved_fields(mut self, fields: BTreeSet<String>) -> Self {
+        self.approved_fields = Some(fields);
+        self
     }
 
     pub fn into_target(self) -> Result<WorkspaceSubmissionHttpTarget, BusinessError> {
         if self.host.is_empty() || self.holding_slug.is_empty() {
             return Err(configuration());
         }
+        let service = WorkspaceSubmissionHttpService::new(
+            self.authorizer,
+            self.holding,
+            self.company,
+            self.pool,
+        );
+        let service = match self.approved_fields {
+            Some(fields) => service.with_approved_fields(fields),
+            None => service,
+        };
         Ok(WorkspaceSubmissionHttpTarget {
             host: self.host,
             holding_slug: self.holding_slug,
-            service: Arc::new(WorkspaceSubmissionHttpService::new(
-                self.authorizer,
-                self.holding,
-                self.company,
-                self.pool,
-            )),
+            service: Arc::new(service),
         })
     }
 }
@@ -813,6 +849,22 @@ mod tests {
         let error = validated_workspace(workspace("c2", true), &expected).unwrap_err();
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "WORKSPACE_SUBMISSION_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn approved_scope_passes_only_the_trusted_service_set() {
+        let company = CompanyId::new("c1").unwrap();
+        assert_eq!(approved_scope(&company, &None), None);
+        let (scope_company, scope_fields) =
+            approved_scope(&company, &Some(BTreeSet::new())).unwrap();
+        assert_eq!(scope_company, "c1");
+        assert!(scope_fields.is_empty());
+        let trusted: BTreeSet<String> = BTreeSet::from(["shift.note".to_owned()]);
+        let (scope_company, scope_fields) =
+            approved_scope(&company, &Some(trusted.clone())).unwrap();
+        assert_eq!(scope_company, company.as_str());
+        assert_eq!(scope_fields, trusted);
+        assert!(!scope_fields.contains("shift.hours"));
     }
 
     #[test]
