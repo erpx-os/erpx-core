@@ -891,3 +891,188 @@ async fn linen_excess_replay_posts_no_duplicate_gl_credit() {
     })
     .await;
 }
+
+async fn gl_counts_company(p: &review::Prepared, company: &str) -> (i64, i64, i64, i64) {
+    let pool = p.system.holdings[0].raw();
+    let journals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM finance_journals WHERE company_id=$1 AND source_type='pms'",
+    )
+    .bind(company)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let lines: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=$1 AND j.source_type='pms'",
+    )
+    .bind(company)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let postings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pms_postings p JOIN finance_journals j ON j.id=p.journal_id WHERE j.company_id=$1",
+    )
+    .bind(company)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let credit: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(l.credit_minor),0)::bigint FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=$1 AND j.source_type='pms' AND l.account_id='inventory'",
+    )
+    .bind(company)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (journals, lines, postings, credit)
+}
+
+async fn seed_linen_gl_other_company(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query(
+        "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-1','other-company','north','Riverside','2026-11-04','open',$1,1,'maker',1)",
+    )
+    .bind(linen_config())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('item-1','property-1','item',$1,1,1)",
+    )
+    .bind(
+        serde_json::json!({"name": "Towel", "kind": "linen", "productId": "prod-1", "warehouseId": "wh-1", "price": 500, "clean": 10, "issued": 2, "laundry": 2, "lost": 0})
+            .to_string(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pms_linen_pools(item_id,property_id,fresh_units,deducted_units,legacy_deducted_units,version,updated_at) VALUES('item-1','property-1',5,9,9,1,1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('other-company','company','other-company','Other Company',NULL,'other-company',NULL,'active'),('north','branch','north','North','other-company','other-company','north','active') ON CONFLICT(id) DO NOTHING;\
+         INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('wh-1','other-company','north','WH-1','Main warehouse');\
+         INSERT INTO commerce_products(id,company_id,sku,name,price_minor) VALUES('prod-1','other-company','TOWEL-1','Towel',500);\
+         INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor,version) VALUES('wh-1','prod-1',10000,5000,1);\
+         INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('chart','other-company','Chart','THB','fixture-a',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES('inventory','other-company','chart','130','Inventory','asset',0,0),('consumption','other-company','chart','500','Consumption','expense',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_periods(id,company_id,name,start_date,end_date,state,created_at) VALUES('period-2026-11','other-company','2026-11','2026-11-01','2026-11-30','open',0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn flip_linen_fixtures_to_company(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','company','Company',NULL,'company',NULL,'active') ON CONFLICT(id) DO NOTHING;\
+         UPDATE pms_properties SET company_id='company' WHERE id='property-1' AND company_id='other-company';\
+         UPDATE organization_nodes SET company_id='company' WHERE id='other-company' AND company_id='other-company';\
+         UPDATE organization_nodes SET company_id='company' WHERE id='north' AND company_id='other-company';\
+         UPDATE commerce_warehouses SET company_id='company' WHERE id='wh-1' AND company_id='other-company';\
+         UPDATE commerce_products SET company_id='company' WHERE id='prod-1' AND company_id='other-company';\
+         UPDATE finance_charts SET company_id='company' WHERE id='chart' AND company_id='other-company';\
+         UPDATE finance_accounts SET company_id='company' WHERE chart_id='chart' AND company_id='other-company';\
+         UPDATE finance_periods SET company_id='company' WHERE id='period-2026-11' AND company_id='other-company'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn assert_pms_write_does_not_leak(p: &review::Prepared) {
+    use sqlx::Acquire;
+    let pool = p.system.holdings[0].raw();
+    let mut conn = pool.acquire().await.unwrap();
+    {
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::query("SELECT set_config('erpx.pms_write','on',true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let inside: Option<String> =
+            sqlx::query_scalar("SELECT current_setting('erpx.pms_write',true)")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(inside.as_deref(), Some("on"));
+        tx.rollback().await.unwrap();
+    }
+    {
+        let mut tx = conn.begin().await.unwrap();
+        let after: Option<String> =
+            sqlx::query_scalar("SELECT current_setting('erpx.pms_write',true)")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_ne!(
+            after.as_deref(),
+            Some("on"),
+            "pms_write leaked across transactions: {after:?}"
+        );
+        let err = sqlx::query(
+            "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,source_type,created_by,created_at,updated_at) VALUES('lx744-leak-probe','company','chart','period-2026-11','LX744-LEAK-1','2026-11-04','THB','pms','fixture-a',0,0)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+        let db_err = err.as_database_error().expect("database error");
+        assert_eq!(db_err.code().as_deref(), Some("23514"), "{err}");
+        assert!(
+            db_err.message().contains("PMS_OWNER_WORKFLOW_REQUIRED"),
+            "{}",
+            db_err.message()
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn linen_cross_company_issue_denied_journals_unchanged_then_retry_posts_once() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_linen(&p).await;
+        seed_linen_gl_other_company(&p).await;
+        let addr = serve(router(&p)).await;
+        assert_eq!(linen_item(&p).await, (10, 2, 2, 0, 1));
+        assert_eq!(linen_pool(&p).await, (5, 9, 9));
+        assert_eq!(linen_stock(&p).await, (10_000, 5_000, 1));
+        assert_eq!(linen_property_version(&p).await, 1);
+        assert_eq!(linen_move_count(&p).await, 0);
+        assert_eq!(gl_counts_company(&p, "other-company").await, (0, 0, 0, 0));
+        assert_eq!(gl_counts_company(&p, "company").await, (0, 0, 0, 0));
+        let (status, denied) = linen_issue(addr, &p, "linen-gl-xcompany-001", 7, 1).await;
+        assert_eq!(status, 404, "{denied}");
+        assert_eq!(denied["error"]["code"], "PMS_NOT_FOUND", "{denied}");
+        assert_eq!(linen_item(&p).await, (10, 2, 2, 0, 1));
+        assert_eq!(linen_pool(&p).await, (5, 9, 9));
+        assert_eq!(linen_stock(&p).await, (10_000, 5_000, 1));
+        assert_eq!(linen_property_version(&p).await, 1);
+        assert_eq!(linen_move_count(&p).await, 0);
+        assert_eq!(gl_counts_company(&p, "other-company").await, (0, 0, 0, 0));
+        assert_eq!(gl_counts_company(&p, "company").await, (0, 0, 0, 0));
+        assert_eq!(key_counts(&p, "linen-gl-xcompany-001").await, (0, 0, 0));
+        assert_pms_write_does_not_leak(&p).await;
+        assert_eq!(gl_counts_company(&p, "company").await, (0, 0, 0, 0));
+        flip_linen_fixtures_to_company(&p).await;
+        let (status, issued) = linen_issue(addr, &p, "linen-gl-xcompany-001", 7, 1).await;
+        assert_eq!(status, 200, "{issued}");
+        let move_id = issued["data"]["id"].as_str().expect("move id").to_owned();
+        assert_eq!(linen_item(&p).await, (3, 9, 2, 0, 2));
+        assert_eq!(linen_pool(&p).await, (3, 11, 9));
+        assert_eq!(linen_stock(&p).await, (8_000, 4_000, 2));
+        assert_eq!(linen_move_count(&p).await, 1);
+        assert_eq!(key_counts(&p, "linen-gl-xcompany-001").await, (1, 1, 1));
+        assert_eq!(gl_counts_company(&p, "company").await, (1, 2, 1, 1_000));
+        assert_eq!(gl_counts_company(&p, "other-company").await, (0, 0, 0, 0));
+        let (status, replayed) = linen_issue(addr, &p, "linen-gl-xcompany-001", 7, 1).await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["id"], move_id.as_str(), "{replayed}");
+        assert_eq!(linen_stock(&p).await, (8_000, 4_000, 2));
+        assert_eq!(gl_counts_company(&p, "company").await, (1, 2, 1, 1_000));
+        assert_eq!(gl_counts_company(&p, "other-company").await, (0, 0, 0, 0));
+    })
+    .await;
+}
