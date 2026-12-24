@@ -104,7 +104,7 @@ use crate::graph_webhook::{
 use erpx_workflow_server::public::graph_run::PgGraphRunStore;
 #[cfg(feature = "existing-business")]
 use erpx_workflow_server::public::{
-    action_eligibility::InstalledActions, graph_action::owner_catalogue,
+    action_eligibility::InstalledActions, graph_action::owner_actions,
 };
 use axum::{
     Json, Router,
@@ -21839,16 +21839,7 @@ finance_payment_export_stub_targets.push(
                 ) else {
                     continue;
                 };
-                let installed = owner_catalogue()
-                    .map(|catalogue| {
-                        Arc::new(InstalledActions::new(
-                            catalogue
-                                .actions()
-                                .iter()
-                                .map(|action| (action.owner(), action.name().to_owned())),
-                        ))
-                    })
-                    .ok();
+                let installed = graph_publication_installed();
                 for company in companies {
                     let authorizer = Arc::new(
                         HoldingWorkAuthorizer::new(
@@ -30594,6 +30585,19 @@ fn graph_publication_companies<'a>(
     configured
         .get(holding_id)
         .filter(|companies| !companies.is_empty())
+}
+
+#[cfg(feature = "existing-business")]
+fn graph_publication_installed() -> Option<Arc<InstalledActions>> {
+    owner_actions()
+        .map(|actions| {
+            Arc::new(InstalledActions::new(
+                actions
+                    .iter()
+                    .map(|action| (action.owner(), action.name().to_owned())),
+            ))
+        })
+        .ok()
 }
 
 #[derive(Clone)]
