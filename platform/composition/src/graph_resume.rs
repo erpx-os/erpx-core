@@ -763,6 +763,36 @@ fn latest_iteration(joins: &[(String, u32, Vec<String>)], join_id: &str) -> Opti
         .max()
 }
 
+fn matching_iterations(
+    joins: &[(String, u32, Vec<String>)],
+    join_id: &str,
+    branches: &[String],
+) -> Vec<u32> {
+    let mut sorted = branches.to_vec();
+    sorted.sort();
+    let mut matching: Vec<u32> = joins
+        .iter()
+        .filter(|(node_id, _, expected)| node_id == join_id && expected == &sorted)
+        .map(|(_, iteration, _)| *iteration)
+        .collect();
+    matching.sort_unstable();
+    matching.dedup();
+    matching
+}
+
+fn epoch_fork_iteration(
+    joins: &[(String, u32, Vec<String>)],
+    join_id: &str,
+    branches: &[String],
+    highest_matching_stale: bool,
+) -> Option<u32> {
+    match matching_iterations(joins, join_id, branches).last() {
+        Some(highest) if !highest_matching_stale => Some(*highest),
+        Some(_) => latest_iteration(joins, join_id).and_then(|iteration| iteration.checked_add(1)),
+        None => pick_iteration(joins, join_id, branches),
+    }
+}
+
 fn join_scope_of(scope: &GraphRunScope, join_id: &str, iteration: u32) -> GraphJoinScope {
     GraphJoinScope {
         company: scope.company.clone(),
@@ -778,6 +808,7 @@ fn join_scope_of(scope: &GraphRunScope, join_id: &str, iteration: u32) -> GraphJ
 enum PersistErr {
     LeaseHeld,
     Stale,
+    EpochStale,
     StepConflict,
     Terminated,
     Denied,
@@ -806,15 +837,18 @@ fn persist_err(error: &Error) -> PersistErr {
             "GRAPH_RUN_LEASE_HELD" | "GRAPH_CHECKPOINT_LEASE_HELD" => PersistErr::LeaseHeld,
             "GRAPH_RUN_NOT_FOUND" => PersistErr::Missing,
             "GRAPH_CHECKPOINT_SCOPE_MISMATCH" => PersistErr::Denied,
-            "GRAPH_RUN_STEP_CONFLICT" | "GRAPH_JOIN_STEP_CONFLICT"
+            "GRAPH_RUN_STEP_CONFLICT"
+            | "GRAPH_JOIN_STEP_CONFLICT"
             | "GRAPH_CHECKPOINT_OUTPUT_INVALID" => PersistErr::StepConflict,
             "GRAPH_RUN_TERMINATED"
             | "GRAPH_CHECKPOINT_TERMINATED"
             | "GRAPH_JOIN_RUN_TERMINATED" => PersistErr::Terminated,
             "GRAPH_JOIN_LEASE_STALE"
             | "GRAPH_JOIN_REVISION_CONFLICT"
+            | "GRAPH_JOIN_RUN_NOT_RUNNING"
             | "GRAPH_JOIN_STEP_CURSOR_CONFLICT" => PersistErr::Stale,
-            "GRAPH_JOIN_RUN_NOT_FOUND" => PersistErr::Missing,
+            "GRAPH_JOIN_EPOCH_STALE" => PersistErr::EpochStale,
+            "GRAPH_JOIN_RUN_NOT_FOUND" | "GRAPH_MIGRATION_RUN_NOT_FOUND" => PersistErr::Missing,
             "GRAPH_JOIN_NOT_FOUND"
             | "GRAPH_JOIN_CONFLICT"
             | "GRAPH_JOIN_INPUT_INVALID"
@@ -825,6 +859,10 @@ fn persist_err(error: &Error) -> PersistErr {
             | "GRAPH_JOIN_TERMINATED"
             | "GRAPH_JOIN_STEP_INVALID"
             | "GRAPH_JOIN_ALREADY_JOINED"
+            | "GRAPH_JOIN_INVALID"
+            | "GRAPH_JOIN_BRANCH_RECEIVED"
+            | "GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED"
+            | "GRAPH_MIGRATION_SOURCE_INVALID"
             | "GRAPH_JOIN_SOURCE_INVALID" => PersistErr::Invalid,
             "GRAPH_RUN_LEASE_STALE"
             | "GRAPH_RUN_REVISION_CONFLICT"
@@ -1919,6 +1957,45 @@ async fn release(
     }
 }
 
+async fn require_join_cutover(pool: &PgPool, scope: &GraphRunScope) -> Result<(), Error> {
+    let joins = PgGraphJoinStore::new();
+    let mut tx = pool.begin().await?;
+    let checked = joins
+        .require_cutover_ready(&mut *tx, &join_scope_of(scope, "migration", 0))
+        .await;
+    let _ = tx.rollback().await;
+    checked
+}
+
+async fn probe_join_epoch_stale(
+    pool: &PgPool,
+    scope: &GraphRunScope,
+    join_id: &str,
+    scratch_iteration: u32,
+    branches: &[String],
+    owner_token: &str,
+    candidate_created_at: i64,
+) -> Result<bool, Error> {
+    let joins = PgGraphJoinStore::new();
+    let mut tx = pool.begin().await?;
+    let refs: Vec<&str> = branches.iter().map(String::as_str).collect();
+    let probed = joins
+        .fork(
+            &mut *tx,
+            &join_scope_of(scope, join_id, scratch_iteration),
+            owner_token,
+            &refs,
+            candidate_created_at,
+        )
+        .await;
+    let _ = tx.rollback().await;
+    match probed {
+        Ok(_) => Ok(false),
+        Err(error) if persist_err(&error) == PersistErr::EpochStale => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fail_join(
     pool: &PgPool,
@@ -1982,6 +2059,16 @@ async fn fail_join(
                 executed,
             ))
         }
+        PersistErr::EpochStale => {
+            release(pool, runs, scope, config).await?;
+            Ok(report(
+                scope,
+                ResumeKind::Stale,
+                node_id,
+                Some(run),
+                executed,
+            ))
+        }
         _ => {
             release(pool, runs, scope, config).await?;
             Err(error)
@@ -2040,6 +2127,27 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
         Acquired::Denied => return Ok(report(scope, ResumeKind::Denied, None, None, 0)),
         Acquired::Invalid => return Ok(report(scope, ResumeKind::Invalid, None, None, 0)),
     };
+    if let Err(error) = require_join_cutover(pool, scope).await {
+        return Ok(match persist_err(&error) {
+            PersistErr::Terminated => report(scope, ResumeKind::Terminal, None, Some(&run), 0),
+            PersistErr::LeaseHeld | PersistErr::Stale | PersistErr::EpochStale => {
+                report(scope, ResumeKind::Stale, None, Some(&run), 0)
+            }
+            PersistErr::Missing => report(scope, ResumeKind::Missing, None, Some(&run), 0),
+            PersistErr::Invalid => {
+                let _ = release(pool, runs, scope, config).await;
+                report(scope, ResumeKind::Invalid, None, Some(&run), 0)
+            }
+            PersistErr::Denied => {
+                let _ = release(pool, runs, scope, config).await;
+                report(scope, ResumeKind::Denied, None, Some(&run), 0)
+            }
+            _ => {
+                let _ = release(pool, runs, scope, config).await;
+                return Err(error);
+            }
+        });
+    }
     let mut executed = 0usize;
     loop {
         let planned = match plan(&run, &document) {
@@ -2277,7 +2385,45 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         )
                     })
                     .collect();
-                let Some(iteration) = pick_iteration(&projected, &join_id, &branches) else {
+                let mut highest_matching_stale = false;
+                if let Some(highest) = matching_iterations(&projected, &join_id, &branches).last()
+                {
+                    let candidate =
+                        existing
+                            .iter()
+                            .find(|join| join.node_id == join_id && join.iteration == *highest);
+                    let scratch = latest_iteration(&projected, &join_id)
+                        .and_then(|iteration| iteration.checked_add(1));
+                    match (candidate, scratch) {
+                        (Some(candidate), Some(scratch)) => {
+                            highest_matching_stale = probe_join_epoch_stale(
+                                pool,
+                                scope,
+                                &join_id,
+                                scratch,
+                                &branches,
+                                &config.owner_token,
+                                candidate.created_at,
+                            )
+                            .await
+                            .unwrap_or(false);
+                        }
+                        _ => {
+                            tx.rollback().await?;
+                            release(pool, runs, scope, config).await?;
+                            return Ok(report(
+                                scope,
+                                ResumeKind::Invalid,
+                                Some(node_id),
+                                Some(&run),
+                                executed,
+                            ));
+                        }
+                    }
+                }
+                let Some(iteration) =
+                    epoch_fork_iteration(&projected, &join_id, &branches, highest_matching_stale)
+                else {
                     tx.rollback().await?;
                     release(pool, runs, scope, config).await?;
                     return Ok(report(
@@ -2398,6 +2544,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                                 report(
                                     scope,
                                     ResumeKind::Denied,
+                                    Some(node_id),
+                                    Some(&run),
+                                    executed,
+                                )
+                            }
+                            PersistErr::EpochStale => {
+                                let _ = release(pool, runs, scope, config).await;
+                                report(
+                                    scope,
+                                    ResumeKind::Stale,
                                     Some(node_id),
                                     Some(&run),
                                     executed,
@@ -3033,7 +3189,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                                     executed,
                                 ));
                             }
-                            PersistErr::Propagate => {
+                            PersistErr::Propagate | PersistErr::EpochStale => {
                                 let _ = release(pool, runs, scope, config).await;
                                 return Err(error);
                             }
@@ -3191,6 +3347,39 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                     release(pool, runs, scope, config).await?;
                     return Ok(report(scope, kind, Some(node_id), Some(&run), executed));
                 };
+                if let Some(candidate) = existing
+                    .iter()
+                    .find(|join| join.node_id == node_id && join.iteration == iteration)
+                {
+                    let branches: Vec<String> = candidate.state.expected().to_vec();
+                    let created_at = candidate.created_at;
+                    if let Some(scratch) = latest_iteration(&projected, &node_id)
+                        .and_then(|iteration| iteration.checked_add(1))
+                    {
+                        let stale = probe_join_epoch_stale(
+                            pool,
+                            scope,
+                            &node_id,
+                            scratch,
+                            &branches,
+                            &config.owner_token,
+                            created_at,
+                        )
+                        .await
+                        .unwrap_or(false);
+                        if stale {
+                            tx.rollback().await?;
+                            release(pool, runs, scope, config).await?;
+                            return Ok(report(
+                                scope,
+                                ResumeKind::Stale,
+                                Some(node_id),
+                                Some(&run),
+                                executed,
+                            ));
+                        }
+                    }
+                }
                 let output = format!("joined:{node_id}:{iteration}:{revision}");
                 let key = step_key(scope, &node_id, run.checkpoint.steps().len());
                 match runs
@@ -3274,7 +3463,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                                     executed,
                                 ));
                             }
-                            PersistErr::Propagate => {
+                            PersistErr::Propagate | PersistErr::EpochStale => {
                                 let _ = release(pool, runs, scope, config).await;
                                 return Err(error);
                             }
@@ -3513,7 +3702,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                                             executed,
                                         ));
                                     }
-                                    PersistErr::Propagate => {
+                                    PersistErr::Propagate | PersistErr::EpochStale => {
                                         let _ = release(pool, runs, scope, config).await;
                                         return Err(error);
                                     }
@@ -3714,7 +3903,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                                             executed,
                                         ));
                                     }
-                                    PersistErr::Propagate => {
+                                    PersistErr::Propagate | PersistErr::EpochStale => {
                                         let _ = release(pool, runs, scope, config).await;
                                         return Err(error);
                                     }
