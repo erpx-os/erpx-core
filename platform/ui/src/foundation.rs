@@ -21558,18 +21558,88 @@ struct RoleSelected {
     href: String,
 }
 
+fn role_href_denied(href: &str) -> bool {
+    let key = |pair: &str| -> String {
+        let key = pair.split('=').next().unwrap_or(pair);
+        pct_decode(key)
+            .unwrap_or_else(|| key.to_owned())
+            .replace('+', " ")
+            .trim()
+            .trim_start_matches('?')
+            .trim()
+            .to_ascii_lowercase()
+    };
+    let mut current = href.to_owned();
+    for _ in 0..4 {
+        if current
+            .split(['&', ';', '?', '#'])
+            .filter(|pair| !pair.is_empty())
+            .any(|pair| {
+                matches!(
+                    key(pair).as_str(),
+                    "access_token"
+                        | "access-token"
+                        | "accesstoken"
+                        | "actor"
+                        | "actor_id"
+                        | "actorid"
+                        | "assignment"
+                        | "assignment_id"
+                        | "assignmentid"
+                        | "api-key"
+                        | "api_key"
+                        | "apikey"
+                        | "company"
+                        | "company_id"
+                        | "companyid"
+                        | "error"
+                        | "principal"
+                        | "principalid"
+                        | "refresh-token"
+                        | "refresh_token"
+                        | "refreshtoken"
+                        | "role"
+                        | "secret"
+                        | "session-id"
+                        | "session_id"
+                        | "sessionid"
+                        | "subject"
+                        | "tenant"
+                        | "tenantid"
+                        | "token"
+                        | "user"
+                        | "user_id"
+                        | "userid"
+                )
+            })
+        {
+            return true;
+        }
+        let Some(decoded) = pct_decode(&current) else {
+            break;
+        };
+        if decoded == current {
+            break;
+        }
+        current = decoded;
+    }
+    false
+}
+
 fn role_option_ok(option: &RoleOption) -> bool {
-    !option.id.trim().is_empty()
+    option.version > 0
+        && !option.id.trim().is_empty()
         && option.id.chars().count() <= crate::MAX_NAV_TEXT
         && !option.label.trim().is_empty()
         && option.label.chars().count() <= crate::MAX_NAV_TEXT
         && crate::safe_nav_href(&option.href)
+        && !role_href_denied(&option.href)
 }
 
 fn role_options_revoked(list: &RoleList, company: &str) -> bool {
     !list.valid
-        || list.company.trim().is_empty()
-        || company.trim().is_empty()
+        || !role_entry_company_ok(&list.company)
+        || !role_entry_company_ok(company)
         || list.company != company
 }
 
@@ -21577,11 +21647,13 @@ fn role_visible_options(list: &RoleList, company: &str) -> Vec<RoleOption> {
     if role_options_revoked(list, company) {
         return Vec::new();
     }
-    list.options
-        .iter()
-        .filter(|option| role_option_ok(option))
-        .cloned()
-        .collect()
+    role_stamp_options(
+        list.options
+            .iter()
+            .filter(|option| role_option_ok(option))
+            .cloned()
+            .collect(),
+    )
 }
 
 fn role_pick_still_valid(
@@ -21631,6 +21703,18 @@ impl std::error::Error for RoleError {}
 trait RolePort: Send + Sync {
     fn list(&self) -> Result<RoleList, RoleError>;
     fn select(&self, id: &str, version: i64, revision: i64) -> Result<RoleSelected, RoleError>;
+    fn list_for(&self, _company: &str) -> Result<RoleList, RoleError> {
+        self.list()
+    }
+    fn select_for(
+        &self,
+        _company: &str,
+        id: &str,
+        version: i64,
+        revision: i64,
+    ) -> Result<RoleSelected, RoleError> {
+        self.select(id, version, revision)
+    }
 }
 
 #[derive(Clone)]
@@ -21675,7 +21759,11 @@ impl<T: erpx_client::Transport> HttpRolePort<T> {
         )
     }
 
-    fn send_headers(&self, mutation: bool) -> Vec<(String, String)> {
+    fn send_headers_for(
+        &self,
+        mutation: bool,
+        company: Option<&str>,
+    ) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self
             .headers
             .iter()
@@ -21689,14 +21777,18 @@ impl<T: erpx_client::Transport> HttpRolePort<T> {
             .cloned()
             .collect();
         out.push(("accept".to_owned(), "application/json".to_owned()));
-        if !self.company.is_empty() {
+        let company = match company {
+            Some(company) if !company.is_empty() => company,
+            _ => &self.company,
+        };
+        if !company.is_empty() {
             out.push((
                 "x-erpx-context-company".to_owned(),
-                self.company.clone(),
+                company.to_owned(),
             ));
             out.push((
                 "x-erpx-requested-company".to_owned(),
-                self.company.clone(),
+                company.to_owned(),
             ));
         }
         if mutation {
@@ -21711,28 +21803,70 @@ impl<T: erpx_client::Transport> HttpRolePort<T> {
 
 impl<T: erpx_client::Transport + Send + Sync> RolePort for HttpRolePort<T> {
     fn list(&self) -> Result<RoleList, RoleError> {
+        self.list_for("")
+    }
+
+    fn list_for(&self, company: &str) -> Result<RoleList, RoleError> {
         if self.slug.is_empty() {
             return Err(RoleError::Malformed("holding slug is required".into()));
         }
+        let company = if company.is_empty() {
+            &self.company
+        } else {
+            company
+        };
+        if !role_entry_company_ok(company) {
+            return Err(RoleError::Malformed("company is required".into()));
+        }
         let reply = self
             .transport
-            .get(&self.url(), &self.send_headers(false))
+            .get(&self.url(), &self.send_headers_for(false, Some(company)))
             .map_err(RoleError::Transport)?;
         if !(200..300).contains(&reply.status) {
             return Err(role_fail(reply.status, &reply.body));
         }
-        parse_role_list(&reply.body)
+        parse_role_list(&reply.body, company)
     }
 
     fn select(&self, id: &str, version: i64, revision: i64) -> Result<RoleSelected, RoleError> {
+        self.select_for("", id, version, revision)
+    }
+
+    fn select_for(
+        &self,
+        company: &str,
+        id: &str,
+        version: i64,
+        revision: i64,
+    ) -> Result<RoleSelected, RoleError> {
         if self.slug.is_empty() {
             return Err(RoleError::Malformed("holding slug is required".into()));
+        }
+        let company = if company.is_empty() {
+            &self.company
+        } else {
+            company
+        };
+        if !role_entry_company_ok(company) {
+            return Err(RoleError::Malformed("company is required".into()));
+        }
+        if id.is_empty()
+            || id.trim() != id
+            || id.chars().count() > crate::MAX_NAV_TEXT
+            || id.chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\'))
+            || version <= 0
+            || revision < 0
+        {
+            return Err(RoleError::Malformed(
+                "assignment selection is malformed".into(),
+            ));
         }
         let reply = self
             .transport
             .post(
                 &self.url(),
-                &self.send_headers(true),
+                &self.send_headers_for(true, Some(company)),
                 &role_body(id, version, revision),
             )
             .map_err(RoleError::Transport)?;
@@ -21742,7 +21876,7 @@ impl<T: erpx_client::Transport + Send + Sync> RolePort for HttpRolePort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(role_fail(reply.status, &reply.body));
         }
-        parse_role_selected(&reply.body)
+        parse_role_selected(&reply.body, id, company)
     }
 }
 
@@ -22074,6 +22208,129 @@ fn role_next() -> String {
     "/".to_owned()
 }
 
+fn role_choice_route_open() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|window| window.location().pathname().ok())
+            .is_some_and(|path| path == "/choose-work-role")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        setting("ERPX_APPS_ROUTE")
+            .map(|raw| raw.split(['?', '#']).next().unwrap_or_default() == "/choose-work-role")
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RoleChoiceEntry {
+    Absent,
+    Denied,
+    Ready {
+        company: String,
+        next: String,
+        changed: bool,
+    },
+}
+
+fn role_entry_company_ok(company: &str) -> bool {
+    !company.is_empty()
+        && company.chars().count() <= 128
+        && !company.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+fn role_entry_next_ok(slug: &str, next: &str) -> bool {
+    if next.chars().count() > 2000
+        || next.chars().any(|ch| (ch as u32) <= 0x20)
+        || !crate::front_access::valid_return_path(next)
+        || !crate::safe_nav_href(next)
+    {
+        return false;
+    }
+    let path = next.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = path.split('/');
+    if parts.next() != Some("") || parts.next() != Some("holdings") {
+        return false;
+    }
+    let Some(holding) = parts.next() else {
+        return false;
+    };
+    let Some(holding) = pct_decode(holding) else {
+        return false;
+    };
+    if holding.is_empty() || holding == "." || holding == ".." {
+        return false;
+    }
+    if !slug.is_empty() && holding != slug {
+        return false;
+    }
+    for segment in parts {
+        match pct_decode(segment) {
+            Some(segment) if segment != "." && segment != ".." => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn role_choice_entry(slug: &str, raw: Option<&str>) -> RoleChoiceEntry {
+    let Some(raw) = raw else {
+        return RoleChoiceEntry::Absent;
+    };
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    if path != "/choose-work-role" {
+        return RoleChoiceEntry::Absent;
+    }
+    let Some(query) = query else {
+        return RoleChoiceEntry::Denied;
+    };
+    if !crate::front_access::valid_return_path(raw) {
+        return RoleChoiceEntry::Denied;
+    }
+    let mut company: Option<String> = None;
+    let mut next: Option<String> = None;
+    let mut notice: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        let decoded_name = decode_part(name);
+        let slot = match decoded_name.as_str() {
+            "companyId" => &mut company,
+            "next" => &mut next,
+            "notice" => &mut notice,
+            _ => continue,
+        };
+        if slot.is_some() {
+            return RoleChoiceEntry::Denied;
+        }
+        let Some(value) = pct_decode(value) else {
+            return RoleChoiceEntry::Denied;
+        };
+        *slot = Some(value);
+    }
+    let (Some(company), Some(next)) = (company, next) else {
+        return RoleChoiceEntry::Denied;
+    };
+    if !role_entry_company_ok(&company) || !role_entry_next_ok(slug, &next) {
+        return RoleChoiceEntry::Denied;
+    }
+    RoleChoiceEntry::Ready {
+        company,
+        next,
+        changed: notice.as_deref() == Some("access-changed"),
+    }
+}
+
 fn role_data(body: &str) -> Result<RoleVal, RoleError> {
     let root = role_root(body)?;
     role_get(&root, "data")
@@ -22081,7 +22338,60 @@ fn role_data(body: &str) -> Result<RoleVal, RoleError> {
         .ok_or_else(|| RoleError::Malformed("missing data".into()))
 }
 
-fn parse_role_list(body: &str) -> Result<RoleList, RoleError> {
+fn role_stamp_options(options: Vec<RoleOption>) -> Vec<RoleOption> {
+    let mut kept: Vec<RoleOption> = Vec::new();
+    let mut conflict: Vec<(String, i64)> = Vec::new();
+    for option in options {
+        let stamp = (option.id.clone(), option.version);
+        if conflict.contains(&stamp) {
+            continue;
+        }
+        match kept
+            .iter()
+            .position(|row| row.id == option.id && row.version == option.version)
+        {
+            Some(index) if kept[index] == option => {}
+            Some(_) => conflict.push(stamp),
+            None => kept.push(option),
+        }
+    }
+    kept.retain(|row| !conflict.contains(&(row.id.clone(), row.version)));
+    kept
+}
+
+fn role_href_branch(href: &str) -> Option<String> {
+    let path = href.split(['?', '#']).next().unwrap_or(href);
+    let mut segments = path.split('/');
+    while let Some(segment) = segments.next() {
+        if segment == "branches" {
+            return segments
+                .next()
+                .map(|segment| pct_decode(segment).unwrap_or_default());
+        }
+    }
+    None
+}
+
+fn role_option_company_ok(row: &RoleVal, company: &str) -> bool {
+    match role_get(row, "companyId") {
+        None => true,
+        Some(RoleVal::Text(value)) => value == company,
+        Some(_) => false,
+    }
+}
+
+fn role_option_branch_ok(row: &RoleVal, href: &str) -> bool {
+    match role_get(row, "branchSlug") {
+        None => role_href_branch(href).is_none(),
+        Some(RoleVal::Nil) => role_href_branch(href).is_none(),
+        Some(RoleVal::Text(slug)) if !slug.is_empty() => {
+            role_href_branch(href).as_deref() == Some(slug.as_str())
+        }
+        Some(_) => false,
+    }
+}
+
+fn parse_role_list(body: &str, company: &str) -> Result<RoleList, RoleError> {
     let data = role_data(body)?;
     let mut options = Vec::new();
     if let Some(RoleVal::List(rows)) = role_get(&data, "options") {
@@ -22090,32 +22400,82 @@ fn parse_role_list(body: &str) -> Result<RoleList, RoleError> {
             if id.is_empty() {
                 continue;
             }
+            let href = role_text(row, "href");
+            if !role_option_company_ok(row, company) || !role_option_branch_ok(row, &href) {
+                continue;
+            }
             options.push(RoleOption {
                 id,
                 version: role_num(row, "version"),
                 label: role_text(row, "label"),
-                href: role_text(row, "href"),
+                href,
             });
+        }
+    }
+    let options = role_stamp_options(options);
+    let valid = matches!(role_get(&data, "valid"), Some(RoleVal::Flag(true)));
+    let list_company = role_text(&data, "companyId");
+    let selected_version = role_num(&data, "assignmentVersion");
+    let mut selected = match role_get(&data, "assignmentId") {
+        Some(RoleVal::Text(value)) => Some(value.clone()),
+        _ => None,
+    };
+    if selected.is_some() {
+        let kept = valid
+            && list_company == company
+            && role_entry_company_ok(&list_company)
+            && options.iter().any(|option| {
+                selected.as_deref() == Some(option.id.as_str())
+                    && option.version == selected_version
+                    && role_option_ok(option)
+            });
+        if !kept {
+            selected = None;
         }
     }
     Ok(RoleList {
         options,
         revision: role_num(&data, "revision"),
-        selected: match role_get(&data, "assignmentId") {
-            Some(RoleVal::Text(value)) => Some(value.clone()),
-            _ => None,
-        },
-        valid: matches!(role_get(&data, "valid"), Some(RoleVal::Flag(true))),
-        company: role_text(&data, "companyId"),
+        selected,
+        valid,
+        company: list_company,
     })
 }
 
-fn parse_role_selected(body: &str) -> Result<RoleSelected, RoleError> {
+fn parse_role_selected(
+    body: &str,
+    expected: &str,
+    company: &str,
+) -> Result<RoleSelected, RoleError> {
     let data = role_data(body)?;
+    let id = role_text(&data, "assignmentId");
+    if id != expected || id.is_empty() {
+        return Err(RoleError::Malformed(
+            "selected assignment mismatch".into(),
+        ));
+    }
+    if !role_entry_company_ok(company) || role_text(&data, "companyId") != company {
+        return Err(RoleError::Malformed("selected company mismatch".into()));
+    }
+    if !matches!(
+        role_get(&data, "appliesToWorkspace"),
+        Some(RoleVal::Flag(true))
+    ) {
+        return Err(RoleError::Malformed(
+            "selected role does not apply".into(),
+        ));
+    }
+    let href = role_text(&data, "href");
+    if !crate::safe_nav_href(&href) || role_href_denied(&href) {
+        return Err(RoleError::Malformed("selected href is unsafe".into()));
+    }
+    if role_get(&data, "branchSlug").is_some() && !role_option_branch_ok(&data, &href) {
+        return Err(RoleError::Malformed("selected branch mismatch".into()));
+    }
     Ok(RoleSelected {
-        id: role_text(&data, "assignmentId"),
+        id,
         revision: role_num(&data, "revision"),
-        href: role_text(&data, "href"),
+        href,
     })
 }
 
@@ -22591,6 +22951,7 @@ enum AppsScreen {
     RoleConfirm,
     WorkspaceChoice,
     StaffTasks,
+    StaffTaskRecord,
 }
 
 fn apps_id(text: &str) -> Option<String> {
@@ -22617,6 +22978,7 @@ enum AppsLink {
     Handbook(String),
     Executive(String),
     Plan(String),
+    StaffTask(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22641,11 +23003,118 @@ fn apps_clean_id(text: &str) -> Option<String> {
     .then(|| text.to_owned())
 }
 
+fn apps_staff_task_secret_present(raw: &str) -> bool {
+    fn secret_in(params: &str) -> bool {
+        params
+            .split(|ch| ch == '&' || ch == ';')
+            .filter(|pair| !pair.is_empty())
+            .any(|pair| {
+                let key = pair.split('=').next().unwrap_or(pair);
+                pct_decode(&key.replace('+', " ")).is_some_and(|decoded| {
+                    let name = decoded.trim().trim_start_matches('?');
+                    name.eq_ignore_ascii_case("token") || name.eq_ignore_ascii_case("error")
+                })
+            })
+    }
+    let (path, fragment) = match raw.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment)),
+        None => (raw, None),
+    };
+    if let Some((_, query)) = path.split_once('?') {
+        if secret_in(query) {
+            return true;
+        }
+    }
+    if let Some(fragment) = fragment {
+        let params = match fragment.split_once('?') {
+            Some((_, query)) => query,
+            None => fragment.strip_prefix('/').unwrap_or(fragment),
+        };
+        if secret_in(params) {
+            return true;
+        }
+    }
+    false
+}
+
+fn apps_staff_task_entry(slug: &str, raw: &str) -> AppsEntry {
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[1] != "holdings" || parts[3] != "projects-routines" {
+        return AppsEntry::Nav;
+    }
+    if slug.is_empty() || pct_decode(parts[2]).as_deref() != Some(slug) {
+        return AppsEntry::Unavailable;
+    }
+    if parts.len() == 4 || pct_decode(parts[4]).as_deref() != Some("tasks") || parts.len() == 5 {
+        return AppsEntry::Nav;
+    }
+    if parts.len() > 7
+        || !crate::front_access::valid_return_path(raw)
+        || apps_staff_task_secret_present(raw)
+    {
+        return AppsEntry::Unavailable;
+    }
+    let Some(id) = pct_decode(parts[5]) else {
+        return AppsEntry::Unavailable;
+    };
+    if id == "new"
+        || id.is_empty()
+        || id.trim() != id
+        || id == "."
+        || id == ".."
+        || id.chars().count() > 180
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains('%')
+        || id.chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return AppsEntry::Unavailable;
+    }
+    if parts.len() == 7 && pct_decode(parts[6]).as_deref() != Some("overview") {
+        return AppsEntry::Unavailable;
+    }
+    let mut seen = false;
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let Some(key) = pct_decode(raw_key) else {
+                return AppsEntry::Unavailable;
+            };
+            if key != "recordSection" && key != "section" {
+                continue;
+            }
+            if seen {
+                return AppsEntry::Unavailable;
+            }
+            seen = true;
+            let Some(value) = pct_decode(raw_value) else {
+                return AppsEntry::Unavailable;
+            };
+            if value != "overview" && value != "record" {
+                return AppsEntry::Unavailable;
+            }
+        }
+    }
+    AppsEntry::Link(AppsLink::StaffTask(id))
+}
+
 fn apps_entry(slug: &str, raw: Option<String>) -> AppsEntry {
     let Some(raw) = raw else {
         return AppsEntry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("/holdings/") {
+        return apps_staff_task_entry(slug, &raw);
+    }
     if !path.starts_with("/apps/") {
         return AppsEntry::Nav;
     }
@@ -22808,6 +23277,126 @@ fn apps_entry_fails_closed_on_unscoped_or_malformed_typed_links() {
     );
     assert_eq!(
         apps_entry("acme", Some("/apps/acme/conversation/../r1".to_owned())),
+        AppsEntry::Unavailable
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_seeds_staff_task_record_from_canonical_holdings_links() {
+    let base = "/holdings/acme/projects-routines/tasks/t1";
+    for raw in [
+        base.to_owned(),
+        format!("{base}/overview"),
+        format!("{base}?recordSection=overview"),
+        format!("{base}?recordSection=record"),
+        format!("{base}?section=overview"),
+        format!("{base}?section=record"),
+        format!("{base}/overview?recordSection=overview"),
+        "/holdings/%61cme/projects-routines/%74asks/t1/over%76iew".to_owned(),
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.clone())),
+            AppsEntry::Link(AppsLink::StaffTask("t1".to_owned())),
+            "canonical staff task link must seed the record: {raw}"
+        );
+    }
+    assert_eq!(
+        apps_entry(
+            "acme",
+            Some("/holdings/acme/projects-routines/tasks/a%3Fb".to_owned())
+        ),
+        AppsEntry::Link(AppsLink::StaffTask("a?b".to_owned()))
+    );
+    assert_eq!(
+        apps_entry(
+            "acme",
+            Some("/holdings/acme/projects-routines/tasks/a%23b".to_owned())
+        ),
+        AppsEntry::Link(AppsLink::StaffTask("a#b".to_owned()))
+    );
+    assert_eq!(
+        apps_entry(
+            "acme",
+            Some("/holdings/acme/projects-routines/tasks/caf%C3%A9".to_owned())
+        ),
+        AppsEntry::Link(AppsLink::StaffTask("café".to_owned()))
+    );
+    assert_eq!(
+        apps_entry(
+            "acme",
+            Some("/holdings/acme/projects-routines/tasks/t%401".to_owned())
+        ),
+        AppsEntry::Link(AppsLink::StaffTask("t@1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/holdings/acme/finance/journals".to_owned())),
+        AppsEntry::Nav
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/holdings/acme/projects-routines".to_owned())),
+        AppsEntry::Nav
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/holdings/acme/projects-routines/tasks".to_owned())),
+        AppsEntry::Nav
+    );
+    assert_eq!(
+        apps_entry(
+            "acme",
+            Some("/holdings/acme/projects-routines/operations/op1".to_owned())
+        ),
+        AppsEntry::Nav
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_staff_task_links_fail_closed_without_nav_bypass() {
+    let base = "/holdings/acme/projects-routines/tasks/t1";
+    for raw in [
+        "/holdings/other/projects-routines/tasks/t1".to_owned(),
+        "/holdings/%6fther/projects-routines/tasks/t1".to_owned(),
+        "/holdings//projects-routines/tasks/t1".to_owned(),
+        format!("{base}/"),
+        "/holdings/acme/projects-routines/tasks/new".to_owned(),
+        "/holdings/acme/projects-routines/tasks/%6eew".to_owned(),
+        format!("{base}/new"),
+        format!("{base}/history"),
+        format!("{base}/Overview"),
+        format!("{base}/overview/extra"),
+        "/holdings/acme/projects-routines/tasks/has space".to_owned(),
+        format!("/holdings/acme/projects-routines/tasks/a%2Fb"),
+        format!("/holdings/acme/projects-routines/tasks/%zz"),
+        format!("/holdings/acme/projects-routines/tasks/{}", "x".repeat(181)),
+        format!("{base}?recordSection=bogus"),
+        format!("{base}?recordSection=tasks"),
+        format!("{base}?recordSection=%zz"),
+        format!("{base}/overview?recordSection=tasks"),
+        format!("{base}?recordSection=overview&recordSection=overview"),
+        format!("{base}?section=bogus"),
+        format!("{base}?section=tasks"),
+        format!("{base}?section=%zz"),
+        format!("{base}?%73ection=bogus"),
+        format!("{base}?recordSection=overview&section=overview"),
+        format!("{base}?section=overview&recordSection=overview"),
+        format!("{base}?token=x"),
+        format!("{base}?x=1;token=SECRET"),
+        format!("{base}?%20token=SECRET"),
+        format!("{base}?token+=SECRET"),
+        "/holdings/acme/projects-routines/tasks/a%25b".to_owned(),
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.clone())),
+            AppsEntry::Unavailable,
+            "denied staff task link must fail closed, never Nav: {raw}"
+        );
+    }
+    assert_eq!(
+        apps_entry(
+            "northstar",
+            Some("/holdings/acme/projects-routines/tasks/t1".to_owned())
+        ),
         AppsEntry::Unavailable
     );
 }
@@ -23023,12 +23612,25 @@ fn AppsRoleChoiceView(
     mut revision: Signal<i64>,
     mut company: Signal<String>,
     mut screen: Signal<AppsScreen>,
+    login_href: String,
 ) -> Element {
     let first = port.0.clone();
     let list = use_resource(move || {
         let p = first.clone();
         let _seen = epoch.read();
-        async move { p.list() }
+        let asked = company.read().clone();
+        async move { p.list_for(&asked) }
+    });
+    let mut login_sent = use_signal(|| false);
+    let login_target = login_href.clone();
+    use_effect(move || {
+        if login_target.is_empty() || *login_sent.read() {
+            return;
+        }
+        if matches!(&*list.read(), Some(Err(RoleError::Unauthenticated(_)))) {
+            login_sent.set(true);
+            role_go(&login_target);
+        }
     });
     let changed = *notice.read();
     let got = list.read().clone();
@@ -23069,6 +23671,14 @@ fn AppsRoleChoiceView(
                 }
                 match got {
                     None => rsx! { p { class: "fx-muted", "Loading…" } },
+                    Some(Err(RoleError::Unauthenticated(_))) if !login_href.is_empty() => rsx! {
+                        p { class: "fx-error", role: "alert", "{SIGN_IN_TEXT}" }
+                        a { class: "fx-btn", href: "{login_href}", "Sign in" }
+                    },
+                    Some(Err(RoleError::Http { status: 403, .. }))
+                    | Some(Err(RoleError::Http { status: 404, .. })) => rsx! {
+                        p { class: "fx-muted", role: "alert", "{ROLE_NONE_TEXT}" }
+                    },
                     Some(Err(error)) => rsx! {
                         p { class: "fx-error", role: "alert", "{error}" }
                         button {
@@ -23168,7 +23778,7 @@ fn AppsRoleConfirmView(
                                             None => return,
                                         };
                                         failure.set(String::new());
-                                        match port.0.select(&picked.id, picked.version, *revision.read()) {
+                                        match port.0.select_for(&company.read(), &picked.id, picked.version, *revision.read()) {
                                             Ok(selected) => {
                                                 let path = role_launch_path(&company.read(), &next);
                                                 role_go(&path);
@@ -23667,9 +24277,17 @@ fn ApsStaffTaskListView(port: AppsPort, slug: String) -> Element {
 }
 
 #[component]
+fn ApsStaffTaskRecordView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::StaffTaskRecord(port.0, slug, id)
+}
+
+#[component]
 fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -> Element {
     let live = port.0.clone();
-    let entry = apps_entry(&slug, apps_raw_route(&slug));
+    let raw_route = apps_raw_route(&slug);
+    let entry = apps_entry(&slug, raw_route.clone());
+    let role_entry = role_choice_entry(&slug, raw_route.as_deref());
+    let role_entry_ready = matches!(&role_entry, RoleChoiceEntry::Ready { .. });
     let linked_screen = match &entry {
         AppsEntry::Link(AppsLink::Post(_)) => Some(AppsScreen::Post),
         AppsEntry::Link(AppsLink::PostActions(_)) => Some(AppsScreen::PostActions),
@@ -23680,6 +24298,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
         AppsEntry::Link(AppsLink::Handbook(_)) => Some(AppsScreen::HandbookRecord),
         AppsEntry::Link(AppsLink::Executive(_)) => Some(AppsScreen::ExecutiveRecord),
         AppsEntry::Link(AppsLink::Plan(_)) => Some(AppsScreen::DailyPlan),
+        AppsEntry::Link(AppsLink::StaffTask(_)) => Some(AppsScreen::StaffTaskRecord),
         AppsEntry::Nav | AppsEntry::Unavailable => None,
     };
     let linked_post = match &entry {
@@ -23718,9 +24337,15 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
         AppsEntry::Link(AppsLink::Plan(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_task = match &entry {
+        AppsEntry::Link(AppsLink::StaffTask(id)) => Some(id.clone()),
+        _ => None,
+    };
     let mut screen = use_signal(|| {
         if let Some(linked) = linked_screen {
             linked
+        } else if role_entry_ready {
+            AppsScreen::RoleChoice
         } else if choice_launcher_open() {
             AppsScreen::WorkspaceChoice
         } else {
@@ -23751,9 +24376,14 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let mut edata_id = use_signal(|| None::<String>);
     let role_pick = use_signal(|| None::<RoleOption>);
     let role_revision = use_signal(|| 0i64);
-    let role_company = use_signal(String::new);
+    let role_company_seed = match &role_entry {
+        RoleChoiceEntry::Ready { company, .. } => company.clone(),
+        _ => stored_company_selector().unwrap_or_default(),
+    };
+    let role_company = use_signal(|| role_company_seed.clone());
     let role_epoch = use_signal(|| 0u64);
-    let role_notice = use_signal(|| false);
+    let role_entry_changed = matches!(&role_entry, RoleChoiceEntry::Ready { changed: true, .. });
+    let role_notice = use_signal(|| role_entry_changed);
     let choice_epoch = use_signal(|| 0u64);
     let mut hb_text = use_signal(|| linked_hb.clone().unwrap_or_default());
     let mut hb_id = use_signal(|| linked_hb.clone());
@@ -23779,6 +24409,8 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let mut tman_id = use_signal(|| None::<String>);
     let mut plan_text = use_signal(|| linked_plan.clone().unwrap_or_default());
     let mut plan_date = use_signal(|| linked_plan.clone());
+    let mut task_text = use_signal(|| linked_task.clone().unwrap_or_default());
+    let mut task_id = use_signal(|| linked_task.clone());
     let now = *screen.read();
     let post_value = post_text.read().clone();
     let pact_value = pact_text.read().clone();
@@ -23803,6 +24435,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let rman_value = rman_text.read().clone();
     let tman_value = tman_text.read().clone();
     let plan_value = plan_text.read().clone();
+    let task_value = task_text.read().clone();
     let post = post_id.read().clone();
     let pact = pact_id.read().clone();
     let pcom = pcom_id.read().clone();
@@ -23826,6 +24459,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let rman = rman_id.read().clone();
     let tman = tman_id.read().clone();
     let plan = plan_date.read().clone();
+    let task = task_id.read().clone();
     if entry == AppsEntry::Unavailable {
         return rsx! {
             section { class: "fx-card", aria_label: "Apps record link unavailable",
@@ -23834,6 +24468,25 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
             }
         };
     }
+    if role_entry == RoleChoiceEntry::Denied {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Choose a work role",
+                h2 { class: "fx-h2", "Choose a work role" }
+                p { class: "fx-muted", role: "alert", "{ROLE_NONE_TEXT}" }
+            }
+        };
+    }
+    let confirm_next = match &role_entry {
+        RoleChoiceEntry::Ready { next, .. } => next.clone(),
+        _ => role_next(),
+    };
+    let role_login_href = match &role_entry {
+        RoleChoiceEntry::Ready { company, next, .. } => format!(
+            "/sso/start?next={}",
+            erpx_client::wire::escape(&role_launch_path(company, next))
+        ),
+        _ => String::new(),
+    };
     rsx! {
         section { class: "fx-card", aria_label: "Apps",
             nav { class: "fx-tiles", aria_label: "Apps screens",
@@ -24930,16 +25583,42 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
                     }
                 },
                 AppsScreen::RoleChoice => rsx! {
-                    AppsRoleChoiceView { port: role.clone(), epoch: role_epoch, notice: role_notice, pick: role_pick, revision: role_revision, company: role_company, screen: screen }
+                    AppsRoleChoiceView { port: role.clone(), epoch: role_epoch, notice: role_notice, pick: role_pick, revision: role_revision, company: role_company, screen: screen, login_href: role_login_href.clone() }
                 },
                 AppsScreen::RoleConfirm => rsx! {
-                    AppsRoleConfirmView { port: role.clone(), company: role_company, next: role_next(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
+                    AppsRoleConfirmView { port: role.clone(), company: role_company, next: confirm_next.clone(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
                 },
                 AppsScreen::WorkspaceChoice => rsx! {
                     AppsWorkspaceChoiceView { port: choice.clone(), epoch: choice_epoch, open: choice_launcher_open() }
                 },
                 AppsScreen::StaffTasks => rsx! {
                     ApsStaffTaskListView { port: AppsPort(live.clone()), slug: slug.clone() }
+                },
+                AppsScreen::StaffTaskRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{task_value}",
+                            placeholder: "Task ID",
+                            aria_label: "Task ID",
+                            oninput: move |evt| task_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: apps_id(&task_value).is_none(),
+                            onclick: move |_| task_id.set(apps_id(&task_text.read())),
+                            "Open staff task"
+                        }
+                    }
+                    if let Some(id) = &task {
+                        div { key: "app-staff-task-{id}",
+                            ApsStaffTaskRecordView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a task ID to open the staff task." }
+                    }
                 },
             }
         }
@@ -26928,7 +27607,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let recruit = recruit_port.read().clone();
     let service_on = service_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let service = service_port.read().clone();
-    let apps_on = apps_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
+    let apps_on = (apps_active(area_now.as_deref(), &sections, &tiles) && ports_fresh)
+        || role_choice_route_open();
     let switch_scope = format!("{ports_now}|{mount_stamp}");
     let confirming = apps_on && !expired && *dirty.read() != 0
         && pending_switch.read().as_ref().is_some_and(|(scope, _)| scope == &switch_scope);
@@ -40715,6 +41395,131 @@ mod tests {
     }
 
     #[test]
+    fn role_choice_entry_ready_reads_the_validated_company_and_destination() {
+        assert_eq!(
+            role_choice_entry(
+                "acme",
+                Some("/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fsales"),
+            ),
+            RoleChoiceEntry::Ready {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/sales".to_owned(),
+                changed: false,
+            }
+        );
+        assert_eq!(
+            role_choice_entry(
+                "acme",
+                Some("/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fsales%3Ftab%3Dpay&notice=access-changed"),
+            ),
+            RoleChoiceEntry::Ready {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/sales?tab=pay".to_owned(),
+                changed: true,
+            }
+        );
+        assert_eq!(
+            role_choice_entry(
+                "",
+                Some("/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fsales"),
+            ),
+            RoleChoiceEntry::Ready {
+                company: "co-acme".to_owned(),
+                next: "/holdings/other/sales".to_owned(),
+                changed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn role_choice_entry_denies_incomplete_or_unsafe_destinations() {
+        for raw in [
+            "/choose-work-role".to_owned(),
+            "/choose-work-role?next=%2Fholdings%2Facme%2Fsales".to_owned(),
+            "/choose-work-role?companyId=co-acme".to_owned(),
+            "/choose-work-role?companyId=co-acme&companyId=co-other&next=%2Fholdings%2Facme%2Fsales".to_owned(),
+            format!(
+                "/choose-work-role?companyId={}&next=%2Fholdings%2Facme%2Fsales",
+                "c".repeat(129)
+            ),
+            "/choose-work-role?companyId=co%20acme&next=%2Fholdings%2Facme%2Fsales".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=https%3A%2F%2Fevil.example%2Fx".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fsales".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fsales".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fplatform%2Facme%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2F..%2Fsecret".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fa%252Fb".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fsales%20x".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2F%2Fsales".to_owned(),
+        ] {
+            assert_eq!(
+                role_choice_entry("acme", Some(&raw)),
+                RoleChoiceEntry::Denied,
+                "unsafe role entry must be denied: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn role_choice_entry_is_absent_outside_the_exact_route() {
+        for raw in [
+            None,
+            Some(""),
+            Some("/applications?launcher=open"),
+            Some("/holdings/acme/home"),
+            Some("/choose-work-rolex?companyId=co-acme&next=%2Fholdings%2Facme%2Fsales"),
+            Some("/choose-work-role/?companyId=co-acme&next=%2Fholdings%2Facme%2Fsales"),
+        ] {
+            assert_eq!(
+                role_choice_entry("acme", raw),
+                RoleChoiceEntry::Absent,
+                "non-route must stay absent: {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn role_list_for_and_select_for_override_the_company_header() {
+        let (port, calls) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"assignmentId":"as-1","revision":8,"href":"/holdings/acme/home","companyId":"co-other","appliesToWorkspace":true,"options":[]}}"#,
+        ));
+        let list = port.list_for("co-other").expect("list for company");
+        assert_eq!(list.company, "co-other");
+        let _ = port.list_for("").expect("list falls back to the port company");
+        let selected = port
+            .select_for("co-other", "as-1", 2, 7)
+            .expect("select for company");
+        assert_eq!(selected.id, "as-1");
+        assert_eq!(selected.href, "/holdings/acme/home");
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(calls[0].3, None);
+        assert_eq!(
+            role_header(&calls[0].2, "x-erpx-requested-company"),
+            Some("co-other")
+        );
+        assert_eq!(
+            role_header(&calls[0].2, "x-erpx-context-company"),
+            Some("co-other")
+        );
+        assert_eq!(
+            role_header(&calls[1].2, "x-erpx-requested-company"),
+            Some("co-acme")
+        );
+        assert_eq!(calls[2].0, "POST");
+        assert_eq!(
+            calls[2].3.as_deref(),
+            Some(r#"{"assignmentId":"as-1","assignmentVersion":2,"revision":7}"#)
+        );
+        assert_eq!(
+            role_header(&calls[2].2, "x-erpx-requested-company"),
+            Some("co-other")
+        );
+    }
+
+    #[test]
     fn role_visible_options_and_pick_deny_stale_choices() {
         let good = RoleOption {
             id: "r1".to_owned(),
@@ -40767,20 +41572,286 @@ mod tests {
     }
 
     #[test]
+    fn role_list_drops_foreign_company_and_branch_mismatched_options() {
+        let (port, _) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","companyId":"co-acme","branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-2","version":1,"label":"Branch","companyId":"co-acme","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-3","version":1,"label":"ForgedNull","companyId":"co-acme","branchSlug":null,"href":"/holdings/acme/branches/bangkok/home"},{"id":"as-4","version":1,"label":"ForgedAbsent","companyId":"co-acme","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-5","version":1,"label":"WrongBranch","companyId":"co-acme","branchSlug":"new-york","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-6","version":1,"label":"Foreign","companyId":"co-other","branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-7","version":1,"label":"BadCompany","companyId":7,"branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-8","version":1,"label":"Clerk","href":"/holdings/acme/home"}]}}"#,
+        ));
+        let list = port.list().expect("list");
+        let ids: Vec<&str> = list.options.iter().map(|option| option.id.as_str()).collect();
+        assert_eq!(ids, vec!["as-1", "as-2", "as-8"]);
+        assert_eq!(list.selected.as_deref(), Some("as-1"));
+        assert!(!role_options_revoked(&list, "co-acme"));
+    }
+
+    #[test]
+    fn role_list_stamp_conflict_clears_selected_and_hides_unstamped() {
+        let (port, _) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-1","version":2,"label":"Alias","branchSlug":"other","href":"/holdings/acme/branches/other/home"},{"id":"as-3","version":0,"label":"Unstamped","branchSlug":null,"href":"/holdings/acme/home"}]}}"#,
+        ));
+        let list = port.list().expect("list");
+        assert_eq!(list.options.len(), 1);
+        assert_eq!(list.options[0].id, "as-3");
+        assert_eq!(list.selected, None);
+        assert!(role_visible_options(&list, "co-acme").is_empty());
+        let held = RoleOption {
+            id: "as-1".to_owned(),
+            version: 2,
+            label: "Manager".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        assert!(!role_pick_still_valid(&list, "co-acme", Some(&held)));
+        let (port, _) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-1","version":2,"label":"Manager","branchSlug":"new-york","href":"/holdings/acme/branches/new-york/home"}]}}"#,
+        ));
+        let refreshed = port.list().expect("list");
+        assert!(refreshed.options.is_empty());
+        assert_eq!(refreshed.selected, None);
+        assert!(role_visible_options(&refreshed, "co-acme").is_empty());
+        for (assignment_version, valid) in [(3, true), (2, false)] {
+            let body = format!(
+                r#"{{"data":{{"valid":{valid},"revision":9,"assignmentId":"as-1","assignmentVersion":{assignment_version},"companyId":"co-acme","options":[{{"id":"as-1","version":2,"label":"Manager","branchSlug":null,"href":"/holdings/acme/home"}}]}}}}"#
+            );
+            let (port, _) = fake_role_port(RoleFake::reply(200, &body));
+            let refreshed = port.list().expect("list");
+            assert_eq!(refreshed.selected, None, "{body}");
+            assert_eq!(refreshed.options.len(), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn role_visible_options_stamp_conflict_never_visible() {
+        let bangkok = RoleOption {
+            id: "as-1".to_owned(),
+            version: 2,
+            label: "Manager".to_owned(),
+            href: "/holdings/acme/branches/bangkok/home".to_owned(),
+        };
+        let new_york = RoleOption {
+            href: "/holdings/acme/branches/new-york/home".to_owned(),
+            ..bangkok.clone()
+        };
+        let ambiguous = RoleList {
+            options: vec![bangkok.clone(), new_york.clone()],
+            revision: 9,
+            selected: Some("as-1".to_owned()),
+            valid: true,
+            company: "co-acme".to_owned(),
+        };
+        assert!(role_visible_options(&ambiguous, "co-acme").is_empty());
+        assert!(!role_pick_still_valid(&ambiguous, "co-acme", Some(&bangkok)));
+        assert!(!role_pick_still_valid(&ambiguous, "co-acme", Some(&new_york)));
+        let exact = RoleList {
+            options: vec![bangkok.clone(), bangkok.clone()],
+            ..ambiguous
+        };
+        assert_eq!(
+            role_visible_options(&exact, "co-acme"),
+            vec![bangkok.clone()]
+        );
+        assert!(role_pick_still_valid(&exact, "co-acme", Some(&bangkok)));
+    }
+
+    #[test]
+    fn role_select_rejects_untrusted_assignment_company_and_href() {
+        for body in [
+            r#"{"data":{"assignmentId":"as-9","revision":8,"href":"/holdings/acme/home","companyId":"co-acme","appliesToWorkspace":true}}"#,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"/holdings/acme/home","companyId":"co-other","appliesToWorkspace":true}}"#,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"/holdings/acme/home","appliesToWorkspace":true}}"#,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"/holdings/acme/home","companyId":"co-acme","appliesToWorkspace":false}}"#,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"/holdings/acme/home","companyId":"co-acme"}}"#,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"https://evil.example/home","companyId":"co-acme","appliesToWorkspace":true}}"#,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"//evil.example/home","companyId":"co-acme","appliesToWorkspace":true}}"#,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"","companyId":"co-acme","appliesToWorkspace":true}}"#,
+        ] {
+            let (port, _) = fake_role_port(RoleFake::reply(200, body));
+            assert!(
+                matches!(port.select("as-2", 1, 7), Err(RoleError::Malformed(_))),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn role_select_rejects_branch_mismatched_selected_href() {
+        for (slug, href) in [
+            (
+                r#""branchSlug":"new-york","#,
+                "/holdings/acme/branches/bangkok/home",
+            ),
+            (
+                r#""branchSlug":null,"#,
+                "/holdings/acme/branches/bangkok/home",
+            ),
+            (r#""branchSlug":"bangkok","#, "/holdings/acme/home"),
+            ("\"branchSlug\":\"\",", "/holdings/acme/home"),
+            (r#""branchSlug":7,"#, "/holdings/acme/home"),
+        ] {
+            let body = format!(
+                r#"{{"data":{{"assignmentId":"as-2","revision":8,"href":"{href}","companyId":"co-acme",{slug}"appliesToWorkspace":true}}}}"#
+            );
+            let (port, _) = fake_role_port(RoleFake::reply(200, &body));
+            assert!(
+                matches!(port.select("as-2", 1, 7), Err(RoleError::Malformed(_))),
+                "{slug} {href}"
+            );
+        }
+        for (slug, href) in [
+            (r#""branchSlug":"bangkok","#, "/holdings/acme/branches/bangkok/home"),
+            (r#""branchSlug":null,"#, "/holdings/acme/home"),
+            ("", "/holdings/acme/branches/bangkok/home"),
+            ("", "/holdings/acme/home"),
+            ("", "/holdings/acme/home?x=1"),
+        ] {
+            let body = format!(
+                r#"{{"data":{{"assignmentId":"as-2","revision":8,"href":"{href}","companyId":"co-acme",{slug}"appliesToWorkspace":true}}}}"#
+            );
+            let (port, _) = fake_role_port(RoleFake::reply(200, &body));
+            assert_eq!(
+                port.select("as-2", 1, 7).expect("valid selected").href,
+                href
+            );
+        }
+    }
+
+    #[test]
+    fn role_href_denied_mirrors_launcher_authority_params() {
+        for href in [
+            "/holdings/acme/home?companyId=co-other",
+            "/holdings/acme/home?COMPANYID=co-other",
+            "/holdings/acme/home?company_id=co-other",
+            "/holdings/acme/home?x=1&userId=root",
+            "/holdings/acme/home?tenant=other",
+            "/holdings/acme/home?role=admin",
+            "/holdings/acme/home?actorId=root",
+            "/holdings/acme/home?principal=root",
+            "/holdings/acme/home?assignmentId=as-9",
+            "/holdings/acme/home?sessionId=s-1",
+            "/holdings/acme/home?access_token=secret",
+            "/holdings/acme/home?apiKey=secret",
+            "/holdings/acme/home#companyId=",
+            "/holdings/acme/home?x=1;companyId=co-other",
+            "/holdings/acme/home?+companyId=co-other",
+            "/holdings/acme/home?x=1?companyId=co-other",
+            "/holdings/acme/home?%63ompanyId=co-other",
+            "/holdings/acme/home?x=1%26companyId%3dco-other",
+            "/holdings/acme/home?x=1%2526companyId%253dco-other",
+        ] {
+            assert!(role_href_denied(href), "{href}");
+        }
+        for href in [
+            "/holdings/acme/home",
+            "/holdings/acme/home?x=1",
+            "/holdings/acme/home?x=companyId",
+            "/holdings/acme/home?xcompanyId=1",
+            "/holdings/acme/home?next=%2Fholdings%2Facme%2Fsales",
+            "/holdings/acme/home?x=%2Fholdings%2Facme%2Fhome%3Ftab%3Dpay",
+            "/holdings/acme/home#top",
+        ] {
+            assert!(!role_href_denied(href), "{href}");
+        }
+    }
+
+    #[test]
+    fn role_list_drops_options_with_authority_href_params() {
+        let (port, _) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-2","assignmentVersion":1,"companyId":"co-acme","options":[{"id":"as-1","version":1,"label":"Manager","href":"/holdings/acme/home"},{"id":"as-2","version":1,"label":"Forged","href":"/holdings/acme/home?companyId=co-other"},{"id":"as-3","version":1,"label":"ForgedUser","href":"/holdings/acme/home?x=1&userId=root"},{"id":"as-4","version":1,"label":"Plain","href":"/holdings/acme/home?x=1"}]}}"#,
+        ));
+        let list = port.list().expect("list");
+        let options = role_visible_options(&list, "co-acme");
+        let visible: Vec<&str> = options
+            .iter()
+            .map(|option| option.id.as_str())
+            .collect();
+        assert_eq!(visible, vec!["as-1", "as-4"]);
+        assert_eq!(list.selected, None);
+    }
+
+    #[test]
+    fn role_select_rejects_authority_params_in_selected_href() {
+        for href in [
+            "/holdings/acme/home?companyId=co-other",
+            "/holdings/acme/home?x=1&userId=root",
+            "/holdings/acme/home?tenant=other",
+            "/holdings/acme/home#companyId=",
+            "/holdings/acme/home?x=1;role=admin",
+            "/holdings/acme/home?x=1%26companyId%3dco-other",
+        ] {
+            let body = format!(
+                r#"{{"data":{{"assignmentId":"as-2","revision":8,"href":"{href}","companyId":"co-acme","appliesToWorkspace":true}}}}"#
+            );
+            let (port, _) = fake_role_port(RoleFake::reply(200, &body));
+            assert!(
+                matches!(port.select("as-2", 1, 7), Err(RoleError::Malformed(_))),
+                "{href}"
+            );
+        }
+        for href in ["/holdings/acme/home?x=1", "/holdings/acme/home?x=companyId"] {
+            let body = format!(
+                r#"{{"data":{{"assignmentId":"as-2","revision":8,"href":"{href}","companyId":"co-acme","appliesToWorkspace":true}}}}"#
+            );
+            let (port, _) = fake_role_port(RoleFake::reply(200, &body));
+            assert_eq!(
+                port.select("as-2", 1, 7).expect("valid selected").href,
+                href
+            );
+        }
+    }
+
+    #[test]
+    fn role_select_and_list_fail_closed_before_any_call_on_bad_company_or_triple() {
+        let fake = RoleFake::reply(200, r#"{"data":{}}"#);
+        let bad_calls = fake.calls.clone();
+        let bad_port = HttpRolePort::new(
+            "https://acme.example.test",
+            "acme",
+            vec![("cookie".to_owned(), "session=1".to_owned())],
+            "",
+            fake,
+        );
+        assert!(matches!(bad_port.list(), Err(RoleError::Malformed(_))));
+        assert!(matches!(
+            bad_port.select("as-2", 1, 7),
+            Err(RoleError::Malformed(_))
+        ));
+        assert!(bad_calls.lock().expect("calls").is_empty());
+        let (port, calls) = fake_role_port(RoleFake::reply(200, r#"{"data":{}}"#));
+        for (id, version, revision) in [
+            ("", 1, 7),
+            (" as-2", 1, 7),
+            ("as/2", 1, 7),
+            ("as-2", 0, 7),
+            ("as-2", 1, -1),
+        ] {
+            assert!(
+                matches!(port.select(id, version, revision), Err(RoleError::Malformed(_))),
+                "{id} {version} {revision}"
+            );
+        }
+        assert!(calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
     fn apps_role_screens_mount_in_apps_panel_behind_tiles() {
         let source = include_str!("foundation.rs");
-        assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n    WorkspaceChoice,\n    StaffTasks,\n}"));
+        assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n    WorkspaceChoice,\n    StaffTasks,\n    StaffTaskRecord,\n}"));
         let choice_at = source.find("fn AppsRoleChoiceView").expect("chooser");
         let confirm_at = source.find("fn AppsRoleConfirmView").expect("confirm");
         let choice = &source[choice_at..confirm_at];
-        assert!(choice.contains("p.list()"));
+        assert!(choice.contains("p.list_for("));
         assert!(!choice.contains(".select("));
         assert!(choice.contains("role_visible_options(list, &company_key)"));
         assert!(choice.contains("role_pick_still_valid(list_now, &effect_company, held_pick.as_ref())"));
         assert!(choice.contains("role_options_revoked(list, &company_key)"));
+        assert!(choice.contains("RoleError::Unauthenticated"));
+        assert!(choice.contains("role_go(&login_target)"));
+        assert!(choice.contains("login_href: String"));
         let panel_at = source.find("fn AppsPanel").expect("panel");
         let confirm = &source[confirm_at..panel_at];
-        assert!(confirm.contains(".select("));
+        assert!(confirm.contains(".select_for("));
         assert!(confirm.contains("RoleError::Conflict"));
         assert!(confirm.contains("role_launch_path"));
         assert!(confirm.contains("crate::safe_nav_href(&href)"));
@@ -40796,6 +41867,11 @@ mod tests {
         assert!(panel.contains("Open confirm role"));
         assert!(panel.contains("AppsRoleChoiceView"));
         assert!(panel.contains("AppsRoleConfirmView"));
+        assert!(panel.contains("role_choice_entry"));
+        assert!(panel.contains("RoleChoiceEntry::Denied"));
+        assert!(panel.contains("login_href: role_login_href"));
+        assert!(panel.contains("next: confirm_next"));
+        assert!(source.contains("|| role_choice_route_open()"));
     }
 
     fn fake_choice_port(fake: RoleFake) -> (HttpChoicePort<RoleFake>, Arc<std::sync::Mutex<Vec<RoleCall>>>) {
@@ -40989,7 +42065,7 @@ mod tests {
     #[test]
     fn apps_workspace_choice_mounts_in_apps_panel_behind_tile() {
         let source = include_str!("foundation.rs");
-        assert!(source.contains("    RoleConfirm,\n    WorkspaceChoice,\n    StaffTasks,\n}"));
+        assert!(source.contains("    RoleConfirm,\n    WorkspaceChoice,\n    StaffTasks,\n    StaffTaskRecord,\n}"));
         let row_at = source.find("fn AppsWorkspaceChoiceRow").expect("row");
         let next_at = source.find("fn AppsCommentActionsView").expect("next");
         let block = &source[row_at..next_at];
@@ -41014,11 +42090,12 @@ mod tests {
     #[test]
     fn apps_staff_tasks_mount_in_apps_panel_behind_tile() {
         let source = include_str!("foundation.rs");
-        assert!(source.contains("    WorkspaceChoice,\n    StaffTasks,\n}"));
+        assert!(source.contains("    WorkspaceChoice,\n    StaffTasks,\n    StaffTaskRecord,\n}"));
         let view_at = source.find("fn ApsStaffTaskListView").expect("view");
         let panel_at = source.find("fn AppsPanel").expect("panel");
         let view = &source[view_at..panel_at];
         assert!(view.contains("StaffTaskList(port.0, slug)"));
+        assert!(view.contains("StaffTaskRecord(port.0, slug, id)"));
         let panel_end = panel_at
             + source[panel_at..]
                 .find("\n#[derive(Clone)]\nstruct BookPort")
@@ -41027,6 +42104,10 @@ mod tests {
         assert!(panel.contains("AppsScreen::StaffTasks"));
         assert!(panel.contains("Open staff tasks"));
         assert!(panel.contains("ApsStaffTaskListView"));
+        assert!(panel.contains("AppsScreen::StaffTaskRecord"));
+        assert!(panel.contains("AppsLink::StaffTask(_)"));
+        assert!(panel.contains("linked_task"));
+        assert!(panel.contains("ApsStaffTaskRecordView"));
     }
 
     #[test]
