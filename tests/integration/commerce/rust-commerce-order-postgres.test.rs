@@ -2994,6 +2994,32 @@ mod composed_goods_receipt {
             .await
             .unwrap();
             assert_eq!(quantity, 1_000);
+
+            sqlx::query("UPDATE assignments SET revoked_at=$1 WHERE id='assignment-receiver'")
+                .bind(RECEIPT_NOW)
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let error = receipt_run(
+                &pool,
+                receipt_actor(),
+                receipt_command("receipt-goods-revoked", "po-receipt", 3, "2026-11-05"),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(receipt_code(error), "COMMERCE_PERMISSION_REQUIRED");
+            let counts: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM commerce_fulfillments WHERE order_id='po-receipt'),\
+                 (SELECT count(*) FROM finance_journals WHERE source_type='goods_receipt'),\
+                 (SELECT count(*) FROM commerce_goods_valuations),\
+                 (SELECT count(*) FROM inventory_quality_holds WHERE source_type='goods_receipt'),\
+                 (SELECT count(*) FROM command_receipts WHERE command_id='receipt-goods-replay'),\
+                 (SELECT quantity_milli FROM commerce_stock WHERE product_id='product-stock' AND warehouse_id='warehouse-1')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(counts, (1, 1, 1, 1, 1, 1_000));
         })
         .await;
     }

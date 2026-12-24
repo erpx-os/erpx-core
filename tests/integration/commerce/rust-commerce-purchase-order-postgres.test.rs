@@ -273,6 +273,14 @@ async fn purchase_order_create_read_replay_conflict_and_denied_role() {
         assert_eq!(counts(&pool, &want_id).await, (1, 1, 1, 1));
 
         assert_eq!(
+            run_save_error(&pool, creator(), purchase("Supplier order"))
+                .await
+                .code,
+            "COMMERCE_PERMISSION_REQUIRED"
+        );
+        assert_eq!(counts(&pool, &want_id).await, (1, 1, 1, 1));
+
+        assert_eq!(
             run_save_error(&pool, buyer(), purchase("Changed supplier order"))
                 .await
                 .code,

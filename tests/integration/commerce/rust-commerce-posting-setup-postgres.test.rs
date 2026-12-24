@@ -171,7 +171,7 @@ async fn posting_setup_create_read_replay_conflict_and_denied_actor() {
         });
         assert_eq!(current_mapping(&mut tx, "company").await.unwrap(), Some(expected_config.clone()));
         let view = posting_setup_view(&mut tx, "company").await.unwrap();
-        assert_eq!(view, json!({"companyId": "company", "configured": true, "version": 1, "configuration": expected_config}));
+        assert_eq!(view, json!({"companyId": "company", "configured": true, "version": 1, "configuration": expected_config.clone()}));
 
         let replay = initialize_posting_setup(&mut tx, "company", "maker", &raw(), "posting-round-trip-1", 104, "").await.unwrap();
         assert_eq!(replay, created);
@@ -196,6 +196,7 @@ async fn posting_setup_create_read_replay_conflict_and_denied_actor() {
         assert_eq!(code, "COMMERCE_POSTING_ALREADY_CONFIGURED");
         assert_eq!(kind, FailureKind::Conflict);
         assert_eq!(counts(&mut tx, "company").await, (1, 1));
+        assert_eq!(current_mapping(&mut tx, "company").await.unwrap(), Some(expected_config));
 
         tx.commit().await.unwrap();
     })
