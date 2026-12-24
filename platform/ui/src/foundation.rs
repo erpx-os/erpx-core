@@ -14991,6 +14991,418 @@ fn PortalEnrollNoticeView(verified: bool) -> Element {
     erpx_portal_product_ui::EnrollNotice(verified)
 }
 
+fn portal_login_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/login")
+}
+
+fn portal_login_param(raw: &str, key: &str) -> Option<String> {
+    if !portal_login_path(Some(raw)) {
+        return None;
+    }
+    let query = raw.split('#').next()?.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if decode_part(name) == key {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pct_decode(value)?);
+        }
+    }
+    found
+}
+
+fn portal_login_host_ok(host: Option<&str>) -> bool {
+    match host {
+        Some(host) => erpx_client::slug_for_host(host).is_some(),
+        None => true,
+    }
+}
+
+fn portal_login_origin_ok(origin: Option<&str>, host: Option<&str>) -> bool {
+    let Some(origin) = origin else {
+        return false;
+    };
+    crate::account_recovery::valid_account_origin(origin).is_some() && host.is_some_and(loopback_host)
+}
+
+fn portal_login_raw() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(route) = setting("ERPX_PORTAL_ROUTE") {
+        return route;
+    }
+    role_next()
+}
+
+fn portal_login_front_port() -> Option<crate::front_access::FrontPort> {
+    #[cfg(target_arch = "wasm32")]
+    let origin = location_origin()
+        .filter(|value| portal_login_origin_ok(Some(value), location_host().as_deref()));
+    #[cfg(not(target_arch = "wasm32"))]
+    let origin = live_config()
+        .ok()
+        .and_then(|config| config.account_anchor)
+        .or_else(|| setting("ERPX_ACCOUNT_ORIGIN"));
+    origin.as_deref().and_then(crate::front_access::live_front_access)
+}
+
+fn verify_email_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default())
+        == Some("/front-access/verify-email")
+}
+
+fn verify_email_raw() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(route) = setting("ERPX_FRONT_ACCESS_ROUTE") {
+        return route;
+    }
+    role_next()
+}
+
+fn verify_email_param(raw: &str, key: &str) -> Option<String> {
+    if !verify_email_path(Some(raw)) {
+        return None;
+    }
+    let query = raw.split('#').next()?.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if decode_part(name) == key {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pct_decode(value)?);
+        }
+    }
+    found
+}
+
+#[component]
+fn VerifyEmailView(raw: String) -> Element {
+    let Some(front) = portal_login_front_port() else {
+        return rsx! {
+            div { class: "fx-root",
+                style { "{CSS}" }
+                main { class: "fx-main",
+                    section { class: "fx-card", aria_label: "Sign in required",
+                        h2 { class: "fx-h2", "Sign in required" }
+                        p { class: "fx-muted", "Sign in to your workspace and pick up where you left off." }
+                        div { class: "fx-actions",
+                            a { class: "fx-btn fx-btn-primary", href: "/login", "Sign in" }
+                        }
+                    }
+                }
+            }
+        };
+    };
+    rsx! {
+        div { class: "fx-root",
+            style { "{CSS}" }
+            main { class: "fx-main",
+                crate::front_access::VerifyEmail {
+                    port: front,
+                    token: verify_email_param(&raw, "token"),
+                    invalid_link: None,
+                    callback_url: verify_email_param(&raw, "callbackURL"),
+                    sign_in_href: Some("/login".to_owned()),
+                    verify_href: Some("/front-access/verify-email".to_owned()),
+                }
+            }
+        }
+    }
+}
+
+fn portal_login_error(
+    error: crate::front_access::AccessError,
+) -> erpx_portal_product_ui::PortalError {
+    use crate::front_access::AccessError;
+    match error {
+        AccessError::InvalidCredentials | AccessError::UnauthorizedRole => {
+            erpx_portal_product_ui::PortalError::Unauthorized
+        }
+        AccessError::InvalidEmail
+        | AccessError::PasswordTooLong
+        | AccessError::PasswordInvalid
+        | AccessError::InvalidReturn => erpx_portal_product_ui::PortalError::Invalid(
+            crate::front_access::access_error_copy(error).to_owned(),
+        ),
+        AccessError::ProofUnavailable
+        | AccessError::DeviceChanged
+        | AccessError::WrongHost
+        | AccessError::Throttled
+        | AccessError::Unavailable
+        | AccessError::Offline => erpx_portal_product_ui::PortalError::Unavailable(
+            crate::front_access::access_error_copy(error).to_owned(),
+        ),
+    }
+}
+
+fn portal_login_fallback_href(next: Option<&str>) -> String {
+    let next =
+        erpx_portal_product_ui::port::login_return_path(next).unwrap_or_else(|| "/".to_owned());
+    format!("/sso/start?next={}", erpx_client::wire::escape(&next))
+}
+
+#[cfg(test)]
+#[test]
+fn portal_login_path_matches_only_exact_login() {
+    assert!(portal_login_path(Some("/login")));
+    assert!(portal_login_path(Some("/login?reason=sign_in")));
+    assert!(portal_login_path(Some("/login?next=%2Fholdings%2Facme#top")));
+    assert!(portal_login_path(Some("/login#top")));
+    for raw in [
+        "/login/",
+        "/Login",
+        "/loginx",
+        "/log",
+        "",
+        "//login",
+        "/holdings/acme/login",
+        "https://evil.test/login",
+        "/login/../login",
+    ] {
+        assert!(!portal_login_path(Some(raw)), "{raw}");
+    }
+    assert!(!portal_login_path(None));
+}
+
+#[cfg(test)]
+#[test]
+fn portal_login_params_decode_once_and_deny_duplicates() {
+    let raw = "/login?next=%2Fholdings%2Facme%2Fcustomer-portal%2Facme&reason=sign_in";
+    assert_eq!(
+        portal_login_param(raw, "next").as_deref(),
+        Some("/holdings/acme/customer-portal/acme")
+    );
+    assert_eq!(portal_login_param(raw, "reason").as_deref(), Some("sign_in"));
+    assert_eq!(portal_login_param(raw, "connection"), None);
+    assert_eq!(
+        portal_login_param("/login?next=%2Fholdings%2Facme&next=%2Fplatform%2Fx", "next"),
+        None
+    );
+    assert_eq!(portal_login_param("/login?next=%zz", "next"), None);
+    assert_eq!(portal_login_param("/login#next=%2Fholdings%2Facme", "next"), None);
+    assert_eq!(
+        portal_login_param("/holdings/acme?next=%2Fplatform%2Fx", "next"),
+        None
+    );
+    assert_eq!(
+        portal_login_param("/login?n%65xt=%2Fholdings%2Facme", "next").as_deref(),
+        Some("/holdings/acme")
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn portal_login_context_denies_evil_and_strips_secret_next() {
+    let ready = "/login?next=%2Fholdings%2Facme%3Ftoken%3Dsecret%26tab%3Dinbox&reason=sign_in";
+    let context = erpx_portal_product_ui::login_context(
+        portal_login_param(ready, "next").as_deref(),
+        portal_login_param(ready, "reason").as_deref(),
+        None,
+        false,
+    );
+    assert_eq!(context.next.as_deref(), Some("/holdings/acme?tab=inbox"));
+    assert!(context.expired_session);
+    assert_eq!(context.directory, None);
+    assert!(!context.registration);
+    let evil = "/login?next=%2F%2Fevil.test%2Fholdings%2Facme&reason=expired";
+    let denied = erpx_portal_product_ui::login_context(
+        portal_login_param(evil, "next").as_deref(),
+        portal_login_param(evil, "reason").as_deref(),
+        None,
+        false,
+    );
+    assert_eq!(denied.next, None);
+    assert!(!denied.expired_session);
+}
+
+#[cfg(test)]
+#[test]
+fn portal_login_host_and_origin_deny_account_and_holding_hosts() {
+    assert!(portal_login_host_ok(Some("acme.jesadakorn.com")));
+    assert!(portal_login_host_ok(Some("localhost")));
+    assert!(!portal_login_host_ok(Some("account-dev-erpx.jesadakorn.com")));
+    assert!(!portal_login_host_ok(Some("evil.test")));
+    assert!(portal_login_host_ok(None));
+    assert!(portal_login_origin_ok(
+        Some("http://127.0.0.1:3100"),
+        Some("127.0.0.1")
+    ));
+    assert!(portal_login_origin_ok(
+        Some("http://localhost:3100"),
+        Some("localhost")
+    ));
+    assert!(!portal_login_origin_ok(
+        Some("https://acme.jesadakorn.com"),
+        Some("acme.jesadakorn.com")
+    ));
+    assert!(!portal_login_origin_ok(
+        Some("https://account-dev-erpx.jesadakorn.com"),
+        Some("account-dev-erpx.jesadakorn.com")
+    ));
+    assert!(!portal_login_origin_ok(
+        Some("http://account.example"),
+        Some("127.0.0.1")
+    ));
+    assert!(!portal_login_origin_ok(None, Some("127.0.0.1")));
+    assert!(!portal_login_origin_ok(Some("https://account.example"), None));
+}
+
+#[cfg(test)]
+#[test]
+fn portal_login_error_maps_auth_denials_without_credentials() {
+    use crate::front_access::AccessError;
+    assert_eq!(
+        portal_login_error(AccessError::InvalidCredentials),
+        erpx_portal_product_ui::PortalError::Unauthorized
+    );
+    assert_eq!(
+        portal_login_error(AccessError::UnauthorizedRole),
+        erpx_portal_product_ui::PortalError::Unauthorized
+    );
+    assert_eq!(
+        portal_login_error(AccessError::InvalidEmail),
+        erpx_portal_product_ui::PortalError::Invalid("Enter a valid email address.".to_owned())
+    );
+    assert_eq!(
+        portal_login_error(AccessError::Offline),
+        erpx_portal_product_ui::PortalError::Unavailable(
+            "Unable to reach Account. Check your connection, then try again.".to_owned()
+        )
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn portal_login_fallback_href_keeps_only_sanitized_next() {
+    assert_eq!(
+        portal_login_fallback_href(Some("/holdings/acme?token=secret&tab=inbox")),
+        "/sso/start?next=%2Fholdings%2Facme%3Ftab%3Dinbox"
+    );
+    assert_eq!(
+        portal_login_fallback_href(Some("//evil.test/holdings/acme")),
+        "/sso/start?next=%2F"
+    );
+    assert_eq!(portal_login_fallback_href(None), "/sso/start?next=%2F");
+}
+
+#[component]
+fn PortalLoginView(raw: String, signed_in: bool) -> Element {
+    use crate::front_access::FrontAccessPort as _;
+    let mut email = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let dir_username = use_signal(String::new);
+    let mut dir_password = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| None::<erpx_portal_product_ui::PortalError>);
+    let mut authed = use_signal(|| false);
+    let context = erpx_portal_product_ui::login_context(
+        portal_login_param(&raw, "next").as_deref(),
+        portal_login_param(&raw, "reason").as_deref(),
+        None,
+        false,
+    );
+    let Some(front) = portal_login_front_port() else {
+        let href = portal_login_fallback_href(context.next.as_deref());
+        return rsx! {
+            div { class: "fx-root",
+                style { "{CSS}" }
+                main { class: "fx-main",
+                    section { class: "fx-card", aria_label: "Sign in required",
+                        h2 { class: "fx-h2", "Sign in required" }
+                        p { class: "fx-muted", "Sign in to your workspace and pick up where you left off." }
+                        div { class: "fx-actions",
+                            a { class: "fx-btn fx-btn-primary", href: "{href}", "Sign in" }
+                        }
+                    }
+                }
+            }
+        };
+    };
+    let callback_next = context.next.clone().filter(|value| value != "/");
+    let on_sign_in = {
+        let port = front.clone();
+        let next = callback_next.clone();
+        Callback::new(move |_| {
+            if *busy.read() {
+                return;
+            }
+            let value = email.read().trim().to_owned();
+            let secret = password.read().clone();
+            password.set(String::new());
+            failed.set(None);
+            busy.set(true);
+            match port.0.sign_in(&value, &secret, next.as_deref()) {
+                Ok(()) => {
+                    email.set(String::new());
+                    authed.set(true);
+                }
+                Err(error) => failed.set(Some(portal_login_error(error))),
+            }
+            busy.set(false);
+        })
+    };
+    let on_directory = {
+        let port = front.clone();
+        let next = callback_next.clone();
+        let directory = context.directory.clone();
+        Callback::new(move |_| {
+            if *busy.read() {
+                return;
+            }
+            let Some(directory) = directory.clone() else {
+                return;
+            };
+            dir_password.set(String::new());
+            if directory.mode != "oidc" {
+                failed.set(Some(portal_login_error(
+                    crate::front_access::AccessError::Unavailable,
+                )));
+                return;
+            }
+            failed.set(None);
+            busy.set(true);
+            let provider = format!("directory-{}", directory.id);
+            match port.0.sign_in_social(&provider, next.as_deref()) {
+                Ok(url) => {
+                    if !role_go(&url) {
+                        failed.set(Some(portal_login_error(
+                            crate::front_access::AccessError::Unavailable,
+                        )));
+                    }
+                }
+                Err(error) => failed.set(Some(portal_login_error(error))),
+            }
+            busy.set(false);
+        })
+    };
+    let signed_now = signed_in || *authed.read();
+    let busy_now = *busy.read();
+    let failed_now = failed.read().clone();
+    rsx! {
+        erpx_portal_product_ui::PortalLogin {
+            context: context.clone(),
+            signed_in: signed_now,
+            email,
+            password,
+            dir_username,
+            dir_password,
+            busy: busy_now,
+            failed: failed_now,
+            on_sign_in,
+            on_directory,
+        }
+    }
+}
+
 #[component]
 fn PortalPanel(port: PortalPort, slug: String) -> Element {
     let mut screen = use_signal(|| PortalScreen::Home);
@@ -32451,6 +32863,34 @@ mod tests {
         assert!(
             source.contains("erpx_pms_product_ui::FrontNotifications(port.0, \"pms\".to_owned(), holding, company, choices, locations, None)"),
             "PmsNotificationsView must mount FrontNotifications"
+        );
+    }
+
+    #[test]
+    fn verify_email_path_and_params_match_only_the_front_access_route() {
+        assert!(verify_email_path(Some("/front-access/verify-email")));
+        assert!(verify_email_path(Some(
+            "/front-access/verify-email?token=t1#top"
+        )));
+        assert!(!verify_email_path(Some("/front-access/verify-email/")));
+        assert!(!verify_email_path(Some("/login")));
+        assert_eq!(
+            verify_email_param(
+                "/front-access/verify-email?token=t%31&callbackURL=%2Ffront",
+                "token"
+            ),
+            Some("t1".to_owned())
+        );
+        assert_eq!(
+            verify_email_param(
+                "/front-access/verify-email?token=t1&token=t2",
+                "token"
+            ),
+            None
+        );
+        assert_eq!(
+            verify_email_param("/login?token=t1", "token"),
+            None
         );
     }
 
