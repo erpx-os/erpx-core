@@ -31,6 +31,14 @@ pub struct Scope {
 
 pub struct Service {
     pool: DatabasePool,
+    approved: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn scoped_fields(
+    approved: &BTreeMap<String, BTreeSet<String>>,
+    company_id: &str,
+) -> Option<BTreeSet<String>> {
+    approved.get(company_id).cloned()
 }
 
 fn invalid(message: &'static str) -> BusinessError {
@@ -308,16 +316,35 @@ fn check(submission: &Value) -> Result<(), BusinessError> {
 
 impl Service {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            approved: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_approved_fields(mut self, company_id: &str, fields: BTreeSet<String>) -> Self {
+        self.approved.insert(company_id.to_owned(), fields);
+        self
+    }
+
+    fn approved_for(&self, company_id: &str) -> Option<BTreeSet<String>> {
+        scoped_fields(&self.approved, company_id)
     }
 
     pub async fn fields(&self, scope: &Scope) -> Result<Vec<MenuField>, BusinessError> {
         let request = form(scope)?;
+        let company_id = scope.company_id.clone();
+        let approved = self.approved_for(&scope.company_id);
         PgUnitOfWork::new(self.pool.clone())
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let request = request.clone();
+                let approved = approved.clone();
+                let company_id = company_id.clone();
                 Box::pin(async move {
                     let mut port = PgWorkspaceForm::new(&mut *connection);
+                    if let Some(fields) = approved {
+                        port = port.with_approved_fields(&company_id, fields);
+                    }
                     port.fields(&request).await
                 })
             })
@@ -334,6 +361,8 @@ impl Service {
         let form = form(scope)?;
         check(&submission)?;
         let idempotency_key = submit_key(idempotency_key)?;
+        let company_id = form.company_id.clone();
+        let approved = self.approved_for(&form.company_id);
         let request = WorkspaceFormSubmitRequest {
             form,
             submission,
@@ -342,8 +371,13 @@ impl Service {
         PgUnitOfWork::new(self.pool.clone())
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let request = request.clone();
+                let approved = approved.clone();
+                let company_id = company_id.clone();
                 Box::pin(async move {
                     let mut port = PgWorkspaceForm::new(&mut *connection);
+                    if let Some(fields) = approved {
+                        port = port.with_approved_fields(&company_id, fields);
+                    }
                     gated_submit(&mut port, &request).await
                 })
             })
@@ -364,6 +398,8 @@ impl Service {
                 "Provide a bounded supplementary menu submission edit.",
             ));
         }
+        let company_id = form.company_id.clone();
+        let approved = self.approved_for(&form.company_id);
         let request = WorkspaceFormEditRequest {
             form,
             submission,
@@ -372,8 +408,13 @@ impl Service {
         PgUnitOfWork::new(self.pool.clone())
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let request = request.clone();
+                let approved = approved.clone();
+                let company_id = company_id.clone();
                 Box::pin(async move {
                     let mut port = PgWorkspaceForm::new(&mut *connection);
+                    if let Some(fields) = approved {
+                        port = port.with_approved_fields(&company_id, fields);
+                    }
                     port.edit(&request).await
                 })
             })
@@ -443,6 +484,29 @@ mod tests {
         let mut value = scope();
         value.form_id = Some("f".repeat(180));
         assert!(form(&value).is_ok());
+    }
+
+    #[test]
+    fn scoped_fields_bind_the_trusted_grant_to_its_company_only() {
+        let approved = BTreeMap::from([(
+            "company-a".to_owned(),
+            BTreeSet::from(["shift.note".to_owned()]),
+        )]);
+        assert_eq!(
+            scoped_fields(&approved, "company-a"),
+            Some(BTreeSet::from(["shift.note".to_owned()]))
+        );
+        assert_eq!(scoped_fields(&approved, "company-b"), None);
+    }
+
+    #[test]
+    fn scoped_fields_distinguish_registered_empty_grant_from_missing_grant() {
+        let empty_grant = BTreeMap::from([("company-a".to_owned(), BTreeSet::new())]);
+        assert_eq!(
+            scoped_fields(&empty_grant, "company-a"),
+            Some(BTreeSet::new())
+        );
+        assert_eq!(scoped_fields(&BTreeMap::new(), "company-a"), None);
     }
 
     #[test]
