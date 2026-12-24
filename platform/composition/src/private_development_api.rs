@@ -13138,6 +13138,23 @@ fn generic_reserve_intake(
     ))
 }
 
+fn account_launch_mount(
+    origin: &str,
+    host: &str,
+    backend: Arc<dyn AccountLaunchBackend>,
+) -> Result<Option<Router>, &'static str> {
+    if origin != format!("https://{}", host) || host.contains(':') {
+        return Ok(None);
+    }
+    account_launch_router(vec![AccountLaunchTarget {
+        host: host.to_owned(),
+        origin: origin.to_owned(),
+        backend,
+    }])
+    .map(Some)
+    .map_err(|_| "PRIVATE_API_ACCOUNT_LAUNCH_CONFIGURATION_INVALID")
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -13163,23 +13180,6 @@ async fn assemble_checked(
         .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
     for pool in &pools[1..] {
         verify_current_migration_inventory(pool, MigrationTrack::HoldingWrite, &holding_files)
-fn account_launch_mount(
-    origin: &str,
-    host: &str,
-    backend: Arc<dyn AccountLaunchBackend>,
-) -> Result<Option<Router>, &'static str> {
-    if origin != format!("https://{}", host) || host.contains(':') {
-        return Ok(None);
-    }
-    account_launch_router(vec![AccountLaunchTarget {
-        host: host.to_owned(),
-        origin: origin.to_owned(),
-        backend,
-    }])
-    .map(Some)
-    .map_err(|_| "PRIVATE_API_ACCOUNT_LAUNCH_CONFIGURATION_INVALID")
-}
-
             .await
             .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
     }
