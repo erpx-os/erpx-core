@@ -16747,6 +16747,7 @@ async fn assemble_checked(
                     holding.registration.slug.clone(),
                     format!("https://{}", holding.host),
                 ));
+                agent_quota_holding_ids.push(holding.registration.holding_id.as_str().to_owned());
                 supplementary_menu_gates.push((
                     holding.host.clone(),
                     holding.registration.slug.clone(),
@@ -16781,7 +16782,6 @@ async fn assemble_checked(
                     },
                 );
                 procurement_native_targets.push(
-                agent_quota_holding_ids.push(holding.registration.holding_id.as_str().to_owned());
                     erpx_procurement_server::public::native_command_http::NativeCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
@@ -25901,6 +25901,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                     erpx_agent_server::public::quota_http::AgentQuotaHttpTarget {
                         host,
                         holding_slug,
+                        holding_id,
                         origin,
                         backend: quota_backend.clone(),
                     }
@@ -25938,7 +25939,6 @@ if !finance_payment_export_stub_targets.is_empty() {
                     config.supplementary_menu_approved(),
                 ),
             );
-                        holding_id,
             let menu_router =
                 crate::agent_supplementary_menu::supplementary_menu_router(
                     menu_backend,
