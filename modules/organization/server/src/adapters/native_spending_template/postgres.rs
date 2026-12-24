@@ -218,6 +218,11 @@ impl SpendingStore for PgSpendingTemplate {
                         }
                     }
                     // Idempotent replay read-back, as in the retained
+                    // commit's `replayCommand` before its version guard: the
+                    // persisted operation, actor and Company record plus an
+                    // exact fingerprint return the stored result; any other
+                    // persisted context under this key conflicts before the
+                    // stored result is decoded.
                     let receipt = sqlx::query(RECEIPT_READ_SQL)
                         .bind(key.as_str())
                         .fetch_optional(&mut *connection)
