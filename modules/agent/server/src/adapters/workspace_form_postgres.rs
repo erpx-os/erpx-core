@@ -1736,7 +1736,12 @@ CREATE TABLE public.assignments(id bigint PRIMARY KEY,company_id text NOT NULL,u
 CREATE TABLE public.organization_nodes(id text NOT NULL,company_id text NOT NULL,kind text NOT NULL,status text NOT NULL,branch_id text);
 CREATE FUNCTION public.iam_assignment_active(bigint,bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$;
 CREATE FUNCTION public.iam_principal_active(text,text,bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$;
-CREATE FUNCTION public.iam_role_allows(text,text,text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$;
+CREATE TABLE public.iam_permissions(id text PRIMARY KEY,definition jsonb NOT NULL);
+CREATE TABLE public.iam_roles(company_id text NOT NULL,id text NOT NULL,name text NOT NULL,built_in boolean NOT NULL DEFAULT false,published_revision integer NOT NULL DEFAULT 0,status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),PRIMARY KEY(company_id,id));
+CREATE TABLE public.iam_role_revisions(company_id text NOT NULL,role_id text NOT NULL,revision integer NOT NULL CHECK(revision>0),permissions_json jsonb NOT NULL,grantable_json jsonb NOT NULL DEFAULT '[]',scopes_json jsonb NOT NULL,created_by text NOT NULL,created_at bigint NOT NULL,PRIMARY KEY(company_id,role_id,revision),FOREIGN KEY(company_id,role_id) REFERENCES public.iam_roles(company_id,id));
+INSERT INTO public.iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','staff','staff',false,1,'active');
+INSERT INTO public.iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','staff',1,'[]','[]','["holding"]','system',0);
+CREATE FUNCTION public.iam_role_allows(role_key text,company_key text,permission_key text) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT EXISTS(SELECT 1 FROM public.iam_roles r JOIN public.iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision JOIN public.iam_permissions p ON p.id=permission_key AND p.definition->>'availability'='live' WHERE r.id=role_key AND r.company_id IN ('*',company_key) AND r.status='active' AND v.permissions_json @> jsonb_build_array(permission_key)) $$;
 CREATE FUNCTION workspace_document_revision_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'WORKSPACE_DOCUMENT_REVISION_IMMUTABLE' USING ERRCODE = '23514';
