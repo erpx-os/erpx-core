@@ -22770,7 +22770,7 @@ finance_payment_export_stub_targets.push(
                 origin: format!("https://{}", holding.host),
                 backend: Arc::new(
                     erpx_workflow_server::public::flow_http_postgres::PgFlowHttpBackend::new(
-                        pools[i + 1].raw().clone(),
+                        pools[i + 1].clone(),
                         crate::flow_http_bind::flow_port_impl(
                             holding.registration.holding_id.clone(),
                             config.environment == "production",
