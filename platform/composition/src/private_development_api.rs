@@ -47841,6 +47841,9 @@ mod local_schema_gate_tests {
         let (status, _) = post_host(&router, "unknown.example.test").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn loopback_admits_exact_workflow_wave3_holding_command_only() {
         let state = test_boundary(4, Duration::from_secs(5));
@@ -47874,9 +47877,6 @@ mod local_schema_gate_tests {
             Err(BoundaryDenial::NotFound)
         ));
     }
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-    }
-
 
     #[test]
     fn entry_paths_admit_registered_hosts_and_deny_unknown_hosts() {
