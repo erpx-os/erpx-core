@@ -3,8 +3,10 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 const key = () => crypto.randomUUID();
 export async function seedExpenseCompany(db: SqlDatabase, files: FileStore, withMoneyQuote = true, withFinancialReferences = true) {
   await db.prepare("INSERT INTO beta_bootstrap(singleton,holding_id,owner_user_id,created_at) VALUES(1,'h001','fixture',1) ON CONFLICT(singleton) DO NOTHING").run();
-  const company = `expense-${key()}`,
-    branch = `${company}-branch`,
+  const preregistered = (process.env.ERPX_TEST_PREREGISTERED_COMPANIES ?? '').split(',').filter(Boolean);
+  const company = preregistered.shift() ?? `expense-${key()}`;
+  process.env.ERPX_TEST_PREREGISTERED_COMPANIES = preregistered.join(',');
+  const branch = `${company}-branch`,
     department = `${company}-team`,
     accountsDepartment = `${company}-accounts`,
     chart = `${company}-chart`,

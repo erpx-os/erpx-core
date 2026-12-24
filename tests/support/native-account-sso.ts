@@ -133,6 +133,8 @@ async function start(): Promise<Started> {
   const temporaryRoot = process.env.ERPX_DATA_DIR ?? process.cwd();
   const path = join(temporaryRoot, `native-account-sso-${process.pid}-${port}.json`);
   const firstHolding = holdings[0].id;
+  const preregisteredCompanies = Array.from({ length: 256 }, () => `expense-${crypto.randomUUID()}`);
+  process.env.ERPX_TEST_PREREGISTERED_COMPANIES = preregisteredCompanies.join(',');
   const configuration = {
     version: 1,
     mode: 'test',
@@ -169,7 +171,7 @@ async function start(): Promise<Started> {
     // finance journal read, so register the disposable Holding's fixture
     // company here; the command body/headers still carry the real company.
     financeJournalReads: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
-    operationsCompanies: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
+    operationsCompanies: holdings.flatMap(slot => [{ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' }, ...(slot.id === 'h001' ? preregisteredCompanies.map(companyId => ({ holdingId: 'h001', companyId })) : [])]),
     // Mounts the Maintenance router (incl. command-plan) on this instance;
     // without a registered company the router never mounts and every
     // Maintenance plan read 404s before reaching plan_read.
