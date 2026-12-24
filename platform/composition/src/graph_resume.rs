@@ -5808,6 +5808,29 @@ mod tests {
     }
 
     #[test]
+    fn epoch_fork_reuses_highest_current_matching_or_forks_next_iteration() {
+        let branches = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(epoch_fork_iteration(&[], "j", &branches, false), Some(0));
+        assert_eq!(epoch_fork_iteration(&[], "j", &branches, true), Some(0));
+        let prior = vec![
+            ("j".to_owned(), 0, branches.clone()),
+            ("j".to_owned(), 1, branches.clone()),
+        ];
+        assert_eq!(matching_iterations(&prior, "j", &branches), vec![0, 1]);
+        assert_eq!(epoch_fork_iteration(&prior, "j", &branches, false), Some(1));
+        assert_eq!(epoch_fork_iteration(&prior, "j", &branches, true), Some(2));
+        let unsorted = vec!["b".to_owned(), "a".to_owned()];
+        assert_eq!(epoch_fork_iteration(&prior, "j", &unsorted, false), Some(1));
+        let other = vec![("j".to_owned(), 0, vec!["a".to_owned()])];
+        assert_eq!(epoch_fork_iteration(&other, "j", &branches, true), Some(1));
+        let foreign = vec![("k".to_owned(), 3, branches.clone())];
+        assert_eq!(epoch_fork_iteration(&foreign, "j", &branches, false), Some(0));
+        let maxed = vec![("j".to_owned(), u32::MAX, branches.clone())];
+        assert_eq!(epoch_fork_iteration(&maxed, "j", &branches, false), Some(u32::MAX));
+        assert_eq!(epoch_fork_iteration(&maxed, "j", &branches, true), None);
+    }
+
+    #[test]
     fn plan_routes_split_and_join_away_from_the_normal_executor() {
         let split = split_document();
         assert_eq!(
@@ -5830,6 +5853,8 @@ mod tests {
             persist_err(&BusinessError::new(FailureKind::Conflict, code, "x").into())
         };
         assert_eq!(err("GRAPH_JOIN_LEASE_STALE"), PersistErr::Stale);
+        assert_eq!(err("GRAPH_JOIN_RUN_NOT_RUNNING"), PersistErr::Stale);
+        assert_eq!(err("GRAPH_JOIN_INVALID"), PersistErr::Invalid);
         assert_eq!(err("GRAPH_JOIN_REVISION_CONFLICT"), PersistErr::Stale);
         assert_eq!(err("GRAPH_JOIN_RUN_TERMINATED"), PersistErr::Terminated);
         assert_eq!(err("GRAPH_JOIN_RUN_NOT_FOUND"), PersistErr::Missing);
@@ -5837,6 +5862,13 @@ mod tests {
         assert_eq!(err("GRAPH_JOIN_CONFLICT"), PersistErr::Invalid);
         assert_eq!(err("GRAPH_JOIN_SOURCE_INVALID"), PersistErr::Invalid);
         assert_eq!(err("GRAPH_JOIN_BRANCH_UNKNOWN"), PersistErr::Invalid);
+        assert_eq!(err("GRAPH_JOIN_EPOCH_STALE"), PersistErr::EpochStale);
+        assert_eq!(
+            err("GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED"),
+            PersistErr::Invalid
+        );
+        assert_eq!(err("GRAPH_MIGRATION_RUN_NOT_FOUND"), PersistErr::Missing);
+        assert_eq!(err("GRAPH_MIGRATION_SOURCE_INVALID"), PersistErr::Invalid);
         assert_eq!(
             err("GRAPH_JOIN_TRANSACTION_REQUIRED"),
             PersistErr::Propagate
@@ -5922,9 +5954,55 @@ mod tests {
 
     #[test]
     fn branch_gate_skips_only_a_matching_durable_receipt() {
-        let key = branch_key(&scope(), "j", 0, "a");
+        let pending = GraphJoin {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-1".into(),
+            node_id: "j".into(),
+            iteration: 0,
+            state: serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "scope": {"tenantId": "company-1", "runId": "run-1", "nodeId": "j", "iteration": 0},
+                "expected": ["a", "b"],
+                "receipts": [],
+                "revision": 0,
+                "status": "pending"
+            }))
+            .unwrap(),
+            status: "pending".into(),
+            revision: 0,
+            version: 1,
+            created_at: 100,
+            updated_at: 100,
+            joined_at: None,
+        };
+        let key = pending.state.token("a");
+        assert_eq!(key.len(), 16);
+        assert_ne!(key, branch_key(&scope(), "j", 0, "a"));
+        let domain_scope = pending.state.scope().clone();
+        let mut received = pending.clone();
+        received.state = pending
+            .state
+            .receive(0, &domain_scope, "a", &key)
+            .unwrap();
+        received.revision = 1;
+        received.version = 2;
+        assert_eq!(receipt_key(&received, "a"), Some(key.as_str()));
+        assert_eq!(received.state.token("a"), key);
+        assert_eq!(received.state.token("b"), pending.state.token("b"));
         assert_eq!(branch_gate(None, &key), BranchGate::Execute);
-        assert_eq!(branch_gate(Some(key.as_str()), &key), BranchGate::Skip);
+        assert_eq!(
+            branch_gate(receipt_key(&received, "a"), &key),
+            BranchGate::Skip
+        );
+        assert_eq!(
+            branch_gate(
+                receipt_key(&received, "a"),
+                &branch_key(&scope(), "j", 0, "a")
+            ),
+            BranchGate::Conflict
+        );
         assert_eq!(branch_gate(Some("grb:other"), &key), BranchGate::Conflict);
     }
 
@@ -6433,6 +6511,7 @@ mod tests {
         assert_eq!(err("GRAPH_JOIN_ALREADY_JOINED"), PersistErr::Invalid);
         assert_eq!(err("GRAPH_JOIN_STEP_CONFLICT"), PersistErr::StepConflict);
         assert_eq!(err("GRAPH_JOIN_STEP_CURSOR_CONFLICT"), PersistErr::Stale);
+        assert_eq!(err("GRAPH_JOIN_BRANCH_RECEIVED"), PersistErr::Invalid);
     }
 
     fn subflow_document() -> GraphDocument {
