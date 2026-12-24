@@ -355,6 +355,29 @@ fn isolated_files_database() -> Result<Option<IsolatedDatabaseBinding>, &'static
         Ok(url) => Ok(Some(isolated_files_binding(&url)?)),
     }
 }
+fn front_logo_files<'a>(
+    holdings: impl IntoIterator<Item = (&'a str, &'a str)>,
+    storage_environment: &str,
+) -> Vec<(
+    String,
+    Arc<dyn erpx_files_server::public::native_media_publications::PublicationFileStore>,
+)> {
+    holdings
+        .into_iter()
+        .filter_map(|(slug, holding_id)| {
+            let holding_id = HoldingId::new(holding_id).ok()?;
+            let files = erpx_files_server::public::native_media_publications::MinioPublicationFileStore::from_env(
+                storage_environment,
+                &holding_id,
+            )
+            .ok()?;
+            let files: Arc<
+                dyn erpx_files_server::public::native_media_publications::PublicationFileStore,
+            > = Arc::new(files);
+            Some((slug.to_owned(), files))
+        })
+        .collect()
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FieldInitialCountDocument {
@@ -15007,9 +15030,8 @@ async fn assemble_checked(
                 front_pools_by_slug.clone(),
             ),
         );
-        let front_backend: Arc<
-            dyn erpx_work_projection_server::public::front_catchall::FrontCatchAllBackend,
-        > = Arc::new(crate::front_catchall::FrontCatchAllCompositionBackend::new(
+        let front_backend_concrete = Arc::new(
+            crate::front_catchall::FrontCatchAllCompositionBackend::new(
             front_authority_backend,
             config.policy.clone(),
             clock.clone(),
@@ -15035,7 +15057,22 @@ async fn assemble_checked(
                     )
                 })
                 .collect(),
-        ));
+            )
+            .with_logo_files(front_logo_files(
+                config.holdings.iter().map(|holding| {
+                    (
+                        holding.registration.slug.as_str(),
+                        holding.registration.holding_id.as_str(),
+                    )
+                }),
+                &attachment_storage_environment,
+            )),
+        );
+        let front_logo: Arc<dyn crate::front_catchall::FrontLogoPort> =
+            front_backend_concrete.clone();
+        let front_backend: Arc<
+            dyn erpx_work_projection_server::public::front_catchall::FrontCatchAllBackend,
+        > = front_backend_concrete;
         let mut finance_book_rule_targets: Vec<erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRuleCommandHttpTarget> = Vec::new();
         let mut finance_dimension_create_targets: Vec<
             erpx_finance_server::public::dimension_create_http::FinanceDimensionCreateHttpTarget,
@@ -24337,6 +24374,31 @@ if !finance_payment_export_stub_targets.is_empty() {
                     front_catch_all_targets,
                 )
                 .map_err(|_| "PRIVATE_API_FRONT_ROUTER_INVALID")?,
+            );
+            let mut front_hosts: BTreeMap<String, String> = BTreeMap::new();
+            let mut front_host_keys: BTreeSet<String> = BTreeSet::new();
+            let mut front_slugs: BTreeSet<String> = BTreeSet::new();
+            for holding in &config.holdings {
+                let Some(host_key) = crate::front_catchall::front_host_key(&holding.host) else {
+                    return Err("PRIVATE_API_FRONT_ROUTER_INVALID");
+                };
+                if host_key != holding.host
+                    || holding.registration.slug.is_empty()
+                    || !front_slugs.insert(holding.registration.slug.clone())
+                    || !front_host_keys.insert(host_key)
+                    || front_hosts
+                        .insert(holding.host.clone(), holding.registration.slug.clone())
+                        .is_some()
+                {
+                    return Err("PRIVATE_API_FRONT_ROUTER_INVALID");
+                }
+            }
+            router = router.merge(
+                crate::front_catchall::scoped_front_brand_router_with_logo(
+                    front_backend.clone(),
+                    front_hosts,
+                    front_logo.clone(),
+                ),
             );
         }
         if !billing_targets.is_empty() {
@@ -47979,5 +48041,92 @@ mod local_schema_gate_tests {
         assert_eq!(drifted.schema_version, 3);
         assert_eq!(drifted.schema_min, 8);
         assert_eq!(drifted.schema_max, 8);
+    }
+}
+#[cfg(test)]
+mod front_logo_mount_tests {
+    use super::*;
+    use std::pin::Pin;
+    use tower::ServiceExt;
+
+    struct NoFront;
+
+    impl erpx_work_projection_server::public::front_catchall::FrontCatchAllBackend for NoFront {}
+
+    struct Logo(Option<crate::front_catchall::FrontLogoAsset>);
+
+    impl crate::front_catchall::FrontLogoPort for Logo {
+        fn logo<'a>(
+            &'a self,
+            _holding_slug: &'a str,
+            _company_slug: &'a str,
+        ) -> Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Option<crate::front_catchall::FrontLogoAsset>, BusinessError>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            let asset = self.0.clone();
+            Box::pin(async move { Ok(asset) })
+        }
+    }
+
+    #[test]
+    fn front_logo_files_fail_closed_without_approved_store() {
+        assert!(front_logo_files([("acme", "h001")], "").is_empty());
+        assert!(front_logo_files([("acme", "bad id!")], "local").is_empty());
+        assert!(front_logo_files(std::iter::empty::<(&str, &str)>(), "local").is_empty());
+    }
+
+    #[tokio::test]
+    async fn front_logo_mount_serves_only_approved_asset() {
+        let hosts: BTreeMap<String, String> =
+            BTreeMap::from([("acme.example.test".to_owned(), "acme".to_owned())]);
+        let backend: Arc<
+            dyn erpx_work_projection_server::public::front_catchall::FrontCatchAllBackend,
+        > = Arc::new(NoFront);
+        let approved: Arc<dyn crate::front_catchall::FrontLogoPort> = Arc::new(Logo(Some(
+            crate::front_catchall::FrontLogoAsset {
+                bytes: b"logo".to_vec(),
+                media_type: "image/png".to_owned(),
+            },
+        )));
+        let router = crate::front_catchall::scoped_front_brand_router_with_logo(
+            backend.clone(),
+            hosts.clone(),
+            approved,
+        );
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/front/acme/beta/pos/logo")
+                    .header("host", "acme.example.test")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let unapproved: Arc<dyn crate::front_catchall::FrontLogoPort> = Arc::new(Logo(None));
+        let router = crate::front_catchall::scoped_front_brand_router_with_logo(
+            backend,
+            hosts,
+            unapproved,
+        );
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/front/acme/beta/pos/logo")
+                    .header("host", "acme.example.test")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }
