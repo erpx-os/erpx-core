@@ -637,3 +637,422 @@ async fn crm_live_round_trip_over_private_api_http() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn crm_route_command_http_replay_and_stale_postgres() {
+    async fn exercise(p: review::Prepared, addr: std::net::SocketAddr) {
+        let maker = p.maker_token.expose().to_owned();
+        let reviewer = p.reviewer_token.expose().to_owned();
+        let db = p.system.holdings[0].raw();
+        let other_db = p.system.holdings[1].raw();
+        let route = "/api/v1/holdings/acme/crm";
+
+        let (status, created) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("crm528-create-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let lead = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["data"]["version"], 1);
+        assert_eq!(created["context"]["userId"], "fixture-a");
+        assert_eq!(counts(db, &lead, "crm528-create-1").await, (1, 1, 1, 1));
+
+        let (status, replayed) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("crm528-create-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["id"], lead.as_str());
+        assert_eq!(replayed["data"]["version"], 1);
+        assert_eq!(counts(db, &lead, "crm528-create-1").await, (1, 1, 1, 1));
+
+        let close = format!(
+            "{{\"id\":\"{lead}\",\"action\":\"disqualify\",\"expectedVersion\":1,\"reason\":\"Customer confirmed no need\"}}"
+        );
+        let (status, closed) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("crm528-close-1"), Some(&close)),
+        )
+        .await;
+        assert_eq!(status, 200, "{closed}");
+        assert_eq!(closed["id"], lead.as_str());
+        assert_eq!(closed["version"], 2);
+        assert_eq!(counts(db, &lead, "crm528-close-1").await, (1, 1, 1, 1));
+
+        let (status, replayed_close) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("crm528-close-1"), Some(&close)),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_close}");
+        assert_eq!(replayed_close["id"], lead.as_str());
+        assert_eq!(replayed_close["version"], 2);
+        assert_eq!(counts(db, &lead, "crm528-close-1").await, (1, 1, 1, 1));
+
+        let (status, stale) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("crm528-stale-1"), Some(&close)),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale}");
+        assert_eq!(stale["error"]["code"], "CRM_LEAD_VERSION_CHANGED");
+        assert_eq!(counts(db, &lead, "crm528-stale-1").await, (1, 0, 0, 0));
+        let stored: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM crm_leads WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(stored, ("disqualified".to_owned(), 2));
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_case_events WHERE lead_id=$1 AND action='disqualify'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+
+        let reassign = format!(
+            "{{\"id\":\"{lead}\",\"action\":\"reassign\",\"expectedVersion\":2,\"reason\":\"Territory change\",\"ownerId\":\"fixture-a\",\"dueDate\":\"2026-12-20\"}}"
+        );
+        let (status, denied_manage) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("crm528-manage-1"), Some(&reassign)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_manage}");
+        assert_eq!(denied_manage["error"]["code"], "PERMISSION_REQUIRED");
+        assert_eq!(counts(db, &lead, "crm528-manage-1").await, (1, 0, 0, 0));
+
+        let (status, denied) = call(
+            addr,
+            request("POST", route, &reviewer, "finance-fixture-b", Some("crm528-denied-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(
+            counts(db, "lead-crm528-denied-1", "crm528-denied-1").await,
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            counts(other_db, "lead-crm528-denied-1", "crm528-denied-1").await,
+            (0, 0, 0, 0)
+        );
+
+        let (status, foreign) = call(
+            addr,
+            request_host(
+                "POST",
+                "/api/v1/holdings/northstar/crm",
+                "northstar.example.test",
+                &maker,
+                "crm-fixture-a",
+                Some("crm528-foreign-1"),
+                Some(LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign}");
+        assert_eq!(foreign["error"]["code"], "NOT_FOUND");
+        assert_eq!(
+            counts(other_db, "lead-crm528-foreign-1", "crm528-foreign-1").await,
+            (0, 0, 0, 0)
+        );
+
+        let (status, reread) = call(
+            addr,
+            request("GET", "/api/v1/holdings/acme/crm/leads", &maker, "crm-fixture-a", None, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{reread}");
+        assert!(has_lead(&reread, &lead), "{reread}");
+        assert!(!has_lead(&reread, "lead-crm528-denied-1"), "{reread}");
+        let stored: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM crm_leads WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(stored, ("disqualified".to_owned(), 2));
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
+        document["crmCompanies"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        document["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        let runtime = assemble_development_api(
+            configuration,
+            p.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = runtime.router();
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let outcome = tokio::spawn(exercise(p, addr)).await;
+        server.shutdown().await;
+        runtime.close().await;
+        outcome.unwrap();
+    })
+    .await;
+}
+async fn cprep566_reviewer(db: &sqlx::PgPool) {
+    sqlx::raw_sql(
+        "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_crm_manager','Synthetic CRM manager',false,1,'active') ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_crm_manager',1,'[\"commerce.read\",\"commerce.sales\",\"commerce.approve\",\"module.crm.read\"]','[]','[\"holding\"]','synthetic-fixture',0) ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_crm_noread','Synthetic CRM no read',false,1,'active') ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_crm_noread',1,'[\"commerce.sales\",\"commerce.approve\",\"module.crm.read\"]','[]','[\"holding\"]','synthetic-fixture',0) ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_crm_nomodule','Synthetic CRM no module',false,1,'active') ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_crm_nomodule',1,'[\"commerce.read\",\"commerce.sales\",\"commerce.approve\"]','[]','[\"holding\"]','synthetic-fixture',0) ON CONFLICT DO NOTHING;",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at)VALUES('crm-person-b','fixture-b','company','Synthetic CRM manager','TH','active',1,'synthetic-fixture',0,0);\
+         INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at)VALUES('crm-engagement-b','crm-person-b','company','employee','salaried','active','2026-01-01',NULL,'CRM manager','THB',1,'synthetic-fixture',0,0);\
+         INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version)VALUES('company','fixture-b','local:fixture-b','crm-person-b','active','local',1);",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+async fn cprep566_assign(db: &sqlx::PgPool, assignment: &str, role: &str, now: i64, expires: i64) {
+    sqlx::query(
+        "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)\
+         VALUES($1,'fixture-b',$2,'[\"crm\"]','company',0,$3,3,'holding')",
+    )
+    .bind(assignment)
+    .bind(role)
+    .bind(expires)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE active_work_contexts SET assignment_id=$1,assignment_version=3,revision=7,expires_at=$2,updated_at=$3 WHERE user_id='fixture-b'",
+    )
+    .bind(assignment)
+    .bind(expires)
+    .bind(now)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+async fn cprep566_select(db: &sqlx::PgPool, assignment: &str, now: i64, expires: i64) {
+    sqlx::query(
+        "UPDATE active_work_contexts SET assignment_id=$1,assignment_version=3,revision=7,expires_at=$2,updated_at=$3 WHERE user_id='fixture-b'",
+    )
+    .bind(assignment)
+    .bind(expires)
+    .bind(now)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn crm_route_command_http_gates_postgres() {
+    async fn exercise(p: review::Prepared, addr: std::net::SocketAddr) {
+        assert!(
+            std::env::var("ERPX_TEST_ADMIN_URL").is_ok_and(|value| !value.is_empty()),
+            "ERPX_TEST_ADMIN_URL must be set for real PG gates"
+        );
+        let maker = p.maker_token.expose().to_owned();
+        let reviewer = p.reviewer_token.expose().to_owned();
+        let db = p.system.holdings[0].raw();
+        let route = "/api/v1/holdings/acme/crm";
+        let now = p.system.scenario.clock.now().get();
+        let expires = now + 3_600_000;
+
+        let (status, created) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("cprep566-create-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let lead = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["data"]["version"], 1);
+        assert_eq!(counts(db, &lead, "cprep566-create-1").await, (1, 1, 1, 1));
+
+        let reassign = format!(
+            "{{\"id\":\"{lead}\",\"action\":\"reassign\",\"expectedVersion\":1,\"reason\":\"Territory change\",\"ownerId\":\"fixture-a\",\"dueDate\":\"2026-12-20\"}}"
+        );
+        let (status, denied_manage) = call(
+            addr,
+            request("POST", route, &maker, "crm-fixture-a", Some("cprep566-manage-denied-1"), Some(&reassign)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_manage}");
+        assert_eq!(denied_manage["error"]["code"], "PERMISSION_REQUIRED");
+        assert_eq!(counts(db, &lead, "cprep566-manage-denied-1").await, (1, 0, 0, 0));
+        let stored: (String, String, i64) = sqlx::query_as(
+            "SELECT owner_id,status,version FROM crm_leads WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(stored, ("fixture-a".to_owned(), "open".to_owned(), 1));
+
+        cprep566_reviewer(db).await;
+        cprep566_assign(db, "crm-fixture-b-manager", "custom_crm_manager", now, expires).await;
+        let (status, managed) = call(
+            addr,
+            request("POST", route, &reviewer, "crm-fixture-b-manager", Some("cprep566-manage-1"), Some(&reassign)),
+        )
+        .await;
+        assert_eq!(status, 200, "{managed}");
+        assert_eq!(managed["id"], lead.as_str());
+        assert_eq!(managed["version"], 2);
+        assert_eq!(counts(db, &lead, "cprep566-manage-1").await, (1, 1, 1, 1));
+        let stored: (String, String, i64) = sqlx::query_as(
+            "SELECT owner_id,status,version FROM crm_leads WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(stored, ("fixture-a".to_owned(), "open".to_owned(), 2));
+
+        cprep566_assign(db, "crm-fixture-b-noread", "custom_crm_noread", now, expires).await;
+        let (status, denied_read) = call(
+            addr,
+            request("POST", route, &reviewer, "crm-fixture-b-noread", Some("cprep566-noread-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_read}");
+        assert_eq!(denied_read["error"]["code"], "PERMISSION_REQUIRED");
+        assert_eq!(
+            counts(db, "lead-cprep566-noread-1", "cprep566-noread-1").await,
+            (0, 0, 0, 0)
+        );
+
+        cprep566_assign(db, "crm-fixture-b-nomodule", "custom_crm_nomodule", now, expires).await;
+        let (status, denied_module) = call(
+            addr,
+            request("POST", route, &reviewer, "crm-fixture-b-nomodule", Some("cprep566-nomodule-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_module}");
+        assert_eq!(denied_module["error"]["code"], "MODULE_UNAVAILABLE");
+        assert_eq!(
+            counts(db, "lead-cprep566-nomodule-1", "cprep566-nomodule-1").await,
+            (0, 0, 0, 0)
+        );
+
+        cprep566_select(db, "crm-fixture-b-manager", now, expires).await;
+        let mut lapse = db.begin().await.unwrap();
+        let lapsed = sqlx::query(
+            "UPDATE company_package_grants SET state='inactive',version=version+1,updated_at=$1 WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(now + 1)
+        .execute(&mut *lapse)
+        .await
+        .unwrap();
+        assert_eq!(lapsed.rows_affected(), 1);
+        sqlx::query(
+            "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT 'cprep566-lapse-grant','company',package_id,'crm-fixture-b-manager','cprep566-lapse-grant',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),$1 FROM company_package_grants WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(now + 1)
+        .execute(&mut *lapse)
+        .await
+        .unwrap();
+        lapse.commit().await.unwrap();
+        let (status, denied_package) = call(
+            addr,
+            request("POST", route, &reviewer, "crm-fixture-b-manager", Some("cprep566-nopackage-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_package}");
+        assert_eq!(denied_package["error"]["code"], "PACKAGE_INACTIVE");
+        assert_eq!(
+            counts(db, "lead-cprep566-nopackage-1", "cprep566-nopackage-1").await,
+            (0, 0, 0, 0)
+        );
+
+        let mut restore = db.begin().await.unwrap();
+        let restored = sqlx::query(
+            "UPDATE company_package_grants SET state='active',ends_at=$1,version=version+1,updated_at=$2 WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(expires)
+        .bind(now + 2)
+        .execute(&mut *restore)
+        .await
+        .unwrap();
+        assert_eq!(restored.rows_affected(), 1);
+        sqlx::query(
+            "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT 'cprep566-restore-grant','company',package_id,'crm-fixture-b-manager','cprep566-restore-grant',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),$1 FROM company_package_grants WHERE company_id='company' AND package_id='sales'",
+        )
+        .bind(now + 2)
+        .execute(&mut *restore)
+        .await
+        .unwrap();
+        restore.commit().await.unwrap();
+        let (status, restored_lead) = call(
+            addr,
+            request("POST", route, &reviewer, "crm-fixture-b-manager", Some("cprep566-restore-1"), Some(LEAD)),
+        )
+        .await;
+        assert_eq!(status, 200, "{restored_lead}");
+        let restored_id = restored_lead["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(restored_lead["data"]["version"], 1);
+        assert_eq!(counts(db, &restored_id, "cprep566-restore-1").await, (1, 1, 1, 1));
+
+        let (status, reread) = call(
+            addr,
+            request("GET", "/api/v1/holdings/acme/crm/leads", &maker, "crm-fixture-a", None, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{reread}");
+        assert!(has_lead(&reread, &lead), "{reread}");
+        assert!(has_lead(&reread, &restored_id), "{reread}");
+        assert!(!has_lead(&reread, "lead-cprep566-noread-1"), "{reread}");
+        assert!(!has_lead(&reread, "lead-cprep566-nomodule-1"), "{reread}");
+        assert!(!has_lead(&reread, "lead-cprep566-nopackage-1"), "{reread}");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
+        document["crmCompanies"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        document["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        let runtime = assemble_development_api(
+            configuration,
+            p.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = runtime.router();
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let outcome = tokio::spawn(exercise(p, addr)).await;
+        server.shutdown().await;
+        runtime.close().await;
+        outcome.unwrap();
+    })
+    .await;
+}
