@@ -8,6 +8,10 @@ use std::task::{Poll, Waker};
 
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
+use erpx_customer_product_ui::booking::{
+    BookingPort, GuestInput, Hotel, ManagedBooking, OfferGroup, PaymentStatus, Quoted, Receipt,
+    RoomSelection, SearchInput,
+};
 use erpx_customer_product_ui::notes::{NoteRow, NoteSource, NotesView};
 use erpx_customer_product_ui::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,
@@ -177,6 +181,10 @@ struct Fake {
     quick: QuickAccess,
     ack_keys: Arc<Mutex<Vec<String>>>,
     ack_gate: Arc<AckGate>,
+    support_keys: Arc<Mutex<Vec<String>>>,
+    support_notes: Arc<Mutex<Vec<String>>>,
+    support_gate: Arc<AckGate>,
+    support_error: Option<CustomerError>,
 }
 
 #[derive(Default)]
@@ -289,6 +297,13 @@ impl Fake {
                 open: AtomicBool::new(true),
                 waker: Mutex::new(None),
             }),
+            support_keys: Arc::new(Mutex::new(Vec::new())),
+            support_notes: Arc::new(Mutex::new(Vec::new())),
+            support_gate: Arc::new(AckGate {
+                open: AtomicBool::new(true),
+                waker: Mutex::new(None),
+            }),
+            support_error: None,
         }
     }
 
@@ -406,6 +421,37 @@ impl CustomerPort for Fake {
             Err(CustomerError::Unavailable(
                 "Delivery outcome unknown".to_owned(),
             ))
+        })
+    }
+
+    fn request_support<'a>(&'a self, _doc: &'a Doc, note: &'a str, key: &'a str) -> Fut<'a, AckOutcome> {
+        let keys = self.support_keys.clone();
+        let notes = self.support_notes.clone();
+        let gate = self.support_gate.clone();
+        let error = self.support_error.clone();
+        Box::pin(async move {
+            keys.lock().unwrap().push(key.to_owned());
+            notes.lock().unwrap().push(note.to_owned());
+            poll_fn(move |cx| {
+                if gate.open.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    *gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            match error {
+                Some(error) => Err(error),
+                None => Ok(AckOutcome {
+                    id: "sup-1".to_owned(),
+                    binding_id: "b1".to_owned(),
+                    order_id: "o1".to_owned(),
+                    action: "request_support".to_owned(),
+                    status: "recorded".to_owned(),
+                    created_at: 1,
+                }),
+            }
         })
     }
 
@@ -748,6 +794,146 @@ fn public_route_wrong_workspace_shows_unavailable() {
     assert_lacks(&rendered, "Contact form");
 }
 
+#[derive(Clone)]
+struct BookingWrap(Arc<dyn BookingPort>);
+
+impl PartialEq for BookingWrap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct BookingRouteProps {
+    port: Port,
+    booking: BookingWrap,
+    holding_slug: String,
+    route: PublicRoute,
+}
+
+fn booking_route_root(props: BookingRouteProps) -> Element {
+    CustomerPublicRoute(
+        props.port.0,
+        HomePorts::none().with_booking(props.booking.0),
+        props.holding_slug,
+        props.route,
+    )
+}
+
+struct StubBooking;
+
+impl BookingPort for StubBooking {
+    fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn availability<'a>(
+        &'a self,
+        _search: &'a SearchInput,
+        _property_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<OfferGroup>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn quote<'a>(
+        &'a self,
+        _property: &'a str,
+        _rooms: &'a [RoomSelection],
+    ) -> Fut<'a, Quoted> {
+        Box::pin(async move {
+            Err(CustomerError::Unavailable("unused".to_owned()))
+        })
+    }
+
+    fn reserve<'a>(
+        &'a self,
+        _property: &'a str,
+        _quote_token: &'a str,
+        _guest: &'a GuestInput,
+        _notes: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Receipt> {
+        Box::pin(async move {
+            Err(CustomerError::Unavailable("unused".to_owned()))
+        })
+    }
+
+    fn manage<'a>(&'a self, _token: &'a str) -> Fut<'a, ManagedBooking> {
+        Box::pin(async move {
+            Err(CustomerError::Unavailable("unused".to_owned()))
+        })
+    }
+
+    fn recover<'a>(&'a self, _number: &'a str, _email: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            Err(CustomerError::Unavailable("unused".to_owned()))
+        })
+    }
+
+    fn payment_status<'a>(
+        &'a self,
+        attempt: &'a str,
+        _property_id: Option<&'a str>,
+    ) -> Fut<'a, Option<PaymentStatus>> {
+        let found = attempt == "att-known";
+        Box::pin(async move {
+            Ok(found.then(|| PaymentStatus {
+                number: "BK-9".to_owned(),
+                state: "confirmed".to_owned(),
+                payment_state: "received".to_owned(),
+                hotel_id: "hotel-1".to_owned(),
+                hotel_name: "River Hotel".to_owned(),
+                checkout_url: Some("https://pay.example/checkout".to_owned()),
+                management_token: Some("mgmt-1".to_owned()),
+                refund_state: None,
+                attempt_token: "att-known".to_owned(),
+                expires_at: 1_800_000_000_000,
+            }))
+        })
+    }
+}
+
+fn booking_props(route: PublicRoute) -> BookingRouteProps {
+    BookingRouteProps {
+        port: Port(Arc::new(Fake::sample())),
+        booking: BookingWrap(Arc::new(StubBooking)),
+        holding_slug: "acme".to_owned(),
+        route,
+    }
+}
+
+#[test]
+fn booking_payment_deep_link_missing_attempt_shows_not_found_without_actions() {
+    let missing = render(
+        booking_route_root,
+        booking_props(
+            PublicRoute::parse("/book/acme/hotel-1?attempt=att-gone")
+                .expect("booking payment route"),
+        ),
+    );
+    assert_has(&missing, "Booking payment not found");
+    assert_has(
+        &missing,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    assert_lacks(&missing, "BK-9");
+    assert_lacks(&missing, "River Hotel");
+    assert_lacks(&missing, "Continue to secure payment");
+    assert_lacks(&missing, "Manage booking");
+
+    let known = render(
+        booking_route_root,
+        booking_props(
+            PublicRoute::parse("/book/acme/hotel-1?attempt=att-known")
+                .expect("booking payment route"),
+        ),
+    );
+    assert_has(&known, "Booking confirmed");
+    assert_has(&known, "River Hotel");
+    assert_has(&known, "Manage booking");
+    assert_lacks(&known, "Booking payment not found");
+}
+
 struct El {
     tag: String,
     text: String,
@@ -968,6 +1154,60 @@ impl Tree {
             .map(|(raw, _)| ElementId::from_raw(*raw))
             .expect("button id")
     }
+
+    fn live_nodes(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        live
+    }
+
+    fn field(&self, tag: &str, id: &str) -> usize {
+        self.live_nodes()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx].tag == tag
+                    && self.els[*idx]
+                        .attrs
+                        .iter()
+                        .any(|(key, value)| key == "id" && value == id)
+            })
+            .expect("field")
+    }
+
+    fn field_id(&self, tag: &str, id: &str) -> ElementId {
+        let node = self.field(tag, id);
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("field id")
+    }
+
+    fn field_attr(&self, tag: &str, id: &str, name: &str) -> Option<String> {
+        let idx = self.field(tag, id);
+        self.els[idx]
+            .attrs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn button_disabled(&self, needle: &str) -> bool {
+        let node = self.live_nodes()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle))
+            .expect("button");
+        self.els[node]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "disabled" && value == "true")
+    }
 }
 
 struct Click;
@@ -1014,6 +1254,37 @@ impl dioxus::html::HasMouseData for Click {
     }
 }
 
+struct Text {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for Text {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for Text {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 struct Conv;
 
 impl dioxus::html::HtmlEventConverter for Conv {
@@ -1024,7 +1295,12 @@ impl dioxus::html::HtmlEventConverter for Conv {
     fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
     fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
     fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
-    fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<Text>().expect("input events carry text");
+        dioxus::html::FormData::new(Text {
+            value: data.value.clone(),
+        })
+    }
     fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
     fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
     fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
@@ -1070,6 +1346,29 @@ fn click_live(dom: &mut VirtualDom, tree: &Tree, needle: &str) {
     );
     dom.runtime()
         .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn input_live(dom: &mut VirtualDom, tree: &Tree, value: &str) {
+    install_clicks();
+    let id = tree.field_id("textarea", "cus-support-note");
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Text {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+}
+
+fn support_note_disabled(tree: &Tree) -> bool {
+    tree.field_attr("textarea", "cus-support-note", "disabled")
+        .as_deref()
+        == Some("true")
+}
+
+fn support_note_value(tree: &Tree) -> Option<String> {
+    tree.field_attr("textarea", "cus-support-note", "value")
 }
 
 #[test]
@@ -1613,5 +1912,343 @@ fn customer_record_switches_org_while_timeline_pending_denies_stale_and_clears_p
         locked.timeline_calls.iter().any(|(_, org)| org == "org2"),
         "{:?}",
         locked.timeline_calls
+    );
+}
+
+#[test]
+fn doc_record_support_pending_unavailable_locks_note_and_retries_same_key() {
+    let mut fake = Fake::sample();
+    fake.support_gate = Arc::new(AckGate::default());
+    fake.support_error = Some(CustomerError::Unavailable(
+        "Support outcome unknown".to_owned(),
+    ));
+    let keys = fake.support_keys.clone();
+    let gate = fake.support_gate.clone();
+    let mut dom = VirtualDom::new_with_props(doc_record_root, props(fake, "b1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    assert!(tree.text_of(0).contains("Request support"), "{}", tree.text_of(0));
+    assert!(!support_note_disabled(&tree));
+    input_live(&mut dom, &tree, "Please check this invoice");
+    pump_live(&mut dom, &mut tree);
+    assert_eq!(support_note_value(&tree).as_deref(), Some("Please check this invoice"));
+    assert!(!tree.button_disabled("Request support"));
+    click_live(&mut dom, &tree, "Request support");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Sending support request…"), "{shown}");
+    assert!(shown.contains("Sending…"), "{shown}");
+    assert!(support_note_disabled(&tree), "{shown}");
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(keys.lock().unwrap()[0].starts_with("sup-"), "{:?}", keys.lock().unwrap());
+    click_live(&mut dom, &tree, "Sending…");
+    click_live(&mut dom, &tree, "Sending…");
+    pump_live(&mut dom, &mut tree);
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    gate.release();
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Support outcome unknown"), "{shown}");
+    assert!(shown.contains("Try again"), "{shown}");
+    assert!(!shown.contains("Refresh document"), "{shown}");
+    assert!(!shown.contains("Request support"), "{shown}");
+    assert!(support_note_disabled(&tree), "{shown}");
+    assert_eq!(support_note_value(&tree).as_deref(), Some("Please check this invoice"));
+    click_live(&mut dom, &tree, "Try again");
+    click_live(&mut dom, &tree, "Try again");
+    pump_live(&mut dom, &mut tree);
+    let seen = keys.lock().unwrap().clone();
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.iter().all(|key| key == &seen[0]), "{seen:?}");
+    assert!(tree.text_of(0).contains("Support outcome unknown"), "{}", tree.text_of(0));
+}
+
+#[test]
+fn doc_record_support_note_edit_after_rejection_returns_to_ready_without_resend() {
+    let mut fake = Fake::sample();
+    fake.support_error = Some(CustomerError::Invalid(
+        "Stale document version".to_owned(),
+    ));
+    let keys = fake.support_keys.clone();
+    let notes = fake.support_notes.clone();
+    let mut dom = VirtualDom::new_with_props(doc_record_root, props(fake, "b1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    input_live(&mut dom, &tree, "Please check this invoice");
+    pump_live(&mut dom, &mut tree);
+    click_live(&mut dom, &tree, "Request support");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Stale document version"), "{shown}");
+    assert!(shown.contains("Refresh document"), "{shown}");
+    assert!(!shown.contains("Try again"), "{shown}");
+    assert!(!shown.contains("Request support"), "{shown}");
+    assert!(!support_note_disabled(&tree), "{shown}");
+    assert_eq!(support_note_value(&tree).as_deref(), Some("Please check this invoice"));
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(keys.lock().unwrap()[0].starts_with("sup-"), "{:?}", keys.lock().unwrap());
+    input_live(&mut dom, &tree, "Please check this invoice today");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(!shown.contains("Stale document version"), "{shown}");
+    assert!(!shown.contains("Refresh document"), "{shown}");
+    assert!(shown.contains("Request support"), "{shown}");
+    assert!(!tree.button_disabled("Request support"), "{shown}");
+    assert!(!support_note_disabled(&tree), "{shown}");
+    assert_eq!(
+        support_note_value(&tree).as_deref(),
+        Some("Please check this invoice today")
+    );
+    assert_eq!(keys.lock().unwrap().len(), 1, "{:?}", keys.lock().unwrap());
+    click_live(&mut dom, &tree, "Request support");
+    pump_live(&mut dom, &mut tree);
+    let seen_keys = keys.lock().unwrap().clone();
+    assert_eq!(seen_keys.len(), 2, "{seen_keys:?}");
+    assert_ne!(seen_keys[1], seen_keys[0], "{seen_keys:?}");
+    assert_eq!(
+        notes.lock().unwrap().clone(),
+        vec![
+            "Please check this invoice".to_owned(),
+            "Please check this invoice today".to_owned(),
+        ]
+    );
+    assert!(tree.text_of(0).contains("Refresh document"), "{}", tree.text_of(0));
+}
+
+struct FlipPort {
+    docs: Vec<Doc>,
+    denied: Arc<AtomicBool>,
+    calls: Arc<Mutex<Vec<String>>>,
+    acked: Arc<Mutex<Vec<String>>>,
+    supported: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+fn flip_doc(id: &str, number: &str, due: &str, currency: &str, shared: usize, order: &str) -> Doc {
+    Doc {
+        id: id.to_owned(),
+        number: number.to_owned(),
+        kind: "invoice".to_owned(),
+        state: "fulfilled".to_owned(),
+        due_date: due.to_owned(),
+        currency: currency.to_owned(),
+        shared_files: shared,
+        binding_version: 1,
+        order_id: order.to_owned(),
+        actions: Vec::new(),
+    }
+}
+
+impl CustomerPort for FlipPort {
+    fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+        Box::pin(async move {
+            Ok(CustomerPage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_customer_page<'a>(
+        &'a self,
+        _id: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, Option<TimelineDetail>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+        let docs = self.docs.clone();
+        Box::pin(async move { Ok(DocPage { items: docs }) })
+    }
+
+    fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>> {
+        self.calls.lock().unwrap().push(id.to_owned());
+        let denied = id == "b2" && self.denied.load(Ordering::SeqCst);
+        let found = self.docs.iter().find(|doc| doc.id == id).cloned();
+        Box::pin(async move {
+            if denied {
+                Err(CustomerError::Unauthorized)
+            } else {
+                Ok(found)
+            }
+        })
+    }
+
+    fn acknowledge_delivery<'a>(&'a self, doc: &'a Doc, key: &'a str) -> Fut<'a, AckOutcome> {
+        let binding = doc.id.clone();
+        let order = doc.order_id.clone();
+        self.acked.lock().unwrap().push(binding.clone());
+        let _ = key;
+        Box::pin(async move {
+            Ok(AckOutcome {
+                id: "ack-1".to_owned(),
+                binding_id: binding,
+                order_id: order,
+                action: "acknowledge_delivery".to_owned(),
+                status: "recorded".to_owned(),
+                created_at: 1,
+            })
+        })
+    }
+
+    fn request_support<'a>(
+        &'a self,
+        doc: &'a Doc,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, AckOutcome> {
+        let binding = doc.id.clone();
+        let order = doc.order_id.clone();
+        self.supported
+            .lock()
+            .unwrap()
+            .push((binding.clone(), note.to_owned()));
+        let _ = key;
+        Box::pin(async move {
+            Ok(AckOutcome {
+                id: "sup-1".to_owned(),
+                binding_id: binding,
+                order_id: order,
+                action: "request_support".to_owned(),
+                status: "recorded".to_owned(),
+                created_at: 1,
+            })
+        })
+    }
+
+    fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
+        Box::pin(async move {
+            Ok(OrgList {
+                items: vec![
+                    OrgChoice {
+                        id: "org1".to_owned(),
+                        slug: "alpha".to_owned(),
+                        name: "Alpha Org".to_owned(),
+                    },
+                    OrgChoice {
+                        id: "org2".to_owned(),
+                        slug: "beta".to_owned(),
+                        name: "Beta Org".to_owned(),
+                    },
+                ],
+                active_id: Some("org1".to_owned()),
+            })
+        })
+    }
+
+    fn active_organization(&self) -> Option<String> {
+        Some("org1".to_owned())
+    }
+
+    fn list_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            Ok(QuickAccess {
+                pinned_ids: Vec::new(),
+                version: 1,
+            })
+        })
+    }
+}
+
+#[test]
+fn doc_detail_denied_after_success_hides_previous_and_recovers() {
+    let denied = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let acked = Arc::new(Mutex::new(Vec::new()));
+    let supported = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn CustomerPort> = Arc::new(FlipPort {
+        docs: vec![
+            flip_doc("b1", "INV-9", "2026-01-15", "THB", 2, "o1"),
+            flip_doc("b2", "INV-10", "2026-02-20", "USD", 5, "o2"),
+        ],
+        denied: denied.clone(),
+        calls: calls.clone(),
+        acked: acked.clone(),
+        supported: supported.clone(),
+    });
+    let mut dom = VirtualDom::new_with_props(
+        doc_list_root,
+        RootProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    click_live(&mut dom, &tree, "INV-9");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("THB"), "{shown}");
+    assert!(shown.contains("Shared files"), "{shown}");
+    assert!(shown.contains("Acknowledge delivery"), "{shown}");
+    assert!(shown.contains("Request support"), "{shown}");
+    input_live(&mut dom, &tree, "Please check INV-9");
+    pump_live(&mut dom, &mut tree);
+    assert_eq!(
+        support_note_value(&tree).as_deref(),
+        Some("Please check INV-9")
+    );
+    denied.store(true, Ordering::SeqCst);
+    click_live(&mut dom, &tree, "INV-10");
+    let mut seen = Rendered::default();
+    pump_collect(&mut dom, &mut tree, &mut seen);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Sign-in required"), "{shown}");
+    assert!(shown.contains("session has expired"), "{shown}");
+    assert!(!shown.contains("THB"), "{shown}");
+    assert!(!shown.contains("Shared files"), "{shown}");
+    assert!(!shown.contains("Acknowledge delivery"), "{shown}");
+    assert!(!shown.contains("Request support"), "{shown}");
+    assert!(!seen.has("THB"), "{:?}", seen.short_texts());
+    assert!(
+        acked.lock().unwrap().is_empty(),
+        "{:?}",
+        acked.lock().unwrap()
+    );
+    assert!(
+        supported.lock().unwrap().is_empty(),
+        "{:?}",
+        supported.lock().unwrap()
+    );
+    denied.store(false, Ordering::SeqCst);
+    click_live(&mut dom, &tree, "Try again");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("USD"), "{shown}");
+    assert!(shown.contains("Acknowledge delivery"), "{shown}");
+    assert!(shown.contains("Request support"), "{shown}");
+    assert!(!shown.contains("THB"), "{shown}");
+    assert!(!shown.contains("Sign-in required"), "{shown}");
+    assert!(matches!(
+        support_note_value(&tree).as_deref(),
+        None | Some("")
+    ));
+    assert!(
+        acked.lock().unwrap().is_empty(),
+        "{:?}",
+        acked.lock().unwrap()
+    );
+    assert!(
+        supported.lock().unwrap().is_empty(),
+        "{:?}",
+        supported.lock().unwrap()
+    );
+    let seen_calls = calls.lock().unwrap().clone();
+    assert_eq!(seen_calls.first().map(String::as_str), Some("b1"), "{seen_calls:?}");
+    assert!(
+        seen_calls.iter().filter(|id| id.as_str() == "b2").count() >= 2,
+        "{seen_calls:?}"
+    );
+    assert!(
+        seen_calls.iter().all(|id| id == "b1" || id == "b2"),
+        "{seen_calls:?}"
     );
 }

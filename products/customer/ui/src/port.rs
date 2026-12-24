@@ -1155,6 +1155,7 @@ fn portal_outcome_of(
         .get("createdAt")
         .or_else(|| data.get("created_at"))
         .and_then(Value::as_i64)
+        .filter(|value| (0..=MAX_SAFE).contains(value))
         .ok_or_else(bad)?;
     let outcome = AckOutcome {
         id: text(&["id"])?,
@@ -1166,6 +1167,7 @@ fn portal_outcome_of(
     };
     if outcome.binding_id != binding_id
         || outcome.action != action
+        || outcome.status != "recorded"
         || (!order_id.is_empty() && outcome.order_id != order_id)
     {
         return Err(bad());
@@ -3870,7 +3872,7 @@ mod tests {
             Ok(TransportResponse {
                 status: 200,
                 body: format!(
-                    "{{\"data\":{{\"id\":\"ack-1\",\"bindingId\":\"bind-1\",\"orderId\":\"{order_id}\",\"action\":\"acknowledge_delivery\",\"status\":\"acknowledged\",\"createdAt\":1}}}}"
+                    "{{\"data\":{{\"id\":\"ack-1\",\"bindingId\":\"bind-1\",\"orderId\":\"{order_id}\",\"action\":\"acknowledge_delivery\",\"status\":\"recorded\",\"createdAt\":1}}}}"
                 ),
             })
         }
@@ -4017,6 +4019,38 @@ mod tests {
             Err(CustomerError::Unavailable(
                 "invalid portal acknowledgement".to_owned()
             ))
+        );
+    }
+
+    #[test]
+    fn ack_reply_with_unrecorded_status_or_timestamp_is_invalid() {
+        let bad = CustomerError::Unavailable("invalid portal acknowledgement".to_owned());
+        for (status, created_at) in [("pending", 1), ("failed", 1), ("recorded", -1)] {
+            let data = serde_json::json!({
+                "id": "ack-1",
+                "bindingId": "bind-1",
+                "orderId": "ord-1",
+                "action": "acknowledge_delivery",
+                "status": status,
+                "createdAt": created_at
+            });
+            assert_eq!(
+                portal_outcome_of(&data, "bind-1", "ord-1", "acknowledge_delivery"),
+                Err(bad.clone())
+            );
+        }
+        let data = serde_json::json!({
+            "id": "ack-1",
+            "bindingId": "bind-1",
+            "orderId": "ord-1",
+            "action": "acknowledge_delivery",
+            "status": "recorded",
+            "createdAt": 1
+        });
+        assert_eq!(
+            portal_outcome_of(&data, "bind-1", "ord-1", "acknowledge_delivery")
+                .map(|outcome| outcome.status),
+            Ok("recorded".to_owned())
         );
     }
 }

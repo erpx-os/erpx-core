@@ -751,6 +751,40 @@ mod tests {
     }
 
     #[test]
+    fn launch_bridge_stays_server_owned() {
+        for raw in [
+            "/public/launch",
+            "/public/launch?next=/customer-portal/acme/tickets",
+            "/public/launch?next=%2Flegal-portal%2Facme%3Fshare%3Dshare-1",
+            "/public/launch?next=//evil.example/customer-portal/acme",
+            "/public/launch?next=https%3A%2F%2Fevil.example/x",
+            "/PUBLIC/launch?next=/customer-portal/acme/tickets",
+        ] {
+            assert_eq!(
+                PublicRoute::parse(raw),
+                Err(PublicRouteError::UnknownRoute),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/public/launch?next=/customer-portal/acme/tickets%00",
+            "/public/launch?next=%252Fcustomer-portal%252Facme",
+            "/public/launch?next=/customer-portal/acme\\tickets",
+        ] {
+            assert!(PublicRoute::parse(raw).is_err(), "{raw}");
+        }
+        let ticket =
+            PublicRoute::parse("/customer-portal/acme/tickets?ticket=bind-1").unwrap();
+        assert_eq!(ticket.ticket_binding(), Some("bind-1"));
+        assert!(ticket.scoped_to("acme"));
+        assert!(!ticket.scoped_to("other"));
+        let legal = PublicRoute::parse("/legal-portal/acme?share=share-1").unwrap();
+        assert_eq!(legal.legal_share(), Some("share-1"));
+        assert!(legal.scoped_to("acme"));
+        assert!(!legal.scoped_to("other"));
+    }
+
+    #[test]
     fn rejects_malformed_and_double_encoding() {
         for raw in [
             "/forms/acme/form%252F1",

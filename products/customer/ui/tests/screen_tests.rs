@@ -41,9 +41,11 @@ use erpx_customer_product_ui::quick_access::{
 use erpx_customer_product_ui::public_route::PublicRoute;
 use erpx_customer_product_ui::screens::{
     AckIntent, AckView, EvidenceIntent, EvidenceView, OrgIntent, OrgView, Pick, SupportIntent,
-    SupportView, ack_view_for, acknowledgeable, customer_rows, doc_rows, error_line,
+    SupportView, ack_view_for, acknowledgeable, customer_rows, doc_rows, definitive_rejection,
+    error_line,
     evidence_bindable, evidence_label, evidence_view_for, find_customer, find_doc, org_changed,
-    org_view_for, pick_customer, pick_doc, retryable, selected_labels, support_note_error,
+    org_view_for, pick_customer, pick_doc, refreshable, retryable, selected_labels,
+    support_note_error,
     support_view_for, supportable, timeline_rows, toggle_set,
 };
 use erpx_customer_product_ui::tickets::{
@@ -360,6 +362,20 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&CustomerError::Unavailable("down".to_owned())));
     assert!(!retryable(&CustomerError::Invalid("bad".to_owned())));
+    assert!(definitive_rejection(&CustomerError::NotFound));
+    assert!(definitive_rejection(&CustomerError::Conflict(
+        "busy".to_owned()
+    )));
+    assert!(definitive_rejection(&CustomerError::Invalid(
+        "stale".to_owned()
+    )));
+    assert!(!definitive_rejection(&CustomerError::Unauthorized));
+    assert!(!definitive_rejection(&CustomerError::Unavailable(
+        "down".to_owned()
+    )));
+    assert!(refreshable(&CustomerError::NotFound));
+    assert!(refreshable(&CustomerError::Unauthorized));
+    assert!(!refreshable(&CustomerError::Unavailable("down".to_owned())));
 }
 
 #[test]
@@ -1401,6 +1417,19 @@ fn http_acknowledge_delivery_error_mapping_and_malformed_reply() {
             "invalid portal acknowledgement".to_owned()
         ))
     );
+    for reply in [
+        r#"{"data":{"id":"ack-1","bindingId":"b1","orderId":"o1","action":"acknowledge_delivery","status":"pending","createdAt":1}}"#,
+        r#"{"data":{"id":"ack-1","bindingId":"b1","orderId":"o1","action":"acknowledge_delivery","status":"recorded","createdAt":-1}}"#,
+        r#"{"data":{"id":"ack-1","bindingId":"b1","orderId":"o1","action":"acknowledge_delivery","status":"recorded","createdAt":9007199254740992}}"#,
+    ] {
+        let port = http(Rec::new(200, reply));
+        assert_eq!(
+            run(port.acknowledge_delivery(&portal_doc(), ACK_KEY)),
+            Err(CustomerError::Unavailable(
+                "invalid portal acknowledgement".to_owned()
+            ))
+        );
+    }
 }
 
 #[test]
@@ -1541,6 +1570,66 @@ fn http_request_support_error_mapping() {
             "invalid portal acknowledgement".to_owned()
         ))
     );
+}
+
+#[test]
+fn http_support_retry_after_permission_denied_reuses_key_note_and_selection() {
+    let doc = portal_doc();
+    let sets = toggle_set(&[], "set-1");
+    let intent = SupportIntent {
+        doc: doc.clone(),
+        note: "Need help".to_owned(),
+        sets: sets.clone(),
+        key: SUPPORT_KEY.to_owned(),
+    };
+    let evidence = evidence_view_for(
+        &doc,
+        Some(&EvidenceIntent { doc: doc.clone() }),
+        Some(&Ok(Some(vec![evidence_set()]))),
+    );
+    assert_eq!(selected_labels(&evidence, &sets), vec!["photo.png"]);
+    let denied = CustomerError::Unauthorized;
+    assert!(retryable(&denied));
+    assert_eq!(
+        support_view_for(&doc, Some(&intent), Some(&Err(denied.clone()))),
+        SupportView::Failed(denied)
+    );
+    let denied_body = err_body("sign-in required");
+    let recorded = ack_reply("request_support");
+    let rec = Rec::queued(&[(401, denied_body.as_str()), (200, recorded.as_str())]);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.request_support_evidence(
+            &doc,
+            &intent.note,
+            &intent.sets,
+            &intent.key
+        )),
+        Err(CustomerError::Unauthorized)
+    );
+    let outcome = run(port.request_support_evidence(
+        &doc,
+        &intent.note,
+        &intent.sets,
+        &intent.key,
+    ))
+    .expect("support retry");
+    assert_eq!(outcome.action, "request_support");
+    assert_eq!(
+        support_view_for(&doc, Some(&intent), Some(&Ok(Some(outcome.clone())))),
+        SupportView::Recorded(outcome)
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(SUPPORT_KEY));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some(SUPPORT_KEY));
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(sent(&calls[1])["note"], serde_json::json!("Need help"));
+    assert_eq!(
+        sent(&calls[1])["attachmentSetIds"],
+        serde_json::json!(["set-1"])
+    );
+    assert_eq!(selected_labels(&evidence, &sets), vec!["photo.png"]);
 }
 
 #[test]

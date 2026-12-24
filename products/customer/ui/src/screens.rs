@@ -70,6 +70,17 @@ pub fn retryable(error: &CustomerError) -> bool {
     )
 }
 
+pub fn definitive_rejection(error: &CustomerError) -> bool {
+    matches!(
+        error,
+        CustomerError::Conflict(_) | CustomerError::Invalid(_) | CustomerError::NotFound
+    )
+}
+
+pub fn refreshable(error: &CustomerError) -> bool {
+    definitive_rejection(error) || *error == CustomerError::Unauthorized
+}
+
 pub fn access_revoked(error: Option<&CustomerError>) -> bool {
     matches!(error, Some(CustomerError::Unauthorized))
 }
@@ -795,7 +806,7 @@ fn ack_section(
                                 "Try again"
                             }
                         }
-                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                        if refreshable(error) {
                             button {
                                 class: "cus-btn cus-btn-ghost",
                                 type: "button",
@@ -816,6 +827,7 @@ fn evidence_block(
     selected_sets: &[String],
     on_load_evidence: Callback<()>,
     on_toggle_set: Callback<String>,
+    on_refresh: Callback<()>,
 ) -> Element {
     match evidence {
         EvidenceView::Idle => rsx! {
@@ -837,13 +849,21 @@ fn evidence_block(
         EvidenceView::Failed(error) => rsx! {
             div { class: "cus-load-error",
                 p { class: "cus-error", role: "alert", "{error_line(error)}" }
-                if retryable(error) {
-                    div { class: "cus-ack-actions",
+                div { class: "cus-ack-actions",
+                    if retryable(error) {
                         button {
                             class: "cus-btn cus-btn-ghost",
                             type: "button",
                             onclick: move |_| on_load_evidence.call(()),
                             "Try again"
+                        }
+                    }
+                    if refreshable(error) {
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| on_refresh.call(()),
+                            "Refresh document"
                         }
                     }
                 }
@@ -962,7 +982,7 @@ fn quick_block(
                             "Try again"
                         }
                     }
-                    if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                    if refreshable(error) {
                         button {
                             class: "cus-btn cus-btn-ghost",
                             type: "button",
@@ -1031,7 +1051,7 @@ fn support_section(
                         p { id: "cus-support-note-error", class: "cus-error", role: "alert", "{message}" }
                     }
                 }
-                {evidence_block(doc, evidence, selected_sets, on_load_evidence, on_toggle_set)}
+                {evidence_block(doc, evidence, selected_sets, on_load_evidence, on_toggle_set, on_refresh)}
                 div { class: "cus-ack-actions",
                     button {
                         class: "cus-btn",
@@ -1087,7 +1107,8 @@ fn support_section(
                     class: "cus-input",
                     rows: "3",
                     value: "{note}",
-                    disabled: true,
+                    disabled: !refreshable(error),
+                    oninput: move |event| on_note.call(event.value()),
                 }
                 {attached_line(evidence, selected_sets)}
                 div { class: "cus-load-error",
@@ -1101,7 +1122,7 @@ fn support_section(
                                 "Try again"
                             }
                         }
-                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                        if refreshable(error) {
                             button {
                                 class: "cus-btn cus-btn-ghost",
                                 type: "button",
@@ -1392,7 +1413,7 @@ fn org_switcher(port: Arc<dyn CustomerPort>, on_switched: Callback<()>) -> Eleme
                                     "Try again"
                                 }
                             }
-                            if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                            if refreshable(error) {
                                 button {
                                     class: "cus-btn cus-btn-ghost",
                                     type: "button",
@@ -2982,6 +3003,7 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                             let on_support_note = Callback::new(move |text: String| {
                                 support_note.set(text);
                                 support_local.set(None);
+                                support_intent.set(None);
                             });
                             let evidence_doc = doc.clone();
                             let on_load_evidence = Callback::new(move |_: ()| {
@@ -3359,6 +3381,7 @@ pub fn DocRecord(
                             let on_support_note = Callback::new(move |text: String| {
                                 support_note.set(text);
                                 support_local.set(None);
+                                support_intent.set(None);
                             });
                             let evidence_doc = doc.clone();
                             let on_load_evidence = Callback::new(move |_: ()| {
@@ -5280,6 +5303,201 @@ mod tests {
     }
 
     #[test]
+    fn support_note_edit_after_rejection_returns_to_ready_without_resend() {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let intent = SupportIntent {
+            doc: doc.clone(),
+            note: "help".to_owned(),
+            sets: Vec::new(),
+            key: "sup-test".to_owned(),
+        };
+        let rejected = CustomerError::Invalid("stale document".to_owned());
+        assert_eq!(
+            support_view_for(&doc, Some(&intent), Some(&Err(rejected.clone()))),
+            SupportView::Failed(rejected.clone())
+        );
+        let conflict = CustomerError::Conflict("busy".to_owned());
+        assert_eq!(
+            support_view_for(&doc, Some(&intent), Some(&Err(conflict.clone()))),
+            SupportView::Failed(conflict)
+        );
+        let unknown = CustomerError::Unavailable("down".to_owned());
+        assert_eq!(
+            support_view_for(&doc, Some(&intent), Some(&Err(unknown))),
+            SupportView::Failed(CustomerError::Unavailable("down".to_owned()))
+        );
+        assert_eq!(
+            support_view_for(&doc, None, Some(&Err(rejected))),
+            SupportView::Ready
+        );
+    }
+
+    #[test]
+    fn not_found_write_rejection_allows_refresh_recovery() {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let ack = AckIntent {
+            doc: doc.clone(),
+            key: "ack-test".to_owned(),
+        };
+        let support = SupportIntent {
+            doc: doc.clone(),
+            note: "help".to_owned(),
+            sets: Vec::new(),
+            key: "sup-test".to_owned(),
+        };
+        let org = OrgIntent {
+            org_id: "co2".to_owned(),
+            key: "org-test".to_owned(),
+        };
+        let quick = QuickIntent {
+            pins: vec!["order:d1".to_owned()],
+            expected_version: 1,
+            key: "pin-test".to_owned(),
+        };
+        assert!(definitive_rejection(&CustomerError::NotFound));
+        assert!(definitive_rejection(&CustomerError::Conflict(
+            "busy".to_owned()
+        )));
+        assert!(definitive_rejection(&CustomerError::Invalid(
+            "stale".to_owned()
+        )));
+        assert!(!definitive_rejection(&CustomerError::Unavailable(
+            "down".to_owned()
+        )));
+        assert!(!definitive_rejection(&CustomerError::Unauthorized));
+        assert_eq!(
+            ack_view_for(&doc, Some(&ack), Some(&Err(CustomerError::NotFound))),
+            AckView::Failed(CustomerError::NotFound)
+        );
+        assert_eq!(
+            support_view_for(
+                &doc,
+                Some(&support),
+                Some(&Err(CustomerError::NotFound))
+            ),
+            SupportView::Failed(CustomerError::NotFound)
+        );
+        assert_eq!(
+            org_view_for(
+                None,
+                Some(&org),
+                None,
+                Some(&Err(CustomerError::NotFound))
+            ),
+            OrgView::Failed(CustomerError::NotFound)
+        );
+        assert_eq!(
+            quick_view_for(
+                Some(&quick),
+                None,
+                Some(&Err(CustomerError::NotFound))
+            ),
+            QuickView::Failed(CustomerError::NotFound)
+        );
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct EvidenceProps {
+        kind: String,
+    }
+
+    fn evidence_root(props: EvidenceProps) -> Element {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let error = if props.kind == "notfound" {
+            CustomerError::NotFound
+        } else {
+            CustomerError::Unavailable("down".to_owned())
+        };
+        evidence_block(
+            &doc,
+            &EvidenceView::Failed(error),
+            &[],
+            Callback::new(|_: ()| {}),
+            Callback::new(|_: String| {}),
+            Callback::new(|_: ()| {}),
+        )
+    }
+
+    fn evidence_texts(kind: &str) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(
+            evidence_root,
+            EvidenceProps {
+                kind: kind.to_owned(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        texts.extend(settle(&mut dom));
+        texts
+    }
+
+    #[test]
+    fn evidence_definitive_failure_renders_refresh_not_retry() {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let intent = EvidenceIntent {
+            doc: doc.clone(),
+        };
+        assert_eq!(
+            evidence_view_for(
+                &doc,
+                Some(&intent),
+                Some(&Err(CustomerError::NotFound))
+            ),
+            EvidenceView::Failed(CustomerError::NotFound)
+        );
+        let refused = evidence_texts("notfound");
+        assert!(has(&refused, "Refresh document"), "{refused:?}");
+        assert!(!has(&refused, "Try again"), "{refused:?}");
+        let down = evidence_texts("unavailable");
+        assert!(has(&down, "Try again"), "{down:?}");
+        assert!(!has(&down, "Refresh document"), "{down:?}");
+    }
+
+    #[test]
     fn stale_doc_version_resets_ack_and_support_views() {
         let doc = Doc {
             id: "d1".to_owned(),
@@ -5364,5 +5582,99 @@ mod tests {
         assert_eq!(revoked_epoch(true), "revoked");
         assert_eq!(revoked_epoch(false), "live");
         assert_ne!(revoked_epoch(true), revoked_epoch(false));
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct AckProps {
+        kind: String,
+    }
+
+    fn ack_root(props: AckProps) -> Element {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let error = match props.kind.as_str() {
+            "unauthorized" => CustomerError::Unauthorized,
+            "notfound" => CustomerError::NotFound,
+            _ => CustomerError::Unavailable("down".to_owned()),
+        };
+        ack_section(
+            &doc,
+            &AckView::Failed(error),
+            Callback::new(|_: ()| {}),
+            Callback::new(|_: ()| {}),
+            Callback::new(|_: ()| {}),
+        )
+    }
+
+    fn ack_texts(kind: &str) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(
+            ack_root,
+            AckProps {
+                kind: kind.to_owned(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        texts.extend(settle(&mut dom));
+        texts
+    }
+
+    #[test]
+    fn unauthorized_write_rejection_offers_refresh_and_retry() {
+        assert!(!definitive_rejection(&CustomerError::Unauthorized));
+        assert!(refreshable(&CustomerError::Unauthorized));
+        assert!(refreshable(&CustomerError::NotFound));
+        assert!(refreshable(&CustomerError::Conflict("busy".to_owned())));
+        assert!(refreshable(&CustomerError::Invalid("stale".to_owned())));
+        assert!(!refreshable(&CustomerError::Unavailable("down".to_owned())));
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let intent = SupportIntent {
+            doc: doc.clone(),
+            note: "help".to_owned(),
+            sets: Vec::new(),
+            key: "sup-test".to_owned(),
+        };
+        assert_eq!(
+            support_view_for(
+                &doc,
+                Some(&intent),
+                Some(&Err(CustomerError::Unauthorized))
+            ),
+            SupportView::Failed(CustomerError::Unauthorized)
+        );
+        assert_eq!(
+            support_view_for(&doc, None, Some(&Err(CustomerError::Unauthorized))),
+            SupportView::Ready
+        );
+        let revoked = ack_texts("unauthorized");
+        assert!(has(&revoked, "Refresh document"), "{revoked:?}");
+        assert!(has(&revoked, "Try again"), "{revoked:?}");
+        let refused = ack_texts("notfound");
+        assert!(has(&refused, "Refresh document"), "{refused:?}");
+        assert!(!has(&refused, "Try again"), "{refused:?}");
+        let down = ack_texts("unavailable");
+        assert!(has(&down, "Try again"), "{down:?}");
+        assert!(!has(&down, "Refresh document"), "{down:?}");
     }
 }
