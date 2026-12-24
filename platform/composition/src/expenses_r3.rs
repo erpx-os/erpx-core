@@ -17,8 +17,9 @@
 //! Cross-owner bridges bound here:
 //! * approval — `WorkflowExpenseApprovalPort` forwarding 1:1 to the
 //!   landed Workflow owner ports (`open_owner_approval`,
-//!   `prepare_owner_decision_override` /
-//!   `prepare_owner_decision_with_evidence`, `close_owner_approvals`);
+//!   `prepare_owner_decision_override_with_next_recipients` /
+//!   `prepare_owner_decision_with_evidence_and_next_recipients`,
+//!   `close_owner_approvals`);
 //! * evidence — people-local facts/binding reads are bound inside
 //!   the owner bridge; removal binds the real Files port
 //!   (`PgExpenseEvidenceRemovePort`: withdraw link, audit event,
@@ -67,6 +68,13 @@ use erpx_finance_server::public::expense_settlement::{
     PostExpensePayableRequest, ReverseExpensePostingRequest as FinanceReverseRequest,
     confirm_expense_payment, expense_payable, post_expense_payable, reverse_expense_posting,
 };
+use erpx_people_payroll_server::public::assistant_quota_sql::expense_authority_snapshot;
+use erpx_people_payroll_server::public::expense_ports::{
+    PgExpenseDepartmentPort, PgExpenseIdentityPort,
+};
+use erpx_people_payroll_server::public::expense_route::{
+    PoolInstanceFact, PoolStepFact, expense_pool_candidates,
+};
 use erpx_people_payroll_server::public::native_r3_expenses::{
     ExpenseActor, ExpenseApprovalOpenStep, ExpenseCommandPort, ExpenseCrossPorts, ExpensePath,
     ExpensePorts, ExpenseTarget,
@@ -85,15 +93,25 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgWorkFuture,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, HoldingId, TimestampMillis,
+};
+use erpx_workflow_server::public::approval_decision_guards::{
+    ApprovalDecisionGuardFacts, stage_and_execute_decision_guards,
+};
+use erpx_workflow_server::public::approval_open_guards::{
+    ApprovalOpenGuardFacts, stage_and_execute_open_guards,
+};
 use erpx_workflow_server::public::approval_planning::{
     CloseOwnerApprovals, DecisionOverride, OpenOwnerApproval, PrepareOwnerDecision,
-    StaffApprovalStep, close_owner_approvals, open_owner_approval, prepare_owner_decision_override,
-    prepare_owner_decision_with_evidence,
+    StaffApprovalStep, close_owner_approvals, current_approval, open_owner_approval,
+    prepare_owner_decision_override_with_next_recipients,
+    prepare_owner_decision_with_evidence_and_next_recipients,
 };
+use erpx_workflow_server::public::workflow_wave3::{WorkflowWave3Statement, assertion_statement};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 use std::{
     collections::BTreeSet,
     sync::Arc,
@@ -245,14 +263,320 @@ fn scope_slugs(headers: &HeaderMap) -> Result<(Option<String>, Option<String>), 
     ))
 }
 
+struct DecisionStepRow {
+    id: String,
+    ordinal: i64,
+    approver_user_id: String,
+    authority: String,
+    required_role: Option<String>,
+    stage: Option<String>,
+    state: String,
+    approver_pool_json: Option<String>,
+    route_snapshot_json: Option<String>,
+}
+
+fn pooled(pool: &Option<String>) -> bool {
+    pool.as_deref().is_some_and(|value| !value.is_empty())
+}
+
+fn pool_ids(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+        .unwrap_or_default()
+}
+
+fn current_step<'a>(steps: &'a [DecisionStepRow], ordinal: i64) -> Option<&'a DecisionStepRow> {
+    steps.iter().find(|step| step.ordinal == ordinal)
+}
+
+fn has_next(steps: &[DecisionStepRow], ordinal: i64) -> bool {
+    steps
+        .iter()
+        .any(|step| step.ordinal > ordinal && step.state == "pending")
+}
+
+struct LoadedDecisionFacts {
+    instance_id: String,
+    instance_version: i64,
+    requester: String,
+    assignee: Option<String>,
+    branch: Option<String>,
+    department: Option<String>,
+    step: StaffApprovalStep,
+    step_id: String,
+    step_ordinal: i64,
+    pool_present: bool,
+    record_version: i64,
+    has_next: bool,
+    next_step: Option<PoolStepFact>,
+    next_pool_present: bool,
+    pool_steps: Vec<PoolStepFact>,
+    authority_guard: Option<WorkflowWave3Statement>,
+}
+
+fn pool_step(step: &DecisionStepRow) -> PoolStepFact {
+    PoolStepFact {
+        ordinal: step.ordinal,
+        approver_user_id: step.approver_user_id.clone(),
+        state: step.state.clone(),
+        stage: step.stage.clone(),
+        required_role: step.required_role.clone(),
+        candidate_user_ids: pool_ids(step.approver_pool_json.as_deref()),
+        snapshot: Some(
+            serde_json::from_str(step.route_snapshot_json.as_deref().unwrap_or("{}"))
+                .unwrap_or(Value::Null),
+        ),
+    }
+}
+
+async fn load_decision_facts(
+    connection: &mut PgConnection,
+    request: &ExpenseWorkflowPrepareRequest,
+) -> Result<LoadedDecisionFacts, BusinessError> {
+    let instance = sqlx::query(
+        "SELECT id,branch_id,department_id,requester_user_id,assignee_user_id,state,current_step,version \
+         FROM approval_instances WHERE record_type=$1 AND record_id=$2 AND company_id=$3 \
+         ORDER BY insertion_order DESC LIMIT 1",
+    )
+    .bind(&request.kind)
+    .bind(&request.record_id)
+    .bind(&request.company_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?
+    .ok_or_else(unavailable)?;
+    let instance_id: String = instance.try_get("id").map_err(|_| unavailable())?;
+    let current_step_ordinal: i64 = instance
+        .try_get("current_step")
+        .map_err(|_| unavailable())?;
+    let steps = sqlx::query(
+        "SELECT id,ordinal,approver_user_id,authority,required_role,stage,state,approver_pool_json,route_snapshot_json \
+         FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal LIMIT 100",
+    )
+    .bind(&instance_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?
+    .iter()
+    .map(|row| {
+        Ok(DecisionStepRow {
+            id: row.try_get("id").map_err(|_| unavailable())?,
+            ordinal: row.try_get("ordinal").map_err(|_| unavailable())?,
+            approver_user_id: row
+                .try_get("approver_user_id")
+                .map_err(|_| unavailable())?,
+            authority: row.try_get("authority").map_err(|_| unavailable())?,
+            required_role: row.try_get("required_role").map_err(|_| unavailable())?,
+            stage: row.try_get("stage").map_err(|_| unavailable())?,
+            state: row.try_get("state").map_err(|_| unavailable())?,
+            approver_pool_json: row
+                .try_get("approver_pool_json")
+                .map_err(|_| unavailable())?,
+            route_snapshot_json: row
+                .try_get("route_snapshot_json")
+                .map_err(|_| unavailable())?,
+        })
+    })
+    .collect::<Result<Vec<DecisionStepRow>, BusinessError>>()?;
+    let current = current_step(&steps, current_step_ordinal).ok_or_else(unavailable)?;
+    let record_version: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT version FROM finance_expenses WHERE id=$1 AND company_id=$2",
+    )
+    .bind(&request.record_id)
+    .bind(&request.company_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?
+    .ok_or_else(unavailable)?;
+    let authority_guard = if request.kind == "expense" {
+        let snapshot = expense_authority_snapshot(connection, &request.company_id)
+            .await
+            .map_err(business)?;
+        let mut binds: Vec<Value> = snapshot
+            .args
+            .iter()
+            .map(|arg| Value::String(arg.clone()))
+            .collect();
+        binds.push(Value::String(snapshot.snapshot.clone()));
+        Some(assertion_statement(
+            &request.key,
+            "expense-authority-snapshot",
+            &snapshot.condition,
+            binds,
+        )?)
+    } else {
+        None
+    };
+    let pool_steps: Vec<PoolStepFact> = steps.iter().map(pool_step).collect();
+    let next_row = steps
+        .iter()
+        .filter(|step| step.ordinal > current.ordinal && step.state == "pending")
+        .min_by_key(|step| step.ordinal);
+    let next_pool_present = next_row.is_some_and(|step| pooled(&step.approver_pool_json));
+    let next_step = next_row.map(pool_step);
+    Ok(LoadedDecisionFacts {
+        instance_id,
+        instance_version: instance.try_get("version").map_err(|_| unavailable())?,
+        requester: instance
+            .try_get("requester_user_id")
+            .map_err(|_| unavailable())?,
+        assignee: instance
+            .try_get("assignee_user_id")
+            .map_err(|_| unavailable())?,
+        branch: instance.try_get("branch_id").map_err(|_| unavailable())?,
+        department: instance
+            .try_get("department_id")
+            .map_err(|_| unavailable())?,
+        step: StaffApprovalStep {
+            user_id: current.approver_user_id.clone(),
+            authority: current.authority.clone(),
+            candidate_user_ids: pool_ids(current.approver_pool_json.as_deref()),
+            required_role: current.required_role.clone(),
+            stage: current.stage.clone(),
+            snapshot_json: current.route_snapshot_json.clone(),
+        },
+        step_id: current.id.clone(),
+        step_ordinal: current.ordinal,
+        pool_present: pooled(&current.approver_pool_json),
+        record_version,
+        has_next: has_next(&steps, current.ordinal),
+        next_step,
+        next_pool_present,
+        pool_steps,
+        authority_guard,
+    })
+}
+
+async fn live_next_recipients(
+    connection: &mut PgConnection,
+    request: &ExpenseWorkflowPrepareRequest,
+    loaded: &LoadedDecisionFacts,
+) -> Result<Vec<String>, BusinessError> {
+    if !request.approve || request.kind != "expense" || !loaded.next_pool_present {
+        return Ok(Vec::new());
+    }
+    let Some(next) = &loaded.next_step else {
+        return Ok(Vec::new());
+    };
+    let instance = PoolInstanceFact {
+        record_id: request.record_id.clone(),
+        company_id: request.company_id.clone(),
+        branch_id: loaded.branch.clone(),
+        department_id: loaded.department.clone(),
+    };
+    let pool_steps: Vec<PoolStepFact> = loaded
+        .pool_steps
+        .iter()
+        .map(|step| {
+            if step.ordinal == loaded.step_ordinal {
+                PoolStepFact {
+                    state: "approved".to_owned(),
+                    approver_user_id: request.user_id.clone(),
+                    ..step.clone()
+                }
+            } else {
+                step.clone()
+            }
+        })
+        .collect();
+    let mut department = PgExpenseDepartmentPort;
+    let mut identities = PgExpenseIdentityPort;
+    expense_pool_candidates(
+        connection,
+        &mut department,
+        &mut identities,
+        &instance,
+        next,
+        &pool_steps,
+        TimestampMillis::new(request.now),
+    )
+    .await
+    .map_err(business)
+}
+
 /// Composition binding of the owner narrow Workflow approval port:
 /// converts each mirror request 1:1 into the landed Workflow owner
-/// port call and propagates `BusinessError` unchanged (no route,
-/// authority or SQL logic lives here; the Workflow ports own the
-/// instance/step/decision rows on the caller's transaction).
-/// `kind` is fixed `"expense"` by the owner bridge.
+/// port call and propagates `BusinessError` unchanged (no route or
+/// authority logic lives here; the Workflow ports own the
+/// instance/step/decision rows on the caller's transaction). The
+/// decision arm stages and executes the retained decision guards on
+/// the same transaction before the decide writes, from facts loaded
+/// from the persisted instance/step rows. `kind` is fixed
+/// `"expense"` by the owner bridge.
 #[derive(Clone, Copy, Debug, Default)]
 struct WorkflowExpenseApprovalPort;
+
+fn open_guard_facts<'a>(
+    request: &'a ExpenseWorkflowOpenRequest,
+    steps: &'a [StaffApprovalStep],
+) -> ApprovalOpenGuardFacts<'a> {
+    ApprovalOpenGuardFacts {
+        key: &request.key,
+        company_id: &request.company_id,
+        branch_id: request.branch_id.as_deref(),
+        department_id: request.department_id.as_deref(),
+        kind: &request.kind,
+        record_id: &request.record_id,
+        phase: &request.phase,
+        record_version: request.record_version,
+        now: request.now,
+        checks: &[],
+        steps,
+    }
+}
+
+fn open_steps(request: &ExpenseWorkflowOpenRequest) -> Vec<StaffApprovalStep> {
+    request
+        .steps
+        .iter()
+        .map(|step: &ExpenseApprovalOpenStep| StaffApprovalStep {
+            user_id: step.user_id.clone(),
+            authority: step.authority.clone(),
+            candidate_user_ids: step.candidate_user_ids.clone(),
+            required_role: step.required_role.clone(),
+            stage: step.stage.clone(),
+            snapshot_json: step.snapshot_json.clone(),
+        })
+        .collect()
+}
+
+fn open_blocked(request: &ExpenseWorkflowOpenRequest) -> bool {
+    request
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| !reason.is_empty())
+}
+
+fn open_replay(instance_id: &str, key: &str) -> bool {
+    instance_id == format!("approval-{key}")
+}
+
+async fn stage_expense_open_guards(
+    connection: &mut PgConnection,
+    request: &ExpenseWorkflowOpenRequest,
+    steps: &[StaffApprovalStep],
+) -> Result<(), BusinessError> {
+    if steps.is_empty() || open_blocked(request) {
+        return Ok(());
+    }
+    let current = current_approval(
+        connection,
+        &request.company_id,
+        &request.kind,
+        &request.record_id,
+    )
+    .await?;
+    if current.is_some_and(|instance| open_replay(&instance.id, &request.key)) {
+        return Ok(());
+    }
+    let facts = open_guard_facts(request, steps);
+    stage_and_execute_open_guards(
+        connection,
+        &crate::approval_open_policy::OwnerPolicy,
+        &facts,
+    )
+    .await?;
+    Ok(())
+}
 
 impl ExpenseWorkflowApprovalPort for WorkflowExpenseApprovalPort {
     fn open_owner<'a>(
@@ -261,18 +585,8 @@ impl ExpenseWorkflowApprovalPort for WorkflowExpenseApprovalPort {
         request: &'a ExpenseWorkflowOpenRequest,
     ) -> PgWorkFuture<'a, String, BusinessError> {
         Box::pin(async move {
-            let steps: Vec<StaffApprovalStep> = request
-                .steps
-                .iter()
-                .map(|step: &ExpenseApprovalOpenStep| StaffApprovalStep {
-                    user_id: step.user_id.clone(),
-                    authority: step.authority.clone(),
-                    candidate_user_ids: step.candidate_user_ids.clone(),
-                    required_role: step.required_role.clone(),
-                    stage: step.stage.clone(),
-                    snapshot_json: step.snapshot_json.clone(),
-                })
-                .collect();
+            let steps = open_steps(request);
+            stage_expense_open_guards(connection, request, &steps).await?;
             let input = OpenOwnerApproval {
                 key: &request.key,
                 company_id: &request.company_id,
@@ -300,8 +614,43 @@ impl ExpenseWorkflowApprovalPort for WorkflowExpenseApprovalPort {
         request: &'a ExpenseWorkflowPrepareRequest,
     ) -> PgWorkFuture<'a, ExpenseWorkflowDecisionOutcome, BusinessError> {
         Box::pin(async move {
+            let loaded = load_decision_facts(connection, request).await?;
+            let next_recipients = live_next_recipients(connection, request, &loaded).await?;
+            let facts = ApprovalDecisionGuardFacts {
+                key: &request.key,
+                company_id: &request.company_id,
+                kind: &request.kind,
+                record_id: &request.record_id,
+                actor_user_id: &request.user_id,
+                actor_assignment_id: &request.assignment_id,
+                actor_role: &request.role,
+                approve: request.approve,
+                is_override: request.override_decision,
+                instance_id: &loaded.instance_id,
+                instance_version: loaded.instance_version,
+                instance_requester_user_id: &loaded.requester,
+                instance_assignee_user_id: loaded.assignee.as_deref(),
+                instance_branch_id: loaded.branch.as_deref(),
+                instance_department_id: loaded.department.as_deref(),
+                step: &loaded.step,
+                step_id: &loaded.step_id,
+                step_ordinal: loaded.step_ordinal,
+                step_pool_present: loaded.pool_present,
+                record_version: loaded.record_version,
+                now: request.now,
+                authority_snapshot_guard: loaded.authority_guard.clone(),
+                has_next: loaded.has_next,
+                next_recipients: &next_recipients,
+            };
+            stage_and_execute_decision_guards(
+                connection,
+                &crate::approval_open_policy::OwnerPolicy,
+                &crate::approval_decision_policy::OwnerPolicy,
+                &facts,
+            )
+            .await?;
             let decision = if request.override_decision {
-                prepare_owner_decision_override(
+                prepare_owner_decision_override_with_next_recipients(
                     connection,
                     PrepareOwnerDecision {
                         company_id: &request.company_id,
@@ -319,10 +668,11 @@ impl ExpenseWorkflowApprovalPort for WorkflowExpenseApprovalPort {
                         can_override: request.can_override,
                         evidence_json: &request.evidence_json,
                     },
+                    &next_recipients,
                 )
                 .await?
             } else {
-                prepare_owner_decision_with_evidence(
+                prepare_owner_decision_with_evidence_and_next_recipients(
                     connection,
                     PrepareOwnerDecision {
                         company_id: &request.company_id,
@@ -337,6 +687,7 @@ impl ExpenseWorkflowApprovalPort for WorkflowExpenseApprovalPort {
                         kind: &request.kind,
                     },
                     &request.evidence_json,
+                    &next_recipients,
                 )
                 .await?
             };
@@ -1028,5 +1379,132 @@ mod tests {
         ] {
             assert_eq!(inject_expense_context(rejected, context.clone()), None);
         }
+    }
+
+    #[test]
+    fn decision_step_pick_pool_and_next_are_row_bound() {
+        let step = |ordinal: i64, state: &str, pool: Option<&str>| DecisionStepRow {
+            id: format!("step-{ordinal}"),
+            ordinal,
+            approver_user_id: format!("approver-{ordinal}"),
+            authority: "named".to_owned(),
+            required_role: None,
+            stage: None,
+            state: state.to_owned(),
+            approver_pool_json: pool.map(str::to_owned),
+            route_snapshot_json: None,
+        };
+        let steps = vec![
+            step(0, "approved", None),
+            step(1, "pending", Some("[\"alice\",\"bob\"]")),
+        ];
+        let current = current_step(&steps, 1).expect("current step");
+        assert_eq!(current.id, "step-1");
+        assert!(current_step(&steps, 9).is_none());
+        assert!(pooled(&current.approver_pool_json));
+        assert!(pooled(&Some("[]".to_owned())));
+        assert!(!pooled(&Some(String::new())));
+        assert!(!pooled(&None));
+        assert_eq!(
+            pool_ids(current.approver_pool_json.as_deref()),
+            ["alice".to_owned(), "bob".to_owned()]
+        );
+        assert_eq!(pool_ids(Some("not-json")), Vec::<String>::new());
+        assert_eq!(pool_ids(None), Vec::<String>::new());
+        assert!(has_next(&steps, 0));
+        assert!(!has_next(&steps, 1));
+    }
+
+    #[test]
+    fn open_guard_facts_bind_every_request_field() {
+        let request = ExpenseWorkflowOpenRequest {
+            key: "open:k".to_owned(),
+            company_id: "acme-co".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+            record_id: "e-1".to_owned(),
+            kind: "expense".to_owned(),
+            phase: "request".to_owned(),
+            requester_user_id: "u-1".to_owned(),
+            assignee_user_id: None,
+            record_version: 7,
+            steps: Vec::new(),
+            now: 100,
+            blocked_reason: None,
+        };
+        let steps = vec![StaffApprovalStep {
+            user_id: "a-1".to_owned(),
+            authority: "named".to_owned(),
+            candidate_user_ids: vec!["a-1".to_owned()],
+            required_role: None,
+            stage: None,
+            snapshot_json: None,
+        }];
+        let facts = open_guard_facts(&request, &steps);
+        assert_eq!(facts.key, "open:k");
+        assert_eq!(facts.company_id, "acme-co");
+        assert_eq!(facts.branch_id, Some("branch-1"));
+        assert_eq!(facts.department_id, None);
+        assert_eq!(facts.kind, "expense");
+        assert_eq!(facts.record_id, "e-1");
+        assert_eq!(facts.phase, "request");
+        assert_eq!(facts.record_version, 7);
+        assert_eq!(facts.now, 100);
+        assert!(facts.checks.is_empty());
+        assert_eq!(facts.steps.len(), 1);
+        assert_eq!(facts.steps[0].user_id, "a-1");
+    }
+
+    #[test]
+    fn open_precedence_and_step_conversion_are_bound() {
+        let step = |user_id: &str| ExpenseApprovalOpenStep {
+            user_id: user_id.to_owned(),
+            authority: "named".to_owned(),
+            candidate_user_ids: vec![user_id.to_owned(), "pool-1".to_owned()],
+            required_role: Some("finance.approve".to_owned()),
+            stage: Some("review".to_owned()),
+            snapshot_json: Some("{}".to_owned()),
+        };
+        let mut request = ExpenseWorkflowOpenRequest {
+            key: "open:k".to_owned(),
+            company_id: "acme-co".to_owned(),
+            branch_id: None,
+            department_id: None,
+            record_id: "e-1".to_owned(),
+            kind: "expense".to_owned(),
+            phase: "request".to_owned(),
+            requester_user_id: "u-1".to_owned(),
+            assignee_user_id: None,
+            record_version: 7,
+            steps: vec![step("a-1"), step("a-2")],
+            now: 100,
+            blocked_reason: None,
+        };
+        let steps = open_steps(&request);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].user_id, "a-1");
+        assert_eq!(steps[1].user_id, "a-2");
+        assert_eq!(steps[1].authority, "named");
+        assert_eq!(
+            steps[1].candidate_user_ids,
+            ["a-2".to_owned(), "pool-1".to_owned()]
+        );
+        assert_eq!(steps[1].required_role.as_deref(), Some("finance.approve"));
+        assert_eq!(steps[1].stage.as_deref(), Some("review"));
+        assert_eq!(steps[1].snapshot_json.as_deref(), Some("{}"));
+        assert!(open_steps(&ExpenseWorkflowOpenRequest {
+            steps: Vec::new(),
+            ..request.clone()
+        })
+        .is_empty());
+        assert!(!open_blocked(&request));
+        request.blocked_reason = Some(String::new());
+        assert!(!open_blocked(&request));
+        request.blocked_reason = Some("route".to_owned());
+        assert!(open_blocked(&request));
+        assert!(open_replay("approval-open:k", "open:k"));
+        assert!(!open_replay("approval-other", "open:k"));
+        assert!(!open_replay("open:k", "open:k"));
+        assert!(!open_replay("approval-open:k-x", "open:k"));
     }
 }
