@@ -38,6 +38,7 @@ pub use screens::{
     can_manage_course_documents, can_read_certificate_documents,
     can_read_certificate_documents_purchased, can_read_course_documents,
     breakdown_label, can_read_course_documents_purchased, can_revoke, can_revoke_purchased,
+    View, learn_scope, scoped_view, settle_scope,
     can_submit_worker, effective_breakdown, metric_breakdowns_for, metric_title,
     course_actions_for, course_actions_for_purchased, course_change_ok, course_create_ok,
     certificate_doc_target_at, course_doc_target, course_doc_target_at, doc_target_version,

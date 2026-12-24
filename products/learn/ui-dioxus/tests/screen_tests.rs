@@ -20,11 +20,13 @@ use erpx_learn_product_ui::screens::{
 use erpx_learn_product_ui::screens::{
     ChangeDraft, ConsumeDraft, CourseChangeDraft, CourseCreateDraft, EnrollDraft, LearnAssignmentDraft,
     LearnCourseDraft, RevokeDraft, WorkerCancelDraft, WorkerForm, WorkerMode, WorkerPrepareDraft,
-    WorkerSubmitDraft, AssignmentRecordSection, actions_for, assignment_rows, attachment_ids_of, can_cancel_worker, can_link,
+    WorkerSubmitDraft, AssignmentRecordPaneSection, AssignmentRecordSection, CourseRecordPane,
+    CourseRecordPaneSection, LearnerRecordPaneSection, LearnerSettings, actions_for, assignment_rows, attachment_ids_of, can_cancel_worker, can_link,
     can_prepare, can_preview_worker, can_submit_worker, course_rows, day_ms, dur_text, effective_at_ms,
     effective_pick, error_line, filter_courses, learn_assignment_dirty, learn_course_dirty, metric_lines,
     View, learn_scope, plan_cancel, plan_draft, plan_metric, plan_prepare, plan_submit,
     readiness_text, record_section, replay_held, retryable, review_selection, same_company,
+    submit_busy,
     score_text, scoped_view, search_assignments, settle_scope,
     worker_create_ok, worker_modes_for, worker_placement_request as placement_request_of,
     worker_preview_state, worker_selection_changed, worker_source_of,
@@ -2276,6 +2278,61 @@ fn http_get_worker_startup_strictness() {
 }
 
 #[test]
+fn http_select_work_role_scoped_request_and_receipt_denials() {
+    let receipt = r#"{"data":{"assignmentId":"asg-1","revision":8,"href":"/holdings/acme/home","companyId":"co1","userId":"u1","appliesToWorkspace":true}}"#;
+    let rec = Rec::posting(200, receipt);
+    let port = http(rec.clone());
+    let selected = run(port.select_work_role("co1", "asg-1", 3, 7)).expect("role selected");
+    assert_eq!(selected.assignment_id, "asg-1");
+    assert_eq!(selected.revision, 8);
+    assert_eq!(selected.href, "/holdings/acme/home");
+    assert_eq!(selected.company_id, "co1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assignments/active"
+    );
+    assert!(calls[0].0.contains(r#""assignmentId":"asg-1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""assignmentVersion":3"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(calls[0].0.contains(r#""revision":7"#), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
+    assert_eq!(
+        stamp_values(&calls[0].2, "x-erpx-context-company"),
+        vec!["co1"]
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-requested-company"),
+        Some("co1")
+    );
+    assert!(stamp_values(&calls[0].2, "x-erpx-context-assignment").is_empty());
+    assert!(stamp_values(&calls[0].2, "x-erpx-context-revision").is_empty());
+    assert!(
+        stamp_values(&calls[0].2, "x-erpx-context-assignment-version").is_empty()
+    );
+    let foreign = receipt.replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+    let port = http(Rec::posting(200, &foreign));
+    let err = run(port.select_work_role("co1", "asg-1", 3, 7))
+        .expect_err("foreign company receipt must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed work role selection".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.select_work_role("co1", "asg-1", 3, 7))
+        .expect_err("lost write outcome must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
 fn http_list_worker_accounts_and_people() {
     let accounts_body = r#"{"data":{"companyId":"co1","accounts":[{"id":"acct-1","name":"Ada","email":"ada@example.com"},{"id":"acct-2","name":"Bo","email":"bo@example.com"}]},"context":{}}"#;
     let rec = Rec::new(200, accounts_body);
@@ -2882,6 +2939,9 @@ fn mock_worker_defaults_fail_closed() {
 
 const FORBIDDEN_BODY: &str = r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#;
 const ACK_BODY: &str = r#"{"data":{"id":"a1"},"context":{}}"#;
+const COMPLETE_RECEIPT: &str = r#"{"data":{"id":"a1","status":"completed","version":3},"context":{}}"#;
+const WAIVE_RECEIPT: &str = r#"{"data":{"id":"a1","status":"waived","version":3},"context":{}}"#;
+const START_RECEIPT: &str = r#"{"data":{"id":"a1","status":"in_progress","version":3},"context":{}}"#;
 
 fn complete_change() -> AssignmentChange {
     AssignmentChange {
@@ -2957,7 +3017,7 @@ fn benefit_request() -> BenefitConsumption {
 
 #[test]
 fn http_change_assignment_success_posts_then_rereads() {
-    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, COMPLETE_RECEIPT);
     let port = http(rec.clone());
     let detail = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
         .expect("completed detail");
@@ -2983,7 +3043,7 @@ fn http_change_assignment_success_posts_then_rereads() {
 
 #[test]
 fn http_change_assignment_complete_binds_attachments_and_cert_dates() {
-    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, COMPLETE_RECEIPT);
     let port = http(rec.clone());
     let mut change = complete_change();
     change.attachment_set_ids = vec!["set-1".to_owned(), "set-2".to_owned()];
@@ -3015,7 +3075,7 @@ fn http_change_assignment_complete_binds_attachments_and_cert_dates() {
 #[test]
 fn http_change_assignment_waive_binds_attachments() {
     let waived_body = DETAIL_FULL_BODY.replace("completed", "waived");
-    let rec = Rec::split(200, &waived_body, 200, ACK_BODY);
+    let rec = Rec::split(200, &waived_body, 200, WAIVE_RECEIPT);
     let port = http(rec.clone());
     let change = AssignmentChange {
         action: AssignmentAction::Waive,
@@ -3354,7 +3414,7 @@ fn http_change_assignment_result_unknown_lock_holds_draft() {
     assert!(!replay_held(&None::<ChangeDraft>, Some(&err)));
     assert!(!replay_held(&held, Some(&LearnError::Invalid("bad".to_owned()))));
     assert_eq!(rec.calls().len(), 1);
-    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, START_RECEIPT);
     let port = http(rec.clone());
     let err = run(port.change_assignment("a1", &start_change(), "learn-change-key-1"))
         .expect_err("reread state mismatch");
@@ -3371,7 +3431,7 @@ fn http_change_assignment_result_unknown_lock_holds_draft() {
         404,
         r#"{"error":{"code":"LEARNING_ASSIGNMENT_NOT_FOUND","message":"Learning assignment not found in this scope."}}"#,
         200,
-        ACK_BODY,
+        COMPLETE_RECEIPT,
     );
     let port = http(rec.clone());
     let err = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
@@ -5246,5 +5306,788 @@ fn assignment_record_section_invalid_never_fetches_detail_valid_scope_settles() 
             .expect("detail present")
             .result_evidence,
         "evidence-private-42"
+    );
+}
+
+#[derive(Clone, Default)]
+struct RecordPanePort {
+    course_gets: Arc<Mutex<Vec<String>>>,
+    detail_ids: Arc<Mutex<Vec<String>>>,
+    startup_ids: Arc<Mutex<Vec<Option<String>>>>,
+    total: Arc<Mutex<usize>>,
+    denied: bool,
+}
+
+impl RecordPanePort {
+    fn tick(&self) {
+        *self.total.lock().expect("total lock") += 1;
+    }
+
+    fn course_gets(&self) -> Vec<String> {
+        self.course_gets.lock().expect("course gets lock").clone()
+    }
+
+    fn detail_ids(&self) -> Vec<String> {
+        self.detail_ids.lock().expect("detail ids lock").clone()
+    }
+
+    fn startup_ids(&self) -> Vec<Option<String>> {
+        self.startup_ids.lock().expect("startup ids lock").clone()
+    }
+
+    fn total(&self) -> usize {
+        *self.total.lock().expect("total lock")
+    }
+}
+
+fn pane_worker_view() -> WorkerView {
+    WorkerView {
+        company_id: "co1".to_owned(),
+        available: false,
+        schema_available: false,
+        context_key: None,
+        account: None,
+        person: None,
+        engagement: None,
+        placement: None,
+        readiness: "ready-private".to_owned(),
+        can_prepare: false,
+        can_link: false,
+        can_preview_placement: false,
+        can_submit_placement: false,
+        can_cancel_placement: false,
+        branches: Vec::new(),
+        departments: Vec::new(),
+        levels: Vec::new(),
+        positions: Vec::new(),
+        managers: Vec::new(),
+    }
+}
+
+impl LearnPort for RecordPanePort {
+    fn list_courses<'a>(&'a self) -> Fut<'a, CoursePage> {
+        self.tick();
+        let denied = self.denied;
+        Box::pin(async move {
+            if denied {
+                Err(LearnError::Unauthorized)
+            } else {
+                Ok(CoursePage { items: Vec::new() })
+            }
+        })
+    }
+
+    fn get_course<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Course>> {
+        self.tick();
+        self.course_gets
+            .lock()
+            .expect("course gets lock")
+            .push(id.to_owned());
+        let denied = self.denied;
+        let mut found = sample_course();
+        found.id = id.to_owned();
+        Box::pin(async move {
+            if denied {
+                Err(LearnError::Unauthorized)
+            } else {
+                Ok(Some(found))
+            }
+        })
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        self.tick();
+        Box::pin(async move { Ok(AssignmentPage { items: Vec::new() }) })
+    }
+
+    fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+        self.tick();
+        let denied = self.denied;
+        Box::pin(async move {
+            if denied {
+                Err(LearnError::Unauthorized)
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn get_assignment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AssignmentDetail>> {
+        self.tick();
+        self.detail_ids
+            .lock()
+            .expect("detail ids lock")
+            .push(id.to_owned());
+        let denied = self.denied;
+        let mut found = detail("in_progress", "p1", "p1", true, true, false);
+        found.assignment.id = id.to_owned();
+        found.attendance = "attended-private".to_owned();
+        found.result_evidence = "evidence-private-42".to_owned();
+        found.completion_reason = "reason-private-42".to_owned();
+        Box::pin(async move {
+            if denied {
+                Err(LearnError::Unauthorized)
+            } else {
+                Ok(Some(found))
+            }
+        })
+    }
+
+    fn get_worker_startup<'a>(
+        &'a self,
+        selection: &'a WorkerSelection,
+    ) -> Fut<'a, WorkerView> {
+        self.tick();
+        self.startup_ids
+            .lock()
+            .expect("startup ids lock")
+            .push(selection.person_id.clone());
+        let denied = self.denied;
+        Box::pin(async move {
+            if denied {
+                Err(LearnError::Unauthorized)
+            } else {
+                Ok(pane_worker_view())
+            }
+        })
+    }
+}
+
+fn course_pane_root(props: AssignSectionProps) -> Element {
+    CourseRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn course_pane_section_root(props: AssignSectionProps) -> Element {
+    CourseRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn assignment_pane_section_root(props: AssignSectionProps) -> Element {
+    AssignmentRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn learner_pane_section_root(props: AssignSectionProps) -> Element {
+    LearnerRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn learner_settings_root(props: AssignSectionProps) -> Element {
+    LearnerSettings(
+        props.port.0,
+        props.holding_slug,
+        if props.id.is_empty() {
+            None
+        } else {
+            Some(props.id)
+        },
+    )
+}
+
+fn pane_props(port: RecordPanePort, id: &str, section: Option<String>) -> AssignSectionProps {
+    AssignSectionProps {
+        port: AssignSectionPort(Arc::new(port)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section,
+    }
+}
+
+fn render_pane_texts<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+) -> Vec<String> {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+    fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    out.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => out.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut out = Vec::new();
+    collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+fn texts_have(texts: &[String], needle: &str) -> bool {
+    texts.iter().any(|text| text.contains(needle))
+}
+
+#[test]
+fn course_record_pane_section_identity_visible_section_and_denied_fallback() {
+    for denied in ["history", "OVERVIEW", "../overview", "overview/extra"] {
+        let counter = RecordPanePort::default();
+        let texts = render_pane_texts(
+            course_pane_section_root,
+            pane_props(counter.clone(), "c1", Some(denied.to_owned())),
+        );
+        assert!(texts_have(&texts, "Course not found"), "{denied:?}: {texts:?}");
+        assert!(!texts_have(&texts, "Safety basics"), "{denied:?}");
+        assert!(counter.course_gets().is_empty(), "{denied:?}");
+        assert_eq!(counter.total(), 0, "{denied:?}");
+    }
+    for valid in [None, Some("overview")] {
+        let counter = RecordPanePort::default();
+        let texts = render_pane_texts(
+            course_pane_section_root,
+            pane_props(counter.clone(), "c1", valid.map(str::to_owned)),
+        );
+        assert!(texts_have(&texts, "Safety basics"), "{valid:?}: {texts:?}");
+        assert!(!texts_have(&texts, "Course not found"), "{valid:?}");
+        assert!(!texts_have(&texts, "Enroll a learner"), "{valid:?}");
+        let gets = counter.course_gets();
+        assert!(!gets.is_empty(), "{valid:?}");
+        assert!(gets.iter().all(|id| id == "c1"), "{valid:?}: {gets:?}");
+    }
+    let counter = RecordPanePort::default();
+    let texts = render_pane_texts(
+        course_pane_root,
+        pane_props(counter.clone(), "c1", None),
+    );
+    assert!(texts_have(&texts, "Safety basics"), "{texts:?}");
+    assert!(!texts_have(&texts, "Enroll a learner"), "{texts:?}");
+    let gets = counter.course_gets();
+    assert!(!gets.is_empty());
+    assert!(gets.iter().all(|id| id == "c1"), "{gets:?}");
+    let denied_port = RecordPanePort {
+        denied: true,
+        ..RecordPanePort::default()
+    };
+    let texts = render_pane_texts(
+        course_pane_section_root,
+        pane_props(denied_port, "c1", None),
+    );
+    assert!(texts_have(&texts, "Sign-in required"), "{texts:?}");
+    assert!(!texts_have(&texts, "Safety basics"), "{texts:?}");
+    assert!(!texts_have(&texts, "Enroll a learner"), "{texts:?}");
+}
+
+#[test]
+fn assignment_record_pane_section_identity_visible_section_and_denied_fallback() {
+    for denied in ["documents", "overview/extra", "../overview"] {
+        let counter = RecordPanePort::default();
+        let texts = render_pane_texts(
+            assignment_pane_section_root,
+            pane_props(counter.clone(), "a1", Some(denied.to_owned())),
+        );
+        assert!(
+            texts_have(&texts, "Assignment not found"),
+            "{denied:?}: {texts:?}"
+        );
+        assert!(!texts_have(&texts, "evidence-private-42"), "{denied:?}");
+        assert!(counter.detail_ids().is_empty(), "{denied:?}");
+        assert_eq!(counter.total(), 0, "{denied:?}");
+    }
+    for valid in [None, Some("overview")] {
+        let counter = RecordPanePort::default();
+        let texts = render_pane_texts(
+            assignment_pane_section_root,
+            pane_props(counter.clone(), "a1", valid.map(str::to_owned)),
+        );
+        assert!(texts_have(&texts, "Safety basics"), "{valid:?}: {texts:?}");
+        assert!(texts_have(&texts, "evidence-private-42"), "{valid:?}");
+        assert!(!texts_have(&texts, "Assignment not found"), "{valid:?}");
+        let ids = counter.detail_ids();
+        assert!(!ids.is_empty(), "{valid:?}");
+        assert!(ids.iter().all(|id| id == "a1"), "{valid:?}: {ids:?}");
+    }
+    let denied_port = RecordPanePort {
+        denied: true,
+        ..RecordPanePort::default()
+    };
+    let texts = render_pane_texts(
+        assignment_pane_section_root,
+        pane_props(denied_port, "a1", Some("overview".to_owned())),
+    );
+    assert!(texts_have(&texts, "Sign-in required"), "{texts:?}");
+    assert!(!texts_have(&texts, "Safety basics"), "{texts:?}");
+    assert!(!texts_have(&texts, "evidence-private-42"), "{texts:?}");
+}
+
+#[test]
+fn learner_record_pane_identity_denied_fallback_and_stale_scope() {
+    for denied in ["history", "overview/extra", "../overview"] {
+        let counter = RecordPanePort::default();
+        let texts = render_pane_texts(
+            learner_pane_section_root,
+            pane_props(counter.clone(), "p9", Some(denied.to_owned())),
+        );
+        assert!(texts_have(&texts, "Learner not found"), "{denied:?}: {texts:?}");
+        assert!(counter.startup_ids().is_empty(), "{denied:?}");
+        assert_eq!(counter.total(), 0, "{denied:?}");
+    }
+    let counter = RecordPanePort::default();
+    let texts = render_pane_texts(
+        learner_pane_section_root,
+        pane_props(counter.clone(), "p9", Some("overview".to_owned())),
+    );
+    assert!(
+        texts_have(&texts, "Prepare a Learning learner"),
+        "{texts:?}"
+    );
+    assert!(!texts_have(&texts, "Learner not found"), "{texts:?}");
+    let starts = counter.startup_ids();
+    assert!(!starts.is_empty());
+    assert!(
+        starts.iter().all(|id| id.as_deref() == Some("p9")),
+        "{starts:?}"
+    );
+    let counter = RecordPanePort::default();
+    let texts = render_pane_texts(
+        learner_settings_root,
+        pane_props(counter.clone(), "", None),
+    );
+    assert!(
+        texts_have(&texts, "Prepare a Learning learner"),
+        "{texts:?}"
+    );
+    let starts = counter.startup_ids();
+    assert!(!starts.is_empty());
+    assert!(starts.iter().all(|id| id.is_none()), "{starts:?}");
+    let denied_port = RecordPanePort {
+        denied: true,
+        ..RecordPanePort::default()
+    };
+    let texts = render_pane_texts(
+        learner_settings_root,
+        pane_props(denied_port, "p9", None),
+    );
+    assert!(texts_have(&texts, "Sign-in required"), "{texts:?}");
+    assert!(!texts_have(&texts, "Search eligible accounts"), "{texts:?}");
+    assert!(!texts_have(&texts, "Refresh worker status"), "{texts:?}");
+    assert!(!texts_have(&texts, "ready-private"), "{texts:?}");
+    let view = pane_worker_view();
+    let port: Arc<dyn LearnPort> = Arc::new(RecordPanePort::default());
+    let scope_now = learn_scope(&port, "acme", "p9");
+    let other_port: Arc<dyn LearnPort> = Arc::new(RecordPanePort::default());
+    for wrong in [
+        learn_scope(&port, "northstar", "p9"),
+        learn_scope(&port, "acme", "p10"),
+        learn_scope(&other_port, "acme", "p9"),
+    ] {
+        assert_ne!(wrong, scope_now);
+        let tagged = (wrong.clone(), Ok(view.clone()));
+        match scoped_view(Some(&tagged), &scope_now) {
+            View::Ready(shown) => {
+                panic!("wrong-scope learner view exposed: {}", shown.readiness)
+            }
+            View::Fail(_) => panic!("wrong-scope result surfaced as failure"),
+            View::Wait => {}
+        }
+        let tagged_err: (String, Result<WorkerView, LearnError>) =
+            (wrong, Err(LearnError::Unauthorized));
+        match scoped_view(Some(&tagged_err), &scope_now) {
+            View::Wait => {}
+            _ => panic!("wrong-scope error exposed"),
+        }
+    }
+    let current = (scope_now.clone(), Ok(view.clone()));
+    match scoped_view(Some(&current), &scope_now) {
+        View::Ready(shown) => {
+            assert_eq!(shown.company_id, "co1");
+            assert_eq!(shown.readiness, "ready-private");
+        }
+        _ => panic!("current-scope learner view must render"),
+    }
+    let fetched = scope_now.clone();
+    let stale_now = learn_scope(&port, "acme", "p10");
+    let mut stale = Box::pin(settle_scope(
+        move || stale_now.clone(),
+        fetched.clone(),
+        Ok::<WorkerView, LearnError>(view.clone()),
+    ));
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    assert!(matches!(stale.as_mut().poll(&mut cx), Poll::Pending));
+    let settled_now = scope_now.clone();
+    let (tag, out) = run(settle_scope(
+        move || settled_now,
+        fetched,
+        Ok::<WorkerView, LearnError>(view),
+    ));
+    assert_eq!(tag, scope_now);
+    assert_eq!(
+        out.expect("settled learner view").readiness,
+        "ready-private"
+    );
+}
+
+#[derive(Clone, Default)]
+struct NavPanePort {
+    course_gets: Arc<Mutex<Vec<String>>>,
+    startup_ids: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl NavPanePort {
+    fn course_gets(&self) -> Vec<String> {
+        self.course_gets.lock().expect("course gets lock").clone()
+    }
+
+    fn startup_ids(&self) -> Vec<Option<String>> {
+        self.startup_ids.lock().expect("startup ids lock").clone()
+    }
+}
+
+impl LearnPort for NavPanePort {
+    fn list_courses<'a>(&'a self) -> Fut<'a, CoursePage> {
+        Box::pin(async move { Ok(CoursePage { items: Vec::new() }) })
+    }
+
+    fn get_course<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Course>> {
+        self.course_gets
+            .lock()
+            .expect("course gets lock")
+            .push(id.to_owned());
+        let mut found = sample_course();
+        found.id = id.to_owned();
+        found.title = format!("NavCourse-{id}");
+        Box::pin(async move { Ok(Some(found)) })
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        Box::pin(async move { Ok(AssignmentPage { items: Vec::new() }) })
+    }
+
+    fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_assignment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AssignmentDetail>> {
+        let mut found = detail("in_progress", "p1", "p1", true, true, false);
+        found.assignment.id = id.to_owned();
+        Box::pin(async move { Ok(Some(found)) })
+    }
+
+    fn get_worker_startup<'a>(
+        &'a self,
+        selection: &'a WorkerSelection,
+    ) -> Fut<'a, WorkerView> {
+        self.startup_ids
+            .lock()
+            .expect("startup ids lock")
+            .push(selection.person_id.clone());
+        Box::pin(async move { Ok(pane_worker_view()) })
+    }
+}
+
+#[derive(Clone)]
+struct NavGateProps {
+    port: AssignSectionPort,
+    holding_slug: String,
+    id: String,
+    gate: Arc<Mutex<Option<dioxus::signals::Signal<String>>>>,
+}
+
+fn nav_course_pane_root(props: NavGateProps) -> Element {
+    use dioxus::prelude::use_signal;
+    use dioxus::signals::ReadableExt;
+    let current = use_signal(|| props.id.clone());
+    {
+        let mut gate = props.gate.lock().expect("gate lock");
+        if gate.is_none() {
+            *gate = Some(current);
+        }
+    }
+    CourseRecordPane(
+        props.port.0,
+        props.holding_slug.clone(),
+        current.read().clone(),
+    )
+}
+
+fn nav_learner_pane_root(props: NavGateProps) -> Element {
+    use dioxus::prelude::use_signal;
+    use dioxus::signals::ReadableExt;
+    let current = use_signal(|| props.id.clone());
+    {
+        let mut gate = props.gate.lock().expect("gate lock");
+        if gate.is_none() {
+            *gate = Some(current);
+        }
+    }
+    LearnerRecordPaneSection(
+        props.port.0,
+        props.holding_slug.clone(),
+        current.read().clone(),
+        None,
+    )
+}
+
+fn collect_mutation_texts(out: &mut Vec<String>, mutations: &dioxus::dioxus_vdom::Mutations) {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation};
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                out.push(value.clone());
+            }
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => out.push(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn settle_gate_texts(dom: &mut VirtualDom) -> Vec<String> {
+    let mut out = Vec::new();
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_mutation_texts(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+fn mount_gate_texts(dom: &mut VirtualDom) -> Vec<String> {
+    let mut out = Vec::new();
+    let mutations = dom.rebuild_to_vec();
+    collect_mutation_texts(&mut out, &mutations);
+    out.extend(settle_gate_texts(dom));
+    out
+}
+
+fn set_gate_id(
+    dom: &VirtualDom,
+    gate: &Arc<Mutex<Option<dioxus::signals::Signal<String>>>>,
+    value: &str,
+) {
+    use dioxus::signals::WritableExt;
+    dom.in_runtime(|| {
+        let mut signal = gate.lock().expect("gate lock").expect("gate signal");
+        signal.set(value.to_owned());
+    });
+}
+
+#[test]
+fn course_record_pane_navigation_replaces_identity_without_stale_title() {
+    let counter = NavPanePort::default();
+    let gate: Arc<Mutex<Option<dioxus::signals::Signal<String>>>> =
+        Arc::new(Mutex::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        nav_course_pane_root,
+        NavGateProps {
+            port: AssignSectionPort(Arc::new(counter.clone())),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            gate: gate.clone(),
+        },
+    );
+    let first = mount_gate_texts(&mut dom);
+    assert!(texts_have(&first, "NavCourse-c1"), "{first:?}");
+    assert!(!texts_have(&first, "Course not found"), "{first:?}");
+    assert!(!texts_have(&first, "Enroll a learner"), "{first:?}");
+    let first_gets = counter.course_gets();
+    assert!(!first_gets.is_empty());
+    assert!(first_gets.iter().all(|id| id == "c1"), "{first_gets:?}");
+    set_gate_id(&dom, &gate, "c2");
+    let second = settle_gate_texts(&mut dom);
+    assert!(texts_have(&second, "NavCourse-c2"), "{second:?}");
+    assert!(!texts_have(&second, "NavCourse-c1"), "{second:?}");
+    assert!(!texts_have(&second, "Course not found"), "{second:?}");
+    assert!(!texts_have(&second, "Enroll a learner"), "{second:?}");
+    let all_gets = counter.course_gets();
+    let later = &all_gets[first_gets.len()..];
+    assert!(!later.is_empty(), "{all_gets:?}");
+    assert!(later.iter().all(|id| id == "c2"), "{all_gets:?}");
+    let counter = RecordPanePort::default();
+    let texts = render_pane_texts(
+        course_pane_section_root,
+        pane_props(counter.clone(), "c1", Some(String::new())),
+    );
+    assert!(texts_have(&texts, "Safety basics"), "{texts:?}");
+    assert!(!texts_have(&texts, "Course not found"), "{texts:?}");
+    let gets = counter.course_gets();
+    assert!(!gets.is_empty());
+    assert!(gets.iter().all(|id| id == "c1"), "{gets:?}");
+}
+
+#[test]
+fn learner_record_pane_navigation_and_denied_fallbacks() {
+    let counter = NavPanePort::default();
+    let gate: Arc<Mutex<Option<dioxus::signals::Signal<String>>>> =
+        Arc::new(Mutex::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        nav_learner_pane_root,
+        NavGateProps {
+            port: AssignSectionPort(Arc::new(counter.clone())),
+            holding_slug: "acme".to_owned(),
+            id: "p9".to_owned(),
+            gate: gate.clone(),
+        },
+    );
+    let first = mount_gate_texts(&mut dom);
+    assert!(
+        texts_have(&first, "Prepare a Learning learner"),
+        "{first:?}"
+    );
+    assert!(!texts_have(&first, "Learner not found"), "{first:?}");
+    let first_starts = counter.startup_ids();
+    assert!(!first_starts.is_empty());
+    assert!(
+        first_starts.iter().all(|id| id.as_deref() == Some("p9")),
+        "{first_starts:?}"
+    );
+    set_gate_id(&dom, &gate, "p10");
+    let second = settle_gate_texts(&mut dom);
+    assert!(
+        texts_have(&second, "Prepare a Learning learner"),
+        "{second:?}"
+    );
+    assert!(!texts_have(&second, "Learner not found"), "{second:?}");
+    let all_starts = counter.startup_ids();
+    let later = &all_starts[first_starts.len()..];
+    assert!(!later.is_empty(), "{all_starts:?}");
+    assert!(
+        later.iter().all(|id| id.as_deref() == Some("p10")),
+        "{all_starts:?}"
+    );
+    let counter = RecordPanePort::default();
+    let texts = render_pane_texts(
+        learner_pane_section_root,
+        pane_props(counter.clone(), "p9", Some(String::new())),
+    );
+    assert!(
+        texts_have(&texts, "Prepare a Learning learner"),
+        "{texts:?}"
+    );
+    let starts = counter.startup_ids();
+    assert!(!starts.is_empty());
+    assert!(
+        starts.iter().all(|id| id.as_deref() == Some("p9")),
+        "{starts:?}"
+    );
+    for section in [None, Some(String::new())] {
+        let denied_port = RecordPanePort {
+            denied: true,
+            ..RecordPanePort::default()
+        };
+        let texts = render_pane_texts(
+            learner_pane_section_root,
+            pane_props(denied_port, "p9", section.clone()),
+        );
+        assert!(
+            texts_have(&texts, "Sign-in required"),
+            "{section:?}: {texts:?}"
+        );
+        assert!(
+            texts_have(&texts, "Prepare a Learning learner"),
+            "{section:?}: {texts:?}"
+        );
+        assert!(
+            !texts_have(&texts, "Search eligible accounts"),
+            "{section:?}: {texts:?}"
+        );
+        assert!(
+            !texts_have(&texts, "Refresh worker status"),
+            "{section:?}: {texts:?}"
+        );
+        assert!(!texts_have(&texts, "ready-private"), "{section:?}");
+    }
+    let denied_port = RecordPanePort {
+        denied: true,
+        ..RecordPanePort::default()
+    };
+    let texts = render_pane_texts(
+        learner_settings_root,
+        pane_props(denied_port, "", None),
+    );
+    assert!(texts_have(&texts, "Sign-in required"), "{texts:?}");
+    assert!(texts_have(&texts, "Prepare a Learning learner"), "{texts:?}");
+    assert!(!texts_have(&texts, "Search eligible accounts"), "{texts:?}");
+    assert!(!texts_have(&texts, "Refresh worker status"), "{texts:?}");
+    assert!(!texts_have(&texts, "ready-private"), "{texts:?}");
+}
+
+#[test]
+fn failed_mutation_retry_after_permission_change_reuses_held_key_and_selection() {
+    let allowed = detail("in_progress", "p1", "p1", true, true, false);
+    let first = plan_draft(
+        &None,
+        &allowed,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+        "",
+        "",
+        "",
+    )
+    .expect("complete draft");
+    let held = Some(first.clone());
+    assert!(replay_held(
+        &held,
+        Some(&LearnError::Unavailable("down".to_owned()))
+    ));
+    assert!(replay_held(&held, Some(&LearnError::Unauthorized)));
+    assert!(!replay_held(
+        &held,
+        Some(&LearnError::Conflict("stale".to_owned()))
+    ));
+    assert!(!replay_held(&held, None));
+    assert!(submit_busy(true));
+    assert!(!submit_busy(false));
+    let revoked = detail("in_progress", "p1", "p1", true, false, false);
+    assert!(actions_for(&revoked).is_empty());
+    assert!(plan_draft(
+        &held,
+        &revoked,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+        "",
+        "",
+        "",
+    )
+    .is_none());
+    assert_eq!(
+        effective_pick(&revoked, AssignmentAction::Complete),
+        AssignmentAction::Complete
+    );
+    assert_eq!(
+        held.as_ref().map(|draft| draft.key.clone()),
+        Some(first.key.clone())
+    );
+    let restored = plan_draft(
+        &held,
+        &allowed,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+        "",
+        "",
+        "",
+    )
+    .expect("held draft after permission restore");
+    assert_eq!(restored.key, first.key);
+    assert_eq!(restored.id, first.id);
+    assert_eq!(restored.change, first.change);
+    assert_eq!(
+        effective_pick(&allowed, AssignmentAction::Complete),
+        AssignmentAction::Complete
     );
 }

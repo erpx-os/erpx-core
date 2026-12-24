@@ -144,6 +144,39 @@ pub fn replay_held<T>(held: &Option<T>, error: Option<&LearnError>) -> bool {
     held.is_some() && error.is_some_and(retryable)
 }
 
+pub fn pick_blocked(held: &[bool]) -> bool {
+    held.iter().any(|flag| *flag)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocRetry {
+    Bind,
+    Add,
+    RefreshOnly,
+    Fresh,
+}
+
+pub fn doc_retry_action(
+    add_held: bool,
+    bind_held: bool,
+    add_stale: bool,
+    bind_stale: bool,
+) -> DocRetry {
+    if bind_held {
+        DocRetry::Bind
+    } else if add_held {
+        DocRetry::Add
+    } else if add_stale || bind_stale {
+        DocRetry::RefreshOnly
+    } else {
+        DocRetry::Fresh
+    }
+}
+
+pub fn submit_busy(pending: bool) -> bool {
+    pending
+}
+
 #[derive(Clone)]
 pub struct LearnGuard {
     pub dirty: Signal<bool>,
@@ -950,6 +983,15 @@ pub fn doc_add_resumable(
         })
 }
 
+pub fn doc_add_stale(
+    held: &Option<DocumentAddDraft>,
+    target_id: &str,
+    expected_version: i64,
+    error: Option<&LearnError>,
+) -> bool {
+    replay_held(held, error) && !doc_add_resumable(held, target_id, expected_version, error)
+}
+
 pub fn doc_bind_resumable(
     held: &Option<DocumentBindDraft>,
     set_id: &str,
@@ -964,6 +1006,17 @@ pub fn doc_bind_resumable(
                 && draft.expected_version == expected_version
                 && !draft.key.is_empty()
         })
+}
+
+pub fn doc_bind_stale(
+    held: &Option<DocumentBindDraft>,
+    set_id: &str,
+    target_id: &str,
+    expected_version: i64,
+    error: Option<&LearnError>,
+) -> bool {
+    replay_held(held, error)
+        && !doc_bind_resumable(held, set_id, target_id, expected_version, error)
 }
 
 pub fn course_doc_target(
@@ -1221,6 +1274,200 @@ pub fn plan_consume_purchased(
         return None;
     }
     plan_consume(current, detail, facts, election_id, effective_date)
+}
+
+pub fn change_resumable(
+    held: &Option<ChangeDraft>,
+    error: Option<&LearnError>,
+    detail: Option<&AssignmentDetail>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            detail.is_some_and(|detail| {
+                draft.id == detail.assignment.id
+                    && draft.change.expected_version == detail.version
+                    && !draft.key.is_empty()
+                    && actions_for_purchased(detail, controls).contains(&draft.change.action)
+            })
+        })
+}
+
+pub fn change_stale(
+    held: &Option<ChangeDraft>,
+    error: Option<&LearnError>,
+    detail: Option<&AssignmentDetail>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error) && !change_resumable(held, error, detail, controls)
+}
+
+pub fn revoke_resumable(
+    held: &Option<RevokeDraft>,
+    error: Option<&LearnError>,
+    detail: Option<&AssignmentDetail>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            detail.is_some_and(|detail| {
+                draft.id == detail.assignment.id
+                    && !draft.key.is_empty()
+                    && revoke_ok(&draft.revocation.reason)
+                    && can_revoke_purchased(detail, controls)
+                    && detail.certificate.as_ref().is_some_and(|cert| {
+                        draft.certificate_id == cert.id
+                            && draft.revocation.expected_assignment_version
+                                == cert.source_assignment_version
+                    })
+            })
+        })
+}
+
+pub fn revoke_stale(
+    held: &Option<RevokeDraft>,
+    error: Option<&LearnError>,
+    detail: Option<&AssignmentDetail>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error) && !revoke_resumable(held, error, detail, controls)
+}
+
+pub fn consume_resumable(
+    held: &Option<ConsumeDraft>,
+    error: Option<&LearnError>,
+    detail: Option<&AssignmentDetail>,
+    controls: Option<&PurchaseControls>,
+    facts: Option<&EligibilityFacts>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            detail.is_some_and(|detail| {
+                !draft.key.is_empty()
+                    && draft.request.person_id == detail.learner_id.trim()
+                    && benefit_code_of(detail)
+                        .is_some_and(|code| code == draft.request.required_code)
+                    && can_consume_purchased(
+                        detail,
+                        controls,
+                        facts,
+                        &draft.request.effective_date,
+                        &draft.request.election_id,
+                    )
+            })
+        })
+}
+
+pub fn consume_stale(
+    held: &Option<ConsumeDraft>,
+    error: Option<&LearnError>,
+    detail: Option<&AssignmentDetail>,
+    controls: Option<&PurchaseControls>,
+    facts: Option<&EligibilityFacts>,
+) -> bool {
+    replay_held(held, error) && !consume_resumable(held, error, detail, controls, facts)
+}
+
+pub fn enroll_resumable(
+    held: &Option<EnrollDraft>,
+    error: Option<&LearnError>,
+    course: Option<&Course>,
+    access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            !draft.key.is_empty()
+                && course.is_some_and(|course| {
+                    access.is_some_and(|access| {
+                        draft.course_id == course.id
+                            && draft.request.course_id == course.id
+                            && draft.request.course_version == course.version
+                            && can_enroll_purchased(course, access, controls)
+                            && enroll_ok(
+                                &draft.request.learner_id,
+                                &draft.request.due_date,
+                                &draft.request.reason,
+                                &access.people,
+                            )
+                    })
+                })
+        })
+}
+
+pub fn enroll_stale(
+    held: &Option<EnrollDraft>,
+    error: Option<&LearnError>,
+    course: Option<&Course>,
+    access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error) && !enroll_resumable(held, error, course, access, controls)
+}
+
+pub fn course_change_resumable(
+    held: &Option<CourseChangeDraft>,
+    error: Option<&LearnError>,
+    course: Option<&Course>,
+    access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            !draft.key.is_empty()
+                && course_change_ok(&draft.change.reason)
+                && course.is_some_and(|course| {
+                    access.is_some_and(|access| {
+                        draft.course_id == course.id
+                            && draft.change.expected_version == course.version
+                            && course_actions_for_purchased(course, access, controls)
+                                .contains(&draft.change.action)
+                    })
+                })
+        })
+}
+
+pub fn course_change_stale(
+    held: &Option<CourseChangeDraft>,
+    error: Option<&LearnError>,
+    course: Option<&Course>,
+    access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error)
+        && !course_change_resumable(held, error, course, access, controls)
+}
+
+pub fn create_resumable(
+    held: &Option<CourseCreateDraft>,
+    error: Option<&LearnError>,
+    access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            !draft.key.is_empty()
+                && access.is_some_and(|access| {
+                    draft.actor_id == access.actor_id
+                        && can_create_course_purchased(access, controls)
+                        && course_create_ok(
+                            &draft.request.title,
+                            &draft.request.description,
+                            &draft.request.provider,
+                            &draft.request.duration_minutes.to_string(),
+                            draft.request.required_for.as_deref().unwrap_or(""),
+                        )
+                })
+        })
+}
+
+pub fn create_stale(
+    held: &Option<CourseCreateDraft>,
+    error: Option<&LearnError>,
+    access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    replay_held(held, error) && !create_resumable(held, error, access, controls)
 }
 
 pub fn due_ok(text: &str) -> bool {
@@ -2372,6 +2619,115 @@ pub fn plan_cancel(
     })
 }
 
+pub fn worker_prepare_resumable(
+    held: &Option<WorkerPrepareDraft>,
+    error: Option<&LearnError>,
+    current: Option<&WorkerView>,
+    mode: WorkerMode,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            !draft.key.is_empty()
+                && current.is_some_and(|view| {
+                    let source = worker_source_of(view);
+                    let created = format!("person-{}", draft.key);
+                    let created_person = mode == WorkerMode::Create
+                        && draft.source.person_id.is_none()
+                        && source.person_id.as_deref() == Some(created.as_str())
+                        && source.company_id == draft.source.company_id
+                        && source.account_id == draft.source.account_id
+                        && source.context_key == draft.source.context_key
+                        && source.placement_id == draft.source.placement_id
+                        && source.placement_version == draft.source.placement_version;
+                    let mode_ok = match (mode, &draft.request) {
+                        (
+                            WorkerMode::Create,
+                            WorkerPrepare::Create {
+                                account_id,
+                                context_key,
+                                ..
+                            },
+                        ) => {
+                            can_prepare(view)
+                                && source.account_id.as_deref() == Some(account_id.as_str())
+                                && source.context_key.as_deref() == Some(context_key.as_str())
+                        }
+                        (
+                            WorkerMode::Link,
+                            WorkerPrepare::Link {
+                                account_id,
+                                person_id,
+                                expected_version,
+                                expected_engagement_version,
+                                context_key,
+                                ..
+                            },
+                        ) => {
+                            can_link(view)
+                                && source.account_id.as_deref() == Some(account_id.as_str())
+                                && source.person_id.as_deref() == Some(person_id.as_str())
+                                && source.person_version == Some(*expected_version)
+                                && source.engagement_version
+                                    == Some(*expected_engagement_version)
+                                && source.context_key.as_deref() == Some(context_key.as_str())
+                        }
+                        _ => false,
+                    };
+                    mode_ok && (source == draft.source || created_person)
+                })
+        })
+}
+
+pub fn worker_submit_resumable(
+    held: &Option<WorkerSubmitDraft>,
+    error: Option<&LearnError>,
+    current: Option<&WorkerView>,
+    preview: Option<&WorkerPreviewState>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            !draft.key.is_empty()
+                && !draft.token.is_empty()
+                && current.is_some_and(|view| {
+                    can_submit_worker(view)
+                        && worker_source_of(view) == draft.source
+                        && view
+                            .person
+                            .as_ref()
+                            .is_some_and(|person| person.id == draft.person_id)
+                        && preview.is_some_and(|preview| {
+                            preview.preview.ready
+                                && preview.source == draft.source
+                                && preview.request == draft.request
+                                && preview.preview.token == draft.token
+                        })
+                })
+        })
+}
+
+pub fn worker_cancel_resumable(
+    held: &Option<WorkerCancelDraft>,
+    error: Option<&LearnError>,
+    current: Option<&WorkerView>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            !draft.key.is_empty()
+                && current.is_some_and(|view| {
+                    can_cancel_worker(view)
+                        && worker_source_of(view) == draft.source
+                        && view
+                            .person
+                            .as_ref()
+                            .is_some_and(|person| person.id == draft.person_id)
+                        && view.placement.as_ref().is_some_and(|placement| {
+                            placement.id == draft.case_id
+                                && placement.version == draft.expected_version
+                        })
+                })
+        })
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -2412,6 +2768,39 @@ fn fail_block(error: &LearnError, retry: Callback<()>) -> Element {
                         onclick: move |_| retry.call(()),
                         "Try again"
                     }
+                }
+            }
+        }
+    }
+}
+
+fn fail_plain(error: &LearnError) -> Element {
+    if *error == LearnError::Unauthorized {
+        rsx! {
+            div { class: "lrn-signin", role: "alert",
+                p { class: "lrn-signin-title", "Sign-in required" }
+                p { class: "lrn-muted", "{SIGN_IN_TEXT}" }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "lrn-load-error",
+                p { class: "lrn-error", role: "alert", "{error_line(error)}" }
+            }
+        }
+    }
+}
+
+fn held_stale_block(dismiss: Callback<()>) -> Element {
+    rsx! {
+        div { class: "lrn-notice", role: "alert",
+            p { class: "lrn-notice-title", "Result unconfirmed" }
+            p { class: "lrn-muted", "The last attempt may have been saved, but it can no longer be replayed safely now that the record has changed. Dismiss it to continue with a fresh attempt." }
+            div { class: "lrn-actions",
+                button {
+                    class: "lrn-btn lrn-btn-ghost",
+                    onclick: move |_| dismiss.call(()),
+                    "Dismiss"
                 }
             }
         }
@@ -2617,6 +3006,7 @@ fn enrollment_actions(
     expires_on: &str,
     saving: bool,
     locked: bool,
+    stale: bool,
     saved: Option<&AssignmentDetail>,
     error: Option<&LearnError>,
     h: ActionHandlers,
@@ -2770,7 +3160,7 @@ fn enrollment_actions(
                     div { class: "lrn-actions",
                         button {
                             class: "lrn-btn",
-                            disabled: saving || !ready_ok,
+                            disabled: saving || stale || !ready_ok,
                             onclick: move |_| h.submit.call(()),
                             if saving { "Saving…" } else { "{pick.label()}" }
                         }
@@ -2781,7 +3171,16 @@ fn enrollment_actions(
                 }
             }
             if let Some(error) = error {
-                {fail_block(error, h.retry)}
+                if locked {
+                    {fail_block(error, h.retry)}
+                }
+                if stale {
+                    {fail_plain(error)}
+                    {held_stale_block(h.dismiss)}
+                }
+                if !locked && !stale {
+                    {fail_plain(error)}
+                }
             }
         }
     }
@@ -2801,6 +3200,7 @@ fn certificate_revoke_block(
     reason: &str,
     saving: bool,
     locked: bool,
+    stale: bool,
     saved: Option<&AssignmentDetail>,
     error: Option<&LearnError>,
     h: RevokeHandlers,
@@ -2849,7 +3249,7 @@ fn certificate_revoke_block(
                         div { class: "lrn-actions",
                             button {
                                 class: "lrn-btn",
-                                disabled: saving || !ready,
+                                disabled: saving || stale || !ready,
                                 onclick: move |_| h.submit.call(()),
                                 if saving { "Revoking…" } else { "Revoke certificate" }
                             }
@@ -2863,7 +3263,16 @@ fn certificate_revoke_block(
                     }
                 }
                 if let Some(error) = error {
-                    {fail_block(error, h.retry)}
+                    if locked {
+                        {fail_block(error, h.retry)}
+                    }
+                    if stale {
+                        {fail_plain(error)}
+                        {held_stale_block(h.dismiss)}
+                    }
+                    if !locked && !stale {
+                        {fail_plain(error)}
+                    }
                 }
             }
         }
@@ -2915,6 +3324,7 @@ fn benefit_block(
     missing: bool,
     consuming: bool,
     locked: bool,
+    stale: bool,
     saved: Option<&BenefitReceipt>,
     check_error: Option<&LearnError>,
     consume_error: Option<&LearnError>,
@@ -3021,7 +3431,7 @@ fn benefit_block(
                         div { class: "lrn-actions",
                             button {
                                 class: "lrn-btn",
-                                disabled: consuming || checking || !consumable,
+                                disabled: consuming || checking || stale || !consumable,
                                 onclick: move |_| h.consume.call(()),
                                 if consuming { "Recording…" } else { "Record benefit continuation" }
                             }
@@ -3041,7 +3451,16 @@ fn benefit_block(
                     p { class: "lrn-muted", "Recording unlocks after a check shows this learner is eligible on the entered date." }
                 }
                 if let Some(error) = consume_error {
-                    {fail_block(error, h.retry_consume)}
+                    if locked && consumable {
+                        {fail_block(error, h.retry_consume)}
+                    }
+                    if stale {
+                        {fail_plain(error)}
+                        {held_stale_block(h.dismiss)}
+                    }
+                    if !(locked && consumable) && !stale {
+                        {fail_plain(error)}
+                    }
                 }
             }
         }
@@ -3067,6 +3486,7 @@ fn enroll_block(
     reason: &str,
     saving: bool,
     locked: bool,
+    stale: bool,
     saved: Option<&Assignment>,
     error: Option<&LearnError>,
     h: EnrollHandlers,
@@ -3158,7 +3578,7 @@ fn enroll_block(
                         div { class: "lrn-actions",
                             button {
                                 class: "lrn-btn",
-                                disabled: saving || !ready,
+                                disabled: saving || stale || !ready,
                                 onclick: move |_| h.submit.call(()),
                                 if saving { "Enrolling…" } else { "Enroll learner" }
                             }
@@ -3170,7 +3590,16 @@ fn enroll_block(
                 }
             }
             if let Some(error) = error {
-                {fail_block(error, h.retry)}
+                if locked {
+                    {fail_block(error, h.retry)}
+                }
+                if stale {
+                    {fail_plain(error)}
+                    {held_stale_block(h.dismiss)}
+                }
+                if !locked && !stale {
+                    {fail_plain(error)}
+                }
             }
         }
     }
@@ -3199,6 +3628,7 @@ fn assign_block(
     reason: &str,
     saving: bool,
     locked: bool,
+    stale: bool,
     saved: Option<&Assignment>,
     error: Option<&LearnError>,
     h: AssignHandlers,
@@ -3310,7 +3740,7 @@ fn assign_block(
                     div { class: "lrn-actions",
                         button {
                             class: "lrn-btn",
-                            disabled: saving || !ready,
+                            disabled: saving || stale || !ready,
                             onclick: move |_| h.submit.call(()),
                             if saving { "Enrolling…" } else { "Assign course" }
                         }
@@ -3321,7 +3751,16 @@ fn assign_block(
                 }
             }
             if let Some(error) = error {
-                {fail_block(error, h.retry)}
+                if locked {
+                    {fail_block(error, h.retry)}
+                }
+                if stale {
+                    {fail_plain(error)}
+                    {held_stale_block(h.dismiss)}
+                }
+                if !locked && !stale {
+                    {fail_plain(error)}
+                }
             }
         }
     }
@@ -3349,6 +3788,7 @@ fn course_create_block(
     required_for: &str,
     saving: bool,
     locked: bool,
+    stale: bool,
     saved: Option<&Course>,
     error: Option<&LearnError>,
     h: CourseCreateHandlers,
@@ -3450,7 +3890,7 @@ fn course_create_block(
                         div { class: "lrn-actions",
                             button {
                                 class: "lrn-btn",
-                                disabled: saving || !ready,
+                                disabled: saving || stale || !ready,
                                 onclick: move |_| h.submit.call(()),
                                 if saving { "Creating…" } else { "Create course" }
                             }
@@ -3465,7 +3905,16 @@ fn course_create_block(
                 }
             }
             if let Some(error) = error {
-                {fail_block(error, h.retry)}
+                if locked {
+                    {fail_block(error, h.retry)}
+                }
+                if stale {
+                    {fail_plain(error)}
+                    {held_stale_block(h.dismiss)}
+                }
+                if !locked && !stale {
+                    {fail_plain(error)}
+                }
             }
         }
     }
@@ -3488,6 +3937,7 @@ fn course_review_block(
     reason: &str,
     saving: bool,
     locked: bool,
+    stale: bool,
     saved: Option<&Course>,
     error: Option<&LearnError>,
     h: CourseReviewHandlers,
@@ -3562,7 +4012,7 @@ fn course_review_block(
                         div { class: "lrn-actions",
                             button {
                                 class: "lrn-btn",
-                                disabled: saving || !ready,
+                                disabled: saving || stale || !ready,
                                 onclick: move |_| h.submit.call(()),
                                 if saving { "Saving…" } else { "{pick.label()}" }
                             }
@@ -3574,7 +4024,16 @@ fn course_review_block(
                 }
             }
             if let Some(error) = error {
-                {fail_block(error, h.retry)}
+                if locked {
+                    {fail_block(error, h.retry)}
+                }
+                if stale {
+                    {fail_plain(error)}
+                    {held_stale_block(h.dismiss)}
+                }
+                if !locked && !stale {
+                    {fail_plain(error)}
+                }
             }
         }
     }
@@ -3595,6 +4054,7 @@ pub struct DocumentManageView {
     pub pick_error: Option<String>,
     pub busy: bool,
     pub held: bool,
+    pub stale: bool,
     pub saved: bool,
     pub bindable_set: Option<String>,
     pub error: Option<LearnError>,
@@ -3682,7 +4142,7 @@ fn documents_block(
                                 class: "lrn-input",
                                 r#type: "file",
                                 accept: ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif",
-                                disabled: manage.busy || manage.held,
+                                disabled: manage.busy || manage.held || manage.stale,
                                 onchange: move |event| {
                                     if let Some(data) = event.files().into_iter().next() {
                                         manage.handlers.pick.call(data);
@@ -3699,14 +4159,14 @@ fn documents_block(
                         div { class: "lrn-actions",
                             button {
                                 class: "lrn-btn",
-                                disabled: manage.busy || manage.held || manage.file_name.is_none(),
+                                disabled: manage.busy || manage.held || manage.stale || manage.file_name.is_none(),
                                 onclick: move |_| manage.handlers.submit.call(()),
                                 if manage.busy { "Adding…" } else { "Add document" }
                             }
                             if let Some(set_id) = &manage.bindable_set {
                                 button {
                                     class: "lrn-btn lrn-btn-ghost",
-                                    disabled: manage.busy || manage.held,
+                                    disabled: manage.busy || manage.held || manage.stale,
                                     onclick: {
                                         let set_id = set_id.clone();
                                         move |_| manage.handlers.bind.call(set_id.clone())
@@ -3734,7 +4194,13 @@ fn documents_block(
                             }
                         }
                         if let Some(error) = &manage.error {
-                            {fail_block(error, manage.handlers.retry)}
+                            if manage.stale {
+                                {fail_plain(error)}
+                                {held_stale_block(manage.handlers.dismiss)}
+                            }
+                            if !manage.stale {
+                                {fail_block(error, manage.handlers.retry)}
+                            }
                         }
                     }
                 }
@@ -4011,6 +4477,14 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let overdue_loading = overdue_plan.read().is_some() && overdue_read.pending();
     let got_purchases = purchases.read();
     let (shown_purchases, purchases_ready) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
+    let purchases_error = match scoped_view((*got_purchases).as_ref(), &scope_now) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_purchases = Callback::new(move |_: ()| {
+        let mut r = purchases;
+        r.restart();
+    });
     let completions_allowed =
         metric_allowed(ExecutiveMetricKind::Completions, shown_purchases.as_ref());
     let overdue_allowed =
@@ -4378,6 +4852,9 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             }
             section { class: "lrn-card", aria_label: "Learning activity",
                 h2 { class: "lrn-h2", "Learning activity" }
+                if let Some(error) = &purchases_error {
+                    {fail_block(error, retry_purchases)}
+                }
                 p { class: "lrn-muted", "Completions and overdue required learning for this workspace, cut overall or by month, branch, department or status where available. Reading these figures records nothing." }
                 h3 { class: "lrn-h3", "{completions_title}" }
                 div { class: "lrn-controls", role: "group", aria_label: "Completions breakdown",
@@ -4705,12 +5182,12 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         review_draft.set(None);
     }
     let got = list.read();
-    let (items, list_error) = match scoped_view((*got).as_ref(), &scope_now) {
-        View::Ready(page) => (page.items.clone(), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (items, list_error, list_ready) = match scoped_view((*got).as_ref(), &scope_now) {
+        View::Ready(page) => (page.items.clone(), None, true),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, false),
     };
-    let waiting = (*got).is_none();
+    let waiting = !list_ready && list_error.is_none();
     let search_now = search.read().clone();
     let rows = filter_courses(&items, &search_now)
         .iter()
@@ -4737,17 +5214,55 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         let mut r = enroll;
         r.restart();
     });
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = access;
+        r.restart();
+    });
+    let retry_purchases = Callback::new(move |_: ()| {
+        let mut r = purchases;
+        r.restart();
+    });
     let got_access = access.read();
-    let shown_access = match scoped_view((*got_access).as_ref(), &scope_now) {
-        View::Ready(value) => Some(value.clone()),
+    let (shown_access, access_error, access_ready) =
+        match scoped_view((*got_access).as_ref(), &scope_now) {
+            View::Ready(value) => (Some(value.clone()), None, true),
+            View::Fail(error) => (None, Some(error.clone()), false),
+            View::Wait => (None, None, false),
+        };
+    let got_purchases = purchases.read();
+    let purchases_error = match scoped_view((*got_purchases).as_ref(), &scope_now) {
+        View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let got_purchases = purchases.read();
-    let (shown_purchases, _) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
+    let (shown_purchases, purchases_ready) =
+        purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
+    let gate_pending = matches!(scoped_view((*got_access).as_ref(), &scope_now), View::Wait)
+        || matches!(scoped_view((*got_purchases).as_ref(), &scope_now), View::Wait);
+    let denied = matches!(access_error, Some(LearnError::Unauthorized))
+        || matches!(purchases_error, Some(LearnError::Unauthorized));
+    let denied_error = if matches!(access_error, Some(LearnError::Unauthorized)) {
+        access_error.clone()
+    } else {
+        purchases_error.clone()
+    };
+    let retry_denied = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut a = access;
+        a.restart();
+        let mut p = purchases;
+        p.restart();
+    });
+    let rows = if denied || gate_pending { Vec::new() } else { rows };
+    let want = if denied || gate_pending { None } else { want };
     let shown_course = match scoped_view((*got_record).as_ref(), &scope_now) {
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
     };
+    let record_ready = matches!(
+        scoped_view((*got_record).as_ref(), &scope_now),
+        View::Ready(_)
+    );
     let got_enroll_write = enroll_write.read();
     let saved_assignment = match scoped_view((*got_enroll_write).as_ref(), &scope_now) {
         View::Ready(Some(item)) => Some(item.clone()),
@@ -4776,7 +5291,16 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let write_for_submit = enroll_write;
             let mut draft_for_submit = enroll_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if submit_busy(write_for_submit.pending()) {
+                    return;
+                }
+                if enroll_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    course_for_submit.as_ref(),
+                    access_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -4787,6 +5311,9 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_enroll_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
@@ -4823,8 +5350,25 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             w.restart();
         }),
         retry: {
+            let course_for_retry = shown_course.clone();
+            let access_for_retry = shown_access.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = enroll_fail.clone();
             let write_for_retry = enroll_write;
+            let mut draft_for_retry = enroll_draft;
             Callback::new(move |_: ()| {
+                if submit_busy(write_for_retry.pending()) {
+                    return;
+                }
+                if !enroll_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    course_for_retry.as_ref(),
+                    access_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -4877,7 +5421,13 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let write_for_submit = review_write;
             let mut draft_for_submit = review_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if course_change_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    course_for_submit.as_ref(),
+                    access_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -4888,6 +5438,9 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_course_change_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
@@ -4915,8 +5468,22 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             w.restart();
         }),
         retry: {
+            let course_for_retry = shown_course.clone();
+            let access_for_retry = shown_access.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = review_fail.clone();
             let write_for_retry = review_write;
+            let mut draft_for_retry = review_draft;
             Callback::new(move |_: ()| {
+                if !course_change_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    course_for_retry.as_ref(),
+                    access_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -4963,7 +5530,12 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let write_for_submit = create_write;
             let mut draft_for_submit = create_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if create_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    access_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -4971,6 +5543,9 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_create_course_purchased(
                     &draft_for_submit.read().clone(),
                     &value,
@@ -5001,8 +5576,20 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             w.restart();
         }),
         retry: {
+            let access_for_retry = shown_access.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = create_fail.clone();
             let write_for_retry = create_write;
+            let mut draft_for_retry = create_draft;
             Callback::new(move |_: ()| {
+                if !create_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    access_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -5016,19 +5603,23 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             })
         },
     };
+    let enroll_pick_held = replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref());
+    let review_pick_held = replay_held(&review_draft.read().clone(), review_fail.as_ref());
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
             {head("Courses", &holding_slug)}
             section { class: "lrn-card", aria_label: "Courses",
                 h2 { class: "lrn-h2", "Courses" }
-                if waiting {
+                if (waiting || gate_pending) && !denied && list_error.is_none() {
                     p { class: "lrn-muted", "Loading…" }
                 }
-                if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                if !denied {
+                    if let Some(error) = &list_error {
+                        {fail_block(error, retry_list)}
+                    }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() {
                     div { class: "lrn-filter",
                         label { class: "lrn-label", r#for: "lrn-course-search", "Search courses" }
                         input {
@@ -5042,13 +5633,13 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && items.is_empty() {
                     div { class: "lrn-empty",
                         p { class: "lrn-empty-title", "No courses yet" }
                         p { class: "lrn-muted", "New courses will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() {
                     p { class: "lrn-muted", "No courses match your search." }
                 }
                 div { class: "lrn-rows",
@@ -5058,6 +5649,9 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                             class: if want.as_ref() == Some(&row.id) { "lrn-row lrn-row-active" } else { "lrn-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
+                                if pick_blocked(&[enroll_pick_held, review_pick_held]) {
+                                    return;
+                                }
                                 picked.set(Some(row.id.clone()));
                                 enroll_draft.set(None);
                                 enroll_learner.set(String::new());
@@ -5079,7 +5673,24 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                {course_create_block(shown_access.as_ref(), shown_purchases.as_ref(), &create_title_now, &create_description_now, &create_provider_now, &create_duration_now, &create_required_now, create_saving, replay_held(&create_draft.read().clone(), create_fail.as_ref()), saved_course.as_ref(), create_fail.as_ref(), create_handlers)}
+                if denied {
+                    if let Some(error) = &denied_error {
+                        {fail_block(error, retry_denied)}
+                    }
+                }
+                if list_ready {
+                    if !denied {
+                        if let Some(error) = &access_error {
+                            {fail_block(error, retry_access)}
+                        }
+                        if let Some(error) = &purchases_error {
+                            {fail_block(error, retry_purchases)}
+                        }
+                    }
+                    if access_ready && purchases_ready {
+                        {course_create_block(shown_access.as_ref(), shown_purchases.as_ref(), &create_title_now, &create_description_now, &create_provider_now, &create_duration_now, &create_required_now, create_saving, create_resumable(&create_draft.read().clone(), create_fail.as_ref(), shown_access.as_ref(), shown_purchases.as_ref()), create_stale(&create_draft.read().clone(), create_fail.as_ref(), shown_access.as_ref(), shown_purchases.as_ref()), saved_course.as_ref(), create_fail.as_ref(), create_handlers)}
+                    }
+                }
             }
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Course record",
@@ -5089,18 +5700,20 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
-                            {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
-                            {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                            {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, course_change_resumable(&review_draft.read().clone(), review_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), course_change_stale(&review_draft.read().clone(), review_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, enroll_resumable(&enroll_draft.read().clone(), enroll_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), enroll_stale(&enroll_draft.read().clone(), enroll_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                         },
                         View::Ready(None) => not_found("Course not found"),
                     }
-                    if enroll_waiting {
+                    if record_ready && enroll_waiting {
                         p { class: "lrn-muted", "Loading enrollment progress…" }
                     }
-                    if let Some(error) = &enroll_error {
-                        {fail_block(error, retry_enroll)}
+                    if record_ready {
+                        if let Some(error) = &enroll_error {
+                            {fail_block(error, retry_enroll)}
+                        }
                     }
-                    if !enroll_waiting && enroll_error.is_none() {
+                    if record_ready && !enroll_waiting && enroll_error.is_none() {
                         {course_progress_block(&enroll_items, id)}
                     }
                 }
@@ -5397,6 +6010,10 @@ fn course_record_inner(
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
     };
+    let record_ready = matches!(
+        scoped_view((*got).as_ref(), &scope_now),
+        View::Ready(_)
+    );
     let got_docs = docs.read();
     let docs_page = match scoped_view((*got_docs).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
@@ -5445,7 +6062,16 @@ fn course_record_inner(
             let write_for_submit = enroll_write;
             let mut draft_for_submit = enroll_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if submit_busy(write_for_submit.pending()) {
+                    return;
+                }
+                if enroll_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    course_for_submit.as_ref(),
+                    access_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -5456,6 +6082,9 @@ fn course_record_inner(
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_enroll_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
@@ -5492,8 +6121,25 @@ fn course_record_inner(
             w.restart();
         }),
         retry: {
+            let course_for_retry = shown_course.clone();
+            let access_for_retry = shown_access.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = enroll_fail.clone();
             let write_for_retry = enroll_write;
+            let mut draft_for_retry = enroll_draft;
             Callback::new(move |_: ()| {
+                if submit_busy(write_for_retry.pending()) {
+                    return;
+                }
+                if !enroll_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    course_for_retry.as_ref(),
+                    access_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -5546,7 +6192,13 @@ fn course_record_inner(
             let write_for_submit = review_write;
             let mut draft_for_submit = review_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if course_change_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    course_for_submit.as_ref(),
+                    access_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -5557,6 +6209,9 @@ fn course_record_inner(
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_course_change_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
@@ -5584,8 +6239,22 @@ fn course_record_inner(
             w.restart();
         }),
         retry: {
+            let course_for_retry = shown_course.clone();
+            let access_for_retry = shown_access.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = review_fail.clone();
             let write_for_retry = review_write;
+            let mut draft_for_retry = review_draft;
             Callback::new(move |_: ()| {
+                if !course_change_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    course_for_retry.as_ref(),
+                    access_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -5679,9 +6348,19 @@ fn course_record_inner(
             course_baseline.set(Some(course_draft_now.clone()));
         }
     }
-    let course_held = replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref())
-        || replay_held(&review_draft.read().clone(), review_fail.as_ref())
-        || doc_held;
+    let course_held = enroll_resumable(
+        &enroll_draft.read().clone(),
+        enroll_fail.as_ref(),
+        shown_course.as_ref(),
+        shown_access.as_ref(),
+        shown_purchases.as_ref(),
+    ) || course_change_resumable(
+        &review_draft.read().clone(),
+        review_fail.as_ref(),
+        shown_course.as_ref(),
+        shown_access.as_ref(),
+        shown_purchases.as_ref(),
+    ) || doc_held;
     let course_dirty = matches!(&*course_baseline.peek(), Some(base) if learn_course_dirty(&course_draft_now, base, course_held));
     learn_sync_guard(&guard_ctx, course_dirty);
     let doc_manageable = purchases_ready
@@ -5733,6 +6412,9 @@ fn course_record_inner(
                 let Some(file) = file_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_document_add(
                     &draft_for_submit.read().clone(),
                     &course.id,
@@ -5783,6 +6465,9 @@ fn course_record_inner(
                 let Some(page) = page_for_bind.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_document_bind(
                     &draft_for_bind.read().clone(),
                     &page,
@@ -5802,18 +6487,31 @@ fn course_record_inner(
             let docs_for_retry = docs;
             let add_held = doc_add_held && doc_manageable;
             let bind_held = doc_bind_held && doc_manageable;
+            let add_stale = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
+                && !doc_add_held;
+            let bind_stale =
+                replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref())
+                    && !doc_bind_held;
             let mut add_for_retry = doc_add_draft;
             let mut bind_draft_for_retry = doc_bind_draft;
             Callback::new(move |_: ()| {
-                if bind_held {
-                    let mut r = bind_for_retry;
-                    r.restart();
-                    return;
-                }
-                if add_held {
-                    let mut r = write_for_retry;
-                    r.restart();
-                    return;
+                match doc_retry_action(add_held, bind_held, add_stale, bind_stale) {
+                    DocRetry::Bind => {
+                        let mut r = bind_for_retry;
+                        r.restart();
+                        return;
+                    }
+                    DocRetry::Add => {
+                        let mut r = write_for_retry;
+                        r.restart();
+                        return;
+                    }
+                    DocRetry::RefreshOnly => {
+                        let mut d = docs_for_retry;
+                        d.restart();
+                        return;
+                    }
+                    DocRetry::Fresh => {}
                 }
                 add_for_retry.set(None);
                 bind_draft_for_retry.set(None);
@@ -5848,6 +6546,7 @@ fn course_record_inner(
             pick_error: doc_pick_error,
             busy: doc_busy,
             held: doc_held,
+            stale: (replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref()) && !doc_add_held) || (replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref()) && !doc_bind_held),
             saved: (doc_saved.is_some() || doc_bind_saved.is_some()) && !doc_held,
             bindable_set: doc_effective_page.as_ref().and_then(can_bind_document_set),
             error: doc_bind_fail.clone().or_else(|| doc_fail.clone()),
@@ -5867,20 +6566,22 @@ fn course_record_inner(
                     View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
                             {documents_block("Course material", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)}
-                            {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, course_change_resumable(&review_draft.read().clone(), review_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), course_change_stale(&review_draft.read().clone(), review_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
                             if !supplement {
-                                {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                                {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, enroll_resumable(&enroll_draft.read().clone(), enroll_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), enroll_stale(&enroll_draft.read().clone(), enroll_fail.as_ref(), Some(course), shown_access.as_ref(), shown_purchases.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                             }
                         },
                     View::Ready(None) => not_found("Course not found"),
                 }
-                if enroll_waiting {
+                if record_ready && enroll_waiting {
                     p { class: "lrn-muted", "Loading enrollment progress…" }
                 }
-                if let Some(error) = &enroll_error {
-                    {fail_block(error, retry_enroll)}
+                if record_ready {
+                    if let Some(error) = &enroll_error {
+                        {fail_block(error, retry_enroll)}
+                    }
                 }
-                if !enroll_waiting && enroll_error.is_none() {
+                if record_ready && !enroll_waiting && enroll_error.is_none() {
                     {course_progress_block(&enroll_items, &id)}
                 }
             }
@@ -6128,6 +6829,25 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
+    let (denied, gate_pending) = {
+        let got_access_check = access.read();
+        let access_pending = matches!(scoped_view((*got_access_check).as_ref(), &scope_now), View::Wait);
+        let access_check = match scoped_view((*got_access_check).as_ref(), &scope_now) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let got_purchases_check = purchases.read();
+        let purchases_pending = matches!(scoped_view((*got_purchases_check).as_ref(), &scope_now), View::Wait);
+        let purchases_check = match scoped_view((*got_purchases_check).as_ref(), &scope_now) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        (
+            matches!(access_check, Some(LearnError::Unauthorized))
+                || matches!(purchases_check, Some(LearnError::Unauthorized)),
+            access_pending || purchases_pending,
+        )
+    };
     let active_filter = filter.read().clone();
     let search_now = search.read().clone();
     let states = states_of(&items);
@@ -6138,7 +6858,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     .iter()
     .map(assignment_row)
     .collect::<Vec<Row>>();
+    let rows = if denied || gate_pending { Vec::new() } else { rows };
     let want = picked.read().clone();
+    let want = if denied || gate_pending { None } else { want };
     let got_record = record.read();
     let got_write = write.read();
     let saved_detail = match scoped_view((*got_write).as_ref(), &scope_now) {
@@ -6167,6 +6889,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     };
     let got_purchases = purchases.read();
     let (shown_purchases, _) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
+    let purchases_error = match scoped_view((*got_purchases).as_ref(), &scope_now) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     let act_now = match &shown_detail {
         Some(detail) => effective_pick_purchased(detail, shown_purchases.as_ref(), action_pick.read().clone()),
         None => action_pick.read().clone(),
@@ -6205,10 +6931,27 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         let mut rw = revoke_write;
         rw.restart();
     });
-    let retry_write = Callback::new(move |_: ()| {
-        let mut r = write;
-        r.restart();
-    });
+    let retry_write = {
+        let shown_for_retry = shown_detail.clone();
+        let purchases_for_retry = shown_purchases.clone();
+        let error_for_retry = write_error.clone();
+        let mut draft_for_retry = draft;
+        Callback::new(move |_: ()| {
+            if submit_busy(write.pending()) {
+                return;
+            }
+            if !change_resumable(
+                &draft_for_retry.read().clone(),
+                error_for_retry.as_ref(),
+                shown_for_retry.as_ref(),
+                purchases_for_retry.as_ref(),
+            ) {
+                return;
+            }
+            let mut r = write;
+            r.restart();
+        })
+    };
     let handlers = ActionHandlers {
         pick: Callback::new(move |act: AssignmentAction| action_pick.set(act)),
         attendance: Callback::new(move |value: String| attendance.set(value)),
@@ -6232,7 +6975,15 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let write_for_submit = write;
             let mut draft_for_submit = draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if submit_busy(write_for_submit.pending()) {
+                    return;
+                }
+                if change_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    shown_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -6240,6 +6991,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_draft_purchased(
                     &draft_for_submit.read().clone(),
                     &detail,
@@ -6308,7 +7062,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let revoke_write_for_submit = revoke_write;
             let mut revoke_draft_for_submit = revoke_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&revoke_draft_for_submit.read().clone(), error_for_revoke.as_ref()) {
+                if revoke_resumable(
+                    &revoke_draft_for_submit.read().clone(),
+                    error_for_revoke.as_ref(),
+                    shown_for_revoke.as_ref(),
+                    purchases_for_revoke.as_ref(),
+                ) {
                     let mut r = revoke_write_for_submit;
                     r.restart();
                     return;
@@ -6316,6 +7075,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(detail) = shown_for_revoke.clone() else {
                     return;
                 };
+                if replay_held(&revoke_draft_for_submit.read().clone(), error_for_revoke.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_revoke_purchased(
                     &revoke_draft_for_submit.read().clone(),
                     &detail,
@@ -6331,8 +7093,20 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         },
         refresh: revoke_refresh,
         retry: {
+            let shown_for_retry = shown_detail.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = revoke_error.clone();
             let revoke_write_for_retry = revoke_write;
+            let mut revoke_draft_for_retry = revoke_draft;
             Callback::new(move |_: ()| {
+                if !revoke_resumable(
+                    &revoke_draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    shown_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = revoke_write_for_retry;
                 r.restart();
             })
@@ -6407,7 +7181,13 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let write_for_consume = benefit_write;
             let mut draft_for_consume = benefit_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_consume.read().clone(), error_for_consume.as_ref()) {
+                if consume_resumable(
+                    &draft_for_consume.read().clone(),
+                    error_for_consume.as_ref(),
+                    shown_for_consume.as_ref(),
+                    purchases_for_consume.as_ref(),
+                    facts_for_consume.as_ref(),
+                ) {
                     let mut r = write_for_consume;
                     r.restart();
                     return;
@@ -6415,6 +7195,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(detail) = shown_for_consume.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_consume.read().clone(), error_for_consume.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_consume_purchased(
                     &draft_for_consume.read().clone(),
                     &detail,
@@ -6450,8 +7233,22 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             })
         },
         retry_consume: {
+            let shown_for_retry = shown_detail.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let facts_for_retry = shown_facts.clone();
+            let error_for_retry = benefit_error.clone();
             let write_for_retry = benefit_write;
+            let mut draft_for_retry = benefit_draft;
             Callback::new(move |_: ()| {
+                if !consume_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    shown_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                    facts_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -6479,6 +7276,11 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let access_error = match scoped_view((*got_access).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
+    };
+    let denied_error = if matches!(access_error, Some(LearnError::Unauthorized)) {
+        access_error.clone()
+    } else {
+        purchases_error.clone()
     };
     let got_assign_write = assign_write.read();
     let saved_assign = match scoped_view((*got_assign_write).as_ref(), &scope_now) {
@@ -6511,7 +7313,16 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let write_for_submit = assign_write;
             let mut draft_for_submit = assign_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if submit_busy(write_for_submit.pending()) {
+                    return;
+                }
+                if enroll_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    course_for_submit.as_ref(),
+                    access_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -6522,6 +7333,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_enroll_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
@@ -6554,8 +7368,25 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             w.restart();
         }),
         retry: {
+            let course_for_retry = assign_course_now.clone();
+            let access_for_retry = shown_access.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = assign_fail.clone();
             let write_for_retry = assign_write;
+            let mut draft_for_retry = assign_draft;
             Callback::new(move |_: ()| {
+                if submit_busy(write_for_retry.pending()) {
+                    return;
+                }
+                if !enroll_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    course_for_retry.as_ref(),
+                    access_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -6577,6 +7408,14 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         let mut r = access;
         r.restart();
     });
+    let retry_denied = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut a = access;
+        a.restart();
+        let mut p = purchases;
+        p.restart();
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -6585,19 +7424,24 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         let mut r = record;
         r.restart();
     });
+    let change_pick_held = replay_held(&draft.read().clone(), write_error.as_ref());
+    let revoke_pick_held = replay_held(&revoke_draft.read().clone(), revoke_error.as_ref());
+    let benefit_pick_held = replay_held(&benefit_draft.read().clone(), benefit_error.as_ref());
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
             {head("Assignments", &holding_slug)}
             section { class: "lrn-card", aria_label: "Assignments",
                 h2 { class: "lrn-h2", "Assignments" }
-                if waiting {
+                if (waiting || gate_pending) && !denied && list_error.is_none() {
                     p { class: "lrn-muted", "Loading…" }
                 }
-                if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                if !denied {
+                    if let Some(error) = &list_error {
+                        {fail_block(error, retry_list)}
+                    }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() {
                     div { class: "lrn-filter",
                         label { class: "lrn-label", r#for: "lrn-assignment-search", "Search assignments" }
                         input {
@@ -6611,7 +7455,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && !states.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !states.is_empty() {
                     div { class: "lrn-controls", role: "group", aria_label: "Filter by state",
                         button {
                             class: if active_filter.is_none() { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
@@ -6637,16 +7481,16 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && items.is_empty() {
                     div { class: "lrn-empty",
                         p { class: "lrn-empty-title", "No assignments yet" }
                         p { class: "lrn-muted", "New assignments will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No assignments match your search." }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments in this state." }
                 }
                 div { class: "lrn-rows",
@@ -6656,6 +7500,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                             class: if want.as_ref() == Some(&row.id) { "lrn-row lrn-row-active" } else { "lrn-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
+                                if pick_blocked(&[change_pick_held, revoke_pick_held, benefit_pick_held]) {
+                                    return;
+                                }
                                 picked.set(Some(row.id.clone()));
                                 draft.set(None);
                                 reason.set(String::new());
@@ -6687,13 +7534,22 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                         }
                     }
                 }
-                if let Some(error) = &courses_error {
-                    {fail_block(error, retry_assign_courses)}
+                if denied {
+                    if let Some(error) = &denied_error {
+                        {fail_block(error, retry_denied)}
+                    }
                 }
-                if let Some(error) = &access_error {
-                    {fail_block(error, retry_access)}
+                if !denied {
+                    if let Some(error) = &courses_error {
+                        {fail_block(error, retry_assign_courses)}
+                    }
+                    if let Some(error) = &access_error {
+                        {fail_block(error, retry_access)}
+                    }
                 }
-                {assign_block(&shown_courses, assign_course_now.as_ref(), shown_access.as_ref(), shown_purchases.as_ref(), &assign_pick_now, &assign_learner_now, &assign_due_now, &assign_reason_now, assign_saving, replay_held(&assign_draft.read().clone(), assign_fail.as_ref()), saved_assign.as_ref(), assign_fail.as_ref(), assign_handlers)}
+                if !denied && !gate_pending {
+                    {assign_block(&shown_courses, assign_course_now.as_ref(), shown_access.as_ref(), shown_purchases.as_ref(), &assign_pick_now, &assign_learner_now, &assign_due_now, &assign_reason_now, assign_saving, enroll_resumable(&assign_draft.read().clone(), assign_fail.as_ref(), assign_course_now.as_ref(), shown_access.as_ref(), shown_purchases.as_ref()), enroll_stale(&assign_draft.read().clone(), assign_fail.as_ref(), assign_course_now.as_ref(), shown_access.as_ref(), shown_purchases.as_ref()), saved_assign.as_ref(), assign_fail.as_ref(), assign_handlers)}
+                }
             }
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Assignment record",
@@ -6701,7 +7557,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, revoke_resumable(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_stale(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, consume_resumable(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), consume_stale(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -7261,10 +8117,27 @@ pub fn AssignmentRecord(
         let mut cr = course_read;
         cr.restart();
     });
-    let retry_write = Callback::new(move |_: ()| {
-        let mut r = write;
-        r.restart();
-    });
+    let retry_write = {
+        let shown_for_retry = shown_detail.clone();
+        let purchases_for_retry = shown_purchases.clone();
+        let error_for_retry = write_error.clone();
+        let mut draft_for_retry = draft;
+        Callback::new(move |_: ()| {
+            if submit_busy(write.pending()) {
+                return;
+            }
+            if !change_resumable(
+                &draft_for_retry.read().clone(),
+                error_for_retry.as_ref(),
+                shown_for_retry.as_ref(),
+                purchases_for_retry.as_ref(),
+            ) {
+                return;
+            }
+            let mut r = write;
+            r.restart();
+        })
+    };
     let handlers = ActionHandlers {
         pick: Callback::new(move |act: AssignmentAction| action_pick.set(act)),
         attendance: Callback::new(move |value: String| attendance.set(value)),
@@ -7288,7 +8161,15 @@ pub fn AssignmentRecord(
             let write_for_submit = write;
             let mut draft_for_submit = draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if submit_busy(write_for_submit.pending()) {
+                    return;
+                }
+                if change_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    shown_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -7296,6 +8177,9 @@ pub fn AssignmentRecord(
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_draft_purchased(
                     &draft_for_submit.read().clone(),
                     &detail,
@@ -7368,7 +8252,12 @@ pub fn AssignmentRecord(
             let revoke_write_for_submit = revoke_write;
             let mut revoke_draft_for_submit = revoke_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&revoke_draft_for_submit.read().clone(), error_for_revoke.as_ref()) {
+                if revoke_resumable(
+                    &revoke_draft_for_submit.read().clone(),
+                    error_for_revoke.as_ref(),
+                    shown_for_revoke.as_ref(),
+                    purchases_for_revoke.as_ref(),
+                ) {
                     let mut r = revoke_write_for_submit;
                     r.restart();
                     return;
@@ -7376,6 +8265,9 @@ pub fn AssignmentRecord(
                 let Some(detail) = shown_for_revoke.clone() else {
                     return;
                 };
+                if replay_held(&revoke_draft_for_submit.read().clone(), error_for_revoke.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_revoke_purchased(
                     &revoke_draft_for_submit.read().clone(),
                     &detail,
@@ -7391,8 +8283,20 @@ pub fn AssignmentRecord(
         },
         refresh: revoke_refresh,
         retry: {
+            let shown_for_retry = shown_detail.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = revoke_error.clone();
             let revoke_write_for_retry = revoke_write;
+            let mut revoke_draft_for_retry = revoke_draft;
             Callback::new(move |_: ()| {
+                if !revoke_resumable(
+                    &revoke_draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    shown_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = revoke_write_for_retry;
                 r.restart();
             })
@@ -7467,7 +8371,13 @@ pub fn AssignmentRecord(
             let write_for_consume = benefit_write;
             let mut draft_for_consume = benefit_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_consume.read().clone(), error_for_consume.as_ref()) {
+                if consume_resumable(
+                    &draft_for_consume.read().clone(),
+                    error_for_consume.as_ref(),
+                    shown_for_consume.as_ref(),
+                    purchases_for_consume.as_ref(),
+                    facts_for_consume.as_ref(),
+                ) {
                     let mut r = write_for_consume;
                     r.restart();
                     return;
@@ -7475,6 +8385,9 @@ pub fn AssignmentRecord(
                 let Some(detail) = shown_for_consume.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_consume.read().clone(), error_for_consume.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_consume_purchased(
                     &draft_for_consume.read().clone(),
                     &detail,
@@ -7508,8 +8421,22 @@ pub fn AssignmentRecord(
             })
         },
         retry_consume: {
+            let shown_for_retry = shown_detail.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let facts_for_retry = shown_facts.clone();
+            let error_for_retry = benefit_error.clone();
             let write_for_retry = benefit_write;
+            let mut draft_for_retry = benefit_draft;
             Callback::new(move |_: ()| {
+                if !consume_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    shown_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                    facts_for_retry.as_ref(),
+                ) {
+                    return;
+                }
                 let mut r = write_for_retry;
                 r.restart();
             })
@@ -7656,6 +8583,9 @@ pub fn AssignmentRecord(
                 let Some(file) = file_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_document_add(
                     &draft_for_submit.read().clone(),
                     &detail.assignment.id,
@@ -7701,6 +8631,9 @@ pub fn AssignmentRecord(
                 let Some(page) = page_for_bind.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_document_bind(
                     &draft_for_bind.read().clone(),
                     &page,
@@ -7720,18 +8653,31 @@ pub fn AssignmentRecord(
             let docs_for_retry = docs;
             let add_held = doc_add_held && doc_manageable;
             let bind_held = doc_bind_held && doc_manageable;
+            let add_stale = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
+                && !doc_add_held;
+            let bind_stale =
+                replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref())
+                    && !doc_bind_held;
             let mut add_for_retry = doc_add_draft;
             let mut bind_draft_for_retry = doc_bind_draft;
             Callback::new(move |_: ()| {
-                if bind_held {
-                    let mut r = bind_for_retry;
-                    r.restart();
-                    return;
-                }
-                if add_held {
-                    let mut r = write_for_retry;
-                    r.restart();
-                    return;
+                match doc_retry_action(add_held, bind_held, add_stale, bind_stale) {
+                    DocRetry::Bind => {
+                        let mut r = bind_for_retry;
+                        r.restart();
+                        return;
+                    }
+                    DocRetry::Add => {
+                        let mut r = write_for_retry;
+                        r.restart();
+                        return;
+                    }
+                    DocRetry::RefreshOnly => {
+                        let mut d = docs_for_retry;
+                        d.restart();
+                        return;
+                    }
+                    DocRetry::Fresh => {}
                 }
                 add_for_retry.set(None);
                 bind_draft_for_retry.set(None);
@@ -7766,6 +8712,7 @@ pub fn AssignmentRecord(
             pick_error: doc_pick_error,
             busy: doc_busy,
             held: doc_held,
+            stale: (replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref()) && !doc_add_held) || (replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref()) && !doc_bind_held),
             saved: (doc_saved.is_some() || doc_bind_saved.is_some()) && !doc_held,
             bindable_set: doc_effective_page.as_ref().and_then(can_bind_document_set),
             error: doc_bind_fail.clone().or_else(|| doc_fail.clone()),
@@ -7895,10 +8842,23 @@ pub fn AssignmentRecord(
             assignment_baseline.set(Some(assignment_draft_now.clone()));
         }
     }
-    let assignment_held = replay_held(&draft.read().clone(), write_error.as_ref())
-        || replay_held(&revoke_draft.read().clone(), revoke_error.as_ref())
-        || replay_held(&benefit_draft.read().clone(), benefit_error.as_ref())
-        || doc_held
+    let assignment_held = change_resumable(
+        &draft.read().clone(),
+        write_error.as_ref(),
+        shown_detail.as_ref(),
+        shown_purchases.as_ref(),
+    ) || revoke_resumable(
+        &revoke_draft.read().clone(),
+        revoke_error.as_ref(),
+        shown_detail.as_ref(),
+        shown_purchases.as_ref(),
+    ) || consume_resumable(
+        &benefit_draft.read().clone(),
+        benefit_error.as_ref(),
+        shown_detail.as_ref(),
+        shown_purchases.as_ref(),
+        shown_facts.as_ref(),
+    ) || doc_held
         || cdoc_held;
     let assignment_dirty = matches!(&*assignment_baseline.peek(), Some(base) if learn_assignment_dirty(&assignment_draft_now, base, assignment_held));
     learn_sync_guard(&guard_ctx, assignment_dirty);
@@ -7955,6 +8915,9 @@ pub fn AssignmentRecord(
                 let Some(file) = file_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_document_add(
                     &draft_for_submit.read().clone(),
                     &course.id,
@@ -8005,6 +8968,9 @@ pub fn AssignmentRecord(
                 let Some(page) = page_for_bind.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_document_bind(
                     &draft_for_bind.read().clone(),
                     &page,
@@ -8024,18 +8990,31 @@ pub fn AssignmentRecord(
             let docs_for_retry = cdocs;
             let add_held = cdoc_add_held && cdoc_manageable;
             let bind_held = cdoc_bind_held && cdoc_manageable;
+            let add_stale =
+                replay_held(&cdoc_add_draft.read().clone(), cdoc_fail.as_ref()) && !cdoc_add_held;
+            let bind_stale =
+                replay_held(&cdoc_bind_draft.read().clone(), cdoc_bind_fail.as_ref())
+                    && !cdoc_bind_held;
             let mut add_for_retry = cdoc_add_draft;
             let mut bind_draft_for_retry = cdoc_bind_draft;
             Callback::new(move |_: ()| {
-                if bind_held {
-                    let mut r = bind_for_retry;
-                    r.restart();
-                    return;
-                }
-                if add_held {
-                    let mut r = write_for_retry;
-                    r.restart();
-                    return;
+                match doc_retry_action(add_held, bind_held, add_stale, bind_stale) {
+                    DocRetry::Bind => {
+                        let mut r = bind_for_retry;
+                        r.restart();
+                        return;
+                    }
+                    DocRetry::Add => {
+                        let mut r = write_for_retry;
+                        r.restart();
+                        return;
+                    }
+                    DocRetry::RefreshOnly => {
+                        let mut d = docs_for_retry;
+                        d.restart();
+                        return;
+                    }
+                    DocRetry::Fresh => {}
                 }
                 add_for_retry.set(None);
                 bind_draft_for_retry.set(None);
@@ -8070,6 +9049,7 @@ pub fn AssignmentRecord(
             pick_error: cdoc_pick_error,
             busy: cdoc_busy,
             held: cdoc_held,
+            stale: (replay_held(&cdoc_add_draft.read().clone(), cdoc_fail.as_ref()) && !cdoc_add_held) || (replay_held(&cdoc_bind_draft.read().clone(), cdoc_bind_fail.as_ref()) && !cdoc_bind_held),
             saved: (cdoc_saved.is_some() || cdoc_bind_saved.is_some()) && !cdoc_held,
             bindable_set: cdoc_effective_page.as_ref().and_then(can_bind_document_set),
             error: cdoc_bind_fail.clone().or_else(|| cdoc_fail.clone()),
@@ -8086,7 +9066,7 @@ pub fn AssignmentRecord(
                 match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(AssignmentRead::Detail(detail))) => rsx! { {enrollment_detail(detail)} {documents_block("Course material", cdoc_effective_page.as_ref(), cdocs_waiting && cdoc_effective_page.is_none(), cdocs_blocked, cdocs_error.as_ref(), retry_cdocs, cdoc_manage, &port)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(AssignmentRead::Detail(detail))) => rsx! { {enrollment_detail(detail)} {documents_block("Course material", cdoc_effective_page.as_ref(), cdocs_waiting && cdoc_effective_page.is_none(), cdocs_blocked, cdocs_error.as_ref(), retry_cdocs, cdoc_manage, &port)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, revoke_resumable(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_stale(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, consume_resumable(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), consume_stale(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(Some(AssignmentRead::Summary(item))) => rsx! { {assignment_summary(item)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
@@ -8221,12 +9201,22 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         draft.set(None);
     }
     let got = list.read();
-    let (items, list_error) = match scoped_view((*got).as_ref(), &scope_now) {
-        View::Ready(page) => (page.items.clone(), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (items, list_error, list_ready) = match scoped_view((*got).as_ref(), &scope_now) {
+        View::Ready(page) => (page.items.clone(), None, true),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, false),
     };
-    let waiting = (*got).is_none();
+    let waiting = !list_ready && list_error.is_none();
+    let (purchases_error, gate_pending) = {
+        let got_purchases_check = purchases.read();
+        let purchases_pending = matches!(scoped_view((*got_purchases_check).as_ref(), &scope_now), View::Wait);
+        let purchases_error = match scoped_view((*got_purchases_check).as_ref(), &scope_now) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        (purchases_error, purchases_pending)
+    };
+    let denied = matches!(purchases_error, Some(LearnError::Unauthorized));
     let active_filter = filter.read().clone();
     let search_now = search.read().clone();
     let states = states_of(&items);
@@ -8237,7 +9227,9 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     .iter()
     .map(assignment_row)
     .collect::<Vec<Row>>();
+    let rows = if denied || gate_pending { Vec::new() } else { rows };
     let want = picked.read().clone();
+    let want = if denied || gate_pending { None } else { want };
     let got_record = record.read();
     let got_write = write.read();
     let saved_detail = match scoped_view((*got_write).as_ref(), &scope_now) {
@@ -8289,7 +9281,15 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let write_for_submit = write;
             let mut draft_for_submit = draft;
             Callback::new(move |_: ()| {
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if submit_busy(write_for_submit.pending()) {
+                    return;
+                }
+                if change_resumable(
+                    &draft_for_submit.read().clone(),
+                    error_for_submit.as_ref(),
+                    shown_for_submit.as_ref(),
+                    purchases_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -8297,6 +9297,9 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    return;
+                }
                 let Some(planned) = plan_draft_purchased(
                     &draft_for_submit.read().clone(),
                     &detail,
@@ -8332,10 +9335,27 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let mut w = write;
             w.restart();
         }),
-        retry: Callback::new(move |_: ()| {
-            let mut r = write;
-            r.restart();
-        }),
+        retry: {
+            let shown_for_retry = shown_detail.clone();
+            let purchases_for_retry = shown_purchases.clone();
+            let error_for_retry = write_error.clone();
+            let mut draft_for_retry = draft;
+            Callback::new(move |_: ()| {
+                if submit_busy(write.pending()) {
+                    return;
+                }
+                if !change_resumable(
+                    &draft_for_retry.read().clone(),
+                    error_for_retry.as_ref(),
+                    shown_for_retry.as_ref(),
+                    purchases_for_retry.as_ref(),
+                ) {
+                    return;
+                }
+                let mut r = write;
+                r.restart();
+            })
+        },
         dismiss: {
             let write_for_dismiss = write;
             Callback::new(move |_: ()| {
@@ -8353,6 +9373,13 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let retry_denied = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut p = purchases;
+        p.restart();
+    });
+    let change_pick_held = replay_held(&draft.read().clone(), write_error.as_ref());
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -8360,13 +9387,15 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             section { class: "lrn-card", aria_label: "My learning",
                 h2 { class: "lrn-h2", "My learning" }
                 p { class: "lrn-muted", "Only your own enrollments are shown here." }
-                if waiting {
+                if (waiting || gate_pending) && !denied && list_error.is_none() {
                     p { class: "lrn-muted", "Loading…" }
                 }
-                if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                if !denied {
+                    if let Some(error) = &list_error {
+                        {fail_block(error, retry_list)}
+                    }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() {
                     div { class: "lrn-filter",
                         label { class: "lrn-label", r#for: "lrn-mine-search", "Search my learning" }
                         input {
@@ -8380,7 +9409,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && !states.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !states.is_empty() {
                     div { class: "lrn-controls", role: "group", aria_label: "Filter by state",
                         button {
                             class: if active_filter.is_none() { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
@@ -8406,17 +9435,22 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && items.is_empty() {
                     div { class: "lrn-empty",
                         p { class: "lrn-empty-title", "No enrollments yet" }
                         p { class: "lrn-muted", "Your enrollments will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments match your search." }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments in this state." }
+                }
+                if denied {
+                    if let Some(error) = &purchases_error {
+                        {fail_block(error, retry_denied)}
+                    }
                 }
                 div { class: "lrn-rows",
                     for row in rows.clone() {
@@ -8425,6 +9459,9 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                             class: if want.as_ref() == Some(&row.id) { "lrn-row lrn-row-active" } else { "lrn-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
+                                if pick_blocked(&[change_pick_held]) {
+                                    return;
+                                }
                                 picked.set(Some(row.id.clone()));
                                 draft.set(None);
                                 reason.set(String::new());
@@ -8451,7 +9488,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
                         View::Ready(None) => not_found("Enrollment not found"),
                     }
                 }
@@ -9002,7 +10039,12 @@ fn worker_mode_block(
                 }
             }
             if let Some(error) = error {
-                {fail_block(error, h.retry)}
+                if locked {
+                    {fail_block(error, h.retry)}
+                }
+                if !locked {
+                    {fail_plain(error)}
+                }
             }
         }
     }
@@ -9484,9 +10526,29 @@ pub fn LearnerSettings(
         let mut pr = preview_read;
         pr.restart();
     });
+    let retry_ok = match current_mode {
+        Some(WorkerMode::Create) | Some(WorkerMode::Link) => worker_prepare_resumable(
+            &prepare_draft.read().clone(),
+            prepare_error.as_ref(),
+            shown_view.as_ref(),
+            current_mode.unwrap(),
+        ),
+        Some(WorkerMode::Placement) => worker_submit_resumable(
+            &submit_draft.read().clone(),
+            submit_error.as_ref(),
+            shown_view.as_ref(),
+            shown_preview.as_ref(),
+        ),
+        Some(WorkerMode::Cancel) => worker_cancel_resumable(
+            &cancel_draft.read().clone(),
+            cancel_error.as_ref(),
+            shown_view.as_ref(),
+        ),
+        None => false,
+    };
     let mode_handlers = WorkerModeHandlers {
         submit: {
-            let view_for_submit = plan_view.clone();
+            let view_for_submit = shown_view.clone();
             let form_for_submit = form_now.clone();
             let preview_for_submit = shown_preview.clone();
             let mode_for_submit = current_mode;
@@ -9507,9 +10569,12 @@ pub fn LearnerSettings(
                 match active {
                     WorkerMode::Create | WorkerMode::Link => {
                         let error_now = prepare_error.clone();
-                        if replay_held(&prepare_draft.read().clone(), error_now.as_ref()) {
+                        if worker_prepare_resumable(&prepare_draft.read().clone(), error_now.as_ref(), view_for_submit.as_ref(), active) {
                             let mut r = prepare_write;
                             r.restart();
+                            return;
+                        }
+                        if replay_held(&prepare_draft.read().clone(), error_now.as_ref()) {
                             return;
                         }
                         let Some(planned) = plan_prepare(
@@ -9526,9 +10591,12 @@ pub fn LearnerSettings(
                     }
                     WorkerMode::Placement => {
                         let error_now = submit_error.clone();
-                        if replay_held(&submit_draft.read().clone(), error_now.as_ref()) {
+                        if worker_submit_resumable(&submit_draft.read().clone(), error_now.as_ref(), view_for_submit.as_ref(), preview_for_submit.as_ref()) {
                             let mut r = submit_write;
                             r.restart();
+                            return;
+                        }
+                        if replay_held(&submit_draft.read().clone(), error_now.as_ref()) {
                             return;
                         }
                         let Some(planned) = plan_submit(
@@ -9545,9 +10613,12 @@ pub fn LearnerSettings(
                     }
                     WorkerMode::Cancel => {
                         let error_now = cancel_error.clone();
-                        if replay_held(&cancel_draft.read().clone(), error_now.as_ref()) {
+                        if worker_cancel_resumable(&cancel_draft.read().clone(), error_now.as_ref(), view_for_submit.as_ref()) {
                             let mut r = cancel_write;
                             r.restart();
+                            return;
+                        }
+                        if replay_held(&cancel_draft.read().clone(), error_now.as_ref()) {
                             return;
                         }
                         let Some(planned) =
@@ -9595,6 +10666,13 @@ pub fn LearnerSettings(
         retry: {
             let active_for_retry = current_mode;
             Callback::new(move |_: ()| {
+                if active_for_retry.is_some() && !retry_ok {
+                    review_hint.set(Some(
+                        "Return to the original Company, Account and worker role to retry."
+                            .to_owned(),
+                    ));
+                    return;
+                }
                 match active_for_retry {
                     Some(WorkerMode::Create) | Some(WorkerMode::Link) => {
                         let mut r = prepare_write;
@@ -9627,19 +10705,19 @@ pub fn LearnerSettings(
     let (mode_saving, mode_locked, mode_saved, mode_error) = match current_mode {
         Some(WorkerMode::Create) | Some(WorkerMode::Link) => (
             prepare_saving,
-            replay_held(&prepare_draft.read().clone(), prepare_error.as_ref()),
+            worker_prepare_resumable(&prepare_draft.read().clone(), prepare_error.as_ref(), shown_view.as_ref(), current_mode.unwrap()),
             prepare_saved.as_ref(),
             prepare_error.as_ref(),
         ),
         Some(WorkerMode::Placement) => (
             submit_saving,
-            replay_held(&submit_draft.read().clone(), submit_error.as_ref()),
+            worker_submit_resumable(&submit_draft.read().clone(), submit_error.as_ref(), shown_view.as_ref(), shown_preview.as_ref()),
             submit_saved.as_ref(),
             submit_error.as_ref(),
         ),
         Some(WorkerMode::Cancel) => (
             cancel_saving,
-            replay_held(&cancel_draft.read().clone(), cancel_error.as_ref()),
+            worker_cancel_resumable(&cancel_draft.read().clone(), cancel_error.as_ref(), shown_view.as_ref()),
             cancel_saved.as_ref(),
             cancel_error.as_ref(),
         ),
@@ -9970,7 +11048,8 @@ mod tests {
     use super::*;
     use crate::port::{
         CAP_ASSIGNMENTS, CAP_CERTIFICATES, CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS,
-        Certificate, PurchaseControl, PurchaseControls,
+        Certificate, PurchaseControl, PurchaseControls, WorkerEngagement, WorkerNamed,
+        WorkerPersonRef, WorkerPlacement,
     };
 
     fn ctl(new_work: bool, settle_existing: bool) -> PurchaseControl {
@@ -10528,6 +11607,203 @@ mod tests {
             effective_pick_purchased(&own, Some(&denied), AssignmentAction::Start),
             AssignmentAction::Start
         );
+    }
+
+    #[test]
+    fn held_resume_requires_current_permission_version_and_facts() {
+        let err = LearnError::Unavailable("down".to_owned());
+        let in_progress = detail("in_progress", "", true, false);
+        let held_change = plan_draft_purchased(
+            &None,
+            &in_progress,
+            Some(&granted()),
+            AssignmentAction::Complete,
+            "attended",
+            "90",
+            "Evidence of completion",
+            "Completed the course",
+            "",
+            "",
+            "",
+        )
+        .expect("complete plans");
+        assert!(change_resumable(
+            &Some(held_change.clone()),
+            Some(&err),
+            Some(&in_progress),
+            Some(&granted())
+        ));
+        let mut revoked = in_progress.clone();
+        revoked.can_write = false;
+        assert!(!change_resumable(
+            &Some(held_change.clone()),
+            Some(&err),
+            Some(&revoked),
+            Some(&granted())
+        ));
+        let no_results = with_cap(CAP_RESULTS, ctl(true, false));
+        assert!(!change_resumable(
+            &Some(held_change.clone()),
+            Some(&err),
+            Some(&in_progress),
+            Some(&no_results)
+        ));
+        let mut bumped = in_progress.clone();
+        bumped.version = 3;
+        assert!(!change_resumable(
+            &Some(held_change.clone()),
+            Some(&err),
+            Some(&bumped),
+            Some(&granted())
+        ));
+        assert!(change_stale(
+            &Some(held_change.clone()),
+            Some(&err),
+            Some(&bumped),
+            Some(&granted())
+        ));
+        assert!(!change_stale(
+            &Some(held_change.clone()),
+            Some(&err),
+            Some(&in_progress),
+            Some(&granted())
+        ));
+        assert!(!change_resumable(
+            &Some(held_change.clone()),
+            Some(&err),
+            None,
+            Some(&granted())
+        ));
+        let conflict = LearnError::Conflict("stale".to_owned());
+        assert!(!change_stale(
+            &Some(held_change.clone()),
+            Some(&conflict),
+            Some(&bumped),
+            Some(&granted())
+        ));
+        assert!(!change_resumable(
+            &Some(held_change),
+            Some(&conflict),
+            Some(&in_progress),
+            Some(&granted())
+        ));
+        let mut done = detail("completed", "", true, true);
+        done.certificate = Some(Certificate {
+            id: "cert1".to_owned(),
+            completion_kind: "completion".to_owned(),
+            eligibility_code: "ELIG-1".to_owned(),
+            valid_from: "2026-01-10".to_owned(),
+            expires_on: "2027-01-10".to_owned(),
+            evidence_ref: "evidence-1".to_owned(),
+            source_assignment_version: 2,
+            revocation_id: String::new(),
+        });
+        let held_revoke = plan_revoke_purchased(
+            &None,
+            &done,
+            Some(&granted()),
+            "Certificate issued in error",
+        )
+        .expect("revoke plans");
+        assert!(revoke_resumable(
+            &Some(held_revoke.clone()),
+            Some(&err),
+            Some(&done),
+            Some(&granted())
+        ));
+        let mut no_review = done.clone();
+        no_review.can_review = false;
+        assert!(!revoke_resumable(
+            &Some(held_revoke.clone()),
+            Some(&err),
+            Some(&no_review),
+            Some(&granted())
+        ));
+        let mut stale_version = done.clone();
+        if let Some(cert) = stale_version.certificate.as_mut() {
+            cert.source_assignment_version = 1;
+        }
+        assert!(can_revoke_purchased(&stale_version, Some(&granted())));
+        assert!(!revoke_resumable(
+            &Some(held_revoke.clone()),
+            Some(&err),
+            Some(&stale_version),
+            Some(&granted())
+        ));
+        assert!(revoke_stale(
+            &Some(held_revoke.clone()),
+            Some(&err),
+            Some(&stale_version),
+            Some(&granted())
+        ));
+        assert!(!revoke_stale(
+            &Some(held_revoke.clone()),
+            Some(&err),
+            Some(&done),
+            Some(&granted())
+        ));
+        let no_certs = with_cap(CAP_CERTIFICATES, ctl(true, false));
+        assert!(!revoke_resumable(
+            &Some(held_revoke),
+            Some(&err),
+            Some(&done),
+            Some(&no_certs)
+        ));
+        let mut owned = detail("completed", "", true, false);
+        owned.benefit_code = Some("BC1".to_owned());
+        let facts = EligibilityFacts {
+            person_id: "p1".to_owned(),
+            eligibility_code: "BC1".to_owned(),
+            effective_date: "2026-02-01".to_owned(),
+            eligible: true,
+            certificates: Vec::new(),
+        };
+        let held_consume = plan_consume_purchased(
+            &None,
+            &owned,
+            Some(&granted()),
+            Some(&facts),
+            "e1",
+            "2026-02-01",
+        )
+        .expect("consume plans");
+        assert!(consume_resumable(
+            &Some(held_consume.clone()),
+            Some(&err),
+            Some(&owned),
+            Some(&granted()),
+            Some(&facts)
+        ));
+        let mut no_write = owned.clone();
+        no_write.can_write = false;
+        assert!(!consume_resumable(
+            &Some(held_consume.clone()),
+            Some(&err),
+            Some(&no_write),
+            Some(&granted()),
+            Some(&facts)
+        ));
+        assert!(consume_stale(
+            &Some(held_consume.clone()),
+            Some(&err),
+            Some(&no_write),
+            Some(&granted()),
+            Some(&facts)
+        ));
+        assert!(!consume_stale(
+            &Some(held_consume.clone()),
+            Some(&err),
+            Some(&owned),
+            Some(&granted()),
+            Some(&facts)
+        ));
+        assert!(!consume_resumable(
+            &Some(held_consume),
+            Some(&err),
+            Some(&owned),
+            Some(&granted()),
+            None
+        ));
     }
 
     fn hist(cap: &str, history: bool) -> PurchaseControls {
@@ -11286,6 +12562,9 @@ mod tests {
         assert!(!doc_add_resumable(&Some(planned.clone()), "a2", 2, Some(&down)));
         assert!(!doc_add_resumable(&Some(planned.clone()), "a1", 3, Some(&down)));
         assert!(!doc_add_resumable(&Some(planned.clone()), "a1", 2, None));
+        assert!(!doc_add_stale(&Some(planned.clone()), "a1", 2, Some(&down)));
+        assert!(doc_add_stale(&Some(planned.clone()), "a2", 2, Some(&down)));
+        assert!(!doc_add_stale(&Some(planned.clone()), "a2", 2, None));
         assert!(!doc_add_resumable(
             &Some(planned.clone()),
             "a1",
@@ -11315,6 +12594,27 @@ mod tests {
             "a1",
             2,
             Some(&down)
+        ));
+        assert!(doc_bind_stale(
+            &Some(bind.clone()),
+            "set-2",
+            "a1",
+            2,
+            Some(&down)
+        ));
+        assert!(!doc_bind_stale(
+            &Some(bind.clone()),
+            "set-1",
+            "a1",
+            2,
+            Some(&down)
+        ));
+        assert!(!doc_bind_stale(
+            &Some(bind.clone()),
+            "set-2",
+            "a1",
+            2,
+            Some(&LearnError::Conflict("stale".to_owned()))
         ));
         assert!(!doc_bind_resumable(
             &Some(bind.clone()),
@@ -11476,6 +12776,10 @@ mod tests {
         LearnerRecordPane(props.port.0, props.holding_slug, props.id)
     }
 
+    fn learner_settings_root(props: SectionProps) -> Element {
+        LearnerSettings(props.port.0, props.holding_slug, None)
+    }
+
     fn course_pane_root(props: SectionProps) -> Element {
         CourseRecordPane(props.port.0, props.holding_slug, props.id)
     }
@@ -11500,6 +12804,18 @@ mod tests {
         LearnIndex(props.port.0, props.holding_slug)
     }
 
+    fn learn_home_root(props: SectionProps) -> Element {
+        LearnHome(props.port.0, props.holding_slug)
+    }
+
+    fn mine_root(props: SectionProps) -> Element {
+        MineList(props.port.0, props.holding_slug)
+    }
+
+    fn assignment_list_root(props: SectionProps) -> Element {
+        AssignmentList(props.port.0, props.holding_slug)
+    }
+
     struct IndexDenyPort;
 
     impl LearnPort for IndexDenyPort {
@@ -11521,6 +12837,142 @@ mod tests {
 
         fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
             Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct IndexAccessDenyPort;
+
+    impl LearnPort for IndexAccessDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course("published")],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(Some(course("published"))) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct IndexBothDenyPort;
+
+    impl LearnPort for IndexBothDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course("published")],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(Some(course("published"))) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct IndexPackagePort;
+
+    impl LearnPort for IndexPackagePort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::PackageRequired) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct IndexPurchasesFailPort;
+
+    impl LearnPort for IndexPurchasesFailPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course("published")],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(Some(course("published"))) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Ok(access()) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
+            Box::pin(async move {
+                Err(LearnError::Unavailable(
+                    "purchase controls unavailable".to_owned(),
+                ))
+            })
         }
     }
 
@@ -11575,6 +13027,285 @@ mod tests {
             &'a self,
             _id: &'a str,
         ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct DenyLearnerPort;
+
+    impl LearnPort for DenyLearnerPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_worker_startup<'a>(
+            &'a self,
+            _selection: &'a WorkerSelection,
+        ) -> crate::port::Fut<'a, WorkerView> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct MineDenyPort;
+
+    impl LearnPort for MineDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments_personal<'a>(
+            &'a self,
+            _personal: bool,
+        ) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct MineOkPort;
+
+    impl LearnPort for MineOkPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course("published")],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(Some(course("published"))) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: vec![detail("assigned", "", true, false).assignment],
+                })
+            })
+        }
+
+        fn list_assignments_personal<'a>(
+            &'a self,
+            personal: bool,
+        ) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                if personal {
+                    Ok(AssignmentPage {
+                        items: vec![detail("assigned", "", true, false).assignment],
+                    })
+                } else {
+                    Err(LearnError::Unavailable(
+                        "Personal assignment list is not available in this workspace.".into(),
+                    ))
+                }
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(Some(detail("assigned", "", true, false).assignment)) })
+        }
+
+        fn get_assignment_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            Box::pin(async move { Ok(Some(detail("assigned", "", true, false))) })
+        }
+    }
+
+    struct AssignmentAccessDenyPort;
+
+    impl LearnPort for AssignmentAccessDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course("published")],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(Some(course("published"))) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: vec![detail("assigned", "", true, false).assignment],
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(Some(detail("assigned", "", true, false).assignment)) })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct MinePurchasesDenyPort;
+
+    impl LearnPort for MinePurchasesDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: vec![detail("assigned", "", true, false).assignment],
+                })
+            })
+        }
+
+        fn list_assignments_personal<'a>(
+            &'a self,
+            _personal: bool,
+        ) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: vec![detail("assigned", "", true, false).assignment],
+                })
+            })
+        }
+
+        fn get_assignment<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(Some(detail("assigned", "", true, false).assignment)) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct CourseAllDenyPort;
+
+    impl LearnPort for CourseAllDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct AssignmentAllDenyPort;
+
+    impl LearnPort for AssignmentAllDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
+    struct MineAllDenyPort;
+
+    impl LearnPort for MineAllDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments_personal<'a>(
+            &'a self,
+            _personal: bool,
+        ) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
             Box::pin(async move { Err(LearnError::Unauthorized) })
         }
     }
@@ -11694,6 +13425,572 @@ mod tests {
         assert!(!learn_learner_dirty(&edited, &edited, true, false, false));
     }
 
+    fn worker_view() -> WorkerView {
+        WorkerView {
+            company_id: "co1".to_owned(),
+            available: true,
+            schema_available: true,
+            context_key: Some("a".repeat(64)),
+            account: Some(WorkerAccount {
+                id: "acct-1".to_owned(),
+                name: "Account".to_owned(),
+                email: "a@example.test".to_owned(),
+            }),
+            person: Some(WorkerPersonRef {
+                id: "p-1".to_owned(),
+                legal_name: "Niran Jaidee".to_owned(),
+                version: 2,
+            }),
+            engagement: Some(WorkerEngagement {
+                id: "eng-1".to_owned(),
+                version: 3,
+                status: "active".to_owned(),
+                branch_id: None,
+                department_id: None,
+                position_id: None,
+                level_id: None,
+                manager_person_id: None,
+                start_date: "2026-01-01".to_owned(),
+                currency: "THB".to_owned(),
+                job_title: "Staff".to_owned(),
+            }),
+            placement: Some(WorkerPlacement {
+                id: "place-1".to_owned(),
+                status: "scheduled".to_owned(),
+                version: 4,
+                effective_at: 1_735_689_600_000,
+            }),
+            readiness: "ready".to_owned(),
+            can_prepare: true,
+            can_link: true,
+            can_preview_placement: true,
+            can_submit_placement: true,
+            can_cancel_placement: true,
+            branches: Vec::<WorkerNamed>::new(),
+            departments: Vec::new(),
+            levels: Vec::<WorkerNamed>::new(),
+            positions: Vec::new(),
+            managers: Vec::<WorkerNamed>::new(),
+        }
+    }
+
+    #[test]
+    fn held_course_resume_requires_current_access_version_and_purchase() {
+        let err = LearnError::Unavailable("down".to_owned());
+        let published = course("published");
+        let access = access();
+        let held_enroll = plan_enroll_purchased(
+            &None,
+            &published,
+            &access,
+            Some(&granted()),
+            "p1",
+            "2026-02-01",
+            "Required safety training",
+        )
+        .expect("enroll plans");
+        assert!(enroll_resumable(
+            &Some(held_enroll.clone()),
+            Some(&err),
+            Some(&published),
+            Some(&access),
+            Some(&granted())
+        ));
+        let mut bumped = published.clone();
+        bumped.version = 3;
+        assert!(!enroll_resumable(
+            &Some(held_enroll.clone()),
+            Some(&err),
+            Some(&bumped),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(!enroll_resumable(
+            &Some(held_enroll.clone()),
+            Some(&err),
+            Some(&course("draft")),
+            Some(&access),
+            Some(&granted())
+        ));
+        let mut no_write = access.clone();
+        no_write.can_write = false;
+        assert!(!enroll_resumable(
+            &Some(held_enroll.clone()),
+            Some(&err),
+            Some(&published),
+            Some(&no_write),
+            Some(&granted())
+        ));
+        assert!(!enroll_resumable(
+            &Some(held_enroll.clone()),
+            Some(&err),
+            Some(&published),
+            Some(&access),
+            Some(&without_cap(CAP_LEARNER_REF))
+        ));
+        let conflict = LearnError::Conflict("stale".to_owned());
+        assert!(!enroll_resumable(
+            &Some(held_enroll),
+            Some(&conflict),
+            Some(&published),
+            Some(&access),
+            Some(&granted())
+        ));
+        let draft = course("draft");
+        let held_review = plan_course_change_purchased(
+            &None,
+            &draft,
+            &access,
+            Some(&granted()),
+            CourseAction::Publish,
+            "Course ready to publish",
+        )
+        .expect("review plans");
+        assert!(course_change_resumable(
+            &Some(held_review.clone()),
+            Some(&err),
+            Some(&draft),
+            Some(&access),
+            Some(&granted())
+        ));
+        let mut bumped_draft = draft.clone();
+        bumped_draft.version = 3;
+        assert!(!course_change_resumable(
+            &Some(held_review.clone()),
+            Some(&err),
+            Some(&bumped_draft),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(course_change_stale(
+            &Some(held_review.clone()),
+            Some(&err),
+            Some(&bumped_draft),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(!course_change_stale(
+            &Some(held_review.clone()),
+            Some(&err),
+            Some(&draft),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(!course_change_stale(
+            &Some(held_review.clone()),
+            Some(&LearnError::Conflict("stale".to_owned())),
+            Some(&bumped_draft),
+            Some(&access),
+            Some(&granted())
+        ));
+        let mut creator = access.clone();
+        creator.actor_id = "u2".to_owned();
+        assert!(!course_change_resumable(
+            &Some(held_review.clone()),
+            Some(&err),
+            Some(&draft),
+            Some(&creator),
+            Some(&granted())
+        ));
+        let no_new = with_cap(CAP_COURSES, ctl(false, true));
+        assert!(!course_change_resumable(
+            &Some(held_review),
+            Some(&err),
+            Some(&draft),
+            Some(&access),
+            Some(&no_new)
+        ));
+        let held_create = plan_create_course_purchased(
+            &None,
+            &access,
+            Some(&granted()),
+            "New course",
+            "A new course description",
+            "Internal",
+            "60",
+            "",
+        )
+        .expect("create plans");
+        assert!(create_resumable(
+            &Some(held_create.clone()),
+            Some(&err),
+            Some(&access),
+            Some(&granted())
+        ));
+        let mut other_actor = access.clone();
+        other_actor.actor_id = "u9".to_owned();
+        assert!(!create_resumable(
+            &Some(held_create.clone()),
+            Some(&err),
+            Some(&other_actor),
+            Some(&granted())
+        ));
+        assert!(!create_resumable(
+            &Some(held_create.clone()),
+            Some(&err),
+            Some(&no_write),
+            Some(&granted())
+        ));
+        assert!(!create_resumable(
+            &Some(held_create),
+            Some(&err),
+            Some(&access),
+            Some(&no_new)
+        ));
+    }
+
+    #[test]
+    fn uncertain_held_blocks_fresh_plan_after_scope_change() {
+        let down = LearnError::Unavailable("down".to_owned());
+        let published = course("published");
+        let access = access();
+        let held_enroll = plan_enroll_purchased(
+            &None,
+            &published,
+            &access,
+            Some(&granted()),
+            "p1",
+            "2026-02-01",
+            "Required safety training",
+        )
+        .expect("enroll plans");
+        let mut bumped = published.clone();
+        bumped.version = 3;
+        assert!(!enroll_resumable(
+            &Some(held_enroll.clone()),
+            Some(&down),
+            Some(&bumped),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(replay_held(&Some(held_enroll.clone()), Some(&down)));
+        assert!(replay_held(
+            &Some(held_enroll.clone()),
+            Some(&LearnError::Unauthorized)
+        ));
+        assert!(enroll_stale(
+            &Some(held_enroll.clone()),
+            Some(&down),
+            Some(&bumped),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(!enroll_stale(
+            &Some(held_enroll.clone()),
+            Some(&down),
+            Some(&published),
+            Some(&access),
+            Some(&granted())
+        ));
+        let fresh = plan_enroll_purchased(
+            &Some(held_enroll.clone()),
+            &bumped,
+            &access,
+            Some(&granted()),
+            "p1",
+            "2026-03-01",
+            "Edited reason after failure",
+        )
+        .expect("edited enroll replans with a fresh key");
+        assert_ne!(fresh.key, held_enroll.key);
+        let conflict = LearnError::Conflict("stale".to_owned());
+        assert!(!enroll_stale(
+            &Some(held_enroll.clone()),
+            Some(&conflict),
+            Some(&bumped),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(!replay_held(&Some(held_enroll), Some(&conflict)));
+        let held_create = plan_create_course_purchased(
+            &None,
+            &access,
+            Some(&granted()),
+            "New course",
+            "A new course description",
+            "Internal",
+            "60",
+            "",
+        )
+        .expect("create plans");
+        let mut other_actor = access.clone();
+        other_actor.actor_id = "u9".to_owned();
+        assert!(!create_resumable(
+            &Some(held_create.clone()),
+            Some(&down),
+            Some(&other_actor),
+            Some(&granted())
+        ));
+        assert!(replay_held(&Some(held_create.clone()), Some(&down)));
+        assert!(create_stale(
+            &Some(held_create.clone()),
+            Some(&down),
+            Some(&other_actor),
+            Some(&granted())
+        ));
+        assert!(!create_stale(
+            &Some(held_create.clone()),
+            Some(&down),
+            Some(&access),
+            Some(&granted())
+        ));
+        assert!(!replay_held(&Some(held_create), Some(&conflict)));
+    }
+
+    #[test]
+    fn row_pick_blocked_while_held_draft_unconfirmed() {
+        let down = LearnError::Unavailable("down".to_owned());
+        let conflict = LearnError::Conflict("stale".to_owned());
+        assert!(!pick_blocked(&[]));
+        assert!(!pick_blocked(&[false, false]));
+        assert!(pick_blocked(&[false, true]));
+        let held = plan_enroll_purchased(
+            &None,
+            &course("published"),
+            &access(),
+            Some(&granted()),
+            "p1",
+            "2026-02-01",
+            "Required safety training",
+        )
+        .expect("enroll plans");
+        assert!(pick_blocked(&[replay_held(
+            &Some(held.clone()),
+            Some(&down)
+        )]));
+        assert!(pick_blocked(&[replay_held(
+            &Some(held.clone()),
+            Some(&LearnError::Unauthorized)
+        )]));
+        assert!(!pick_blocked(&[replay_held(
+            &Some(held),
+            Some(&conflict)
+        )]));
+        assert!(!pick_blocked(&[replay_held(
+            &None::<EnrollDraft>,
+            Some(&down)
+        )]));
+    }
+
+    #[test]
+    fn doc_retry_never_clears_unconfirmed_held_draft() {
+        assert_eq!(
+            doc_retry_action(false, true, true, true),
+            DocRetry::Bind
+        );
+        assert_eq!(doc_retry_action(true, true, false, false), DocRetry::Bind);
+        assert_eq!(doc_retry_action(true, false, true, true), DocRetry::Add);
+        assert_eq!(
+            doc_retry_action(false, false, true, false),
+            DocRetry::RefreshOnly
+        );
+        assert_eq!(
+            doc_retry_action(false, false, false, true),
+            DocRetry::RefreshOnly
+        );
+        assert_eq!(
+            doc_retry_action(false, false, false, false),
+            DocRetry::Fresh
+        );
+    }
+
+    #[test]
+    fn worker_resume_requires_current_flags_source_and_preview() {
+        let err = LearnError::Unavailable("down".to_owned());
+        let view = worker_view();
+        let source = worker_source_of(&view);
+        let link = WorkerPrepareDraft {
+            source: source.clone(),
+            request: WorkerPrepare::Link {
+                account_id: "acct-1".to_owned(),
+                person_id: "p-1".to_owned(),
+                expected_version: 2,
+                expected_engagement_version: 3,
+                context_key: "a".repeat(64),
+                reason: "Link reviewed profile".to_owned(),
+            },
+            key: "key-1".to_owned(),
+        };
+        assert!(worker_prepare_resumable(
+            &Some(link.clone()),
+            Some(&err),
+            Some(&view),
+            WorkerMode::Link
+        ));
+        assert!(!worker_prepare_resumable(
+            &Some(link.clone()),
+            Some(&err),
+            Some(&view),
+            WorkerMode::Create
+        ));
+        let mut no_link = view.clone();
+        no_link.can_link = false;
+        assert!(!worker_prepare_resumable(
+            &Some(link.clone()),
+            Some(&err),
+            Some(&no_link),
+            WorkerMode::Link
+        ));
+        let mut bumped = view.clone();
+        bumped.person.as_mut().expect("person").version = 3;
+        assert!(!worker_prepare_resumable(
+            &Some(link.clone()),
+            Some(&err),
+            Some(&bumped),
+            WorkerMode::Link
+        ));
+        let conflict = LearnError::Conflict("stale".to_owned());
+        assert!(!worker_prepare_resumable(
+            &Some(link),
+            Some(&conflict),
+            Some(&view),
+            WorkerMode::Link
+        ));
+        let mut create_source = source.clone();
+        create_source.person_id = None;
+        create_source.person_version = None;
+        create_source.engagement_version = None;
+        let create = WorkerPrepareDraft {
+            source: create_source,
+            request: WorkerPrepare::Create {
+                account_id: "acct-1".to_owned(),
+                context_key: "a".repeat(64),
+                profile: WorkerProfile {
+                    legal_name: "Niran Jaidee".to_owned(),
+                    preferred_name: String::new(),
+                    email: "a@example.test".to_owned(),
+                    phone: String::new(),
+                    country_code: "TH".to_owned(),
+                    branch_id: "branch-1".to_owned(),
+                    department_id: None,
+                    job_title: "Staff".to_owned(),
+                    employment_type: "salaried".to_owned(),
+                    start_date: "2026-01-01".to_owned(),
+                    currency: "THB".to_owned(),
+                    manager_person_id: None,
+                    level_id: None,
+                    reason: "Prepare reviewed learner".to_owned(),
+                },
+            },
+            key: "key-1".to_owned(),
+        };
+        let mut after_create = view.clone();
+        after_create.person = Some(WorkerPersonRef {
+            id: "person-key-1".to_owned(),
+            legal_name: "Niran Jaidee".to_owned(),
+            version: 1,
+        });
+        after_create.engagement = None;
+        assert!(worker_prepare_resumable(
+            &Some(create.clone()),
+            Some(&err),
+            Some(&after_create),
+            WorkerMode::Create
+        ));
+        let mut other_person = after_create.clone();
+        other_person.person.as_mut().expect("person").id = "person-other".to_owned();
+        assert!(!worker_prepare_resumable(
+            &Some(create.clone()),
+            Some(&err),
+            Some(&other_person),
+            WorkerMode::Create
+        ));
+        let mut new_context = after_create.clone();
+        new_context.context_key = Some("b".repeat(64));
+        assert!(!worker_prepare_resumable(
+            &Some(create),
+            Some(&err),
+            Some(&new_context),
+            WorkerMode::Create
+        ));
+        let request = WorkerPlacementRequest {
+            position_id: "pos-1".to_owned(),
+            manager_person_id: None,
+            effective_at: 1_735_689_600_000,
+            timezone: "Asia/Bangkok".to_owned(),
+            reason: "Placement reviewed".to_owned(),
+            context_key: "a".repeat(64),
+        };
+        let submit = WorkerSubmitDraft {
+            source: source.clone(),
+            person_id: "p-1".to_owned(),
+            request: request.clone(),
+            token: "tok-1".to_owned(),
+            key: "key-2".to_owned(),
+        };
+        let preview = WorkerPreviewState {
+            source: source.clone(),
+            request: request.clone(),
+            preview: WorkerPreview {
+                token: "tok-1".to_owned(),
+                ready: true,
+                blockers: Vec::new(),
+            },
+        };
+        assert!(worker_submit_resumable(
+            &Some(submit.clone()),
+            Some(&err),
+            Some(&view),
+            Some(&preview)
+        ));
+        let mut no_submit = view.clone();
+        no_submit.can_submit_placement = false;
+        assert!(!worker_submit_resumable(
+            &Some(submit.clone()),
+            Some(&err),
+            Some(&no_submit),
+            Some(&preview)
+        ));
+        let mut stale_preview = preview.clone();
+        stale_preview.preview.token = "tok-2".to_owned();
+        assert!(!worker_submit_resumable(
+            &Some(submit.clone()),
+            Some(&err),
+            Some(&view),
+            Some(&stale_preview)
+        ));
+        assert!(!worker_submit_resumable(
+            &Some(submit.clone()),
+            Some(&err),
+            Some(&view),
+            None
+        ));
+        let mut bumped_submit = view.clone();
+        bumped_submit.person.as_mut().expect("person").version = 3;
+        assert!(!worker_submit_resumable(
+            &Some(submit),
+            Some(&err),
+            Some(&bumped_submit),
+            Some(&preview)
+        ));
+        let cancel = WorkerCancelDraft {
+            source,
+            person_id: "p-1".to_owned(),
+            case_id: "place-1".to_owned(),
+            expected_version: 4,
+            key: "key-3".to_owned(),
+        };
+        assert!(worker_cancel_resumable(
+            &Some(cancel.clone()),
+            Some(&err),
+            Some(&view)
+        ));
+        let mut no_cancel = view.clone();
+        no_cancel.can_cancel_placement = false;
+        assert!(!worker_cancel_resumable(
+            &Some(cancel.clone()),
+            Some(&err),
+            Some(&no_cancel)
+        ));
+        let mut bumped_cancel = view.clone();
+        bumped_cancel.placement.as_mut().expect("placement").version = 5;
+        assert!(!worker_cancel_resumable(
+            &Some(cancel),
+            Some(&err),
+            Some(&bumped_cancel)
+        ));
+    }
+
     #[test]
     fn record_section_defaults_to_overview_and_rejects_unknown() {
         assert_eq!(record_section(None), Some("overview"));
@@ -11800,6 +14097,178 @@ mod tests {
     }
 
     #[test]
+    fn mine_list_denied_shows_sign_in_without_enrollment_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(MineDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            section: None,
+        };
+        let texts = render_texts(mine_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("No enrollments yet")));
+        assert!(!texts.iter().any(|text| text.contains("Search my learning")));
+    }
+
+    #[test]
+    fn mine_list_shows_personal_enrollments_with_search() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(MineOkPort)),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            section: None,
+        };
+        let texts = render_texts(mine_root, props);
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(texts.iter().any(|text| text.contains("Niran")));
+        assert!(texts.iter().any(|text| text.contains("Search my learning")));
+        assert!(!texts.iter().any(|text| text.contains("No enrollments yet")));
+    }
+
+    #[test]
+    fn assignment_list_access_denied_shows_sign_in_without_assignment_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(AssignmentAccessDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            section: None,
+        };
+        let texts = render_texts(assignment_list_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Sign-in required")
+                .count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("Niran")));
+        assert!(!texts.iter().any(|text| text.contains("Search assignments")));
+        assert!(!texts.iter().any(|text| text.contains("Filter by state")));
+        assert!(!texts.iter().any(|text| text.contains("No assignments yet")));
+        assert!(!texts.iter().any(|text| text.contains("Assign course")));
+    }
+
+    #[test]
+    fn mine_list_purchases_denied_shows_sign_in_without_enrollment_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(MinePurchasesDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            section: None,
+        };
+        let texts = render_texts(mine_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Sign-in required")
+                .count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("Niran")));
+        assert!(!texts.iter().any(|text| text.contains("Search my learning")));
+        assert!(!texts.iter().any(|text| text.contains("Filter by state")));
+        assert!(!texts.iter().any(|text| text.contains("No enrollments yet")));
+    }
+
+    #[test]
+    fn course_list_all_denied_shows_single_sign_in_without_course_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(CourseAllDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            section: None,
+        };
+        let texts = render_texts(learn_index_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Sign-in required")
+                .count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("Search courses")));
+        assert!(!texts.iter().any(|text| text.contains("No courses yet")));
+        assert!(!texts.iter().any(|text| text.contains("Create a course")));
+    }
+
+    #[test]
+    fn assignment_list_all_denied_shows_single_sign_in_without_assignment_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(AssignmentAllDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            section: None,
+        };
+        let texts = render_texts(assignment_list_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Sign-in required")
+                .count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("Niran")));
+        assert!(!texts.iter().any(|text| text.contains("Search assignments")));
+        assert!(!texts.iter().any(|text| text.contains("No assignments yet")));
+        assert!(!texts.iter().any(|text| text.contains("Assign course")));
+    }
+
+    #[test]
+    fn mine_list_all_denied_shows_single_sign_in_without_enrollment_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(MineAllDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            section: None,
+        };
+        let texts = render_texts(mine_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Sign-in required")
+                .count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("Niran")));
+        assert!(!texts.iter().any(|text| text.contains("Search my learning")));
+        assert!(!texts.iter().any(|text| text.contains("No enrollments yet")));
+    }
+
+    #[test]
     fn learner_record_pane_delegates_to_record() {
         let (port, count) = count_port();
         let texts = render_texts(pane_root, section_props(port, None));
@@ -11828,6 +14297,30 @@ mod tests {
             .iter()
             .any(|text| text.contains("Prepare a Learning learner")));
         assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn learner_settings_denied_shows_sign_in_without_settings_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(DenyLearnerPort)),
+            holding_slug: "acme".to_owned(),
+            id: "p1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(learner_settings_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert!(!texts.iter().any(|text| text.contains("Search eligible accounts")));
+        assert!(!texts
+            .iter()
+            .any(|text| text.contains("Review selected Account and Person")));
+        assert!(!texts.iter().any(|text| text.contains("Prepare employee profile")));
+        assert!(!texts.iter().any(|text| text.contains("Refresh worker status")));
+        assert!(!texts
+            .iter()
+            .any(|text| text.contains("Choose and review an actual Company account")));
     }
 
     #[test]
@@ -11905,6 +14398,63 @@ mod tests {
         );
         assert!(texts.iter().any(|text| text.contains("Safety basics")));
         assert!(calls(&count) > 0);
+    }
+
+    struct FailAssignmentPort;
+
+    impl LearnPort for FailAssignmentPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unavailable("load failed".to_owned())) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Err(LearnError::Unavailable("load failed".to_owned())) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move { Err(LearnError::Unavailable("load failed".to_owned())) })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_assignment_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            Box::pin(async move { Err(LearnError::Unavailable("load failed".to_owned())) })
+        }
+    }
+
+    fn pane_section_props(port: Arc<dyn LearnPort>) -> SectionProps {
+        SectionProps {
+            port: Wrap(port),
+            holding_slug: "acme".to_owned(),
+            id: "a1".to_owned(),
+            section: Some("overview".to_owned()),
+        }
+    }
+
+    #[test]
+    fn assignment_record_pane_section_unauthorized_shows_sign_in_without_detail() {
+        let texts = render_texts(
+            assignment_pane_section_root,
+            pane_section_props(Arc::new(DenyAssignmentPort)),
+        );
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+    }
+
+    #[test]
+    fn assignment_record_pane_section_failure_shows_error_without_partial_detail() {
+        let texts = render_texts(
+            assignment_pane_section_root,
+            pane_section_props(Arc::new(FailAssignmentPort)),
+        );
+        assert!(texts.iter().any(|text| text.contains("load failed")));
+        assert!(texts.iter().any(|text| text.contains("Try again")));
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
     }
 
     struct DocFake {
@@ -12630,6 +15180,7 @@ mod tests {
                 pick_error: None,
                 busy: false,
                 held: true,
+                stale: false,
                 saved: false,
                 bindable_set: None,
                 error: None,
@@ -12665,6 +15216,134 @@ mod tests {
         let texts = render_texts(learn_index_root, props);
         assert!(has_text(&texts, "Sign-in required"), "{texts:?}");
         assert!(!has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(!has_text(&texts, "Create a course"), "{texts:?}");
+        assert!(!has_text(&texts, "Loading course options"), "{texts:?}");
+    }
+
+    #[test]
+    fn learn_index_access_denied_shows_sign_in_without_course_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(IndexAccessDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(learn_index_root, props);
+        assert!(has_text(&texts, "Sign-in required"), "{texts:?}");
+        assert!(!has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(!has_text(&texts, "Create a course"), "{texts:?}");
+        assert!(!has_text(&texts, "No courses yet"), "{texts:?}");
+    }
+
+    #[test]
+    fn learn_index_both_denied_shows_single_sign_in_without_course_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(IndexBothDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(learn_index_root, props);
+        assert!(has_text(&texts, "Sign-in required"), "{texts:?}");
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Sign-in required")
+                .count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(!has_text(&texts, "Create a course"), "{texts:?}");
+        assert!(!has_text(&texts, "No courses yet"), "{texts:?}");
+    }
+
+    #[test]
+    fn learn_index_package_required_shows_package_denial_without_course_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(IndexPackagePort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(learn_index_root, props);
+        assert!(
+            has_text(&texts, "does not include this Learning command"),
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, "Sign-in required"), "{texts:?}");
+        assert!(!has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(!has_text(&texts, "Create a course"), "{texts:?}");
+        assert!(!has_text(&texts, "No courses yet"), "{texts:?}");
+    }
+
+    #[test]
+    fn learn_index_access_failure_shows_error_without_create_loading() {
+        let (port, _) = count_port();
+        let texts = render_texts(learn_index_root, section_props(port, None));
+        assert!(has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(
+            has_text(&texts, "Learning workspace access is not available"),
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, "Loading course options"), "{texts:?}");
+        assert!(!has_text(&texts, "Create a course"), "{texts:?}");
+    }
+
+    #[test]
+    fn learn_index_purchases_failure_shows_error_without_package_denial() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(IndexPurchasesFailPort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(learn_index_root, props);
+        assert!(has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(
+            has_text(&texts, "purchase controls unavailable"),
+            "{texts:?}"
+        );
+        assert!(
+            !has_text(&texts, "does not include this Learning command"),
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, "Create a course"), "{texts:?}");
+        assert!(!has_text(&texts, "Loading course options"), "{texts:?}");
+    }
+
+    #[test]
+    fn course_record_section_denied_hides_enrollment_progress() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(DenyCoursePort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(course_section_root, props);
+        assert!(has_text(&texts, "Sign-in required"), "{texts:?}");
+        assert!(!has_text(&texts, "Enrollment progress"), "{texts:?}");
+        assert!(!has_text(&texts, "No enrollments for this course yet"), "{texts:?}");
+        assert!(!has_text(&texts, "Loading enrollment progress"), "{texts:?}");
+    }
+
+    #[test]
+    fn learn_home_purchases_failure_shows_error_without_package_denial() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(IndexPurchasesFailPort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(learn_home_root, props);
+        assert!(
+            has_text(&texts, "purchase controls unavailable"),
+            "{texts:?}"
+        );
+        assert!(
+            !has_text(&texts, "does not include this Learning command"),
+            "{texts:?}"
+        );
     }
 
     #[test]
@@ -12676,6 +15355,12 @@ mod tests {
             "{texts:?}"
         );
         assert!(!texts.iter().any(|text| text == "Dismiss"), "{texts:?}");
+    }
+
+    #[test]
+    fn submit_busy_blocks_rapid_second_activation() {
+        assert!(submit_busy(true));
+        assert!(!submit_busy(false));
     }
 
     #[derive(Clone, PartialEq)]

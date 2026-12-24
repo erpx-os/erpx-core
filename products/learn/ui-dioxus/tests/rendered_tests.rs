@@ -19,12 +19,14 @@ use dioxus::html::{
 };
 use dioxus::prelude::*;
 use erpx_learn_product_ui::port::{
-    Assignment, AssignmentChange, AssignmentDetail, AssignmentPage, Certificate, Course,
+    Assignment, AssignmentChange, AssignmentDetail, AssignmentPage, AssignmentRequest,
+    Certificate, Course,
     CoursePage, DocumentLink, DocumentPage, DocumentSet, Fut, Handoff, HistoryEvent, LearnError,
-    LearnPort, Person, WorkerSelection, WorkerView, WorkspaceAccess,
+    LearnPort, Person, PurchaseControls, WorkerSelection, WorkerView, WorkspaceAccess,
 };
 use erpx_learn_product_ui::screens::{
-    AssignmentList, AssignmentRecord, AssignmentRecordSection, CourseList, CourseRecord,
+    AssignmentList, AssignmentRecord, AssignmentRecordPaneSection, AssignmentRecordSection,
+    CourseList, CourseRecord, CourseRecordSection,
     LearnHome, LearnerRecord, LearnerRecordPaneSection, LearnerSettings, MineList,
 };
 
@@ -54,6 +56,24 @@ fn course_list_root(props: RootProps) -> Element {
 
 fn course_record_root(props: RootProps) -> Element {
     CourseRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn course_overview_root(props: RootProps) -> Element {
+    CourseRecordSection(
+        props.port.0,
+        props.holding_slug,
+        props.id,
+        Some("overview".to_owned()),
+    )
+}
+
+fn course_unknown_root(props: RootProps) -> Element {
+    CourseRecordSection(
+        props.port.0,
+        props.holding_slug,
+        props.id,
+        Some("history".to_owned()),
+    )
 }
 
 fn assignment_list_root(props: RootProps) -> Element {
@@ -99,6 +119,15 @@ fn assignment_unknown_root(props: RootProps) -> Element {
         props.holding_slug,
         props.id,
         Some("documents".to_owned()),
+    )
+}
+
+fn assignment_pane_root(props: RootProps) -> Element {
+    AssignmentRecordPaneSection(
+        props.port.0,
+        props.holding_slug,
+        props.id,
+        Some("overview".to_owned()),
     )
 }
 
@@ -389,6 +418,9 @@ struct Fake {
     courses: Vec<Course>,
     assignments: Vec<Assignment>,
     fail: Option<LearnError>,
+    access_fail: Option<LearnError>,
+    purchases_fail: Option<LearnError>,
+    hang_access: bool,
     pending: bool,
     course_docs: DocumentPage,
     cert_docs: DocumentPage,
@@ -411,6 +443,9 @@ impl Fake {
             courses: sample_courses(),
             assignments: sample_assignments(),
             fail: None,
+            access_fail: None,
+            purchases_fail: None,
+            hang_access: false,
             pending: false,
             course_docs: sample_course_docs(),
             cert_docs: sample_cert_docs(),
@@ -434,11 +469,32 @@ impl Fake {
         fake
     }
 
+    fn access_failing(error: LearnError) -> Self {
+        let mut fake = Self::sample();
+        fake.access_fail = Some(error);
+        fake
+    }
+
+    fn purchases_failing(error: LearnError) -> Self {
+        let mut fake = Self::sample();
+        fake.purchases_fail = Some(error);
+        fake
+    }
+
+    fn access_pending() -> Self {
+        let mut fake = Self::sample();
+        fake.hang_access = true;
+        fake
+    }
+
     fn empty() -> Self {
         Self {
             courses: Vec::new(),
             assignments: Vec::new(),
             fail: None,
+            access_fail: None,
+            purchases_fail: None,
+            hang_access: false,
             pending: false,
             course_docs: DocumentPage { items: Vec::new() },
             cert_docs: DocumentPage { items: Vec::new() },
@@ -461,6 +517,9 @@ impl Fake {
             courses: sample_courses(),
             assignments: sample_assignments(),
             fail: None,
+            access_fail: None,
+            purchases_fail: None,
+            hang_access: false,
             pending: true,
             course_docs: sample_course_docs(),
             cert_docs: sample_cert_docs(),
@@ -751,15 +810,48 @@ impl LearnPort for Fake {
         })
     }
 
+    fn create_assignment<'a>(
+        &'a self,
+        _request: &'a AssignmentRequest,
+        key: &'a str,
+    ) -> Fut<'a, Assignment> {
+        self.write_calls.fetch_add(1, Ordering::Relaxed);
+        self.write_keys
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(key.to_owned());
+        if self.hang_write {
+            return Box::pin(std::future::pending());
+        }
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot enroll learners.".to_owned(),
+            ))
+        })
+    }
+
     fn get_workspace_access<'a>(&'a self) -> Fut<'a, WorkspaceAccess> {
+        if self.hang_access {
+            return Box::pin(std::future::pending());
+        }
         let mut access = sample_access();
         access.can_write = self.write_ok;
         access.can_review = self.review_ok;
-        let fail = self.fail.clone();
+        let fail = self.access_fail.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(access),
+            }
+        })
+    }
+
+    fn get_purchase_controls<'a>(&'a self) -> Fut<'a, Option<PurchaseControls>> {
+        let fail = self.purchases_fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(None),
             }
         })
     }
@@ -863,6 +955,97 @@ fn course_list_unauthorized_shows_sign_in() {
 }
 
 #[test]
+fn course_list_package_required_shows_package_denial_without_create_or_empty() {
+    let rendered = render(
+        course_list_root,
+        props(Fake::failing(LearnError::PackageRequired), ""),
+    );
+    assert_has(&rendered, "does not include this Learning command");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "Safety basics");
+    assert_lacks(&rendered, "No courses yet");
+    assert_lacks(&rendered, "Create a course");
+    assert_lacks(&rendered, "Loading course options");
+}
+
+#[test]
+fn course_list_access_failure_shows_error_without_create_or_loading() {
+    let rendered = render(
+        course_list_root,
+        props(
+            Fake::access_failing(LearnError::Unavailable(
+                "Learning workspace access is not available in this workspace.".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Safety basics");
+    assert_has(&rendered, "Learning workspace access is not available");
+    assert_lacks(&rendered, "does not include this Learning command");
+    assert_lacks(&rendered, "Create a course");
+    assert_lacks(&rendered, "Create course");
+    assert_lacks(&rendered, "Loading course options");
+}
+
+#[test]
+fn course_list_purchases_failure_shows_error_without_create_or_package_denial() {
+    let rendered = render(
+        course_list_root,
+        props(
+            Fake::purchases_failing(LearnError::Unavailable(
+                "purchase controls unavailable".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Safety basics");
+    assert_has(&rendered, "purchase controls unavailable");
+    assert_lacks(&rendered, "does not include this Learning command");
+    assert_lacks(&rendered, "Create a course");
+    assert_lacks(&rendered, "Create course");
+    assert_lacks(&rendered, "Loading course options");
+}
+
+#[test]
+fn course_list_access_pending_shows_rows_without_create_or_loading() {
+    let rendered = render(course_list_root, props(Fake::access_pending(), ""));
+    assert_has(&rendered, "Safety basics");
+    assert_has(&rendered, "45 min");
+    assert_lacks(&rendered, "Create a course");
+    assert_lacks(&rendered, "Create course");
+    assert_lacks(&rendered, "Loading course options");
+}
+
+#[test]
+fn course_list_gate_denied_shows_sign_in_without_course_leak() {
+    let access_denied = render(
+        course_list_root,
+        props(Fake::access_failing(LearnError::Unauthorized), ""),
+    );
+    assert_has(&access_denied, "Sign-in required");
+    assert_has(&access_denied, "session has expired");
+    assert_lacks(&access_denied, "Safety basics");
+    assert_lacks(&access_denied, "Privacy");
+    assert_lacks(&access_denied, "Search courses");
+    assert_lacks(&access_denied, "No courses yet");
+    assert_lacks(&access_denied, "Create a course");
+    assert_lacks(&access_denied, "Create course");
+
+    let purchases_denied = render(
+        course_list_root,
+        props(Fake::purchases_failing(LearnError::Unauthorized), ""),
+    );
+    assert_has(&purchases_denied, "Sign-in required");
+    assert_has(&purchases_denied, "session has expired");
+    assert_lacks(&purchases_denied, "Safety basics");
+    assert_lacks(&purchases_denied, "Privacy");
+    assert_lacks(&purchases_denied, "Search courses");
+    assert_lacks(&purchases_denied, "No courses yet");
+    assert_lacks(&purchases_denied, "Create a course");
+    assert_lacks(&purchases_denied, "Create course");
+}
+
+#[test]
 fn course_record_renders_detail_and_enrollment_progress() {
     let rendered = render(course_record_root, props(Fake::sample(), "c1"));
     assert_has(&rendered, "Learn · acme");
@@ -902,6 +1085,39 @@ fn course_record_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Shop floor safety");
+}
+
+#[test]
+fn course_overview_renders_permitted_without_carryover_and_denied_shows_sign_in() {
+    let overview = render(course_overview_root, props(Fake::sample(), "c1"));
+    assert_has(&overview, "Learn · acme");
+    assert_has(&overview, "Safety basics");
+    assert_has(&overview, "Shop floor safety");
+    assert_has(&overview, "45 min");
+    assert_has(&overview, "Enrollment progress");
+    assert_has(&overview, "1 of 2 finished (50%)");
+    assert_lacks(&overview, "Privacy");
+    assert_lacks(&overview, "2026-02-01");
+    assert_lacks(&overview, "Course not found");
+    assert_lacks(&overview, "Sign-in required");
+
+    let denied = render(
+        course_overview_root,
+        props(Fake::failing(LearnError::Unauthorized), "c1"),
+    );
+    assert_has(&denied, "Sign-in required");
+    assert_has(&denied, "session has expired");
+    assert_lacks(&denied, "Safety basics");
+    assert_lacks(&denied, "Shop floor safety");
+    assert_lacks(&denied, "Enrollment progress");
+    assert_lacks(&denied, "Enroll learner");
+
+    let unknown = render(course_unknown_root, props(Fake::sample(), "c1"));
+    assert_has(&unknown, "Course not found");
+    assert_has(&unknown, "It may belong to another workspace");
+    assert_lacks(&unknown, "Safety basics");
+    assert_lacks(&unknown, "Shop floor safety");
+    assert_lacks(&unknown, "Enrollment progress");
 }
 
 #[test]
@@ -973,6 +1189,22 @@ fn assignment_record_missing_shows_not_found() {
     assert_has(&rendered, "Assignment not found");
     assert_has(&rendered, "It may belong to another workspace");
     assert_lacks(&rendered, "evidence-sheet-42");
+}
+
+#[test]
+fn assignment_pane_deep_link_missing_shows_not_found_without_fallthrough_or_actions() {
+    let rendered = render(assignment_pane_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Assignment not found");
+    assert_has(&rendered, "It may belong to another workspace");
+    assert_lacks(&rendered, "Safety basics");
+    assert_lacks(&rendered, "Privacy");
+    assert_lacks(&rendered, "Mali");
+    assert_lacks(&rendered, "2026-02-01");
+    assert_lacks(&rendered, "evidence-sheet-42");
+    assert_lacks(&rendered, "cert-evidence-7");
+    assert_lacks(&rendered, "Waive");
+    assert_lacks(&rendered, "Cancel");
+    assert_lacks(&rendered, "Revoke certificate");
 }
 
 #[test]
@@ -1083,6 +1315,8 @@ fn mine_list_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Niran · in_progress");
+    assert_lacks(&rendered, "No enrollments yet");
+    assert_lacks(&rendered, "Search my learning");
 }
 
 #[test]
@@ -1845,6 +2079,49 @@ fn assignment_switch_root(props: SwitchProps) -> Element {
     }
 }
 
+fn course_switch_root(props: SwitchProps) -> Element {
+    if props.gate.load(Ordering::Relaxed) {
+        CourseList(props.second.0, "other".to_owned())
+    } else {
+        CourseList(props.first.0, "acme".to_owned())
+    }
+}
+
+fn assignment_pane_switch_root(props: SwitchProps) -> Element {
+    if props.gate.load(Ordering::Relaxed) {
+        AssignmentRecordPaneSection(
+            props.second.0,
+            "other".to_owned(),
+            "a1".to_owned(),
+            Some("overview".to_owned()),
+        )
+    } else {
+        AssignmentRecordPaneSection(
+            props.first.0,
+            "acme".to_owned(),
+            "a1".to_owned(),
+            Some("overview".to_owned()),
+        )
+    }
+}
+
+fn assignment_pane_unknown_switch_root(props: SwitchProps) -> Element {
+    AssignmentRecordPaneSection(
+        props.first.0,
+        "acme".to_owned(),
+        "a1".to_owned(),
+        Some("documents".to_owned()),
+    )
+}
+
+fn mine_switch_root(props: SwitchProps) -> Element {
+    if props.gate.load(Ordering::Relaxed) {
+        MineList(props.second.0, "other".to_owned())
+    } else {
+        MineList(props.first.0, "acme".to_owned())
+    }
+}
+
 fn course_record_switch_root(props: SwitchProps) -> Element {
     if props.gate.load(Ordering::Relaxed) {
         CourseRecord(props.second.0, "other".to_owned(), "c2".to_owned())
@@ -1933,6 +2210,28 @@ impl Live {
         );
     }
 
+    fn fill_field(&mut self, id: &str, value: &str) {
+        let el = field_id(&self.tree, id);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            el,
+        );
+    }
+
+    fn select_field(&mut self, id: &str, value: &str) {
+        let el = field_id(&self.tree, id);
+        self.send(
+            "change",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            el,
+        );
+    }
+
     fn submit_disabled(&self, needle: &str) -> bool {
         submit_disabled_at(&self.tree, submit_idx(&self.tree, needle))
     }
@@ -1949,6 +2248,12 @@ impl Live {
         let id = self.tree.id_of(idx).expect("submit element id");
         self.send("click", Box::new(MouseData::new(ClickData)), id);
         true
+    }
+
+    fn force_click_submit(&mut self, needle: &str) {
+        let idx = submit_idx(&self.tree, needle);
+        let id = self.tree.id_of(idx).expect("submit element id");
+        self.send("click", Box::new(MouseData::new(ClickData)), id);
     }
 
     fn press_enter(&mut self, needle: &str) {
@@ -2023,10 +2328,43 @@ fn pending_assignment_submit_disables_and_blocks_replay_then_scope_switch_clears
             .len(),
         1
     );
+    live.force_click_submit("Saving…");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        keys.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len(),
+        1
+    );
     live.flip();
     assert!(live.showing("Learn · other"));
     assert!(!live.showing("evidence-sheet-42"));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn pending_enroll_submit_blocks_second_activation() {
+    let fake = Fake::pending_write();
+    let calls = fake.write_calls.clone();
+    let keys = fake.write_keys.clone();
+    let mut live = Live::start_with(course_record_switch_root, fake, Fake::sample());
+    assert!(live.showing("Enroll a learner"));
+    live.select_field("lrn-enroll-learner", "p1");
+    live.fill_field("lrn-enroll-due", "2026-01-15");
+    live.fill_field("lrn-enroll-reason", "enroll for documented cause");
+    assert!(!live.submit_disabled("Enroll learner"));
+    assert!(live.click_submit("Enroll learner"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(live.showing("Enrolling…"));
+    assert!(live.submit_disabled("Enrolling…"));
+    live.force_click_submit("Enrolling…");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        keys.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -2086,6 +2424,89 @@ fn deferred_old_session_write_resolving_after_scope_switch_never_presents() {
     assert_eq!(first_calls.load(Ordering::Relaxed), 1);
     assert!(live.showing("Learning service is unavailable."));
     assert!(!live.showing("STALE-OLD-SESSION-ERROR"));
+}
+
+#[test]
+fn course_list_stale_scope_shows_loading_without_empty_state_or_rows() {
+    let mut live = Live::start_with(course_switch_root, Fake::sample(), Fake::hanging());
+    assert!(live.showing("Safety basics"));
+    live.flip();
+    assert!(live.showing("Learn · other"));
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("No courses yet"));
+    assert!(!live.showing("Safety basics"));
+    assert!(!live.showing("Search courses"));
+    assert!(!live.showing("Create a course"));
+}
+
+#[test]
+fn mine_list_stale_scope_shows_loading_without_empty_state_or_rows() {
+    let mut live = Live::start_with(mine_switch_root, Fake::sample(), Fake::hanging());
+    assert!(live.showing("Niran · in_progress"));
+    live.flip();
+    assert!(live.showing("Learn · other"));
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("No enrollments yet"));
+    assert!(!live.showing("Niran · in_progress"));
+    assert!(!live.showing("Search my learning"));
+}
+
+#[test]
+fn assignment_record_pane_section_final_dom_denied_then_recovers() {
+    let mut live = Live::start_with(
+        assignment_pane_switch_root,
+        Fake::failing(LearnError::Unauthorized),
+        Fake::sample(),
+    );
+    assert!(live.showing("Sign-in required"));
+    assert!(live.showing("session has expired"));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("Loading…"));
+    assert!(!live.showing("Safety basics"));
+    assert!(!live.showing("evidence-sheet-42"));
+    assert!(!live.showing("cert-evidence-7"));
+    assert!(!live.showing("ELIG-7"));
+    assert!(!live.showing("BENEFIT-9"));
+    live.flip();
+    assert!(live.showing("Safety basics"));
+    assert!(live.showing("evidence-sheet-42"));
+    assert!(live.showing("cert-evidence-7"));
+    assert!(!live.showing("Sign-in required"));
+}
+
+#[test]
+fn assignment_record_pane_section_final_dom_failure_then_recovers() {
+    let mut live = Live::start_with(
+        assignment_pane_switch_root,
+        Fake::failing(LearnError::Unavailable(
+            "Learning service is unavailable.".to_owned(),
+        )),
+        Fake::sample(),
+    );
+    assert!(live.showing("Learning service is unavailable."));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Loading…"));
+    assert!(!live.showing("Safety basics"));
+    assert!(!live.showing("evidence-sheet-42"));
+    assert!(!live.showing("cert-evidence-7"));
+    live.flip();
+    assert!(live.showing("Safety basics"));
+    assert!(live.showing("evidence-sheet-42"));
+    assert!(!live.showing("Learning service is unavailable."));
+}
+
+#[test]
+fn assignment_record_pane_section_unknown_shows_not_found_final_dom() {
+    let live = Live::start_with(
+        assignment_pane_unknown_switch_root,
+        Fake::sample(),
+        Fake::sample(),
+    );
+    assert!(live.showing("Assignment not found"));
+    assert!(!live.showing("Safety basics"));
+    assert!(!live.showing("evidence-sheet-42"));
+    assert!(!live.showing("Sign-in required"));
 }
 
 #[test]
