@@ -3586,7 +3586,6 @@ pub async fn resume_runs_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
     for scope in scopes.iter().take(config.limit) {
         reports.push(
             resume_run_with_subflow(
-            resume_run_with_subflow(
                 pool,
                 runs,
                 revisions,
@@ -3596,7 +3595,6 @@ pub async fn resume_runs_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                 config,
                 executor,
                 subflow,
-            )
             )
             .await?,
         );
