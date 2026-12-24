@@ -39,8 +39,8 @@ import { pmsWorkflowFacts } from "@erpx/workflow-server/public/pms-command-facts
 import { pmsFilesFacts } from "@erpx/files-server/public/pms-command-facts";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
 import { isWrite, ownerWrite, type WriteEffect } from "./pms-owner-write-rows";
-function unit(db: SqlDatabase, companyId = '', actor: LaneActor = {}): PmsUnit<WriteEffect> {
-    const write = ownerWrite(companyId);
+function unit(db: SqlDatabase, companyId = '', actor: LaneActor & { userId?: string; assignmentId?: string; authority?: WorkContext['authority'] } = {}): PmsUnit<WriteEffect> {
+    const write = ownerWrite(companyId, actor.userId && actor.assignmentId ? { userId: actor.userId, assignmentId: actor.assignmentId, authority: { revision: actor.authority?.revision ?? 0, assignmentVersion: actor.authority?.assignmentVersion ?? 0 } } : undefined);
     const identity_access = pmsIdentityAccessFacts(db);
     const organization = pmsOrganizationFacts(db);
     const finance = pmsFinanceFacts(db, actor);

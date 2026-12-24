@@ -1,5 +1,5 @@
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
+import { nativePmsOwnerWrite, type NativePmsWorkerIdentity } from "@erpx/pms-ui/public/native-pms";
 import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
 
 type Rows = { results: Record<string, unknown>[] };
@@ -25,9 +25,9 @@ async function rowsOf(write: ReturnType<typeof nativePmsOwnerWrite>): Promise<Ro
     return { results: [result.row] };
 }
 
-export function ownerWrite(companyId: string): (kind: string, values: unknown[]) => Write {
-    return (kind: string, values: unknown[]): Write => {
-        const native = nativePmsOwnerWrite(companyId, kind, values);
+export function ownerWrite(companyId: string, worker?: NativePmsWorkerIdentity): (kind: string, values: unknown[], callWorker?: NativePmsWorkerIdentity) => Write {
+    return (kind: string, values: unknown[], callWorker?: NativePmsWorkerIdentity): Write => {
+        const native = nativePmsOwnerWrite(companyId, kind, values, undefined, undefined, undefined, callWorker ?? worker);
         let pending: Promise<Rows> | null = null;
         const run = (): Promise<Rows> => (pending ??= rowsOf(native));
         return {

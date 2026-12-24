@@ -8,6 +8,12 @@ type Settings = Readonly<{
   holdings: ReadonlyArray<Readonly<{ origin: string; holdingSlug: string; holdingId: string }>>;
 }>;
 
+export type NativePmsWorkerIdentity = Readonly<{
+  userId: string;
+  assignmentId: string;
+  authority?: Readonly<Record<string, unknown>>;
+}>;
+
 export type NativePmsOwnerWriteResult = Readonly<{
   ok: boolean;
   kind: string;
@@ -61,6 +67,7 @@ async function executeNativePmsOwnerWrite(
   suppliedKey?: string,
   now = Date.now(),
   actor?: WorkContext,
+  worker?: NativePmsWorkerIdentity,
 ): Promise<NativePmsOwnerWriteResult> {
   const config = configuration();
   const key = safeKey(kind, values, suppliedKey);
@@ -91,6 +98,18 @@ async function executeNativePmsOwnerWrite(
     if (actor.departmentId) headers.set('x-erpx-workspace-department', actor.departmentId);
     url = `${config.privateBaseUrl}/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/pms/owner-write`;
   } else {
+    if (worker) {
+      headers.set('x-erpx-actor-user', worker.userId);
+      headers.set('x-erpx-context-assignment', worker.assignmentId);
+      headers.set(
+        'x-erpx-authority-json',
+        JSON.stringify(
+          worker.authority && Object.keys(worker.authority).length > 0
+            ? worker.authority
+            : { revision: 0, assignmentVersion: 0 },
+        ),
+      );
+    }
     url = `${config.privateBaseUrl}/api/v1/companies/${encodeURIComponent(resolvedCompany)}/pms/owner-write`;
   }
   let response: Response;
@@ -121,10 +140,11 @@ export function nativePmsOwnerWrite(
   suppliedKey?: string,
   now = Date.now(),
   actor?: WorkContext,
+  worker?: NativePmsWorkerIdentity,
 ): NativePmsOwnerWrite {
   let pending: Promise<NativePmsOwnerWriteResult> | null = null;
   const run = (): Promise<NativePmsOwnerWriteResult> =>
-    (pending ??= executeNativePmsOwnerWrite(companyId, kind, values, suppliedKey, now, actor));
+    (pending ??= executeNativePmsOwnerWrite(companyId, kind, values, suppliedKey, now, actor, worker));
   return {
     __pmsOwnerWrite: true,
     run,

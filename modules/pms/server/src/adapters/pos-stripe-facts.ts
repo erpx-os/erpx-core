@@ -1,13 +1,13 @@
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
-import {nativePmsOwnerWrite} from "@erpx/pms-ui/public/native-pms";
+import {nativePmsOwnerWrite, type NativePmsWorkerIdentity} from "@erpx/pms-ui/public/native-pms";
 import {nativePmsReadFirst} from './native-pms-read';
 
-export function posStripePmsFacts(db:SqlDatabase,companyId = ''){return {
+export function posStripePmsFacts(db:SqlDatabase,companyId = '',worker?:NativePmsWorkerIdentity){return {
 readPmsStripePayments1:(facts:{counterId:string;company_id:string | number | boolean | null;account_id:string | number | boolean | null;livemode:string | number | boolean | null;})=>nativePmsReadFirst<Record<string,string|number|boolean|null>>('pms_rd_pos_stripe_payment',[facts.counterId,facts.company_id,facts.account_id,facts.livemode],db),
-writePmsStripePayments1:(facts:{provider_created_at:string | number | true;counterId:string;})=>nativePmsOwnerWrite(companyId,'pms_w098',[facts.provider_created_at,facts.counterId]),
+writePmsStripePayments1:(facts:{provider_created_at:string | number | true;counterId:string;})=>nativePmsOwnerWrite(companyId,'pms_w098',[facts.provider_created_at,facts.counterId],undefined,undefined,undefined,worker),
 readPmsBookingPayments1:(facts:{bookingId:string;company_id:string | number | boolean | null;account_id:string | number | boolean | null;livemode:string | number | boolean | null;})=>nativePmsReadFirst<Record<string,string|number|boolean|null>>('pms_rd_pos_booking_payment',[facts.bookingId,facts.company_id,facts.account_id,facts.livemode],db),
-writePmsBookingPayments1:(facts:{provider_created_at:string | number | true;bookingId:string;})=>nativePmsOwnerWrite(companyId,'pms_w099',[facts.provider_created_at,facts.bookingId]),
+writePmsBookingPayments1:(facts:{provider_created_at:string | number | true;bookingId:string;})=>nativePmsOwnerWrite(companyId,'pms_w099',[facts.provider_created_at,facts.bookingId],undefined,undefined,undefined,worker),
 readPmsStripePayments2:(facts:{counterId:string;company_id:string | number | boolean | null;account_id:string | number | boolean | null;livemode:string | number | boolean | null;})=>nativePmsReadFirst<Record<string,string|number|boolean|null>>('pms_rd_pos_stripe_payment',[facts.counterId,facts.company_id,facts.account_id,facts.livemode],db),
 readPmsBookingPayments2:(facts:{bookingId:string;company_id:string | number | boolean | null;account_id:string | number | boolean | null;livemode:string | number | boolean | null;})=>nativePmsReadFirst<Record<string,string|number|boolean|null>>('pms_rd_pos_booking_payment',[facts.bookingId,facts.company_id,facts.account_id,facts.livemode],db),
 readPmsBookingPayments3:(facts:{bookingId:string;company_id:string | number | boolean | null;account_id:string | number | boolean | null;livemode:string | number | boolean | null;})=>nativePmsReadFirst<Record<string,string|number|boolean|null>>('pms_rd_pos_booking_payment_id_status',[facts.bookingId,facts.company_id,facts.account_id,facts.livemode],db),
