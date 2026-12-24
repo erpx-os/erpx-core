@@ -230,12 +230,72 @@ fn strip_base(raw: &str) -> &str {
     raw
 }
 
+fn ticket_fragment_binding(fragment: &str) -> Option<String> {
+    let candidate = fragment.strip_prefix("support-ticket-")?;
+    if candidate.is_empty()
+        || candidate.trim() != candidate
+        || candidate.chars().count() > 200
+        || candidate
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    Some(decoded_segment(candidate))
+}
+
+fn ticket_fragment_cleaned(before: &str, binding: &str) -> String {
+    format!("{before}?ticket={}", erpx_client::wire::escape(binding))
+}
+
 pub(crate) fn ticket_entry_path(path: &str) -> bool {
-    path.starts_with("/dom/customer-portal/")
-        && matches!(
-            PublicRoute::parse(strip_base(path)),
-            Ok(PublicRoute::TicketList { .. })
+    let stripped = strip_base(path);
+    if matches!(
+        PublicRoute::parse(stripped),
+        Ok(PublicRoute::TicketList { .. })
+    ) {
+        return true;
+    }
+    let Some((before, fragment)) = stripped.split_once('#') else {
+        return false;
+    };
+    if before.contains('?') {
+        return false;
+    }
+    let Some(binding) = ticket_fragment_binding(fragment) else {
+        return false;
+    };
+    matches!(
+        PublicRoute::parse(&ticket_fragment_cleaned(before, &binding)),
+        Ok(PublicRoute::TicketList { .. })
+    )
+}
+
+pub(crate) fn launch_entry_path(path: &str) -> bool {
+    strip_base(path) == "/public/launch"
+}
+
+pub(crate) fn customer_entry_path(path: &str) -> bool {
+    let stripped = strip_base(path);
+    if matches!(
+        PublicRoute::parse(stripped),
+        Ok(
+            PublicRoute::PortalEnroll { .. }
+                | PublicRoute::LegalEnroll { .. }
+                | PublicRoute::LegalPortal { .. }
+                | PublicRoute::LegalContinue { .. }
         )
+    ) {
+        return true;
+    }
+    let path_only = stripped.split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<String> = path_only
+        .strip_prefix('/')
+        .unwrap_or(path_only)
+        .split('/')
+        .map(decoded_segment)
+        .collect();
+    matches!(segments.as_slice(), [root, slug] if root == "customer-portal" && erpx_client::slug(slug) && slug != "enroll")
 }
 
 fn decoded_segment(segment: &str) -> String {
@@ -284,6 +344,199 @@ fn unknown_under_public_root(slug: &str, stripped: &str) -> bool {
     }
 }
 
+fn launch_decode(raw: &str) -> Option<String> {
+    fn hex_value(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = raw.as_bytes();
+    let literal_path = raw.bytes().any(|byte| matches!(byte, b'/' | b'\\'));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return None;
+                }
+                let high = hex_value(bytes[index + 1])?;
+                let low = hex_value(bytes[index + 2])?;
+                let byte = (high << 4) | low;
+                if literal_path && matches!(byte, b'/' | b'\\' | b'?' | b'#') {
+                    return None;
+                }
+                out.push(byte);
+                index += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    if out.iter().any(|byte| *byte <= 0x1f || *byte == 0x7f) {
+        return None;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn is_js_space(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}'
+            | '\u{3000}' | '\u{feff}'
+    )
+}
+
+fn launch_entry(permitted: &str, stripped: &str) -> Option<Entry> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
+    if !decoded_segment(first).eq_ignore_ascii_case("public") {
+        return None;
+    }
+    if path != "/public/launch" || stripped.contains('#') {
+        return Some(Entry::Unavailable);
+    }
+    let Some(query_raw) = stripped.split_once('?').map(|(_, query)| query) else {
+        return Some(Entry::Unavailable);
+    };
+    let mut pairs = query_raw.split('&');
+    let (Some(pair), None) = (pairs.next(), pairs.next()) else {
+        return Some(Entry::Unavailable);
+    };
+    let Some((key, value)) = pair.split_once('=') else {
+        return Some(Entry::Unavailable);
+    };
+    if launch_decode(key).as_deref() != Some("next") {
+        return Some(Entry::Unavailable);
+    }
+    let Some(next) = launch_decode(value) else {
+        return Some(Entry::Unavailable);
+    };
+    if next.is_empty()
+        || next.encode_utf16().count() > 2000
+        || !next.starts_with('/')
+        || next.starts_with("//")
+        || next.contains('\\')
+        || next.chars().any(is_js_space)
+    {
+        return Some(Entry::Unavailable);
+    }
+    let (head, fragment) = match next.split_once('#') {
+        Some((head, fragment)) => (head, Some(fragment)),
+        None => (next.as_str(), None),
+    };
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    if query.is_some_and(|value| value.contains('?')) {
+        return Some(Entry::Unavailable);
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (key, value) = match pair.split_once('=') {
+                Some(pair) => pair,
+                None => (pair, ""),
+            };
+            let Some(key) = launch_decode(key) else {
+                return Some(Entry::Unavailable);
+            };
+            if ["code", "state", "token", "session_token", "_rsc"]
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(&key))
+            {
+                return Some(Entry::Unavailable);
+            }
+            if launch_decode(value).is_none() {
+                return Some(Entry::Unavailable);
+            }
+            pairs.push((key, value.to_owned()));
+        }
+    }
+    let segments: Vec<String> = path
+        .strip_prefix('/')
+        .unwrap_or(path)
+        .split('/')
+        .map(decoded_segment)
+        .collect();
+    let cleaned = match segments.as_slice() {
+        [root, _] if root == "customer-portal" => path.to_owned(),
+        [root, _, leaf] if root == "customer-portal" && leaf == "tickets" => {
+            let mut bound: Option<String> = None;
+            for (key, value) in &pairs {
+                if key == "ticket" || key == "binding" {
+                    if bound.is_some() {
+                        return Some(Entry::Unavailable);
+                    }
+                    bound = Some(value.clone());
+                }
+            }
+            let fragment_binding = fragment.and_then(|value| ticket_fragment_binding(value));
+            if fragment.is_some_and(|value| value.starts_with("support-ticket-"))
+                && fragment_binding.is_none()
+            {
+                return Some(Entry::Unavailable);
+            }
+            match (bound, fragment_binding) {
+                (Some(_), Some(_)) => return Some(Entry::Unavailable),
+                (None, Some(value)) => ticket_fragment_cleaned(path, &value),
+                (Some(value), None) if !value.is_empty() => format!("{path}?ticket={value}"),
+                (Some(_), None) => return Some(Entry::Unavailable),
+                (None, None) => path.to_owned(),
+            }
+        }
+        [root, slug] if root == "legal-portal" && slug != "enroll" && slug != "continue" => {
+            let mut share: Option<String> = None;
+            for (key, value) in &pairs {
+                if key == "share" {
+                    if share.is_some() {
+                        return Some(Entry::Unavailable);
+                    }
+                    share = Some(value.clone());
+                }
+            }
+            match share {
+                Some(value) if !value.is_empty() => format!("{path}?share={value}"),
+                Some(_) => return Some(Entry::Unavailable),
+                None => path.to_owned(),
+            }
+        }
+        _ => match query {
+            Some(value) if !value.is_empty() => format!("{path}?{value}"),
+            _ => path.to_owned(),
+        },
+    };
+    if let Some(entry) = portal_home_entry(permitted, &cleaned) {
+        return Some(entry);
+    }
+    match PublicRoute::parse(&cleaned) {
+        Ok(route)
+            if route.scoped_to(permitted)
+                && matches!(
+                    &route,
+                    PublicRoute::TicketList { .. } | PublicRoute::LegalPortal { .. }
+                ) =>
+        {
+            Some(Entry::Public(route))
+        }
+        _ => Some(Entry::Unavailable),
+    }
+}
+
 fn portal_home_slug(permitted: &str, requested: &str) -> Option<String> {
     if erpx_client::slug(permitted) && erpx_client::slug(requested) && requested == permitted {
         Some(permitted.to_owned())
@@ -316,11 +569,34 @@ fn portal_home_entry(permitted: &str, stripped: &str) -> Option<Entry> {
     }
 }
 
+fn ticket_fragment_entry(permitted: &str, stripped: &str) -> Option<Entry> {
+    let (before, fragment) = stripped.split_once('#')?;
+    if before.contains('?') {
+        return None;
+    }
+    let binding = ticket_fragment_binding(fragment)?;
+    Some(match PublicRoute::parse(&ticket_fragment_cleaned(before, &binding)) {
+        Ok(route)
+            if route.scoped_to(permitted)
+                && matches!(route, PublicRoute::TicketList { .. }) =>
+        {
+            Entry::Public(route)
+        }
+        _ => Entry::Unavailable,
+    })
+}
+
 fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
     let stripped = strip_base(&raw);
+    if let Some(entry) = launch_entry(&stand.slug, stripped) {
+        return entry;
+    }
+    if let Some(entry) = ticket_fragment_entry(&stand.slug, stripped) {
+        return entry;
+    }
     match PublicRoute::parse(stripped) {
         Ok(route) if route.scoped_to(&stand.slug) => Entry::Public(route),
         Ok(_) => Entry::Unavailable,
@@ -612,7 +888,8 @@ pub fn CustomerStandalone() -> Element {
     let boot_base = stand.base.clone();
     let boot_slug = stand.slug.clone();
     let boot_headers = stand.headers.clone();
-    let boot_selector = crate::select::company_selector();
+    let boot_selector =
+        erpx_ui::company_selector().or_else(|| crate::select::company_selector());
     let boot_key_now = boot_key(
         &stand.slug,
         &stand.base,
@@ -621,13 +898,18 @@ pub fn CustomerStandalone() -> Element {
     );
     let (held_live, held_user, denied) = crate::select::use_bound_context(&stand);
     let portal_live_missing = held_live.is_none();
-    let portal_held = use_signal(move || {
-        portal_live_missing
+    let portal_key_now = format!(
+        "{boot_key_now}\u{1f}{nav_entry}\u{1f}{portal_entry}\u{1f}{denied}\u{1f}{portal_live_missing}"
+    );
+    let mut portal_held = use_signal(|| (String::new(), false));
+    if portal_held.read().0 != portal_key_now {
+        let valid = portal_live_missing
             && !denied
             && (nav_entry || portal_entry)
-            && portal_session_valid(&boot_base, &boot_slug, &boot_headers)
-    });
-    let portal = *portal_held.read();
+            && portal_session_valid(&boot_base, &boot_slug, &boot_headers);
+        portal_held.set((portal_key_now, valid));
+    }
+    let portal = portal_held.read().1;
     let decided_value = match crate::select::resolve_context(held_live, fallback, denied) {
         Ok(staff) => gate(staff, portal),
         Err(()) => Gate::SignInRequired,
@@ -790,6 +1072,8 @@ pub fn CustomerStandalone() -> Element {
         cleared.set(String::new());
         let mut cleared = dup_id;
         cleared.set(None);
+        let mut cleared = dup_epoch;
+        cleared.set(0);
         let mut cleared = portal_text;
         cleared.set(String::new());
         let mut cleared = portal_token;
@@ -947,8 +1231,9 @@ pub fn CustomerStandalone() -> Element {
         }
         Screen::Booking => {
             if let Some(booking) = &booking_value {
+                let property_key = open_property.as_deref().unwrap_or("-");
                 rsx! {
-                    div { key: "{Screen::Booking.key()}",
+                    div { key: "cus-booking-{property_key}",
                         BookingView {
                             port: Booking(booking.clone()),
                             slug: slug.clone(),
@@ -978,7 +1263,7 @@ pub fn CustomerStandalone() -> Element {
         Screen::PortalEnroll => {
             if let (Some(tok), Some(portal)) = (&open_portal, &portal_value) {
                 rsx! {
-                    div { key: "{Screen::PortalEnroll.key()}",
+                    div { key: "cus-portal-enroll-{tok}",
                         PortalView { port: Portal(portal.clone()), token: tok.clone() }
                     }
                 }
@@ -1016,7 +1301,7 @@ pub fn CustomerStandalone() -> Element {
             if let Some(tok) = &open_token {
                 if let Some(legal) = &enroll_value {
                     rsx! {
-                        div { key: "{Screen::LegalEnroll.key()}",
+                        div { key: "cus-legal-enroll-{tok}",
                             EnrollView { port: Legal(legal.clone()), token: tok.clone() }
                         }
                     }
@@ -1559,6 +1844,45 @@ mod screen_tests {
             "/dom/customer-portal/acme/tickets/extra"
         ));
         assert!(!super::ticket_entry_path("/dom/admin/acme/tickets"));
+        assert!(super::ticket_entry_path(
+            "/blitz/customer-portal/acme/tickets"
+        ));
+        assert!(super::ticket_entry_path("/customer-portal/acme/tickets"));
+        assert!(!super::ticket_entry_path(
+            "//customer-portal/acme/tickets"
+        ));
+        assert!(!super::ticket_entry_path(
+            "/domestic/customer-portal/acme/tickets"
+        ));
+        assert!(super::ticket_entry_path(
+            "/customer-portal/acme/tickets#support-ticket-pb1"
+        ));
+        assert!(super::ticket_entry_path(
+            "/dom/customer-portal/acme/tickets#support-ticket-pb1"
+        ));
+        assert!(super::ticket_entry_path(
+            "/blitz/customer-portal/acme/tickets#support-ticket-pb1"
+        ));
+        assert!(super::ticket_entry_path(
+            "/customer-portal/acme/tickets#support-ticket-p%C3%A9"
+        ));
+        for raw in [
+            "/customer-portal/acme/tickets#support-ticket-",
+            "/customer-portal/acme/tickets#support-ticket-has space",
+            "/customer-portal/acme/tickets#support-ticket- pb1",
+            "/customer-portal/acme/tickets#support-ticket-pb1 ",
+            "/customer-portal/acme/tickets#other-anchor",
+            "/customer-portal/acme/tickets?ticket=pb1#support-ticket-pb1",
+            "/customer-portal/acme/tickets#support-ticket-a%2Fb",
+            "/customer-portal/acme/tickets/extra#support-ticket-pb1",
+        ] {
+            assert!(!super::ticket_entry_path(raw), "{raw}");
+        }
+        assert!(!super::ticket_entry_path(&format!(
+            "/customer-portal/acme/tickets#support-ticket-{}",
+            "x".repeat(201)
+        )));
+        let other = stand("other");
         let stand = stand("acme");
         assert_eq!(
             entry_for(&stand, Some("/customer-portal/acme/tickets".to_owned())),
@@ -1589,6 +1913,57 @@ mod screen_tests {
             Entry::Public(PublicRoute::legal_continue("acme", "share-1").expect("continue route"))
         );
         assert_eq!(
+            entry_for(
+                &stand,
+                Some("/customer-portal/acme/tickets#support-ticket-pb1".to_owned())
+            ),
+            Entry::Public(PublicRoute::ticket_record("acme", "pb1").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/dom/customer-portal/acme/tickets#support-ticket-pb1".to_owned())
+            ),
+            Entry::Public(PublicRoute::ticket_record("acme", "pb1").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/customer-portal/acme/tickets#support-ticket-p%C3%A9".to_owned())
+            ),
+            Entry::Public(PublicRoute::ticket_record("acme", "pé").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &other,
+                Some("/customer-portal/acme/tickets#support-ticket-pb1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/customer-portal/other/tickets#support-ticket-pb1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/customer-portal/acme/tickets#support-ticket-",
+            "/customer-portal/acme/tickets#support-ticket-has space",
+            "/customer-portal/acme/tickets#support-ticket- pb1",
+            "/customer-portal/acme/tickets#support-ticket-pb1 ",
+            "/customer-portal/acme/tickets#other-anchor",
+            "/customer-portal/acme/tickets?ticket=pb1#support-ticket-pb1",
+            "/customer-portal/acme/tickets#support-ticket-a%2Fb",
+            "/customer-portal/acme/tickets/extra#support-ticket-pb1",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
             entry_for(&stand, Some("/customer-portal/other/tickets".to_owned())),
             Entry::Unavailable
         );
@@ -1596,6 +1971,306 @@ mod screen_tests {
             entry_for(&stand, Some("/legal-portal/other?share=share-1".to_owned())),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn customer_entry_path_selects_enroll_legal_and_portal_home_cold_links() {
+        for path in [
+            "/customer-portal/enroll",
+            "/customer-portal/enroll#token=invite-1",
+            "/legal-portal/enroll",
+            "/legal-portal/enroll#token=invite-1",
+            "/legal-portal/acme",
+            "/legal-portal/acme?share=share-1",
+            "/legal-portal/continue?holding=acme&share=share-1",
+            "/legal-portal/continue?share=share-1&holding=acme",
+            "/customer-portal/acme",
+            "/dom/customer-portal/enroll",
+            "/dom/legal-portal/acme?share=share-1",
+            "/blitz/legal-portal/continue?holding=acme&share=share-1",
+            "/dom/legal-portal/continue?holding=acme&share=share-1",
+            "/dom/customer-portal/acme",
+        ] {
+            assert!(super::customer_entry_path(path), "{path}");
+        }
+        for path in [
+            "/customer-portal/acme/tickets",
+            "/customer-portal/enroll#token=",
+            "/customer-portal/",
+            "/customer-portal",
+            "/legal-portal",
+            "/legal-portal/",
+            "/legal-portal/continue",
+            "/blitz/legal-portal/continue",
+            "/legal-portal/continue?holding=acme",
+            "/legal-portal/continue?share=share-1",
+            "/legal-portal/continue?holding=acme&share=",
+            "/legal-portal/continue?holding=&share=share-1",
+            "/legal-portal/continue?holding=acme&share=share-1&extra=x",
+            "/legal-portal/continue?holding=acme&holding=acme&share=share-1",
+            "/legal-portal/continue?holding=acme&share=share-1#frag",
+            "/book/acme",
+            "/book/acme/prop-1?attempt=att-1",
+            "/forms/acme/form-1",
+            "/public/launch",
+            "//customer-portal/acme",
+            "/domestic/customer-portal/acme",
+            "/customer-portal/a%20b",
+            "/nowhere",
+        ] {
+            assert!(!super::customer_entry_path(path), "{path}");
+        }
+        let other = stand("other");
+        let stand = stand("acme");
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/legal-portal/enroll#token=invite-2".to_owned())
+            ),
+            Entry::Public(PublicRoute::LegalEnroll {
+                token: Some(EnrollToken::new("invite-2").expect("token")),
+            })
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/legal-portal/continue".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/customer-portal/enroll#token=".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                &other,
+                Some("/customer-portal/acme".to_owned())
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn entry_bridges_launch_only_to_scoped_supported_targets() {
+        assert!(super::launch_entry_path("/public/launch"));
+        assert!(super::launch_entry_path("/dom/public/launch"));
+        assert!(super::launch_entry_path("/blitz/public/launch"));
+        for path in [
+            "/",
+            "/public/launch/",
+            "/public/other",
+            "//public/launch",
+            "/domestic/public/launch",
+            "/customer-portal/acme/tickets",
+            "/public/launch/extra",
+        ] {
+            assert!(!super::launch_entry_path(path), "{path}");
+        }
+        let stand = stand("acme");
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/public/launch?next=%2Fcustomer-portal%2Facme".to_owned())
+            ),
+            Entry::PortalHome("acme".to_owned())
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fticket%3Dbind-1"
+                        .to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::ticket_record("acme", "bind-1").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Flegal-portal%2Facme%3Fshare%3Dshare-1".to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::legal_portal("acme", Some("share-1")).expect("legal route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/dom/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets".to_owned())
+            ),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/public/launch?next=/customer-portal/acme/tickets".to_owned())
+            ),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Fcustomer-portal%2Facme%3Forder%3Dbinding%23customer-order-binding"
+                        .to_owned()
+                )
+            ),
+            Entry::PortalHome("acme".to_owned())
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/public/launch?next=%2Fcustomer-portal%2Facme%23frag".to_owned())
+            ),
+            Entry::PortalHome("acme".to_owned())
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fbinding%3Dbinding-original%26tag%3Done%26tag%3Dtwo%23ticket-original"
+                        .to_owned()
+                )
+            ),
+            Entry::Public(
+                PublicRoute::ticket_record("acme", "binding-original").expect("ticket route")
+            )
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%23support-ticket-123"
+                        .to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::ticket_record("acme", "123").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fticket%3Dbind-1%26tag%3Done"
+                        .to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::ticket_record("acme", "bind-1").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Forder%3Dbinding"
+                        .to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Flegal-portal%2Facme%3Fshare%3Dshare-1%23document"
+                        .to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::legal_portal("acme", Some("share-1")).expect("legal route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/public/launch?next=%2Flegal-portal%2Facme%23frag".to_owned())
+            ),
+            Entry::Public(PublicRoute::legal_portal("acme", None).expect("legal route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Flegal-portal%2Facme%3Ftag%3Done%23details".to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::legal_portal("acme", None).expect("legal route"))
+        );
+        for raw in [
+            "/public/launch",
+            "/public/launch?",
+            "/public/launch?next=",
+            "/public/launch?other=%2Fcustomer-portal%2Facme",
+            "/public/launch?next=%2Fcustomer-portal%2Facme&next=%2Fcustomer-portal%2Facme",
+            "/public/launch?next=%2Fcustomer-portal%2Facme&x=1",
+            "/public/launch?next=%2Fcustomer-portal%2Fother%2Ftickets",
+            "/public/launch?next=%2Flegal-portal%2Fother",
+            "/public/launch?next=%2Fbook%2Facme",
+            "/public/launch?next=%2Fforms%2Facme%2Fform-1",
+            "/public/launch?next=%2Flegal-portal%2Fenroll",
+            "/public/launch?next=%2Flegal-portal%2Fcontinue%3Fholding%3Dacme%26share%3Dshare-1",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Ftoken%3Dsecret",
+            "/public/launch?next=https%3A%2F%2Fevil.example%2Fcustomer-portal%2Facme",
+            "/public/launch?next=%2F%2Fevil.example%2Fcustomer-portal%2Facme",
+            "/public/launch?next=%252Fcustomer-portal%252Facme",
+            "/public/launch?next=%2Fpublic%2Flaunch%3Fnext%3D%252Fcustomer-portal%252Facme",
+            "/public/launch?next=%2Fcustomer-portal%2Facme#outer",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%3Fcode%3Dsecret",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fstate%3Dsecret",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fbinding%3Dx%26token%3Dsecret",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fbinding%3Da%26binding%3Db",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fticket%3Da%26binding%3Db",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fbinding%3D",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%23support-ticket-",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%23support-ticket-a%20b",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%23support-ticket-a%2Fb",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fticket%3Dbind-1%23support-ticket-bind-1",
+            "/public/launch?next=%2Fcustomer-portal%2Fother%2Ftickets%23support-ticket-123",
+            "/public/launch?next=%2Flegal-portal%2Facme%3Fshare%3Da%26share%3Db",
+            "/public/launch?next=%2Flegal-portal%2Facme%3Fshare%3Dshare-1%26code%3Dsecret",
+            "/public/other?next=%2Fcustomer-portal%2Facme",
+            "//public/launch?next=%2Fcustomer-portal%2Facme",
+            "/dom/public/launch?next=%2Fcustomer-portal%2Fother",
+            "/public/launch?next=/customer-portal%2Facme",
+            "/public/launch?next=/customer-portal/acme%2Ftickets",
+            "/public/launch?next=/customer-portal/acme%5Ctickets",
+            "/public/launch?next=/legal-portal%2Facme%3Fshare%3Dshare-1",
+            "/public/launch?next=/legal-portal/acme%3Fshare%3Dshare-1",
+            "/public/launch?next=/customer-portal/acme%23frag",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%3Ftag%3D%EF%BB%BFx",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Ftag%3Done%20two",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fbinding%3Da%20b",
+            "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Fbinding%3D%EF%BB%BFx",
+            "/public/launch?next=%2Flegal-portal%2Facme%3Fshare%3Da%20b",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(
+                    "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Ftag%3D%C2%85x"
+                        .to_owned()
+                )
+            ),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        let long_tag = "/public/launch?next=%2Fcustomer-portal%2Facme%2Ftickets%3Ftag%3D"
+            .to_owned()
+            + &"%C3%A9".repeat(1001);
+        assert_eq!(
+            entry_for(&stand, Some(long_tag)),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &self::stand(""),
+                Some("/public/launch?next=%2Fcustomer-portal%2Facme".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(entry_for(&stand, Some("/nowhere".to_owned())), Entry::Nav);
     }
 
     #[test]
@@ -2081,6 +2756,80 @@ mod screen_tests {
             entry_for(&stand, Some("/customer-portal/other/tickets".to_owned())),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn parameterized_detail_screens_key_by_record_id() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("cus-booking-{property_key}"));
+        assert!(mount.contains("cus-portal-enroll-{tok}"));
+        assert!(mount.contains("cus-legal-enroll-{tok}"));
+        assert!(mount.contains("cus-customer-{id}"));
+        assert!(mount.contains("cus-ticket-{id}"));
+        assert!(!mount.contains("key: \"{Screen::Booking.key()}\""));
+        assert!(!mount.contains("key: \"{Screen::PortalEnroll.key()}\""));
+        assert!(!mount.contains("key: \"{Screen::LegalEnroll.key()}\""));
+    }
+
+    #[test]
+    fn portal_probe_rekeys_on_scope_entry_and_denied_switch() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let portal_key_now = format!("));
+        assert!(mount.contains("portal_held.read().0 != portal_key_now"));
+        assert!(mount.contains("{boot_key_now}"));
+        assert!(mount.contains("{nav_entry}"));
+        assert!(mount.contains("{portal_entry}"));
+        assert!(mount.contains("{denied}"));
+        assert!(mount.contains("{portal_live_missing}"));
+        let probe = mount.find("portal_session_valid").expect("portal probe");
+        let resolved = mount
+            .find("resolve_context(held_live, fallback, denied)")
+            .expect("resolved context");
+        assert!(probe < resolved);
+    }
+
+    #[test]
+    fn organization_switch_rekeys_and_clears_every_selected_detail() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let selector_at = mount
+            .find("erpx_ui::company_selector().or_else(|| crate::select::company_selector())")
+            .expect("reactive company selector");
+        let boot_at = mount.find("boot_key(").expect("boot key");
+        assert!(selector_at < boot_at);
+        let reset_at = mount.find("if *seen_key.read() != port_key_now").expect("reset");
+        let active_at = mount.find("let raw_active").expect("active screen");
+        let reset = &mount[reset_at..active_at];
+        for cleared in [
+            "screen.set(Screen::Home)",
+            "customer_id",
+            "notes_id",
+            "doc_id",
+            "ticket_id",
+            "property_id",
+            "form_id",
+            "token;",
+            "dup_id",
+            "dup_epoch",
+            "cleared.set(0)",
+            "portal_token",
+            "share_id",
+        ] {
+            assert!(reset.contains(cleared), "{cleared}");
+        }
+        assert!(mount.contains("let boot_selector ="));
+        assert!(mount.contains("boot_selector.as_deref()"));
     }
 
     #[test]
