@@ -2147,3 +2147,277 @@ async fn assets_live_maintenance_spare_issue_posted_settlement_and_downtime_evid
     })
     .await;
 }
+
+async fn maint874_snapshot(pool: &sqlx::PgPool, asset_id: &str) -> (i64, String, String, i64) {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT version,condition,lifecycle_status FROM operational_assets WHERE id=$1 AND company_id='company'",
+    )
+    .bind(asset_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or_else(|_| panic!("maint874 snapshot row"));
+    let events: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM operational_asset_events WHERE asset_id=$1")
+            .bind(asset_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 snapshot events"));
+    (
+        row.try_get("version")
+            .unwrap_or_else(|_| panic!("maint874 version")),
+        row.try_get("condition")
+            .unwrap_or_else(|_| panic!("maint874 condition")),
+        row.try_get("lifecycle_status")
+            .unwrap_or_else(|_| panic!("maint874 lifecycle")),
+        events,
+    )
+}
+
+fn maint874_change(
+    action: erpx_assets_server::public::maintenance::MaintenancePhysicalAction,
+    expected_asset_version: i64,
+    key: &str,
+    at: i64,
+) -> erpx_assets_server::public::maintenance::MaintenancePhysicalChange {
+    erpx_assets_server::public::maintenance::MaintenancePhysicalChange {
+        action,
+        expected_asset_version,
+        actor_id: erpx_platform_shared_server::public::UserId::new("fixture-a")
+            .unwrap_or_else(|_| panic!("maint874 actor")),
+        command_key: erpx_platform_shared_server::public::CommandKey::new(key)
+            .unwrap_or_else(|_| panic!("maint874 key")),
+        reason: "maint874 owner port leg".to_owned(),
+        at,
+    }
+}
+
+#[tokio::test]
+async fn assets_live_maintenance_transitions_persist_without_partial_writes() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        let asset_id = format!("maint874-{run}");
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('branch','branch','branch','Branch','company','company','branch','active'),('department','department','department','Department','branch','company','branch','active') ON CONFLICT DO NOTHING",
+        )
+        .execute(pool)
+        .await
+        .unwrap_or_else(|_| panic!("maint874 org nodes"));
+        sqlx::query(
+            "INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,condition,lifecycle_status,placement,custodian_id,version,created_by,created_at,updated_at) VALUES($1,'company','branch','department',$2,'Maint874 Asset','equipment','THB','good','in_service','Bay 1','fixture-a',1,'fixture-a',0,0)",
+        )
+        .bind(&asset_id)
+        .bind(format!("M874-{run}"))
+        .execute(pool)
+        .await
+        .unwrap_or_else(|_| panic!("maint874 asset seed"));
+        let holding = erpx_platform_shared_server::public::HoldingId::new("h001")
+            .unwrap_or_else(|_| panic!("maint874 holding"));
+        let company = erpx_platform_shared_server::public::CompanyId::new("company")
+            .unwrap_or_else(|_| panic!("maint874 company"));
+        let asset = erpx_platform_shared_server::public::RecordId::new(&asset_id)
+            .unwrap_or_else(|_| panic!("maint874 asset id"));
+        let baseline = (1, "good".to_owned(), "in_service".to_owned(), 0);
+        assert_eq!(maint874_snapshot(pool, &asset_id).await, baseline);
+        use erpx_assets_server::public::maintenance::{
+            MaintenanceAssetCondition, MaintenancePhysicalAction,
+            lock_maintenance_asset_sources, read_current_maintenance_asset,
+        };
+        let mut tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap_or_else(|_| panic!("maint874 tx a"));
+        lock_maintenance_asset_sources(&mut tx)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 lock a"));
+        let source = read_current_maintenance_asset(&mut tx, &holding, &company, &asset)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 read a"))
+            .unwrap_or_else(|| panic!("maint874 source a"));
+        let prepared = source
+            .prepare_physical_change(
+                &mut tx,
+                maint874_change(MaintenancePhysicalAction::Start, 99, &format!("m874-bad-{run}"), 1700000000000),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("maint874 prepare a"));
+        assert!(prepared.apply(&mut tx, &source).await.is_err());
+        tx.rollback().await.unwrap_or_else(|_| panic!("maint874 rollback a"));
+        assert_eq!(maint874_snapshot(pool, &asset_id).await, baseline);
+        let mut tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap_or_else(|_| panic!("maint874 tx b"));
+        lock_maintenance_asset_sources(&mut tx)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 lock b"));
+        let source = read_current_maintenance_asset(&mut tx, &holding, &company, &asset)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 read b"))
+            .unwrap_or_else(|| panic!("maint874 source b"));
+        let change = maint874_change(
+            MaintenancePhysicalAction::Start,
+            1,
+            &format!("m874-start-{run}"),
+            1700000001000,
+        );
+        let prepared = source
+            .prepare_physical_change(&mut tx, change.clone())
+            .await
+            .unwrap_or_else(|_| panic!("maint874 prepare b"));
+        let receipt = prepared
+            .apply(&mut tx, &source)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 apply b"));
+        receipt
+            .require_started_from(&mut tx, &source, &change)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 started b"));
+        tx.commit().await.unwrap_or_else(|_| panic!("maint874 commit b"));
+        assert_eq!(
+            maint874_snapshot(pool, &asset_id).await,
+            (2, "good".to_owned(), "maintenance".to_owned(), 1)
+        );
+        let legs = [
+            (
+                MaintenancePhysicalAction::Complete {
+                    condition: MaintenanceAssetCondition::Unsafe,
+                },
+                2_i64,
+                3_i64,
+                "unsafe",
+                "maintenance",
+                2_i64,
+                1700000002000_i64,
+            ),
+            (
+                MaintenancePhysicalAction::Complete {
+                    condition: MaintenanceAssetCondition::Degraded,
+                },
+                3_i64,
+                4_i64,
+                "degraded",
+                "in_service",
+                3_i64,
+                1700000003000_i64,
+            ),
+        ];
+        for (action, expected, after, condition, lifecycle, events, at) in legs {
+            let mut tx = pool
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap_or_else(|_| panic!("maint874 tx leg"));
+            lock_maintenance_asset_sources(&mut tx)
+                .await
+                .unwrap_or_else(|_| panic!("maint874 lock leg"));
+            let source = read_current_maintenance_asset(&mut tx, &holding, &company, &asset)
+                .await
+                .unwrap_or_else(|_| panic!("maint874 read leg"))
+                .unwrap_or_else(|| panic!("maint874 source leg"));
+            let change = maint874_change(action, expected, &format!("m874-leg-{expected}-{run}"), at);
+            let prepared = source
+                .prepare_physical_change(&mut tx, change.clone())
+                .await
+                .unwrap_or_else(|_| panic!("maint874 prepare leg"));
+            let receipt = prepared
+                .apply(&mut tx, &source)
+                .await
+                .unwrap_or_else(|_| panic!("maint874 apply leg"));
+            receipt
+                .require_applied_from(&mut tx, &source, &change)
+                .await
+                .unwrap_or_else(|_| panic!("maint874 applied leg"));
+            tx.commit().await.unwrap_or_else(|_| panic!("maint874 commit leg"));
+            assert_eq!(
+                maint874_snapshot(pool, &asset_id).await,
+                (after, condition.to_owned(), lifecycle.to_owned(), events)
+            );
+        }
+        let mut tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap_or_else(|_| panic!("maint874 tx e"));
+        lock_maintenance_asset_sources(&mut tx)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 lock e"));
+        let source = read_current_maintenance_asset(&mut tx, &holding, &company, &asset)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 read e"))
+            .unwrap_or_else(|| panic!("maint874 source e"));
+        let change = maint874_change(
+            MaintenancePhysicalAction::Cancel {
+                downtime_started_at: None,
+            },
+            4,
+            &format!("m874-cancel-{run}"),
+            1700000004000,
+        );
+        let prepared = source
+            .prepare_physical_change(&mut tx, change.clone())
+            .await
+            .unwrap_or_else(|_| panic!("maint874 prepare e"));
+        let receipt = prepared
+            .apply(&mut tx, &source)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 apply e"));
+        receipt
+            .require_applied_from(&mut tx, &source, &change)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 applied e"));
+        tx.commit().await.unwrap_or_else(|_| panic!("maint874 commit e"));
+        assert_eq!(
+            maint874_snapshot(pool, &asset_id).await,
+            (4, "degraded".to_owned(), "in_service".to_owned(), 3)
+        );
+        let mut tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap_or_else(|_| panic!("maint874 tx f"));
+        lock_maintenance_asset_sources(&mut tx)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 lock f"));
+        let source = read_current_maintenance_asset(&mut tx, &holding, &company, &asset)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 read f"))
+            .unwrap_or_else(|| panic!("maint874 source f"));
+        let prepared = source
+            .prepare_physical_change(
+                &mut tx,
+                maint874_change(
+                    MaintenancePhysicalAction::Complete {
+                        condition: MaintenanceAssetCondition::Good,
+                    },
+                    4,
+                    &format!("m874-stale-{run}"),
+                    1700000005000,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("maint874 prepare f"));
+        sqlx::query("UPDATE operational_assets SET version=version+1,updated_at=1700000006000 WHERE id=$1 AND company_id='company'")
+            .bind(&asset_id)
+            .execute(&mut tx)
+            .await
+            .unwrap_or_else(|_| panic!("maint874 raw f"));
+        assert!(prepared.apply(&mut tx, &source).await.is_err());
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM operational_asset_events WHERE asset_id=$1",
+        )
+        .bind(&asset_id)
+        .fetch_one(&mut tx)
+        .await
+        .unwrap_or_else(|_| panic!("maint874 events f"));
+        assert_eq!(events, 3);
+        tx.rollback().await.unwrap_or_else(|_| panic!("maint874 rollback f"));
+        assert_eq!(
+            maint874_snapshot(pool, &asset_id).await,
+            (4, "degraded".to_owned(), "in_service".to_owned(), 3)
+        );
+    })
+    .await;
+}
