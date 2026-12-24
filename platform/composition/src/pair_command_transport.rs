@@ -21,7 +21,6 @@ use erpx_identity_access_server::public::field_sharing::{
     field_publication_invalid, field_write_denied,
     finalize_replay_lookup, finalize_replay_send, finalize_verify_pair_command,
     field_revoked, fingerprint_mismatch, lookup_prepared_pair_verify, lookup_prepared_replay,
-    pair_expired,
     pair_state_invalid, prepare_replay_lookup, prepare_verify_pair_command, project_publication,
     propose_installation_pair, propose_pair, send_prepared_replay, transport_command_not_found,
     transport_invalid, validate_revocation_tombstones,
@@ -2421,10 +2420,9 @@ async fn replay_one(
     let mut outcome = match prepared {
         PairReplayPrepare::Done(outcome) => outcome,
         PairReplayPrepare::Lookup(prepared) => {
-            if let Err(error) = transport.remember_verified_intent(
-                &prepared.intent.command_id,
-                prepared.intent.pair_id.as_str(),
-            ) {
+            if let Err(error) =
+                transport.remember_verified_intent_record(&prepared.intent, intent_now)
+            {
                 return replay_held_outcome(intent, error.code);
             }
             let lookup_started = Instant::now();
@@ -2546,6 +2544,9 @@ where
             .cmp(&right.prepared_at)
             .then_with(|| left.command_id.cmp(&right.command_id))
     });
+    let mut seen_ids = BTreeSet::new();
+    queued.retain(|intent| seen_ids.insert(intent.command_id.clone()));
+    queued.truncate(REPLAY_POLL_MAX_COMMANDS);
     let mut outcomes = Vec::with_capacity(queued.len());
     for intent in &queued {
         let command_ids = [intent.command_id.clone()];
@@ -2755,6 +2756,8 @@ where
                 .cmp(&right.prepared_at)
                 .then_with(|| left.command_id.cmp(&right.command_id))
         });
+        let mut seen_ids = BTreeSet::new();
+        queued.retain(|intent| seen_ids.insert(intent.command_id.clone()));
         if queued.is_empty() {
             break;
         }
@@ -2920,7 +2923,7 @@ where
         }
     }
     transport
-        .remember_verified_intent(&intent.command_id, pair_id)
+        .remember_verified_intent_record(&intent, intent.prepared_at)
         .map_err(FieldSharingError::from)?;
     Ok(Some(intent))
 }
@@ -3313,10 +3316,7 @@ impl PairCommandBackend {
             PairVerifyPrepare::Ready(prepared) => prepared,
         };
         let mut transport = self.transport();
-        transport.remember_verified_intent(
-            &prepared.intent.command_id,
-            prepared.intent.pair_id.as_str(),
-        )?;
+        transport.remember_verified_intent_record(&prepared.intent, now)?;
         let lookup_started = Instant::now();
         let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
         let finalize_now = verify_finalize_now(now, lookup_started);
@@ -3629,27 +3629,30 @@ impl PairCommandDestination for PairCommandBackend {
         sender: &'a PairSenderIdentity,
         now: i64,
     ) -> PairDestinationFuture<'a, Option<CommandReceipt>> {
-        let _ = now;
         Box::pin(async move {
             let pool = self.pool_for_pair(pair_id).await?;
+            let owner = self.owner.clone();
             let local = self.local.clone();
             let sender = sender.clone();
             let pair_id = pair_id.to_owned();
             let command_id = command_id.to_owned();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let owner = owner.clone();
                     let local = local.clone();
                     let sender = sender.clone();
                     let pair_id = pair_id.clone();
                     let command_id = command_id.clone();
                     Box::pin(async move {
                         let mut repo = PgFieldSharing::new(&mut *connection);
-                        lookup_pair_command_destination(
+                        lookup_pair_command_destination_recorded(
                             &mut repo,
+                            owner.as_ref(),
                             &sender,
                             local.as_ref(),
                             &pair_id,
                             &command_id,
+                            now,
                         )
                         .await
                     })
@@ -3929,6 +3932,7 @@ pub struct HttpPairCommandTransport {
     source_registry: Option<PublicationRegistry>,
     charge_target: Option<PairChargeTargetWire>,
     charge_targets: BTreeMap<String, PairChargeTargetWire>,
+    masked_hashes: BTreeMap<String, (String, String)>,
     additional_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
 }
 
@@ -3958,6 +3962,7 @@ impl HttpPairCommandTransport {
             source_registry: None,
             charge_target: None,
             charge_targets: BTreeMap::new(),
+            masked_hashes: BTreeMap::new(),
             additional_roots: Vec::new(),
         }
     }
@@ -4027,6 +4032,71 @@ impl HttpPairCommandTransport {
         self.known.insert(command_id.to_owned(), pair_id.to_owned());
         Ok(())
     }
+
+    pub(crate) fn remember_verified_intent_record(
+        &mut self,
+        intent: &CommandIntent,
+        now: i64,
+    ) -> Result<(), BusinessError> {
+        self.remember_verified_intent(&intent.command_id, intent.pair_id.as_str())?;
+        if let Some(masked) = self.masked_intent_hash(intent, now) {
+            if masked != intent.payload_hash {
+                self.masked_hashes
+                    .entry(intent.command_id.clone())
+                    .or_insert((masked, intent.payload_hash.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn masked_intent_hash(&self, intent: &CommandIntent, now: i64) -> Option<String> {
+        if let Some(registry) = &self.source_registry {
+            if let Ok(masked) = crate::pair_field_masking::mask_intent(registry, intent, now) {
+                return Some(masked.payload_hash);
+            }
+        }
+        let fields: Vec<ProjectedField<i64>> = intent
+            .fields
+            .iter()
+            .map(|field| ProjectedField {
+                key: field.key.clone(),
+                value: if field.masked {
+                    crate::pair_field_masking::MASKED_VALUE
+                } else {
+                    field.value
+                },
+                masked: field.masked,
+            })
+            .collect();
+        let target = intent.target.as_ref().map(domain_target_wire);
+        charge_payload_hash(
+            &intent.pair_id,
+            &intent.package_id,
+            &intent.kind,
+            &intent.purpose,
+            &fields,
+            target.as_ref(),
+        )
+        .ok()
+    }
+}
+
+fn masked_hash(
+    registry: &PublicationRegistry,
+    envelope: &CommandEnvelope,
+    target: Option<&PairChargeTargetWire>,
+) -> Option<String> {
+    let mut source = envelope.clone();
+    if let Some(param) = target {
+        match source.target.as_ref().map(domain_target_wire) {
+            Some(existing) if existing != *param => return None,
+            Some(_) => {}
+            None => source.target = Some(charge_target_domain(param)),
+        }
+    }
+    crate::pair_field_masking::mask_envelope(registry, &source, now_millis())
+        .ok()
+        .map(|masked| masked.payload_hash)
 }
 
 impl PairCommandTransport for HttpPairCommandTransport {
@@ -4102,27 +4172,39 @@ impl PairCommandTransport for HttpPairCommandTransport {
                 .source_registry
                 .as_ref()
                 .ok_or_else(|| -> FieldSharingError { field_not_registered().into() })?;
-            let wire = match &self.sealant {
-                Some(sealant) => crate::pair_field_masking::seal_wire_targeted(
-                    registry,
-                    envelope,
-                    now_millis(),
-                    target.as_ref(),
-                    &sealant.key,
-                )
-                .map_err(FieldSharingError::from)?,
+            let (wire, masked_hash) = match &self.sealant {
+                Some(sealant) => {
+                    let wire = crate::pair_field_masking::seal_wire_targeted(
+                        registry,
+                        envelope,
+                        now_millis(),
+                        target.as_ref(),
+                        &sealant.key,
+                    )
+                    .map_err(FieldSharingError::from)?;
+                    (wire, masked_hash(registry, envelope, target.as_ref()))
+                }
                 None => {
-                    crate::pair_field_masking::verify_masked_envelope(
+                    let masked = crate::pair_field_masking::mask_envelope(
                         registry,
                         envelope,
                         now_millis(),
                     )
                     .map_err(FieldSharingError::from)?;
-                    envelope_wire_with_target(envelope, target.as_ref())
+                    let hash = masked.payload_hash.clone();
+                    (envelope_wire_with_target(&masked, target.as_ref()), Some(hash))
                 }
             };
             self.remember_verified_intent(&envelope.command_id, &pair_id)
                 .map_err(FieldSharingError::from)?;
+            if let Some(masked) = &masked_hash {
+                if *masked != envelope.payload_hash {
+                    self.masked_hashes.entry(envelope.command_id.clone()).or_insert((
+                        masked.clone(),
+                        envelope.payload_hash.clone(),
+                    ));
+                }
+            }
             let (status, bytes) = peer_request(
                 reqwest::Method::POST,
                 &base_url,
@@ -4140,10 +4222,17 @@ impl PairCommandTransport for HttpPairCommandTransport {
                 .and_then(|wire| receipt_from_wire(&wire))
                 .and_then(|receipt| receipt.validate().map(|()| receipt));
             Ok(match parsed {
-                Ok(receipt)
+                Ok(mut receipt)
                     if receipt.command_id == envelope.command_id
                         && receipt.pair_id == envelope.pair_id =>
                 {
+                    if let Some(masked) = &masked_hash {
+                        if receipt.payload_hash == *masked
+                            && *masked != envelope.payload_hash
+                        {
+                            receipt.payload_hash = envelope.payload_hash.clone();
+                        }
+                    }
                     TransportReply::Receipt(receipt)
                 }
                 _ => TransportReply::Unknown,
@@ -4183,13 +4272,18 @@ impl PairCommandTransport for HttpPairCommandTransport {
                 Ok((200, bytes)) => {
                     let receipt_wire: PairCommandReceiptWire =
                         serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-                    let receipt =
+                    let mut receipt =
                         receipt_from_wire(&receipt_wire).map_err(FieldSharingError::from)?;
                     if receipt.validate().is_err() {
                         return Err(unavailable().into());
                     }
                     if receipt.command_id != command_id || receipt.pair_id.as_str() != pair_id {
                         return Err(unavailable().into());
+                    }
+                    if let Some((masked, original)) = self.masked_hashes.get(command_id) {
+                        if receipt.payload_hash == *masked {
+                            receipt.payload_hash = original.clone();
+                        }
                     }
                     Ok(Some(receipt))
                 }
@@ -4353,8 +4447,8 @@ where
     if company_id != *signer.company_id() || holding_id != *signer.holding_id() {
         return Err(cross_company_forbidden().into());
     }
-    if wire.expires_at <= now {
-        return Err(pair_expired().into());
+    if let Err(error) = crate::pair_handshake::require_propose_timing_at(wire, now) {
+        return Err(error.into());
     }
     let input = ProposePair {
         id: match RecordId::new(wire.pair_id.clone()) {
@@ -4407,6 +4501,11 @@ where
                 && existing.initiator_user_id == candidate.initiator_user_id
                 && existing.expires_at == candidate.expires_at
             {
+                if let Err(error) =
+                    crate::pair_handshake::require_propose_matches_pair_at(wire, &existing, now)
+                {
+                    return Err(error.into());
+                }
                 Ok(existing)
             } else {
                 Err(handshake_conflict().into())
@@ -4453,7 +4552,7 @@ where
     if wire.agreement_ref != pair.agreement_ref {
         return Err(pair_state_invalid().into());
     }
-    if let Err(error) = crate::pair_handshake::require_confirm_matches_pair_at(wire, &pair, now) {
+    if let Err(error) = handshake_auth::verify_confirm_for_pair(wire, &pair, now) {
         return Err(error.into());
     }
     if pair.state == PairState::Active {
@@ -5506,6 +5605,7 @@ mod tests {
             &hex::encode(detach_seed()),
         )
         .unwrap()
+        .with_agreement_ref(pair().agreement_ref)
     }
 
     #[cfg(feature = "existing-business")]
@@ -7415,12 +7515,198 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    struct SwapFlightOwner {
+        seen: Arc<std::sync::Mutex<ScopedSeen>>,
+    }
+
+    impl PairCommandOwner for SwapFlightOwner {
+        fn execute<'a>(&'a self, envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a> {
+            let seen = self.seen.clone();
+            let command_id = envelope.command_id.clone();
+            Box::pin(async move {
+                let mut seen = seen_lock(&seen);
+                if let Some(flight) = seen.in_flight.get_mut(&command_id) {
+                    flight.identity = "swapped-claim".to_owned();
+                }
+                drop(seen);
+                (ReceiptOutcome::Confirmed, None)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_stale_leader_completion_is_rejected() {
+        let seen = Arc::new(std::sync::Mutex::new(ScopedSeen {
+            completed: BTreeMap::new(),
+            order: VecDeque::new(),
+            in_flight: BTreeMap::new(),
+        }));
+        let swapping: Arc<dyn PairCommandOwner> = Arc::new(SwapFlightOwner {
+            seen: seen.clone(),
+        });
+        let scoped = ScopedPairCommandOwner {
+            owners: BTreeMap::from([("charge_to_room".to_owned(), swapping)]),
+            seen: seen.clone(),
+        };
+        let mut env = envelope();
+        env.command_id = "cmd-stale-claim".to_owned();
+        let outcome = scoped.execute_addressed(&env, None).await;
+        assert_eq!(outcome.0, ReceiptOutcome::Confirmed);
+        let seen = seen_lock(&seen);
+        assert!(!seen.completed.contains_key("cmd-stale-claim"));
+        assert_eq!(
+            seen.in_flight
+                .get("cmd-stale-claim")
+                .map(|flight| flight.identity.as_str()),
+            Some("swapped-claim")
+        );
+    }
+
     #[tokio::test]
     async fn scoped_owner_waiter_cancellation_removes_waiter_and_leader_completes() {
         let calls = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(tokio::sync::Notify::new());
         let entered = Arc::new(tokio::sync::Notify::new());
         let gated: Arc<dyn PairCommandOwner> = Arc::new(GatedOwner {
+            calls: calls.clone(),
+            gate: gate.clone(),
+            entered: entered.clone(),
+        });
+        let scoped = Arc::new(
+            ScopedPairCommandOwner::try_new(BTreeMap::from([(
+                "charge_to_room".to_owned(),
+                gated,
+            )]))
+            .unwrap(),
+        );
+        let mut blocked_env = envelope();
+        blocked_env.command_id = "cmd-blocked".to_owned();
+        let scoped_first = scoped.clone();
+        let first_env = blocked_env.clone();
+        let first = tokio::spawn(async move {
+            scoped_first.execute_addressed(&first_env, None).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let scoped_dup = scoped.clone();
+        let dup_env = blocked_env.clone();
+        let duplicate = tokio::spawn(async move {
+            scoped_dup.execute_addressed(&dup_env, None).await
+        });
+        wait_for_waiters(&scoped, "cmd-blocked", 1).await;
+        duplicate.abort();
+        let _ = duplicate.await;
+        wait_for_waiters(&scoped, "cmd-blocked", 0).await;
+        gate.notify_waiters();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("leader must finish after waiter cancellation")
+            .unwrap();
+        assert_eq!(outcome.0, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let replayed = scoped.execute_addressed(&blocked_env, None).await;
+        assert_eq!(replayed, outcome);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_seen_cache_is_bounded() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counting: Arc<dyn PairCommandOwner> = Arc::new(CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        });
+        let scoped = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            counting,
+        )]))
+        .unwrap();
+        let mut env = envelope();
+        for index in 0..=SCOPED_PAIR_COMMAND_SEEN_MAX {
+            env.command_id = format!("cmd-{index}");
+            scoped.execute_addressed(&env, None).await;
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            SCOPED_PAIR_COMMAND_SEEN_MAX + 1
+        );
+        env.command_id = format!("cmd-{}", SCOPED_PAIR_COMMAND_SEEN_MAX);
+        scoped.execute_addressed(&env, None).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            SCOPED_PAIR_COMMAND_SEEN_MAX + 1
+        );
+        env.command_id = "cmd-0".to_owned();
+        scoped.execute_addressed(&env, None).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            SCOPED_PAIR_COMMAND_SEEN_MAX + 2
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_denied_outcome_is_not_cached_and_retries_owner() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transient: Arc<dyn PairCommandOwner> = Arc::new(TransientOwner {
+            calls: calls.clone(),
+        });
+        let scoped = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            transient,
+        )]))
+        .unwrap();
+        let mut env = envelope();
+        env.command_id = "cmd-transient".to_owned();
+        let first = scoped.execute_addressed(&env, None).await;
+        assert_eq!(
+            first,
+            (
+                ReceiptOutcome::Denied,
+                Some("PAIR_DESTINATION_UNAVAILABLE".to_owned())
+            )
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let retried = scoped.execute_addressed(&env, None).await;
+        assert_eq!(retried, (ReceiptOutcome::Confirmed, None));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let replayed = scoped.execute_addressed(&env, None).await;
+        assert_eq!(replayed, retried);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    struct GatedTransientOwner {
+        calls: Arc<AtomicUsize>,
+        gate: Arc<tokio::sync::Notify>,
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    impl PairCommandOwner for GatedTransientOwner {
+        fn execute<'a>(&'a self, _envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a> {
+            let calls = self.calls.clone();
+            let gate = self.gate.clone();
+            let entered = self.entered.clone();
+            Box::pin(async move {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    entered.notify_one();
+                    gate.notified().await;
+                    (
+                        ReceiptOutcome::Denied,
+                        Some("PAIR_DESTINATION_UNAVAILABLE".to_owned()),
+                    )
+                } else {
+                    (ReceiptOutcome::Confirmed, None)
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_concurrent_waiters_retry_after_transient_denied() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gated: Arc<dyn PairCommandOwner> = Arc::new(GatedTransientOwner {
             calls: calls.clone(),
             gate: gate.clone(),
             entered: entered.clone(),
@@ -8179,6 +8465,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pair_command_unsealed_send_masks_owner_masked_fields() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let mut transport = transport_to(base).with_source_registry(masked_registry());
+        let mut env = envelope();
+        env.fields[0].masked = true;
+        env.payload_hash = command_payload_hash(
+            &env.pair_id,
+            &env.package_id,
+            &env.kind,
+            &env.purpose,
+            &env.fields,
+        )
+        .unwrap();
+        let reply = transport.send(&env).await.unwrap();
+        assert!(matches!(reply, TransportReply::Receipt(_)));
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let wire: PairCommandEnvelopeWire =
+            serde_json::from_str(sent[0].rsplit('\n').next().unwrap()).unwrap();
+        assert_eq!(wire.fields.len(), 1);
+        assert!(wire.fields[0].masked);
+        assert_eq!(wire.fields[0].value, 0);
+        assert_ne!(wire.payload_hash, env.payload_hash);
+        crate::pair_field_masking::verify_masked_envelope(
+            &masked_registry(),
+            &envelope_from_wire(&wire).unwrap(),
+            200,
+        )
+        .unwrap();
+    }
+
+    fn masked_envelope() -> CommandEnvelope {
+        let mut env = envelope();
+        env.fields[0].masked = true;
+        env.payload_hash = command_payload_hash(
+            &env.pair_id,
+            &env.package_id,
+            &env.kind,
+            &env.purpose,
+            &env.fields,
+        )
+        .unwrap();
+        env
+    }
+
+    #[tokio::test]
+    async fn pair_command_masked_send_receipt_matches_intent_hash() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let env = masked_envelope();
+        let mut plain = transport_to(base.clone()).with_source_registry(masked_registry());
+        let reply = plain.send(&env).await.unwrap();
+        assert!(matches!(
+            reply,
+            TransportReply::Receipt(ref receipt)
+                if receipt.payload_hash == env.payload_hash
+                    && matches!(receipt.outcome, ReceiptOutcome::Confirmed)
+        ));
+        let sent = requests.lock().unwrap();
+        let wire: PairCommandEnvelopeWire =
+            serde_json::from_str(sent[0].rsplit('\n').next().unwrap()).unwrap();
+        assert_ne!(wire.payload_hash, env.payload_hash);
+        drop(sent);
+        let mut sealed = sealed_transport_to(base).with_source_registry(masked_registry());
+        let reply = sealed.send(&env).await.unwrap();
+        assert!(matches!(
+            reply,
+            TransportReply::Receipt(ref receipt) if receipt.payload_hash == env.payload_hash
+        ));
+    }
+
+    #[tokio::test]
+    async fn pair_command_masked_lookup_receipt_matches_intent_hash() {
+        let (base, _requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let env = masked_envelope();
+        let mut transport = transport_to(base).with_source_registry(masked_registry());
+        assert!(transport.send(&env).await.is_err());
+        let found = transport.lookup_receipt("cmd-0001").await.unwrap().unwrap();
+        assert_eq!(found.payload_hash, env.payload_hash);
+    }
+
+    #[tokio::test]
+    async fn pair_command_masked_fresh_lookup_receipt_matches_intent_hash() {
+        let (base, _requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let env = masked_envelope();
+        let mut sent = transport_to(base.clone()).with_source_registry(masked_registry());
+        assert!(sent.send(&env).await.is_err());
+        let intent = CommandIntent {
+            command_id: env.command_id.clone(),
+            pair_id: env.pair_id.clone(),
+            company_id: env.company_id.clone(),
+            package_id: env.package_id.clone(),
+            kind: env.kind.clone(),
+            purpose: env.purpose.clone(),
+            payload_hash: env.payload_hash.clone(),
+            grant_revision: env.grant_revision.clone(),
+            prepared_at: env.prepared_at,
+            sent_at: Some(200),
+            fields: env.fields.clone(),
+            target: env.target.clone(),
+        };
+        let mut fresh = transport_to(base).with_source_registry(masked_registry());
+        fresh
+            .remember_verified_intent_record(&intent, 300)
+            .unwrap();
+        let found = fresh.lookup_receipt("cmd-0001").await.unwrap().unwrap();
+        assert_eq!(found.payload_hash, env.payload_hash);
+    }
+
+    #[tokio::test]
+    async fn pair_command_masked_send_keeps_unrelated_receipt_hash() {
+        let (base, _requests) = stub_server(StubMode::HashMismatch).await;
+        let env = masked_envelope();
+        let mut transport = transport_to(base).with_source_registry(masked_registry());
+        let reply = transport.send(&env).await.unwrap();
+        assert!(matches!(
+            reply,
+            TransportReply::Receipt(ref receipt) if receipt.payload_hash == "f".repeat(64)
+        ));
+    }
+
+    #[tokio::test]
     async fn pair_command_route_rejects_stale_signed_wire_under_current_registry() {
         use axum::http::Request;
         use tower::ServiceExt;
@@ -8683,6 +9090,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pair_command_lookup_scoped_to_known_pair_ignores_other_peers() {
+        let (base, requests) = stub_server(StubMode::NotFound).await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut transport = HttpPairCommandTransport::new_pinned(
+            BTreeMap::from([
+                (
+                    "pair-1".to_owned(),
+                    PairPeerDestination::new(base),
+                ),
+                (
+                    "pair-2".to_owned(),
+                    PairPeerDestination::new(format!("http://127.0.0.1:{closed_port}")),
+                ),
+            ]),
+            Some(source_identity()),
+        );
+        transport
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
+        let found = transport.lookup_receipt("cmd-0001").await.unwrap();
+        assert!(found.is_none());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert!(
+            requests.lock().unwrap()[0]
+                .contains("/internal/installation-pairs/pair-1/commands/cmd-0001")
+        );
+        let found = transport.lookup_receipt("cmd-other").await.unwrap();
+        assert!(found.is_none());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn pair_command_lookup_malformed_denied_receipt_is_unavailable() {
         let (base, requests) = stub_server(StubMode::InvalidLookupReceipt).await;
         let mut transport = transport_to(base);
@@ -9125,7 +9566,9 @@ mod tests {
         assert!(fake.receipts.is_empty());
         assert_eq!(requests.lock().unwrap().len(), 1);
 
-        fresh.known.insert("cmd-0001".to_owned(), "pair-1".to_owned());
+        fresh
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
         let verified = verify_pair_command(&mut fake, &mut fresh, "cmd-0001", 400)
             .await
             .unwrap();
@@ -9137,6 +9580,10 @@ mod tests {
         assert_eq!(fake.receipts.len(), 1);
         assert_eq!(fake.receipts[0].checked_at, 400);
         assert_eq!(fake.intents.len(), 1);
+        assert_eq!(
+            fresh.known.get("cmd-0001").map(String::as_str),
+            Some("pair-1")
+        );
 
         let mut restarted = transport_to(base);
         let again = verify_pair_command(&mut fake, &mut restarted, "cmd-0001", 500)
@@ -9149,6 +9596,52 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert!(seen[0].contains("POST "));
         assert!(seen[0].contains("/internal/installation-pairs/pair-1/commands"));
+        assert!(seen[1].contains("GET "));
+        assert!(seen[1].contains("/internal/installation-pairs/pair-1/commands/cmd-0001"));
+    }
+
+    #[tokio::test]
+    async fn pair_replay_after_lost_reply_looks_up_before_resend() {
+        let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base.clone());
+        let outcome = prepare_and_send_pair_command(&mut fake, &mut transport, &input(), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(fake.intents[0].kind, CHARGE_TO_ROOM_KIND);
+        assert_eq!(fake.intents[0].sent_at, Some(200));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        let mut fresh = transport_to(base);
+        assert!(fresh.known.is_empty());
+        fresh
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut fresh,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        let replayed = &report.outcomes[0];
+        assert_eq!(replayed.command_id, "cmd-0001");
+        assert_eq!(replayed.status, CommandStatus::Confirmed);
+        assert!(!replayed.resent);
+        assert_eq!(
+            replayed.receipt.as_ref().unwrap().outcome,
+            ReceiptOutcome::Confirmed
+        );
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.intents[0].sent_at, Some(200));
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].contains("POST /internal/installation-pairs/pair-1/commands"));
         assert!(seen[1].contains("GET "));
         assert!(seen[1].contains("/internal/installation-pairs/pair-1/commands/cmd-0001"));
     }
@@ -9543,6 +10036,9 @@ mod tests {
         let mut fake = repo();
         fake.intents = vec![queued_intent("cmd-0001", 200)];
         let mut transport = transport_to(base);
+        transport
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
         let report = drain_pair_command_queue_per_command(
             &mut fake,
             &mut transport,
@@ -9561,8 +10057,43 @@ mod tests {
         assert_eq!(fake.receipts.len(), 1);
         assert_eq!(fake.intents[0].sent_at, Some(300));
         let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].contains("POST /internal/installation-pairs/pair-1/commands"));
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("GET "));
+        assert!(sent[0].contains("/internal/installation-pairs/pair-1/commands/cmd-0001"));
+        assert!(sent[1].contains("POST /internal/installation-pairs/pair-1/commands"));
+    }
+
+    #[tokio::test]
+    async fn pair_replay_drain_unseeded_transport_holds_without_second_send() {
+        let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let mut fake = repo();
+        let mut intent = queued_intent("cmd-0001", 200);
+        intent.sent_at = Some(200);
+        fake.intents = vec![intent];
+        let mut transport = transport_to(base);
+        assert!(transport.known.is_empty());
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.command_id, "cmd-0001");
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("PAIR_TRANSPORT_UNAVAILABLE")
+        );
+        assert!(!outcome.resent);
+        assert!(outcome.receipt.is_none());
+        assert!(fake.receipts.is_empty());
+        assert_eq!(fake.intents[0].sent_at, Some(200));
+        assert!(requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -9626,6 +10157,9 @@ mod tests {
         fake.intents = vec![queued_intent("cmd-0001", 200)];
         fake.tombstones = vec![revoked_tombstone()];
         let mut transport = transport_to(base);
+        transport
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
         let report = drain_pair_command_queue_per_command(
             &mut fake,
             &mut transport,
@@ -9642,7 +10176,9 @@ mod tests {
         assert_eq!(outcome.status, CommandStatus::NotYetSent);
         assert!(fake.receipts.is_empty());
         let sent = requests.lock().unwrap();
-        assert!(sent.is_empty());
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("GET "));
+        assert!(!sent[0].contains("POST "));
     }
 
     #[tokio::test]
@@ -10457,6 +10993,62 @@ mod tests {
         assert!(!report.budget_exhausted);
     }
 
+    #[tokio::test]
+    async fn pair_replay_drain_duplicate_uncertain_not_resent() {
+        let mut fake = repo();
+        fake.intents = vec![
+            queued_intent("cmd-0001", 200),
+            queued_intent("cmd-0001", 200),
+        ];
+        let mut transport = CountingTransport {
+            found: BTreeMap::new(),
+            lookup_errors: BTreeSet::new(),
+            unknown_sends: BTreeSet::from(["cmd-0001".to_owned()]),
+            lookups: Vec::new(),
+            sends: Vec::new(),
+        };
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(transport.sends, vec!["cmd-0001".to_owned()]);
+        assert!(report.outcomes[0].resent);
+        assert!(report.outcomes[0].receipt.is_none());
+    }
+
+    #[tokio::test]
+    async fn pair_replay_drain_batch_is_bounded() {
+        let mut fake = repo();
+        fake.intents = (0..=REPLAY_POLL_MAX_COMMANDS)
+            .map(|index| queued_intent(&format!("cmd-{index:04}"), 200 + index as i64))
+            .collect();
+        let mut transport = CountingTransport {
+            found: BTreeMap::new(),
+            lookup_errors: BTreeSet::new(),
+            unknown_sends: BTreeSet::new(),
+            lookups: Vec::new(),
+            sends: Vec::new(),
+        };
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), REPLAY_POLL_MAX_COMMANDS);
+        assert_eq!(transport.sends.len(), REPLAY_POLL_MAX_COMMANDS);
+        assert_eq!(fake.receipts.len(), REPLAY_POLL_MAX_COMMANDS);
+    }
+
     const HANDSHAKE_NOW: i64 = 2_000_000;
 
     fn handshake_initiator_signer() -> handshake_auth::HandshakeSigner {
@@ -10781,6 +11373,116 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handshake_propose_replay_rejects_detached_resurrected_and_stale() {
+        let initiator = handshake_initiator_signer();
+        let peer = handshake_peer_signer();
+        let sender = handshake_sender(&initiator);
+        let wire = handshake_propose_wire(&initiator, &peer);
+        let mut repo = FakeRepo::default();
+        propose_pair_handshake_destination(&mut repo, &peer, &sender, &wire, HANDSHAKE_NOW)
+            .await
+            .unwrap();
+        let row = repo.pair.as_mut().unwrap();
+        row.state = PairState::Detached;
+        row.version = 3;
+        row.terminal_at = Some(HANDSHAKE_NOW - 500);
+        let error = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &wire,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_STATE_INVALID"
+        ));
+        let row = repo.pair.as_mut().unwrap();
+        row.state = PairState::Proposed;
+        row.version = 1;
+        let error = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &wire,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_STATE_INVALID"
+        ));
+        repo.pair.as_mut().unwrap().terminal_at = None;
+        let mut stale = wire.clone();
+        stale.proposed_at = HANDSHAKE_NOW - 500;
+        stale.signature = initiator.sign_propose(&stale).unwrap();
+        let error = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &stale,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_STATE_INVALID"
+        ));
+        assert_eq!(repo.pair_saves, 1);
+        let row = repo.pair.as_mut().unwrap();
+        row.state = PairState::Active;
+        row.version = 2;
+        row.peer_approver_person_id = Some("person-peer".to_owned());
+        row.peer_approver_user_id = Some(UserId::new("user-peer").unwrap());
+        row.effective_at = Some(HANDSHAKE_NOW - 500);
+        row.decided_at = Some(HANDSHAKE_NOW - 500);
+        let active = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &wire,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(active.state, PairState::Active);
+        assert_eq!(repo.pair_saves, 1);
+    }
+
+    #[tokio::test]
+    async fn handshake_propose_future_proposed_at_denied_insert_and_replay() {
+        let initiator = handshake_initiator_signer();
+        let peer = handshake_peer_signer();
+        let sender = handshake_sender(&initiator);
+        let mut future = handshake_propose_wire(&initiator, &peer);
+        future.proposed_at = HANDSHAKE_NOW + 60_000;
+        future.signed_at_ms = HANDSHAKE_NOW + 60_000;
+        future.signature = initiator.sign_propose(&future).unwrap();
+        let mut repo = FakeRepo::default();
+        for _ in 0..2 {
+            let error = propose_pair_handshake_destination(
+                &mut repo,
+                &peer,
+                &sender,
+                &future,
+                HANDSHAKE_NOW,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                PgTransactionError::Business(ref e) if e.code == "PAIR_SENDER_UNAUTHENTICATED"
+            ));
+        }
+        assert!(repo.pair.is_none());
+        assert_eq!(repo.pair_saves, 0);
+    }
+
+    #[tokio::test]
     async fn handshake_confirm_activates_initiator_row() {
         let peer = handshake_peer_signer();
         let wire = handshake_confirm_wire(&peer);
@@ -10798,6 +11500,65 @@ mod tests {
             active.peer_approver_person_id.as_deref(),
             Some("person-peer")
         );
+        assert_eq!(repo.pair_saves, 1);
+    }
+
+    #[tokio::test]
+    async fn handshake_confirm_rejects_other_approver_on_assigned_proposed_pair() {
+        let peer = handshake_peer_signer();
+        let mut assigned_pair = handshake_initiator_pair(peer.fingerprint());
+        assigned_pair.peer_approver_person_id = Some("person-peer".to_owned());
+        assigned_pair.peer_approver_user_id = Some(UserId::new("user-peer").unwrap());
+        let mut other_person = handshake_confirm_wire(&peer);
+        other_person.approver_person_id = "person-other".to_owned();
+        other_person.signature = peer.sign_confirm(&other_person).unwrap();
+        let mut other_user = handshake_confirm_wire(&peer);
+        other_user.approver_user_id = "user-other".to_owned();
+        other_user.signature = peer.sign_confirm(&other_user).unwrap();
+        for wire in [other_person, other_user] {
+            let mut repo = FakeRepo {
+                pair: Some(assigned_pair.clone()),
+                ..FakeRepo::default()
+            };
+            let error = confirm_pair_handshake_destination(&mut repo, &wire, HANDSHAKE_NOW)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                PgTransactionError::Business(ref e) if e.code == "PAIR_SENDER_UNAUTHENTICATED"
+            ));
+            assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Proposed);
+            assert_eq!(
+                repo.pair.as_ref().unwrap().peer_approver_person_id.as_deref(),
+                Some("person-peer")
+            );
+            assert_eq!(repo.pair_saves, 0);
+        }
+        let mut partial_pair = handshake_initiator_pair(peer.fingerprint());
+        partial_pair.peer_approver_person_id = Some("person-peer".to_owned());
+        let mut repo = FakeRepo {
+            pair: Some(partial_pair),
+            ..FakeRepo::default()
+        };
+        let error =
+            confirm_pair_handshake_destination(&mut repo, &handshake_confirm_wire(&peer), HANDSHAKE_NOW)
+                .await
+                .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "PAIR_SENDER_UNAUTHENTICATED"
+        ));
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Proposed);
+        assert_eq!(repo.pair_saves, 0);
+        let mut repo = FakeRepo {
+            pair: Some(assigned_pair),
+            ..FakeRepo::default()
+        };
+        let active =
+            confirm_pair_handshake_destination(&mut repo, &handshake_confirm_wire(&peer), HANDSHAKE_NOW)
+                .await
+                .unwrap();
+        assert_eq!(active.state, PairState::Active);
         assert_eq!(repo.pair_saves, 1);
     }
 
