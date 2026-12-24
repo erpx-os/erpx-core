@@ -7,6 +7,7 @@ use crate::application::wave2::{
     WarehouseLedgerEntry, WarehouseSaveFuture, WarehouseSaveInput, WarehouseSaveRepository,
     WarehouseWriteKind,
 };
+use crate::domain::wave2::WAREHOUSE_SAVE_OPERATION;
 use crate::public::wave2::StoredWarehouseReceipt;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -17,6 +18,16 @@ type Error = PgTransactionError<BusinessError>;
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
+
+fn idempotency_conflict() -> BusinessError {
+    conflict(
+        "IDEMPOTENCY_CONFLICT",
+        "This command was already used for a different warehouse write.",
+    )
+}
+
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json FROM command_receipts \
+ WHERE command_id=$1 AND operation=$2 AND authority_json::jsonb->>'companyId'=$3";
 
 pub struct PgWarehouseSave<'c> {
     connection: &'c mut PgConnection,
@@ -64,11 +75,7 @@ impl<'c> PgWarehouseSave<'c> {
         .await?
         .rows_affected();
         if changed != 1 {
-            return Err(conflict(
-                "IDEMPOTENCY_CONFLICT",
-                "This command was already used for a different warehouse write.",
-            )
-            .into());
+            return Err(idempotency_conflict().into());
         }
         sqlx::query(
             "INSERT INTO audit_events\
@@ -146,13 +153,23 @@ impl WarehouseSaveRepository for PgWarehouseSave<'_> {
     ) -> WarehouseSaveFuture<'a, Option<StoredWarehouseReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-            )
-            .bind(format!("wave2:{key}"))
-            .fetch_optional(&mut *self.connection)
-            .await?;
+            let command_id = format!("wave2:{key}");
+            let row = sqlx::query(RECEIPT_SQL)
+                .bind(&command_id)
+                .bind(WAREHOUSE_SAVE_OPERATION)
+                .bind(&self.company)
+                .fetch_optional(&mut *self.connection)
+                .await?;
             let Some(row) = row else {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_id=$1)",
+                )
+                .bind(&command_id)
+                .fetch_one(&mut *self.connection)
+                .await?;
+                if exists {
+                    return Err(idempotency_conflict().into());
+                }
                 return Ok(None);
             };
             let result_text: Option<String> = row.try_get("result_json")?;
@@ -227,5 +244,28 @@ impl WarehouseSaveRepository for PgWarehouseSave<'_> {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_lookup_binds_operation_and_trusted_company_without_record_id() {
+        assert!(RECEIPT_SQL.contains("operation=$2"));
+        assert!(RECEIPT_SQL.contains("authority_json::jsonb->>'companyId'=$3"));
+        assert!(!RECEIPT_SQL.contains("record_id="));
+    }
+
+    #[test]
+    fn scope_mismatch_reuses_existing_idempotency_conflict() {
+        let error = idempotency_conflict();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            error.message,
+            "This command was already used for a different warehouse write."
+        );
     }
 }
