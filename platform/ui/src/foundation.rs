@@ -6909,6 +6909,7 @@ enum PosRecord {
     Shift(String),
     Receipt(String),
     DayReport(String, String),
+    ReportReceipts(String, String, String, String, String),
     InitialStock(String),
 }
 
@@ -6966,6 +6967,109 @@ fn pos_query_section(raw: &str) -> Result<Option<String>, ()> {
     Ok(section)
 }
 
+fn pos_business_date_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if value.chars().count() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let number = |slice: &[u8]| {
+        slice
+            .iter()
+            .fold(0_u32, |total, byte| total * 10 + u32::from(byte - b'0'))
+    };
+    let year = number(&bytes[0..4]);
+    let month = number(&bytes[5..7]);
+    let day = number(&bytes[8..10]);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day > 0 && day <= max
+}
+
+fn pos_arg_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 180
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn pos_currency_ok(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn pos_report_args(raw: &str) -> Option<(String, String, String)> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let query = bare.split_once('?').map(|(_, query)| query)?;
+    let mut register = None;
+    let mut shift = None;
+    let mut currency = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = pos_decode(key)?;
+        let slot = match key.as_str() {
+            "registerId" => &mut register,
+            "shiftId" => &mut shift,
+            "currency" => &mut currency,
+            _ => continue,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(pos_decode(value)?);
+    }
+    let register = register?;
+    let shift = shift?;
+    let currency = currency?;
+    if !pos_arg_ok(&register) || !pos_arg_ok(&shift) || !pos_currency_ok(&currency) {
+        return None;
+    }
+    Some((register, shift, currency))
+}
+
+fn pos_receipts(row: &Row, raw: &str, id: &str, section: &str) -> Option<PosRecord> {
+    if row.source_id.as_deref().is_some_and(|source| source != id) {
+        return None;
+    }
+    let section = match pos_query_section(raw) {
+        Ok(Some(queried)) if section.is_empty() => queried,
+        Ok(Some(queried)) if section == queried => section.to_owned(),
+        Ok(Some(_)) => return None,
+        Ok(None) => section.to_owned(),
+        Err(()) => return None,
+    };
+    if !pos_business_date_ok(id) {
+        return None;
+    }
+    let (register, shift, currency) = pos_report_args(raw)?;
+    Some(PosRecord::ReportReceipts(
+        id.to_owned(),
+        section,
+        register,
+        shift,
+        currency,
+    ))
+}
+
 fn pos_day_report(row: &Row, raw: &str, id: &str, section: &str) -> Option<PosRecord> {
     if row.source_id.as_deref().is_some_and(|source| source != id) {
         return None;
@@ -7007,7 +7111,7 @@ fn pos_report_route(row: &Row, slug: &str, raw: &str, path: &str) -> Option<PosR
     {
         return None;
     }
-    pos_day_report(row, raw, id, section)
+    pos_receipts(row, raw, id, section)
 }
 
 fn pos_front_report_route(row: &Row, slug: &str, raw: &str, path: &str) -> Option<PosRecord> {
@@ -7041,7 +7145,7 @@ fn pos_front_report_route(row: &Row, slug: &str, raw: &str, path: &str) -> Optio
     {
         return None;
     }
-    pos_day_report(row, raw, id, section)
+    pos_receipts(row, raw, id, section)
 }
 
 fn pos_record(row: &Row, slug: &str) -> Option<PosRecord> {
@@ -7077,6 +7181,68 @@ fn pos_record(row: &Row, slug: &str) -> Option<PosRecord> {
             Some(PosRecord::InitialStock(id.to_owned()))
         }
         _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PosEntry {
+    Nav,
+    BranchSale { branch: String },
+    Unavailable,
+}
+
+fn pos_entry(slug: &str, raw: Option<String>) -> PosEntry {
+    let Some(raw) = raw else {
+        return PosEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let branch_sale = parts.len() == 8
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "sale";
+    if !branch_sale {
+        return PosEntry::Nav;
+    }
+    let Some(decoded) = pct_decode(&raw) else {
+        return PosEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return PosEntry::Unavailable;
+    }
+    if slug.is_empty() {
+        return PosEntry::Unavailable;
+    }
+    let clean = |index: usize| -> Option<String> {
+        let segment = pct_decode(parts.get(index)?)?;
+        (record_id_ok(&segment) && !segment.contains('/')).then_some(segment)
+    };
+    if pct_decode(parts[2]).as_deref() != Some(slug)
+        || pct_decode(parts[4]).as_deref() != Some("pos")
+        || clean(3).is_none()
+    {
+        return PosEntry::Unavailable;
+    }
+    match clean(6) {
+        Some(branch) => PosEntry::BranchSale { branch },
+        None => PosEntry::Unavailable,
+    }
+}
+
+fn pos_raw_route() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        setting("ERPX_POS_ROUTE")
     }
 }
 
@@ -7133,6 +7299,23 @@ fn PosSettingsListView(port: PosPort, slug: String) -> Element {
 #[component]
 fn PosDayReportRecordView(port: PosPort, slug: String, id: String) -> Element {
     erpx_pos_product_ui::DayReportRecord(port.0, slug, id, String::new())
+}
+
+#[component]
+fn PosReportReceiptsView(
+    slug: String,
+    date: String,
+    register: String,
+    shift: String,
+    currency: String,
+) -> Element {
+    rsx! {
+        section { class: "fx-card", aria_label: "POS report receipts",
+            h2 { class: "fx-h2", "POS report receipts" }
+            p { class: "fx-muted", "{date} · register {register} · shift {shift} · {currency}" }
+            p { class: "fx-muted", "Receipts for this business date are unavailable here. The typed owner route record-details/pos_report/:id (posReportReceipts) has no POS port support yet, so no day-close record was loaded for this link in {slug}." }
+        }
+    }
 }
 
 #[component]
@@ -7198,7 +7381,27 @@ fn PosFrontDeskRecordView(
 
 #[component]
 fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
-    let mut screen = use_signal(|| PosScreen::Home);
+    let entry = pos_entry(&slug, pos_raw_route());
+    let seeded_screen = match &entry {
+        PosEntry::BranchSale { .. } => PosScreen::Sales,
+        PosEntry::Nav | PosEntry::Unavailable => PosScreen::Home,
+    };
+    let mut screen = use_signal(|| seeded_screen);
+    let mut seen_slug = use_signal(|| slug.clone());
+    let mut seen_entry = use_signal(|| entry.clone());
+    if *seen_slug.read() != slug || *seen_entry.read() != entry {
+        seen_slug.set(slug.clone());
+        seen_entry.set(entry.clone());
+        screen.set(seeded_screen);
+    }
+    if entry == PosEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Point of sale link unavailable",
+                h2 { class: "fx-h2", "Link unavailable" }
+                p { class: "fx-muted", "This link is unavailable. It may belong to another workspace, or you may not have access to this point of sale area." }
+            }
+        };
+    }
     let mut sale_text = use_signal(String::new);
     let mut sale_id = use_signal(|| None::<String>);
     let mut shift_text = use_signal(String::new);
@@ -7595,6 +7798,11 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                 Some(PosRecord::DayReport(id, section)) if !(now == PosScreen::DayReport && day.as_ref() == Some(id)) => rsx! {
                     div { key: "pos-record-day-report-{id}",
                         PosFrontDeskRecordView { port: port.clone(), slug: slug.clone(), kind: "pos_day_report".to_owned(), id: id.clone(), section: section.clone() }
+                    }
+                },
+                Some(PosRecord::ReportReceipts(date, _section, register, shift, currency)) => rsx! {
+                    div { key: "pos-record-report-receipts-{date}",
+                        PosReportReceiptsView { slug: slug.clone(), date: date.clone(), register: register.clone(), shift: shift.clone(), currency: currency.clone() }
                     }
                 },
                 Some(PosRecord::InitialStock(id)) if !(now == PosScreen::InitialStockRecord && stock.as_ref() == Some(id)) => rsx! {
@@ -32656,6 +32864,42 @@ mod tests {
     }
 
     #[test]
+    fn pos_entry_opens_branch_sale_only_in_matching_scope() {
+        assert_eq!(
+            pos_entry(
+                "acme",
+                Some("/front/acme/co1/pos/branches/br1/sale".to_owned())
+            ),
+            PosEntry::BranchSale {
+                branch: "br1".to_owned()
+            }
+        );
+        assert_eq!(pos_entry("acme", None), PosEntry::Nav);
+        assert_eq!(
+            pos_entry("acme", Some("/front/acme/co1/pos/branches/br1/kitchen".to_owned())),
+            PosEntry::Nav
+        );
+        for path in [
+            "/front/other/co1/pos/branches/br1/sale",
+            "/front/acme/co1/pms/branches/br1/sale",
+            "/front/acme/co1/pos/branches/%2e%2e/sale",
+            "/front/acme/co1/pos/branches/a%2f1/sale",
+            "/front/acme%201/co1/pos/branches/br1/sale",
+            "/front/acme//pos/branches/br1/sale",
+        ] {
+            assert_eq!(
+                pos_entry("acme", Some(path.to_owned())),
+                PosEntry::Unavailable,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            pos_entry("", Some("/front/acme/co1/pos/branches/br1/sale".to_owned())),
+            PosEntry::Unavailable
+        );
+    }
+
+    #[test]
     fn pos_record_reads_href_destination_only() {
         let rows = snapshot(&[
             fin_item(
@@ -32980,24 +33224,12 @@ mod tests {
         assert_eq!(pos_record(&rows[3], "acme"), None);
         assert_eq!(pos_record(&rows[4], "acme"), None);
         assert_eq!(pos_record(&rows[5], "acme"), None);
-        assert_eq!(
-            pos_record(&rows[6], "acme"),
-            Some(PosRecord::DayReport("r-1".to_owned(), String::new()))
-        );
-        assert_eq!(
-            pos_record(&rows[7], "acme"),
-            Some(PosRecord::DayReport("r-1".to_owned(), "overview".to_owned()))
-        );
-        assert_eq!(
-            pos_record(&rows[8], "acme"),
-            Some(PosRecord::DayReport("r-1".to_owned(), "overview".to_owned()))
-        );
+        assert_eq!(pos_record(&rows[6], "acme"), None);
+        assert_eq!(pos_record(&rows[7], "acme"), None);
+        assert_eq!(pos_record(&rows[8], "acme"), None);
         assert_eq!(pos_record(&rows[9], "acme"), None);
         assert_eq!(pos_record(&rows[10], "acme"), None);
-        assert_eq!(
-            pos_record(&rows[11], "acme"),
-            Some(PosRecord::DayReport("r-1".to_owned(), "overview".to_owned()))
-        );
+        assert_eq!(pos_record(&rows[11], "acme"), None);
         assert_eq!(pos_record(&rows[12], "acme"), None);
         assert_eq!(pos_record(&rows[13], "acme"), None);
         assert_eq!(pos_record(&rows[14], "acme"), None);
@@ -33034,6 +33266,276 @@ mod tests {
     }
 
     #[test]
+    fn pos_record_reads_report_receipts_only_with_business_date_and_typed_args() {
+        assert!(pos_business_date_ok("2024-02-29"));
+        assert!(!pos_business_date_ok("2026-02-29"));
+        assert!(!pos_business_date_ok("2026-13-01"));
+        assert!(!pos_business_date_ok("2026-1-01"));
+        assert!(!pos_business_date_ok("r-1"));
+        assert!(pos_arg_ok("reg-1"));
+        assert!(pos_arg_ok(&"x".repeat(180)));
+        assert!(!pos_arg_ok(""));
+        assert!(!pos_arg_ok(&"x".repeat(181)));
+        assert!(pos_currency_ok("THB"));
+        assert!(!pos_currency_ok("thb"));
+        assert!(!pos_currency_ok("TH"));
+        let rows = snapshot(&[
+            fin_item(
+                51,
+                "Holdings receipts",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                52,
+                "Holdings receipts bare",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2026-01-01?registerId=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                53,
+                "Holdings record receipts",
+                "pos · day report",
+                Some("/holdings/acme/@record/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                54,
+                "Front desk receipts",
+                "pos · day report",
+                Some("/front/acme/co-acme/pos/branches/main/departments/operations/front-desk/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                55,
+                "Leap receipts",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2024-02-29/overview?registerId=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2024-02-29"),
+            ),
+            fin_item(
+                56,
+                "Encoded key receipts",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2026-01-01/overview?register%49d=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                57,
+                "Extra param receipts",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THB&tab=lines"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                58,
+                "Query section receipts",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2026-01-01?recordSection=overview&registerId=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                59,
+                "Matching section receipts",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2026-01-01/overview?recordSection=overview&registerId=reg-1&shiftId=sh-1&currency=THB"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                60,
+                "Unbound receipts",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THB"),
+                None,
+            ),
+        ]);
+        let receipts = |section: &str| {
+            Some(PosRecord::ReportReceipts(
+                "2026-01-01".to_owned(),
+                section.to_owned(),
+                "reg-1".to_owned(),
+                "sh-1".to_owned(),
+                "THB".to_owned(),
+            ))
+        };
+        assert_eq!(pos_record(&rows[0], "acme"), receipts("overview"));
+        assert_eq!(pos_record(&rows[1], "acme"), receipts(""));
+        assert_eq!(pos_record(&rows[2], "acme"), receipts("overview"));
+        assert_eq!(pos_record(&rows[3], "acme"), receipts("overview"));
+        assert_eq!(
+            pos_record(&rows[4], "acme"),
+            Some(PosRecord::ReportReceipts(
+                "2024-02-29".to_owned(),
+                "overview".to_owned(),
+                "reg-1".to_owned(),
+                "sh-1".to_owned(),
+                "THB".to_owned()
+            ))
+        );
+        assert_eq!(pos_record(&rows[5], "acme"), receipts("overview"));
+        assert_eq!(pos_record(&rows[6], "acme"), receipts("overview"));
+        assert_eq!(pos_record(&rows[7], "acme"), receipts("overview"));
+        assert_eq!(pos_record(&rows[8], "acme"), receipts("overview"));
+        assert_eq!(pos_record(&rows[9], "acme"), receipts("overview"));
+        assert_eq!(pos_record(&rows[0], "other"), None);
+        assert_eq!(pos_record(&rows[0], ""), None);
+        let short = snapshot(&[fin_item(
+            61,
+            "Short date report",
+            "pos · day report",
+            Some("/pos/acme/day-report/2026-01-01?registerId=reg-1&shiftId=sh-1&currency=THB"),
+            Some("2026-01-01"),
+        )]);
+        assert_eq!(
+            pos_record(&short[0], "acme"),
+            Some(PosRecord::DayReport(
+                "2026-01-01".to_owned(),
+                String::new()
+            ))
+        );
+        for (href, source) in [
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?shiftId=sh-1&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=&shiftId=sh-1&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=%20&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&registerId=reg-2&shiftId=sh-1&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THB&currency=USD",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=%zz&shiftId=sh-1&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=thb",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=TH",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THBA",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=T1B",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-02-29/overview?registerId=reg-1&shiftId=sh-1&currency=THB",
+                "2026-02-29",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-04-31/overview?registerId=reg-1&shiftId=sh-1&currency=THB",
+                "2026-04-31",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/r-1/overview?registerId=reg-1&shiftId=sh-1&currency=THB",
+                "r-1",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/dc-1/overview?registerId=reg-1&shiftId=sh-1&currency=THB",
+                "dc-1",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview#registerId=reg-1&shiftId=sh-1&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/front/acme/co-acme/pos/branches/main/departments/operations/front-desk/records/pos_report/2026-01-01/overview",
+                "2026-01-01",
+            ),
+            (
+                "/front/acme/co-acme/pos/branches/main/departments/operations/front-desk/records/pos_report/dc-1/overview?registerId=reg-1&shiftId=sh-1&currency=THB",
+                "dc-1",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?recordSection=history&registerId=reg-1&shiftId=sh-1&currency=THB",
+                "2026-01-01",
+            ),
+            (
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?recordSection=overview&section=overview&registerId=reg-1&shiftId=sh-1&currency=THB",
+                "2026-01-01",
+            ),
+        ] {
+            let rejected = snapshot(&[fin_item(
+                900,
+                "Rejected receipts",
+                "pos · day report",
+                Some(href),
+                Some(source),
+            )]);
+            assert_eq!(pos_record(&rejected[0], "acme"), None, "{href}");
+        }
+        let wide = snapshot(&[fin_item(
+            62,
+            "Wide receipts",
+            "pos · day report",
+            Some(&format!(
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId={}&shiftId=sh-1&currency=THB",
+                "x".repeat(180)
+            )),
+            Some("2026-01-01"),
+        )]);
+        assert_eq!(
+            pos_record(&wide[0], "acme"),
+            Some(PosRecord::ReportReceipts(
+                "2026-01-01".to_owned(),
+                "overview".to_owned(),
+                "x".repeat(180),
+                "sh-1".to_owned(),
+                "THB".to_owned()
+            ))
+        );
+        let too_wide = snapshot(&[fin_item(
+            63,
+            "Too wide receipts",
+            "pos · day report",
+            Some(&format!(
+                "/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId={}&shiftId=sh-1&currency=THB",
+                "x".repeat(181)
+            )),
+            Some("2026-01-01"),
+        )]);
+        assert_eq!(pos_record(&too_wide[0], "acme"), None);
+        let mismatched = snapshot(&[fin_item(
+            64,
+            "Mismatched receipts",
+            "pos · day report",
+            Some("/holdings/acme/pos/records/pos_report/2026-01-01/overview?registerId=reg-1&shiftId=sh-1&currency=THB"),
+            Some("2026-01-02"),
+        )]);
+        assert_eq!(pos_record(&mismatched[0], "acme"), None);
+    }
+
+    #[test]
     fn pos_panel_mounts_front_desk_record_for_typed_selection() {
         let source = include_str!("foundation.rs");
         assert!(source.contains("erpx_pos_product_ui::screens::FrontDeskRecord"));
@@ -33051,11 +33553,15 @@ mod tests {
             "\"pos_initial_stock\"",
             "PosRecord::Receipt(id)",
             "PosRecord::DayReport(id, section)",
+            "PosRecord::ReportReceipts(date, _section, register, shift, currency)",
             "PosRecord::InitialStock(id)",
             "PosTicketView",
+            "PosReportReceiptsView",
         ] {
             assert!(panel.contains(needle), "{needle} must mount in PosPanel");
         }
+        assert!(source.contains("fn pos_receipts("));
+        assert!(source.contains("record-details/pos_report/:id (posReportReceipts)"));
     }
 
     #[test]
