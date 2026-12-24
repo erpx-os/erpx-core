@@ -21602,6 +21602,514 @@ fn recruit_id_trims_and_rejects_empty() {
     assert_eq!(recruit_id(&"x".repeat(201)), None);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecruitLink {
+    Requisition(String, Option<String>),
+    RequisitionPane(String, String),
+    Application(String, Option<String>),
+    ApplicationPane(String, String),
+    Candidate(String, Option<String>),
+    CandidatePane(String, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecruitEntry {
+    Nav,
+    Link(RecruitLink),
+    Unavailable,
+}
+
+fn recruit_clean_id(text: &str) -> Option<String> {
+    (!text.is_empty()
+        && text != "."
+        && !text.contains("..")
+        && text.len() <= 180
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        }))
+    .then(|| text.to_owned())
+}
+
+fn req_section(seg: &str) -> Option<&'static str> {
+    (seg == "overview" && erpx_recruit_product_ui::screens::requisition_record_section_ok(seg))
+        .then_some("overview")
+}
+
+fn app_section(seg: &str) -> Option<&'static str> {
+    (seg == "overview" && erpx_recruit_product_ui::screens::application_record_section_ok(seg))
+        .then_some("overview")
+}
+
+fn cand_section(seg: &str) -> Option<&'static str> {
+    (seg == "overview" && erpx_recruit_product_ui::screens::candidate_record_section_ok(seg))
+        .then_some("overview")
+}
+
+fn recruit_section_query(raw: &str) -> Result<Option<String>, ()> {
+    match supply_record_section_query(raw)? {
+        None => Ok(None),
+        Some(value) if value == "overview" => Ok(Some(value)),
+        Some(_) => Err(()),
+    }
+}
+
+fn recruit_query_ok(raw: &str, path_section: Option<&str>) -> bool {
+    match recruit_section_query(raw) {
+        Ok(None) => true,
+        Ok(Some(queried)) => path_section.is_none() || path_section == Some(queried.as_str()),
+        Err(()) => false,
+    }
+}
+
+fn recruit_scope_ok(parts: &[&str]) -> bool {
+    let parts = match parts.last() {
+        Some(&"@record") => &parts[..parts.len() - 1],
+        _ => parts,
+    };
+    let ok = |part: &str| part.trim() == part && recruit_clean_id(part).is_some();
+    match parts {
+        [] => true,
+        ["branches", id] => ok(id),
+        ["departments", id] => ok(id),
+        ["branches", branch, "departments", department] => ok(branch) && ok(department),
+        _ => false,
+    }
+}
+
+fn recruit_entry(slug: &str, raw: Option<String>) -> RecruitEntry {
+    let Some(raw) = raw else {
+        return RecruitEntry::Nav;
+    };
+    let head = raw.split('#').next().unwrap_or_default();
+    let path = head.split('?').next().unwrap_or_default();
+    if path.starts_with("/holdings/") {
+        return recruit_entry_holding(path, slug, &raw);
+    }
+    if !path.starts_with("/recruit/") {
+        return RecruitEntry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "recruit" && parts[2] == slug {
+        return RecruitEntry::Nav;
+    }
+    if parts.get(2) != Some(&slug) {
+        return RecruitEntry::Nav;
+    }
+    if parts.len() == 6 && parts[0] == "" && parts[1] == "recruit" && parts[2] == slug {
+        let id = parts[4];
+        if id.trim() != id || recruit_clean_id(id).is_none() {
+            return RecruitEntry::Unavailable;
+        }
+        return match parts[3] {
+            "requisition" => match req_section(parts[5]) {
+                Some(section) if recruit_query_ok(&raw, Some(section)) => RecruitEntry::Link(
+                    RecruitLink::Requisition(id.to_owned(), Some(section.to_owned())),
+                ),
+                Some(_) => RecruitEntry::Unavailable,
+                None => RecruitEntry::Nav,
+            },
+            "application" => match app_section(parts[5]) {
+                Some(section) if recruit_query_ok(&raw, Some(section)) => RecruitEntry::Link(
+                    RecruitLink::Application(id.to_owned(), Some(section.to_owned())),
+                ),
+                Some(_) => RecruitEntry::Unavailable,
+                None => RecruitEntry::Nav,
+            },
+            "candidate" => match cand_section(parts[5]) {
+                Some(section) if recruit_query_ok(&raw, Some(section)) => RecruitEntry::Link(
+                    RecruitLink::Candidate(id.to_owned(), Some(section.to_owned())),
+                ),
+                Some(_) => RecruitEntry::Unavailable,
+                None => RecruitEntry::Nav,
+            },
+            _ => RecruitEntry::Nav,
+        };
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "recruit" || parts[2] != slug {
+        return RecruitEntry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || recruit_clean_id(id).is_none() {
+        return RecruitEntry::Unavailable;
+    }
+    match parts[3] {
+        "requisition" if recruit_query_ok(&raw, None) => {
+            RecruitEntry::Link(RecruitLink::Requisition(id.to_owned(), None))
+        }
+        "application" if recruit_query_ok(&raw, None) => {
+            RecruitEntry::Link(RecruitLink::Application(id.to_owned(), None))
+        }
+        "candidate" if recruit_query_ok(&raw, None) => {
+            RecruitEntry::Link(RecruitLink::Candidate(id.to_owned(), None))
+        }
+        "requisition" | "application" | "candidate" => RecruitEntry::Unavailable,
+        _ => RecruitEntry::Nav,
+    }
+}
+
+fn recruit_entry_holding(path: &str, slug: &str, raw: &str) -> RecruitEntry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some(base) = parts
+        .iter()
+        .rposition(|part| *part == "people-organization")
+        .filter(|org| *org >= 3)
+    else {
+        return RecruitEntry::Nav;
+    };
+    if parts.get(base + 1) != Some(&"talent") {
+        return RecruitEntry::Nav;
+    }
+    if !recruit_scope_ok(&parts[3..base]) {
+        return RecruitEntry::Unavailable;
+    }
+    let pane = base > 3 && parts[base - 1] == "@record";
+    if parts.get(base + 2) == Some(&"records") {
+        if parts[2] != slug {
+            return RecruitEntry::Unavailable;
+        }
+        let is_req = parts.get(base + 3) == Some(&"talent_requisition");
+        let is_cand = parts.get(base + 3) == Some(&"talent_candidate");
+        if !is_req && !is_cand {
+            return RecruitEntry::Nav;
+        }
+        if parts.len() <= base + 4 {
+            return RecruitEntry::Nav;
+        }
+        let id = parts[base + 4];
+        if id.trim() != id || recruit_clean_id(id).is_none() {
+            return RecruitEntry::Unavailable;
+        }
+        let section_of = |seg: &str| if is_req { req_section(seg) } else { cand_section(seg) };
+        if parts.len() == base + 5 {
+            return match recruit_section_query(raw) {
+                Ok(Some(_)) => RecruitEntry::Link(if pane {
+                    if is_req {
+                        RecruitLink::RequisitionPane(id.to_owned(), "overview".to_owned())
+                    } else {
+                        RecruitLink::CandidatePane(id.to_owned(), "overview".to_owned())
+                    }
+                } else if is_req {
+                    RecruitLink::Requisition(id.to_owned(), Some("overview".to_owned()))
+                } else {
+                    RecruitLink::Candidate(id.to_owned(), Some("overview".to_owned()))
+                }),
+                Ok(None) => RecruitEntry::Link(if pane {
+                    if is_req {
+                        RecruitLink::RequisitionPane(id.to_owned(), "overview".to_owned())
+                    } else {
+                        RecruitLink::CandidatePane(id.to_owned(), "overview".to_owned())
+                    }
+                } else if is_req {
+                    RecruitLink::Requisition(id.to_owned(), None)
+                } else {
+                    RecruitLink::Candidate(id.to_owned(), None)
+                }),
+                Err(()) => RecruitEntry::Unavailable,
+            };
+        }
+        if parts.len() != base + 6 {
+            return RecruitEntry::Unavailable;
+        }
+        let Some(section) = section_of(parts[base + 5]) else {
+            return RecruitEntry::Unavailable;
+        };
+        if !recruit_query_ok(raw, Some(section)) {
+            return RecruitEntry::Unavailable;
+        }
+        return RecruitEntry::Link(if pane {
+            if is_req {
+                RecruitLink::RequisitionPane(id.to_owned(), section.to_owned())
+            } else {
+                RecruitLink::CandidatePane(id.to_owned(), section.to_owned())
+            }
+        } else if is_req {
+            RecruitLink::Requisition(id.to_owned(), Some(section.to_owned()))
+        } else {
+            RecruitLink::Candidate(id.to_owned(), Some(section.to_owned()))
+        });
+    }
+    if parts.get(base + 2) == Some(&"candidates") {
+        return RecruitEntry::Nav;
+    }
+    if parts.len() < base + 3 {
+        return if parts[2] != slug {
+            RecruitEntry::Unavailable
+        } else {
+            RecruitEntry::Nav
+        };
+    }
+    if parts.len() == base + 3 {
+        return match recruit_section_query(raw) {
+            Ok(Some(queried)) => {
+                if parts[2] != slug {
+                    return RecruitEntry::Unavailable;
+                }
+                let id = parts[base + 2];
+                if id.trim() != id || recruit_clean_id(id).is_none() {
+                    return RecruitEntry::Unavailable;
+                }
+                match app_section(&queried) {
+                    Some(section) if pane => RecruitEntry::Link(RecruitLink::ApplicationPane(
+                        id.to_owned(),
+                        section.to_owned(),
+                    )),
+                    Some(section) => RecruitEntry::Link(RecruitLink::Application(
+                        id.to_owned(),
+                        Some(section.to_owned()),
+                    )),
+                    None => RecruitEntry::Unavailable,
+                }
+            }
+            Ok(None) => {
+                if parts[2] != slug {
+                    RecruitEntry::Unavailable
+                } else {
+                    let id = parts[base + 2];
+                    if id.trim() != id || recruit_clean_id(id).is_none() {
+                        RecruitEntry::Unavailable
+                    } else if pane {
+                        RecruitEntry::Link(RecruitLink::ApplicationPane(
+                            id.to_owned(),
+                            "overview".to_owned(),
+                        ))
+                    } else {
+                        RecruitEntry::Link(RecruitLink::Application(id.to_owned(), None))
+                    }
+                }
+            }
+            Err(()) => RecruitEntry::Unavailable,
+        };
+    }
+    if parts.len() > base + 4 || parts[2] != slug {
+        return RecruitEntry::Unavailable;
+    }
+    let id = parts[base + 2];
+    if id.trim() != id || recruit_clean_id(id).is_none() {
+        return RecruitEntry::Unavailable;
+    }
+    let Some(section) = app_section(parts[base + 3]) else {
+        return RecruitEntry::Unavailable;
+    };
+    if !recruit_query_ok(raw, Some(section)) {
+        return RecruitEntry::Unavailable;
+    }
+    RecruitEntry::Link(if pane {
+        RecruitLink::ApplicationPane(id.to_owned(), section.to_owned())
+    } else {
+        RecruitLink::Application(id.to_owned(), Some(section.to_owned()))
+    })
+}
+
+fn recruit_raw_route() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        setting("ERPX_RECRUIT_ROUTE")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recruit_entry_pane_links_open_named_sections() {
+    assert_eq!(req_section("overview"), Some("overview"));
+    assert_eq!(req_section("history"), None);
+    assert_eq!(app_section("overview"), Some("overview"));
+    assert_eq!(cand_section("overview"), Some("overview"));
+    assert_eq!(recruit_entry("acme", None), RecruitEntry::Nav);
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme".to_owned())),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/requisition/req-1/overview".to_owned())),
+        RecruitEntry::Link(RecruitLink::Requisition(
+            "req-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/application/app-1/overview".to_owned())),
+        RecruitEntry::Link(RecruitLink::Application(
+            "app-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/candidate/cand-1/overview".to_owned())),
+        RecruitEntry::Link(RecruitLink::Candidate(
+            "cand-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/requisition/req-1".to_owned())),
+        RecruitEntry::Link(RecruitLink::Requisition("req-1".to_owned(), None))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/records/talent_requisition/req-1/overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Requisition(
+            "req-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/talent/records/talent_requisition/req-1/overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::RequisitionPane(
+            "req-1".to_owned(),
+            "overview".to_owned()
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/talent/records/talent_requisition/req-1".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::RequisitionPane(
+            "req-1".to_owned(),
+            "overview".to_owned()
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/talent/records/talent_candidate/cand-1/overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::CandidatePane(
+            "cand-1".to_owned(),
+            "overview".to_owned()
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/records/talent_candidate/cand-1?recordSection=overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Candidate(
+            "cand-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/talent/app-1/overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::ApplicationPane(
+            "app-1".to_owned(),
+            "overview".to_owned()
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/app-1".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Application("app-1".to_owned(), None))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/branches/main/@record/people-organization/talent/records/talent_requisition/req-1/overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::RequisitionPane(
+            "req-1".to_owned(),
+            "overview".to_owned()
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/records/talent_requisition/req-1/overview?recordSection=overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Requisition(
+            "req-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/records/talent_requisition/req-1/overview?recordSection=%6fverview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Requisition(
+            "req-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn recruit_entry_fails_closed_on_wrong_section_or_workspace() {
+    for raw in [
+        "/holdings/acme/people-organization/talent/records/talent_requisition/req-1/history",
+        "/holdings/acme/@record/people-organization/talent/records/talent_candidate/cand-1/documents",
+        "/holdings/acme/people-organization/talent/records/talent_requisition/req-1/Overview",
+        "/holdings/acme/people-organization/talent/records/talent_requisition/req-1/overview?recordSection=history",
+        "/holdings/acme/people-organization/talent/records/talent_requisition/req-1/overview?recordSection=overview&recordSection=overview",
+        "/holdings/other/@record/people-organization/talent/records/talent_requisition/req-1/overview",
+        "/holdings/acme/people-organization/talent/records/talent_requisition/has space/overview",
+        "/holdings/acme/people-organization/talent/records/talent_requisition//overview",
+        "/holdings/acme/people-organization/talent/records/talent_requisition/req-1/",
+        "/holdings/acme/people-organization/talent/records/talent_requisition/req-1/overview/extra",
+        "/holdings/acme/people-organization/talent/app-1/history",
+    ] {
+        assert_eq!(
+            recruit_entry("acme", Some(raw.to_owned())),
+            RecruitEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some(format!(
+                "/holdings/acme/people-organization/talent/records/talent_requisition/{}/overview",
+                "x".repeat(181)
+            ))
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/other/requisition/req-1/overview".to_owned())),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/requisition/req-1/history".to_owned())),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/records/talent_requisition".to_owned())
+        ),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/finance/acme/invoices/inv-1/overview".to_owned())),
+        RecruitEntry::Nav
+    );
+}
+
 #[component]
 fn RecRecruitHomeView(port: RecruitPort, slug: String) -> Element {
     erpx_recruit_product_ui::RecruitHome(port.0, slug)
@@ -21658,17 +22166,114 @@ fn RecCandidateRecordPaneView(port: RecruitPort, slug: String, id: String) -> El
 }
 
 #[component]
+fn RecRequisitionRecordSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::RequisitionRecordSection(port.0, slug, id, section)
+}
+
+#[component]
+fn RecApplicationRecordSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::ApplicationRecordSection(port.0, slug, id, section)
+}
+
+#[component]
+fn RecCandidateRecordSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::CandidateRecordSection(port.0, slug, id, section)
+}
+
+#[component]
+fn RecRequisitionRecordPaneSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::RequisitionRecordPaneSection(port.0, slug, id, section)
+}
+
+#[component]
+fn RecApplicationRecordPaneSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::ApplicationRecordPaneSection(port.0, slug, id, section)
+}
+
+#[component]
+fn RecCandidateRecordPaneSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::CandidateRecordPaneSection(port.0, slug, id, section)
+}
+
+#[component]
 fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
+    let entry = recruit_entry(&slug, recruit_raw_route());
+    let linked_screen = match &entry {
+        RecruitEntry::Link(RecruitLink::Requisition(..)) => RecruitScreen::Requisition,
+        RecruitEntry::Link(RecruitLink::RequisitionPane(..)) => RecruitScreen::RequisitionPane,
+        RecruitEntry::Link(RecruitLink::Application(..)) => RecruitScreen::Application,
+        RecruitEntry::Link(RecruitLink::ApplicationPane(..)) => RecruitScreen::ApplicationPane,
+        RecruitEntry::Link(RecruitLink::Candidate(..)) => RecruitScreen::Candidate,
+        RecruitEntry::Link(RecruitLink::CandidatePane(..)) => RecruitScreen::CandidatePane,
+        RecruitEntry::Nav | RecruitEntry::Unavailable => RecruitScreen::Home,
+    };
+    let linked_req = match &entry {
+        RecruitEntry::Link(RecruitLink::Requisition(id, _)) => Some(id.clone()),
+        RecruitEntry::Link(RecruitLink::RequisitionPane(id, _)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_req_section = match &entry {
+        RecruitEntry::Link(RecruitLink::Requisition(_, section)) => section.clone(),
+        RecruitEntry::Link(RecruitLink::RequisitionPane(_, section)) => Some(section.clone()),
+        _ => None,
+    };
+    let linked_app = match &entry {
+        RecruitEntry::Link(RecruitLink::Application(id, _)) => Some(id.clone()),
+        RecruitEntry::Link(RecruitLink::ApplicationPane(id, _)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_app_section = match &entry {
+        RecruitEntry::Link(RecruitLink::Application(_, section)) => section.clone(),
+        RecruitEntry::Link(RecruitLink::ApplicationPane(_, section)) => Some(section.clone()),
+        _ => None,
+    };
+    let linked_cand = match &entry {
+        RecruitEntry::Link(RecruitLink::Candidate(id, _)) => Some(id.clone()),
+        RecruitEntry::Link(RecruitLink::CandidatePane(id, _)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_cand_section = match &entry {
+        RecruitEntry::Link(RecruitLink::Candidate(_, section)) => section.clone(),
+        RecruitEntry::Link(RecruitLink::CandidatePane(_, section)) => Some(section.clone()),
+        _ => None,
+    };
     let port = port.0.clone();
-    let mut screen = use_signal(|| RecruitScreen::Home);
-    let mut req_text = use_signal(String::new);
-    let mut req_id = use_signal(|| None::<String>);
-    let mut app_text = use_signal(String::new);
-    let mut app_id = use_signal(|| None::<String>);
-    let mut cand_text = use_signal(String::new);
-    let mut cand_id = use_signal(|| None::<String>);
+    let mut screen = use_signal(|| linked_screen);
+    let mut req_text = use_signal(|| linked_req.clone().unwrap_or_default());
+    let mut req_id = use_signal(|| linked_req.clone());
+    let mut req_section = use_signal(|| linked_req_section.clone());
+    let mut app_text = use_signal(|| linked_app.clone().unwrap_or_default());
+    let mut app_id = use_signal(|| linked_app.clone());
+    let mut app_section = use_signal(|| linked_app_section.clone());
+    let mut cand_text = use_signal(|| linked_cand.clone().unwrap_or_default());
+    let mut cand_id = use_signal(|| linked_cand.clone());
+    let mut cand_section = use_signal(|| linked_cand_section.clone());
     let mut priv_text = use_signal(String::new);
     let mut priv_id = use_signal(|| None::<String>);
+    let mut seen_slug = use_signal(|| slug.clone());
+    let mut seen_entry = use_signal(|| entry.clone());
+    if *seen_slug.read() != slug || *seen_entry.read() != entry {
+        seen_slug.set(slug.clone());
+        seen_entry.set(entry.clone());
+        screen.set(linked_screen);
+        req_text.set(linked_req.clone().unwrap_or_default());
+        req_id.set(linked_req.clone());
+        req_section.set(linked_req_section.clone());
+        app_text.set(linked_app.clone().unwrap_or_default());
+        app_id.set(linked_app.clone());
+        app_section.set(linked_app_section.clone());
+        cand_text.set(linked_cand.clone().unwrap_or_default());
+        cand_id.set(linked_cand.clone());
+        cand_section.set(linked_cand_section.clone());
+    }
+    if entry == RecruitEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Recruit record link unavailable",
+                h2 { class: "fx-h2", "Record link unavailable" }
+                p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+            }
+        };
+    }
     let now = *screen.read();
     let req_value = req_text.read().clone();
     let app_value = app_text.read().clone();
@@ -21677,6 +22282,9 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
     let req = req_id.read().clone();
     let app = app_id.read().clone();
     let cand = cand_id.read().clone();
+    let req_section_value = req_section.read().clone();
+    let app_section_value = app_section.read().clone();
+    let cand_section_value = cand_section.read().clone();
     let priv_id_value = priv_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Recruit",
@@ -21791,13 +22399,20 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: recruit_id(&req_value).is_none(),
-                            onclick: move |_| req_id.set(recruit_id(&req_text.read())),
+                            onclick: move |_| {
+                                req_id.set(recruit_id(&req_text.read()));
+                                req_section.set(None);
+                            },
                             "Open requisition"
                         }
                     }
                     if let Some(id) = &req {
                         div { key: "rec-requisition-{id}",
-                            RecRequisitionRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            if let Some(section) = &req_section_value {
+                                RecRequisitionRecordSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecRequisitionRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a requisition ID to open the requisition." }
@@ -21823,13 +22438,20 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: recruit_id(&app_value).is_none(),
-                            onclick: move |_| app_id.set(recruit_id(&app_text.read())),
+                            onclick: move |_| {
+                                app_id.set(recruit_id(&app_text.read()));
+                                app_section.set(None);
+                            },
                             "Open application"
                         }
                     }
                     if let Some(id) = &app {
                         div { key: "rec-application-{id}",
-                            RecApplicationRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            if let Some(section) = &app_section_value {
+                                RecApplicationRecordSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecApplicationRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an application ID to open the application." }
@@ -21849,13 +22471,20 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: recruit_id(&cand_value).is_none(),
-                            onclick: move |_| cand_id.set(recruit_id(&cand_text.read())),
+                            onclick: move |_| {
+                                cand_id.set(recruit_id(&cand_text.read()));
+                                cand_section.set(None);
+                            },
                             "Open candidate"
                         }
                     }
                     if let Some(id) = &cand {
                         div { key: "rec-candidate-{id}",
-                            RecCandidateRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            if let Some(section) = &cand_section_value {
+                                RecCandidateRecordSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecCandidateRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a candidate ID to open the candidate." }
@@ -21901,13 +22530,20 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: recruit_id(&req_value).is_none(),
-                            onclick: move |_| req_id.set(recruit_id(&req_text.read())),
+                            onclick: move |_| {
+                                req_id.set(recruit_id(&req_text.read()));
+                                req_section.set(None);
+                            },
                             "Open requisition"
                         }
                     }
                     if let Some(id) = &req {
                         div { key: "rec-requisition-pane-{id}",
-                            RecRequisitionRecordPaneView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            if let Some(section) = &req_section_value {
+                                RecRequisitionRecordPaneSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecRequisitionRecordPaneView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a requisition ID to open the requisition record pane." }
@@ -21927,13 +22563,20 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: recruit_id(&app_value).is_none(),
-                            onclick: move |_| app_id.set(recruit_id(&app_text.read())),
+                            onclick: move |_| {
+                                app_id.set(recruit_id(&app_text.read()));
+                                app_section.set(None);
+                            },
                             "Open application"
                         }
                     }
                     if let Some(id) = &app {
                         div { key: "rec-application-pane-{id}",
-                            RecApplicationRecordPaneView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            if let Some(section) = &app_section_value {
+                                RecApplicationRecordPaneSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecApplicationRecordPaneView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an application ID to open the application record pane." }
@@ -21953,13 +22596,20 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: recruit_id(&cand_value).is_none(),
-                            onclick: move |_| cand_id.set(recruit_id(&cand_text.read())),
+                            onclick: move |_| {
+                                cand_id.set(recruit_id(&cand_text.read()));
+                                cand_section.set(None);
+                            },
                             "Open candidate"
                         }
                     }
                     if let Some(id) = &cand {
                         div { key: "rec-candidate-pane-{id}",
-                            RecCandidateRecordPaneView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            if let Some(section) = &cand_section_value {
+                                RecCandidateRecordPaneSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecCandidateRecordPaneView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a candidate ID to open the candidate record pane." }
