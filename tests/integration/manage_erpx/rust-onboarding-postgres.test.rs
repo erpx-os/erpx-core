@@ -49,7 +49,10 @@ async fn create_lease(track: MigrationTrack, max_connections: u32) -> Lease {
         .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
     let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
     assert_eq!(admin_options.get_host(), "127.0.0.1");
-    assert_eq!(admin_options.get_port(), 5432);
+    assert!(
+        matches!(admin_options.get_port(), 5432 | 49152),
+        "only the shared or ERPX macOS development PostgreSQL port is authorized"
+    );
     assert_eq!(admin_options.get_database(), Some("postgres"));
     assert_eq!(admin_options.get_username(), "erpx_test_admin");
     let mut admin = PgConnection::connect_with(&admin_options)
@@ -109,7 +112,52 @@ async fn create_lease(track: MigrationTrack, max_connections: u32) -> Lease {
     }
 }
 
-async fn release(lease: Lease) {
+struct CleanErr {
+    id: String,
+    code: Option<String>,
+    stage: &'static str,
+}
+
+impl CleanErr {
+    fn new(name: &str, code: Option<String>, stage: &'static str) -> Self {
+        Self {
+            id: db_id(name),
+            code,
+            stage,
+        }
+    }
+
+    fn diagnostic(&self) -> String {
+        format!(
+            "test database cleanup failed id={} sqlstate={} stage={}",
+            self.id,
+            self.code.as_deref().unwrap_or("none"),
+            self.stage
+        )
+    }
+}
+
+fn db_id(name: &str) -> String {
+    name.strip_prefix("erpx_dev_rust_")
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| "invalid".to_owned())
+}
+
+fn code_of(error: &sqlx::Error) -> Option<String> {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .as_deref()
+        .map(str::to_owned)
+}
+
+async fn release(lease: Lease) -> Result<(), CleanErr> {
     let Lease {
         name,
         lease,
@@ -118,50 +166,89 @@ async fn release(lease: Lease) {
         ..
     } = lease;
     pool.close().await;
-    let ownership = sqlx::query(
+    let ownership = match sqlx::query(
         "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
     )
     .bind(&name)
     .fetch_one(&mut admin)
     .await
-    .unwrap();
-    assert!(name.starts_with("erpx_dev_rust_"));
-    assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
-    assert_eq!(ownership.get::<String, _>("lease"), lease);
-    for attempt in 0..30 {
+    {
+        Ok(row) => row,
+        Err(error) => return Err(CleanErr::new(&name, code_of(&error), "ownership")),
+    };
+    if !name.starts_with("erpx_dev_rust_")
+        || ownership.get::<Option<String>, _>("owner").as_deref() != Some("erpx_test_admin")
+        || ownership.get::<Option<String>, _>("lease").as_deref() != Some(lease.as_str())
+    {
+        return Err(CleanErr::new(&name, None, "validation"));
+    }
+    let mut attempt = 0;
+    loop {
         match sqlx::query(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
             .execute(&mut admin)
             .await
         {
-            Ok(_) => break,
+            Ok(_) => return Ok(()),
             Err(error)
                 if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55006")
                     && attempt < 29 =>
             {
-                std::thread::sleep(Duration::from_millis(100))
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(error) => panic!(
-                "owned test database cleanup failed (SQLSTATE {:?})",
-                error.as_database_error().and_then(|e| e.code())
-            ),
+            Err(error) => return Err(CleanErr::new(&name, code_of(&error), "drop")),
+        }
+    }
+}
+
+fn finish_test(result: Result<(), tokio::task::JoinError>, failures: Vec<CleanErr>) {
+    if failures.is_empty() {
+        match result {
+            Ok(()) => {}
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => panic!("native database test was cancelled"),
+        }
+        return;
+    }
+    let diagnostic = failures
+        .iter()
+        .map(|failure| failure.diagnostic())
+        .collect::<Vec<_>>()
+        .join("; ");
+    match result {
+        Ok(()) => panic!("{diagnostic}"),
+        Err(error) => {
+            eprintln!("{diagnostic}");
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            panic!("native database test was cancelled");
         }
     }
 }
 
 async fn leased_database<F, Fut>(test: F, track: MigrationTrack)
 where
-    F: FnOnce(DatabasePool) -> Fut,
-    Fut: Future<Output = ()>,
+    F: FnOnce(DatabasePool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
 {
     let lease = create_lease(track, 2).await;
-    test(lease.pool.clone()).await;
-    release(lease).await;
+    let pool = lease.pool.clone();
+    let result = tokio::spawn(async move { test(pool).await }).await;
+    let mut failures = Vec::new();
+    let lease_name = lease.name.clone();
+    match tokio::spawn(release(lease)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => failures.push(error),
+        Err(_) => failures.push(CleanErr::new(&lease_name, None, "cleanup")),
+    }
+    finish_test(result, failures);
 }
 
 async fn control_database<F, Fut>(test: F)
 where
-    F: FnOnce(DatabasePool) -> Fut,
-    Fut: Future<Output = ()>,
+    F: FnOnce(DatabasePool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
 {
     leased_database(test, MigrationTrack::Control).await
 }
@@ -171,14 +258,41 @@ where
 /// both baseline tracks.
 async fn onboarding_databases<F, Fut>(test: F)
 where
-    F: FnOnce(DatabasePool, DatabasePool) -> Fut,
-    Fut: Future<Output = ()>,
+    F: FnOnce(DatabasePool, DatabasePool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
 {
     let control = create_lease(MigrationTrack::Control, 2).await;
-    let holding = create_lease(MigrationTrack::HoldingWrite, 2).await;
-    test(control.pool.clone(), holding.pool.clone()).await;
-    release(holding).await;
-    release(control).await;
+    let holding = match tokio::spawn(create_lease(MigrationTrack::HoldingWrite, 2)).await {
+        Ok(holding) => holding,
+        Err(error) => {
+            let lease_name = control.name.clone();
+            let mut failures = Vec::new();
+            match tokio::spawn(release(control)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(failure)) => failures.push(failure),
+                Err(_) => failures.push(CleanErr::new(&lease_name, None, "cleanup")),
+            }
+            finish_test(Err(error), failures);
+            unreachable!()
+        }
+    };
+    let control_pool = control.pool.clone();
+    let holding_pool = holding.pool.clone();
+    let result = tokio::spawn(async move { test(control_pool, holding_pool).await }).await;
+    let mut failures = Vec::new();
+    let holding_name = holding.name.clone();
+    match tokio::spawn(release(holding)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => failures.push(error),
+        Err(_) => failures.push(CleanErr::new(&holding_name, None, "cleanup")),
+    }
+    let control_name = control.name.clone();
+    match tokio::spawn(release(control)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => failures.push(error),
+        Err(_) => failures.push(CleanErr::new(&control_name, None, "cleanup")),
+    }
+    finish_test(result, failures);
 }
 
 fn actor(user_id: &str) -> OnboardingActor {
@@ -433,7 +547,8 @@ async fn beta_policy_authority_boundary_checks_canonical_source_and_unit() {
 use erpx_manage_erpx_server::public::onboarding_command::{
     OnboardingCommandActor, OnboardingCommandLimits, OnboardingCommandReceipt,
     OnboardingCommandResource, OnboardingCommandState, OnboardingReservation,
-    PgOnboardingBootstrap, PgOnboardingControl, activate_onboarding, onboard_company,
+    OnboardingSlotFacts, PgOnboardingBootstrap, PgOnboardingControl, activate_onboarding,
+    onboard_company,
     provision_onboarding, reserve_onboarding,
 };
 
@@ -835,6 +950,86 @@ WHERE holding_id='h001'",
             .await,
             1
         );
+
+        let other_actor = OnboardingCommandActor {
+            user_id: UserId::new("other").unwrap(),
+            display_name: "Other".into(),
+            email: "other@example.test".into(),
+            email_verified: true,
+        };
+        let denied = command(&control, &holding, &other_actor, "Acme Company", "Main", "acme")
+            .await
+            .unwrap_err();
+        match denied {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.kind, FailureKind::Conflict);
+                assert_eq!(error.code, "SLUG_UNAVAILABLE");
+            }
+            _ => panic!("a different user must not replay the owner receipt"),
+        }
+        let owner_slot = OnboardingSlotFacts {
+            holding_id: "h001".into(),
+            slug: "acme".into(),
+            company_name: "Acme Company".into(),
+            branch_name: "Main".into(),
+            state: erpx_manage_erpx_server::public::onboarding::CompanySlotState::Active,
+        };
+        let mut holding_tx = holding.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *holding_tx)
+            .await
+            .unwrap();
+        let denied = {
+            let mut repository = PgOnboardingBootstrap::new(&mut holding_tx);
+            provision_onboarding(
+                &other_actor,
+                &owner_slot,
+                command_limits(),
+                1_700_000_000_000,
+                &mut repository,
+            )
+            .await
+        };
+        holding_tx.rollback().await.unwrap();
+        match denied.unwrap_err() {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.kind, FailureKind::Conflict);
+                assert_eq!(error.code, "ONBOARDING_REPLAY_CONFLICT");
+            }
+            _ => panic!("a different user must not replay the stored receipt"),
+        }
+        assert_eq!(
+            scalar_i64(&holding, "SELECT count(*) FROM command_receipts").await,
+            1
+        );
+        assert_eq!(
+            scalar_i64(&holding, "SELECT count(*) FROM audit_events").await,
+            1
+        );
+        assert_eq!(
+            scalar_i64(&holding, "SELECT count(*) FROM outbox_events").await,
+            1
+        );
+        assert_eq!(
+            scalar_i64(
+                &holding,
+                "SELECT count(*) FROM company_provisioning_events WHERE company_id='company-h001'"
+            )
+            .await,
+            2
+        );
+        assert_eq!(
+            scalar_i64(
+                &control,
+                "SELECT count(*) FROM beta_slots WHERE owner_user_id='other'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            scalar_i64(&control, "SELECT count(*) FROM beta_waitlist").await,
+            0
+        );
     }));
 }
 
@@ -1060,4 +1255,32 @@ fn onboarding_command_requires_a_verified_actor_and_serializable_transactions() 
             0
         );
     }));
+}
+
+#[test]
+fn cleanup_diagnostic_keeps_only_opaque_id_code_and_stage() {
+    let err = CleanErr::new("erpx_dev_rust_aaa111", Some("55006".to_owned()), "drop");
+    assert_eq!(
+        err.diagnostic(),
+        "test database cleanup failed id=aaa111 sqlstate=55006 stage=drop"
+    );
+    let err = CleanErr::new("erpx_dev_rust_ABC", None, "validation");
+    assert_eq!(
+        err.diagnostic(),
+        "test database cleanup failed id=invalid sqlstate=none stage=validation"
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "test database cleanup failed id=aaa111 sqlstate=55006 stage=drop; test database cleanup failed id=bbb222 sqlstate=none stage=validation"
+)]
+fn cleanup_failures_all_reported_when_test_passes() {
+    finish_test(
+        Ok(()),
+        vec![
+            CleanErr::new("erpx_dev_rust_aaa111", Some("55006".to_owned()), "drop"),
+            CleanErr::new("erpx_dev_rust_bbb222", None, "validation"),
+        ],
+    );
 }
