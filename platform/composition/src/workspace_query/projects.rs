@@ -19,6 +19,8 @@ pub struct ProjectsAuthority {
     pub branch_id: Option<String>,
     pub department_id: Option<String>,
     pub org_wide: bool,
+    pub session_id: String,
+    pub roles: Vec<String>,
     pub assignment_id: String,
     pub assignment_version: i64,
     pub assignment_scope: WorkScopeKind,
@@ -35,7 +37,8 @@ pub trait ProjectsAuthorityPort: Send + Sync {
 }
 
 pub struct PgProjectsAuthority {
-    authority: ProjectsAuthority,
+    authority: Option<ProjectsAuthority>,
+    denied: Option<BusinessError>,
 }
 
 fn authority_from_trusted(
@@ -55,6 +58,8 @@ fn authority_from_trusted(
         branch_id: trusted.branch_id,
         department_id: trusted.department_id,
         org_wide: trusted.org_wide,
+        session_id: trusted.session_id,
+        roles: trusted.roles.into_iter().collect(),
         assignment_id: trusted.assignment_id,
         assignment_version: trusted.assignment_version,
         assignment_scope: trusted.assignment_scope,
@@ -68,18 +73,35 @@ fn authority_from_trusted(
 }
 
 impl PgProjectsAuthority {
+    fn from_trusted(trusted: TrustedActor, modules: &[String]) -> Self {
+        match authority_from_trusted(trusted, modules.to_vec()) {
+            Ok(authority) => Self {
+                authority: Some(authority),
+                denied: None,
+            },
+            Err(error) => Self {
+                authority: None,
+                denied: Some(error),
+            },
+        }
+    }
+
     pub fn from_context(current: &AuthorizedWorkContext) -> Result<Self, BusinessError> {
         let trusted = TrustedActor::from_context(current)?;
-        Ok(Self {
-            authority: authority_from_trusted(trusted, current.modules().to_vec())?,
-        })
+        Ok(Self::from_trusted(trusted, current.modules()))
     }
 }
 
 impl ProjectsAuthorityPort for PgProjectsAuthority {
     fn authority<'a>(&'a self, _admitted: &'a Admitted) -> Fut<'a, ProjectsAuthority> {
         let authority = self.authority.clone();
-        Box::pin(async move { Ok(authority) })
+        let denied = self.denied.clone();
+        Box::pin(async move {
+            if let Some(error) = denied {
+                return Err(error);
+            }
+            authority.ok_or_else(owner_down)
+        })
     }
 }
 
@@ -102,6 +124,8 @@ const FIELDS: &[&str] = &[
     "is_owner",
     "can_write",
 ];
+
+const MAX_OWNER_ROWS: usize = (MAX_OFFSET + MAX_LIMIT) as usize;
 
 struct RepoRef<'a>(&'a dyn ProjectReadRepository);
 
@@ -152,9 +176,65 @@ fn project_val(row: &ProjectRow, field: &str) -> Result<Val, BusinessError> {
     })
 }
 
+fn filter_ok(filter: &Filter) -> bool {
+    if !valid_field(&filter.field) || filter.values.iter().any(|value| !value.valid()) {
+        return false;
+    }
+    match filter.op {
+        Op::Eq => filter.values.len() == 1,
+        Op::Gt | Op::Ge | Op::Lt | Op::Le => {
+            filter.values.len() == 1 && filter.values.iter().all(Val::ordered)
+        }
+        Op::In => {
+            !filter.values.is_empty()
+                && filter.values.len() <= MAX_IN
+                && filter.values.iter().all(|value| *value != Val::Null)
+                && filter
+                    .values
+                    .windows(2)
+                    .all(|pair| pair[0].same_kind(&pair[1]))
+        }
+    }
+}
+
+fn value_matches(filter: &Filter, value: &Val) -> bool {
+    match filter.op {
+        Op::Eq => filter.values.len() == 1 && &filter.values[0] == value,
+        Op::In => filter.values.contains(value),
+        Op::Gt | Op::Ge | Op::Lt | Op::Le => {
+            let Some(expected) = filter.values.first() else {
+                return false;
+            };
+            let ordering = match (value, expected) {
+                (Val::Int(left), Val::Int(right)) => left.cmp(right),
+                (Val::Text(left), Val::Text(right)) => left.cmp(right),
+                _ => return false,
+            };
+            match filter.op {
+                Op::Gt => ordering == std::cmp::Ordering::Greater,
+                Op::Ge => ordering != std::cmp::Ordering::Less,
+                Op::Lt => ordering == std::cmp::Ordering::Less,
+                _ => ordering != std::cmp::Ordering::Greater,
+            }
+        }
+    }
+}
+
 fn row_in_scope(row: &ProjectRow, admitted: &Admitted) -> bool {
+    if admitted
+        .branch_id
+        .as_deref()
+        .is_some_and(|branch| row.branch_id.as_deref() != Some(branch))
+    {
+        return false;
+    }
+    if admitted.department_id.as_deref().is_some_and(|department| {
+        row.department_id.as_deref() != Some(department)
+    }) {
+        return false;
+    }
     match admitted.assignment_scope {
-        WorkScopeKind::Holding => true,
+        WorkScopeKind::Holding => admitted.org_wide,
         WorkScopeKind::Branch => {
             row.branch_id.is_some() && row.branch_id == admitted.branch_id
         }
@@ -242,22 +322,43 @@ impl OwnerQuery for ProjectsOwnerQuery {
                     .department_id
                     .as_deref()
                     .is_some_and(|value| !valid_id(value))
+                || admitted.roles.is_empty()
                 || admitted.roles.len() > MAX_ROLES
                 || admitted.roles.iter().any(|role| !valid_id(role))
             {
                 return Err(invalid());
             }
             super::assignment::validate_assignment(admitted)?;
+            if admitted.assignment_scope == WorkScopeKind::Holding
+                && (admitted.branch_id.is_some() || admitted.department_id.is_some())
+            {
+                return Err(record_denied());
+            }
             if admitted.agg.is_some() {
                 return Err(agg_denied());
             }
-            if !admitted.filters.is_empty() || !admitted.sorts.is_empty() {
+            let sort_ok = admitted.sorts.is_empty()
+                || (admitted.sorts.len() == 1
+                    && admitted.sorts[0].field == "updated_at"
+                    && admitted.sorts[0].descending
+                    && admitted
+                        .fields
+                        .iter()
+                        .any(|plan| plan.field == "updated_at"));
+            if !sort_ok
+                || admitted.filters.len() > MAX_FILTERS
+                || admitted.filters.iter().any(|filter| !filter_ok(filter))
+            {
                 return Err(invalid());
             }
             if admitted
                 .fields
                 .iter()
                 .any(|plan| !FIELDS.contains(&plan.field.as_str()))
+                || admitted
+                    .filters
+                    .iter()
+                    .any(|filter| !FIELDS.contains(&filter.field.as_str()))
             {
                 return Err(field_denied());
             }
@@ -268,6 +369,16 @@ impl OwnerQuery for ProjectsOwnerQuery {
                 || authority.branch_id != admitted.branch_id
                 || authority.department_id != admitted.department_id
                 || authority.org_wide != admitted.org_wide
+                || authority.session_id != admitted.session_id
+                || authority.roles.len() != admitted.roles.len()
+                || admitted
+                    .roles
+                    .iter()
+                    .any(|role| !authority.roles.contains(role))
+                || authority
+                    .roles
+                    .iter()
+                    .any(|role| !admitted.roles.contains(role))
                 || authority.assignment_id != admitted.assignment_id
                 || authority.assignment_version != admitted.assignment_version
                 || authority.assignment_scope != admitted.assignment_scope
@@ -305,9 +416,31 @@ impl OwnerQuery for ProjectsOwnerQuery {
             {
                 return Err(record_denied());
             }
-            let visible: Vec<&ProjectRow> = rows
+            if rows.len() > MAX_OWNER_ROWS {
+                return Err(owner_down());
+            }
+            let mut visible: Vec<&ProjectRow> = rows
                 .iter()
                 .filter(|row| row_in_scope(row, admitted))
+                .collect();
+            let mut ids: BTreeSet<&str> = BTreeSet::new();
+            if visible.iter().any(|row| !ids.insert(row.id.as_str())) {
+                return Err(owner_down());
+            }
+            visible.sort_by(|left, right| {
+                right
+                    .updated_at
+                    .cmp(&left.updated_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            let visible: Vec<&ProjectRow> = visible
+                .into_iter()
+                .filter(|row| {
+                    admitted.filters.iter().all(|filter| {
+                        project_val(row, &filter.field)
+                            .is_ok_and(|value| value_matches(filter, &value))
+                    })
+                })
                 .collect();
             let mut out = Vec::new();
             for row in visible
@@ -354,6 +487,8 @@ mod tests {
             branch_id: None,
             department_id: None,
             org_wide: true,
+            session_id: "session-1".to_owned(),
+            roles: vec!["role-1".to_owned()],
             assignment_id: "assignment-1".to_owned(),
             assignment_version: 1,
             assignment_scope: WorkScopeKind::Holding,
@@ -536,7 +671,7 @@ mod tests {
         let OwnerReply::Rows(rows) = block_on(owner.query(&admitted)).unwrap() else {
             panic!("rows expected");
         };
-        assert_eq!(rows[0]["id"], Val::Text("project-1".to_owned()));
+        assert_eq!(rows[0]["id"], Val::Text("project-3".to_owned()));
         assert_eq!(rows[0]["is_owner"], Val::Bool(true));
         assert_eq!(rows[0]["can_write"], Val::Bool(true));
     }
@@ -769,23 +904,13 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_field_filter_sort_agg_and_stale_revision_fail_closed() {
+    fn unsupported_field_sort_agg_and_stale_revision_fail_closed() {
         let (owner, calls) = owner(
             vec![project("project-1", "user-1", "Alpha", 10)],
             authority(),
         );
         let error = block_on(owner.query(&admitted(vec![("secret", false)]))).unwrap_err();
         assert_eq!(code(error), "WORKSPACE_QUERY_FIELD_DENIED");
-        let mut filtered = admitted(vec![("id", false)]);
-        filtered.filters = vec![Filter {
-            field: "id".to_owned(),
-            op: Op::Eq,
-            values: vec![Val::Text("project-1".to_owned())],
-        }];
-        assert_eq!(
-            code(block_on(owner.query(&filtered)).unwrap_err()),
-            "WORKSPACE_QUERY_INVALID"
-        );
         let mut sorted = admitted(vec![("id", false)]);
         sorted.sorts = vec![Sort {
             field: "id".to_owned(),
@@ -821,6 +946,95 @@ mod tests {
     }
 
     #[test]
+    fn filters_apply_before_pagination() {
+        let mut oldest = project("project-1", "user-1", "Alpha", 10);
+        oldest.branch_id = Some("branch-1".to_owned());
+        let mut foreign = project("project-2", "user-1", "Beta", 20);
+        foreign.branch_id = Some("branch-2".to_owned());
+        let mut newest = project("project-3", "user-1", "Gamma", 30);
+        newest.branch_id = Some("branch-1".to_owned());
+        let (owner, calls) = owner(vec![oldest, foreign, newest], authority());
+        let mut filtered = admitted(vec![("id", false)]);
+        filtered.filters = vec![Filter {
+            field: "branch_id".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("branch-1".to_owned())],
+        }];
+        filtered.limit = 1;
+        filtered.offset = 1;
+        let OwnerReply::Rows(rows) = block_on(owner.query(&filtered)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("project-1".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut unknown = admitted(vec![("id", false)]);
+        unknown.filters = vec![Filter {
+            field: "secret".to_owned(),
+            op: Op::Eq,
+            values: vec![Val::Text("x".to_owned())],
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&unknown)).unwrap_err()),
+            "WORKSPACE_QUERY_FIELD_DENIED"
+        );
+        let mut malformed = admitted(vec![("id", false)]);
+        malformed.filters = vec![Filter {
+            field: "branch_id".to_owned(),
+            op: Op::Eq,
+            values: vec![
+                Val::Text("branch-1".to_owned()),
+                Val::Text("branch-2".to_owned()),
+            ],
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&malformed)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn updated_at_descending_sort_matches_owner_order() {
+        let (owner, calls) = owner(
+            vec![
+                project("project-1", "user-1", "Alpha", 10),
+                project("project-2", "user-1", "Beta", 20),
+            ],
+            authority(),
+        );
+        let mut sorted = admitted(vec![("id", false), ("updated_at", false)]);
+        sorted.sorts = vec![Sort {
+            field: "updated_at".to_owned(),
+            descending: true,
+        }];
+        sorted.limit = 1;
+        let OwnerReply::Rows(rows) = block_on(owner.query(&sorted)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows[0]["id"], Val::Text("project-2".to_owned()));
+        let mut ascending = admitted(vec![("id", false), ("updated_at", false)]);
+        ascending.sorts = vec![Sort {
+            field: "updated_at".to_owned(),
+            descending: false,
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&ascending)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut unprojected = admitted(vec![("id", false)]);
+        unprojected.sorts = vec![Sort {
+            field: "updated_at".to_owned(),
+            descending: true,
+        }];
+        assert_eq!(
+            code(block_on(owner.query(&unprojected)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn branch_scoped_member_sees_project_without_owner_proof() {
         let mut branch_authority = authority();
         branch_authority.branch_id = Some("branch-1".to_owned());
@@ -847,12 +1061,116 @@ mod tests {
             panic!("rows expected");
         };
         assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], Val::Text("project-2".to_owned()));
+        assert_eq!(rows[0]["is_owner"], Val::Bool(false));
+        assert_eq!(rows[0]["can_write"], Val::Bool(false));
+        assert_eq!(rows[1]["id"], Val::Text("project-1".to_owned()));
+        assert_eq!(rows[1]["is_owner"], Val::Bool(true));
+        assert_eq!(rows[1]["can_write"], Val::Bool(true));
+    }
+
+    #[test]
+    fn holding_with_branch_or_department_denied_before_repository() {
+        let mut branch_authority = authority();
+        branch_authority.branch_id = Some("branch-1".to_owned());
+        let (owner, calls) = owner(
+            vec![project("project-1", "user-1", "Alpha", 10)],
+            branch_authority,
+        );
+        let mut holding_branch = admitted(vec![("id", false)]);
+        holding_branch.branch_id = Some("branch-1".to_owned());
+        assert_eq!(
+            code(block_on(owner.query(&holding_branch)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut department_authority = authority();
+        department_authority.department_id = Some("department-1".to_owned());
+        let (owner, calls) = self::owner(
+            vec![project("project-1", "user-1", "Alpha", 10)],
+            department_authority,
+        );
+        let mut holding_department = admitted(vec![("id", false)]);
+        holding_department.department_id = Some("department-1".to_owned());
+        assert_eq!(
+            code(block_on(owner.query(&holding_department)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (owner, calls) = self::owner(
+            vec![project("project-1", "user-1", "Alpha", 10)],
+            authority(),
+        );
+        let OwnerReply::Rows(rows) = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn branch_and_department_dimensions_filter_together() {
+        let mut in_scope = project("project-1", "user-1", "Alpha", 10);
+        in_scope.branch_id = Some("branch-1".to_owned());
+        in_scope.department_id = Some("department-1".to_owned());
+        let mut other_department = project("project-2", "user-1", "Beta", 20);
+        other_department.branch_id = Some("branch-1".to_owned());
+        other_department.department_id = Some("department-2".to_owned());
+        let mut null_department = project("project-3", "user-1", "Gamma", 30);
+        null_department.branch_id = Some("branch-1".to_owned());
+        let mut other_branch = project("project-4", "user-1", "Delta", 40);
+        other_branch.branch_id = Some("branch-2".to_owned());
+        other_branch.department_id = Some("department-1".to_owned());
+        let mut branch_authority = authority();
+        branch_authority.branch_id = Some("branch-1".to_owned());
+        branch_authority.department_id = Some("department-1".to_owned());
+        branch_authority.org_wide = false;
+        branch_authority.assignment_scope = WorkScopeKind::Branch;
+        branch_authority.assignment_scope_node_id = Some("branch-1".to_owned());
+        let (owner, _) = owner(
+            vec![
+                in_scope.clone(),
+                other_department,
+                null_department.clone(),
+                other_branch,
+            ],
+            branch_authority,
+        );
+        let mut branched = admitted(vec![("id", false)]);
+        branched.branch_id = Some("branch-1".to_owned());
+        branched.department_id = Some("department-1".to_owned());
+        branched.org_wide = false;
+        branched.assignment_scope = WorkScopeKind::Branch;
+        branched.assignment_scope_node_id = Some("branch-1".to_owned());
+        let OwnerReply::Rows(rows) = block_on(owner.query(&branched)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["id"], Val::Text("project-1".to_owned()));
-        assert_eq!(rows[0]["is_owner"], Val::Bool(true));
-        assert_eq!(rows[0]["can_write"], Val::Bool(true));
-        assert_eq!(rows[1]["id"], Val::Text("project-2".to_owned()));
-        assert_eq!(rows[1]["is_owner"], Val::Bool(false));
-        assert_eq!(rows[1]["can_write"], Val::Bool(false));
+        let mut null_branch = project("project-5", "user-1", "Epsilon", 50);
+        null_branch.department_id = Some("department-1".to_owned());
+        let mut department_authority = authority();
+        department_authority.branch_id = Some("branch-1".to_owned());
+        department_authority.department_id = Some("department-1".to_owned());
+        department_authority.org_wide = false;
+        department_authority.assignment_scope = WorkScopeKind::Department;
+        department_authority.assignment_scope_node_id = Some("department-1".to_owned());
+        let (owner, _) = self::owner(
+            vec![in_scope, null_department, null_branch],
+            department_authority,
+        );
+        let mut departmented = admitted(vec![("id", false)]);
+        departmented.branch_id = Some("branch-1".to_owned());
+        departmented.department_id = Some("department-1".to_owned());
+        departmented.org_wide = false;
+        departmented.assignment_scope = WorkScopeKind::Department;
+        departmented.assignment_scope_node_id = Some("department-1".to_owned());
+        let OwnerReply::Rows(rows) = block_on(owner.query(&departmented)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("project-1".to_owned()));
     }
 
     fn trusted(permissions: &[&str]) -> TrustedActor {
@@ -913,7 +1231,188 @@ mod tests {
         assert!(writer.can_write_records);
         assert_eq!(writer.user_id, "user-1");
         assert_eq!(writer.company_id, "company-1");
+        assert_eq!(writer.session_id, "session-1");
+        assert_eq!(writer.roles, vec!["role-1".to_owned()]);
         assert_eq!(writer.identity_version, 1);
+    }
+
+    #[test]
+    fn missing_read_or_module_registers_denied_authority() {
+        let denied = PgProjectsAuthority::from_trusted(
+            trusted(&[RECORDS_WRITE_PERMISSION]),
+            &[PROJECTS_MODULE.to_owned()],
+        );
+        assert_eq!(
+            code(block_on(denied.authority(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let denied = PgProjectsAuthority::from_trusted(
+            trusted(&[RECORDS_READ_PERMISSION]),
+            &["other".to_owned()],
+        );
+        assert_eq!(
+            code(block_on(denied.authority(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let allowed = PgProjectsAuthority::from_trusted(
+            trusted(&[RECORDS_READ_PERMISSION, RECORDS_WRITE_PERMISSION]),
+            &[PROJECTS_MODULE.to_owned()],
+        );
+        let derived = block_on(allowed.authority(&admitted(vec![("id", false)]))).unwrap();
+        assert_eq!(derived.user_id, "user-1");
+        assert_eq!(derived.session_id, "session-1");
+        assert!(derived.can_write_records);
+    }
+
+    #[test]
+    fn denied_pg_authority_fails_before_repository() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = ProjectsOwnerQuery::new(
+            Arc::new(FakeRepository {
+                rows: vec![project("project-1", "user-1", "Alpha", 10)],
+                calls: calls.clone(),
+            }),
+            Arc::new(PgProjectsAuthority::from_trusted(
+                trusted(&[RECORDS_WRITE_PERMISSION]),
+                &[PROJECTS_MODULE.to_owned()],
+            )),
+        );
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn role_or_session_drift_denied_before_repository() {
+        let (owner, calls) = owner(
+            vec![project("project-1", "user-1", "Alpha", 10)],
+            authority(),
+        );
+        let mut wrong_role = admitted(vec![("id", false)]);
+        wrong_role.roles = vec!["role-2".to_owned()];
+        assert_eq!(
+            code(block_on(owner.query(&wrong_role)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let mut no_role = admitted(vec![("id", false)]);
+        no_role.roles.clear();
+        assert_eq!(
+            code(block_on(owner.query(&no_role)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut session_authority = authority();
+        session_authority.session_id = "session-2".to_owned();
+        let (session_owner, session_calls) = self::owner(
+            vec![project("project-1", "user-1", "Alpha", 10)],
+            session_authority,
+        );
+        assert_eq!(
+            code(block_on(session_owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(session_calls.load(Ordering::SeqCst), 0);
+        let mut role_authority = authority();
+        role_authority.roles = vec!["role-2".to_owned()];
+        let (role_owner, role_calls) = self::owner(
+            vec![project("project-1", "user-1", "Alpha", 10)],
+            role_authority,
+        );
+        assert_eq!(
+            code(block_on(role_owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(role_calls.load(Ordering::SeqCst), 0);
+        let OwnerReply::Rows(rows) = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap()
+        else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("project-1".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn paginated_requery_requires_exact_roles() {
+        let mut multi = authority();
+        multi.roles = vec!["role-1".to_owned(), "role-2".to_owned()];
+        let (owner, calls) = owner(
+            vec![
+                project("project-1", "user-1", "Alpha", 10),
+                project("project-2", "user-1", "Beta", 20),
+            ],
+            multi,
+        );
+        let mut duplicate = admitted(vec![("id", false)]);
+        duplicate.limit = 1;
+        duplicate.offset = 1;
+        duplicate.roles = vec!["role-1".to_owned(), "role-1".to_owned()];
+        assert_eq!(
+            code(block_on(owner.query(&duplicate)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut exact = admitted(vec![("id", false)]);
+        exact.limit = 1;
+        exact.offset = 1;
+        exact.roles = vec!["role-2".to_owned(), "role-1".to_owned()];
+        let OwnerReply::Rows(rows) = block_on(owner.query(&exact)).unwrap() else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("project-1".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn tied_updated_at_pages_are_deterministic() {
+        let (owner, _) = owner(
+            vec![
+                project("project-c", "user-1", "Gamma", 10),
+                project("project-a", "user-1", "Alpha", 10),
+                project("project-d", "user-1", "Delta", 20),
+                project("project-b", "user-1", "Beta", 10),
+            ],
+            authority(),
+        );
+        for (offset, id) in [
+            (0u32, "project-d"),
+            (1, "project-a"),
+            (2, "project-b"),
+            (3, "project-c"),
+        ] {
+            let mut page = admitted(vec![("id", false)]);
+            page.limit = 1;
+            page.offset = offset;
+            let OwnerReply::Rows(rows) = block_on(owner.query(&page)).unwrap() else {
+                panic!("rows expected");
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["id"], Val::Text(id.to_owned()));
+        }
+    }
+
+    #[test]
+    fn duplicate_or_oversized_owner_rows_fail_closed() {
+        let (owner, _) = owner(
+            vec![
+                project("project-1", "user-1", "Alpha", 10),
+                project("project-1", "user-1", "Copy", 20),
+            ],
+            authority(),
+        );
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
+        let oversized: Vec<ProjectRow> = (0..=MAX_OWNER_ROWS)
+            .map(|index| project(&format!("project-{index}"), "user-1", "Alpha", index as i64))
+            .collect();
+        let (owner, _) = self::owner(oversized, authority());
+        assert_eq!(
+            code(block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err()),
+            "WORKSPACE_QUERY_OWNER_UNAVAILABLE"
+        );
     }
 
     #[test]
