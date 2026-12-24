@@ -4850,12 +4850,12 @@ fn check_local_web_bundle_dir(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+const LOCAL_WEB_BUNDLE_PREFIXES: [&str; 2] = ["blitz", "dom"];
+
 struct LocalWebBundleFormsState {
     dir: std::path::PathBuf,
     hosts: Vec<(String, String)>,
 }
-
-const LOCAL_WEB_BUNDLE_PREFIXES: [&str; 2] = ["blitz", "dom"];
 
 fn local_web_bundle_router(
     root: std::path::PathBuf,
@@ -4901,6 +4901,10 @@ fn local_web_bundle_router(
         .route(
             "/forms/{holding}/{form}",
             axum::routing::get(local_web_bundle_forms_file),
+        )
+        .route(
+            "/forms/{form}",
+            axum::routing::get(local_web_bundle_forms_short_file),
         )
         .with_state(Arc::new(LocalWebBundleFormsState {
             dir: (*dom_dir).clone(),
@@ -4957,6 +4961,18 @@ async fn local_web_bundle_forms_file(
     axum::extract::Path((holding, form)): axum::extract::Path<(String, String)>,
 ) -> Response {
     if local_web_bundle_forms_entry(&holding, &form) {
+        local_web_bundle_serve(&state.dir, "").await
+    } else {
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
+    }
+}
+
+async fn local_web_bundle_forms_short_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(form): axum::extract::Path<String>,
+) -> Response {
+    if local_web_bundle_forms_short_entry(&state.hosts, &headers, &form) {
         local_web_bundle_serve(&state.dir, "").await
     } else {
         (StatusCode::NOT_FOUND, "Not Found").into_response()
@@ -5058,6 +5074,31 @@ fn local_web_bundle_pms_segment(segment: &str) -> bool {
         && !segment.contains('/')
         && !segment.contains('\\')
         && !segment.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+fn local_web_bundle_forms_short_entry(
+    hosts: &[(String, String)],
+    headers: &axum::http::HeaderMap,
+    form: &str,
+) -> bool {
+    let mut values = headers.get_all(header::HOST).iter();
+    let host = match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    };
+    let Some(host) = host else {
+        return false;
+    };
+    let mut slugs = hosts
+        .iter()
+        .filter(|(registered, _)| registered.as_str() == host)
+        .map(|(_, slug)| slug.as_str());
+    let Some(slug) = slugs.next() else {
+        return false;
+    };
+    slugs.all(|other| other == slug)
+        && local_web_bundle_forms_entry(slug, form)
+        && !hosts.iter().any(|(_, registered)| registered == form)
 }
 
 fn local_web_bundle_forms_entry(holding: &str, form: &str) -> bool {
@@ -44653,33 +44694,6 @@ mod local_web_bundle_tests {
         (status, content_type, String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    async fn get_with_hosts(
-        router: &Router,
-        uri: &str,
-        hosts: &[&str],
-    ) -> (StatusCode, String, String) {
-        let mut builder = axum::http::Request::builder().uri(uri);
-        for host in hosts {
-            builder = builder.header("host", *host);
-        }
-        let response = router
-            .clone()
-            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let content_type = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, content_type, String::from_utf8_lossy(&bytes).into_owned())
-    }
-
     async fn cache_control(router: &Router, uri: &str) -> (StatusCode, String) {
         let response = router
             .clone()
@@ -44795,6 +44809,94 @@ mod local_web_bundle_tests {
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/forms/acme/form-1")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    async fn get_with_hosts(
+        router: &Router,
+        uri: &str,
+        hosts: &[&str],
+    ) -> (StatusCode, String, String) {
+        let mut builder = axum::http::Request::builder().uri(uri);
+        for host in hosts {
+            builder = builder.header("host", *host);
+        }
+        let response = router
+            .clone()
+            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, content_type, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn local_web_bundle_serves_short_forms_document_only_on_exact_registered_host() {
+        let root = bundle_root();
+        let hosts: Vec<(String, String)> = [
+            ("acme.jesadakorn.com", "acme"),
+            ("northstar.jesadakorn.com", "northstar"),
+            ("amb.example.test", "acme"),
+            ("amb.example.test", "northstar"),
+        ]
+        .iter()
+        .map(|(host, slug)| (host.to_string(), slug.to_string()))
+        .collect();
+        let router = local_web_bundle_router(root.clone(), &hosts).unwrap();
+        for (uri, host) in [
+            ("/forms/contact", "acme.jesadakorn.com"),
+            ("/forms/contact?renderer=self", "acme.jesadakorn.com"),
+            ("/forms/form.2:3", "northstar.jesadakorn.com"),
+        ] {
+            let (status, content_type, body) = get_with_hosts(&router, uri, &[host]).await;
+            assert_eq!(status, StatusCode::OK, "{uri} {host}");
+            assert!(content_type.starts_with("text/html"), "{uri} {host} {content_type}");
+            assert!(body.contains("dom index"), "{uri} {host} {body}");
+        }
+        let (status, _, body) = get(&router, "/forms/acme/form-1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        for (uri, present) in [
+            ("/forms/contact", vec![]),
+            ("/forms/contact", vec!["unknown.example.test"]),
+            ("/forms/contact", vec!["ACME.jesadakorn.com"]),
+            ("/forms/contact", vec!["acme.jesadakorn.com:443"]),
+            (
+                "/forms/contact",
+                vec!["acme.jesadakorn.com", "northstar.jesadakorn.com"],
+            ),
+            ("/forms/contact", vec!["amb.example.test"]),
+            ("/forms/acme", vec!["acme.jesadakorn.com"]),
+            ("/forms/northstar", vec!["acme.jesadakorn.com"]),
+            ("/forms/%2e%2e", vec!["acme.jesadakorn.com"]),
+            ("/forms/form%201", vec!["acme.jesadakorn.com"]),
+            ("/forms/contact/", vec!["acme.jesadakorn.com"]),
+            ("/forms/contact/extra", vec!["acme.jesadakorn.com"]),
+        ] {
+            let (status, _, _) = get_with_hosts(&router, uri, &present).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {present:?}");
+        }
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/forms/contact")
+                    .header("host", "acme.jesadakorn.com")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
