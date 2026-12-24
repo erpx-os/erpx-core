@@ -496,6 +496,85 @@ async fn apps_live_post_comment_reaction_round_trip_and_denied_writes() {
         .unwrap();
         assert_eq!(reactions, 1);
 
+        sqlx::query("UPDATE social_posts SET company_id='foreign-company' WHERE id=$1")
+            .bind(&post_id)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let (status, feed) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/feed",
+            hdrs(&reviewer, "finance-fixture-b", "3", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{feed}");
+        assert!(!feed_has(&feed, &post_id), "{feed}");
+
+        let mut fc = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("apps-live-foreign-comment"),
+        );
+        json_headers(&mut fc);
+        let (status, foreign_comment) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/feed/{post_id}/comments"),
+            fc,
+            Some(serde_json::json!({"body": "Foreign comment"}).to_string()),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_comment}");
+
+        let mut fr = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("apps-live-foreign-reaction"),
+        );
+        json_headers(&mut fr);
+        let (status, foreign_reaction) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/feed/{post_id}/reactions"),
+            fr,
+            Some(serde_json::json!({"active": true}).to_string()),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_reaction}");
+
+        let foreign_counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM social_comments WHERE post_id=$1),\
+             (SELECT count(*)::bigint FROM social_reactions WHERE post_id=$1),\
+             (SELECT count(*)::bigint FROM social_posts WHERE id=$1 AND company_id='foreign-company')",
+        )
+        .bind(&post_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_counts, (1, 1, 1));
+
+        let foreign_row: (String, String) =
+            sqlx::query_as("SELECT company_id,state FROM social_posts WHERE id=$1")
+                .bind(&post_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            foreign_row,
+            ("foreign-company".into(), "published".into())
+        );
+
+        sqlx::query("UPDATE social_posts SET company_id='company' WHERE id=$1")
+            .bind(&post_id)
+            .execute(pool)
+            .await
+            .unwrap();
+
         grant(
             &p,
             3,
