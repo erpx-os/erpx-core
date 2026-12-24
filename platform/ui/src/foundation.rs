@@ -1209,33 +1209,166 @@ enum SalesRecord {
     Price(String),
     Followup(String),
     Notes(String),
+    Listing(String),
+    Campaign(String, String),
+    Lead(String),
+    Party(String),
+    CustomerIdentityReviews,
+    Services,
+}
+
+fn sales_query_part(href: &str, key: &str) -> Result<Option<String>, ()> {
+    let bare = href.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return Ok(None);
+    };
+    let mut found = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        if pct_decode(raw_key).ok_or(())? != key {
+            continue;
+        }
+        if found.is_some() {
+            return Err(());
+        }
+        let spaced = raw_value.replace('+', " ");
+        found = Some(pct_decode(&spaced).ok_or(())?);
+    }
+    Ok(found)
+}
+
+fn campaign_source(href: &str) -> Option<String> {
+    if !overview_query_ok(href) {
+        return None;
+    }
+    let source = sales_query_part(href, "source").ok()??;
+    if source.is_empty() || source.chars().count() > 180 || source.chars().any(char::is_control) {
+        return None;
+    }
+    Some(source)
+}
+
+fn overview_query_ok(href: &str) -> bool {
+    let bare = href.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return true;
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let Some(key) = pct_decode(raw_key) else {
+            return false;
+        };
+        if key != "recordSection" && key != "section" {
+            continue;
+        }
+        if section.is_some() {
+            return false;
+        }
+        let Some(value) = pct_decode(raw_value) else {
+            return false;
+        };
+        if value != "overview" {
+            return false;
+        }
+        section = Some(value);
+    }
+    true
 }
 
 fn sales_record(row: &Row) -> Option<SalesRecord> {
     let href = row.href.as_deref()?;
     let path = href.split(['?', '#']).next().unwrap_or_default();
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    let (kind, id) = match parts.as_slice() {
+    let (kind, raw) = match parts.as_slice() {
         ["commerce", "orders", id, "notes"] => (0, *id),
         ["commerce", "orders", id] => (1, *id),
         ["customer-followups", id] => (2, *id),
-        ["customers-sales", "sales", "documents", "quote", id] => (3, *id),
-        ["customers-sales", "sales", "documents", "sales", id] => (1, *id),
+        ["customers-sales", "sales", "documents", "quote", id]
+        | ["customers-sales", "sales", "documents", "quote", id, "overview"] => (3, *id),
+        ["customers-sales", "sales", "documents", "sales", id]
+        | ["customers-sales", "sales", "documents", "sales", id, "overview"] => (1, *id),
         ["customers-sales", "sales", "pricing", "records", "price_list", id] => (4, *id),
+        ["customers-sales", "ecommerce", "records", "ecommerce_listing", id]
+        | ["customers-sales", "ecommerce", "records", "ecommerce_listing", id, "overview"]
+        | ["record-details", "ecommerce_listing", id] => (5, *id),
+        ["record-details", "marketing_campaign_sources", id]
+        | ["customers-sales", "marketing", "records", "marketing_campaign_sources", id]
+        | ["customers-sales", "marketing", "records", "marketing_campaign_sources", id, "overview"] => (6, *id),
+        ["customers-sales", "sales", "pipeline", id]
+        | ["customers-sales", "sales", "pipeline", id, "overview"]
+        | ["crm", id]
+        | ["crm", id, "overview"] => (7, *id),
+        ["customers-sales", "customers", "records", "party", id]
+        | ["customers-sales", "customers", "records", "party", id, "overview"]
+        | ["record-details", "party", id]
+        | ["record-details", "party", id, "overview"] => (8, *id),
+        ["customers-sales", "customers", "reviews", "identity"] => (9, ""),
+        ["customers-sales", "sales", "settings", "services"] => (10, ""),
         _ => return None,
     };
-    if !record_id_ok(id) {
+    if kind == 9 || kind == 10 {
+        if !overview_query_ok(href) {
+            return None;
+        }
+        return Some(if kind == 9 {
+            SalesRecord::CustomerIdentityReviews
+        } else {
+            SalesRecord::Services
+        });
+    }
+    let id = pct_decode(raw)?;
+    if !record_id_ok(&id) || id.contains('/') {
         return None;
     }
-    if row.source_id.as_deref().is_some_and(|source| source != id) {
+    let act = kind == 7
+        && href
+            .split_once('#')
+            .is_some_and(|(_, fragment)| fragment == "crm-activities");
+    if !act && row.source_id.as_deref().is_some_and(|source| source != id.as_str()) {
         return None;
     }
     Some(match kind {
-        0 => SalesRecord::Notes(id.to_owned()),
-        1 => SalesRecord::Order(id.to_owned()),
-        2 => SalesRecord::Followup(id.to_owned()),
-        3 => SalesRecord::Quote(id.to_owned()),
-        _ => SalesRecord::Price(id.to_owned()),
+        0 => SalesRecord::Notes(id),
+        1 => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Order(id)
+        }
+        2 => SalesRecord::Followup(id),
+        3 => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Quote(id)
+        }
+        4 => SalesRecord::Price(id),
+        5 => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Listing(id)
+        }
+        6 => SalesRecord::Campaign(id, campaign_source(href)?),
+        7 => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Lead(id)
+        }
+        _ => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Party(id)
+        }
     })
 }
 
@@ -5199,6 +5332,7 @@ enum SalesScreen {
     Customers,
     Returns,
     Settlement,
+    CustomerIdentityReviews,
 }
 
 fn sales_id(text: &str) -> Option<String> {
@@ -5230,6 +5364,27 @@ fn QuoteRecordView(port: SalesPort, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn SalesQuoteRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::screens::SalesQuoteRecord(port.0, slug, id, "overview".to_owned())
+}
+
+#[component]
+fn EcommerceListingRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::EcommerceListingRecord(port.0, slug, id)
+}
+
+#[component]
+fn CampaignSourcesRecordView(port: SalesPort, slug: String, id: String, source: String) -> Element {
+    erpx_sales_product_ui::screens::SalesCampaignSourcesRecord(
+        port.0,
+        slug,
+        id,
+        source,
+        "overview".to_owned(),
+    )
+}
+
+#[component]
 fn OrderListView(port: SalesPort, slug: String) -> Element {
     erpx_sales_product_ui::OrderList(port.0, slug)
 }
@@ -5237,6 +5392,11 @@ fn OrderListView(port: SalesPort, slug: String) -> Element {
 #[component]
 fn OrderRecordView(port: SalesPort, slug: String, id: String) -> Element {
     erpx_sales_product_ui::OrderRecord(port.0, slug, id)
+}
+
+#[component]
+fn SalesOrderRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::screens::SalesOrderRecord(port.0, slug, id, "overview".to_owned())
 }
 
 #[component]
@@ -5315,6 +5475,16 @@ fn SalesCustomersView(port: SalesPort, slug: String) -> Element {
 }
 
 #[component]
+fn SalesCustomerRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::SalesCustomerRecord(port.0, slug, id, "overview".to_owned())
+}
+
+#[component]
+fn SalesCustomerIdentityReviewsView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::screens::SalesCustomerIdentityReviews(port.0, slug)
+}
+
+#[component]
 fn SalesReturnsView(port: SalesPort, slug: String) -> Element {
     erpx_sales_product_ui::SalesReturns(port.0, slug)
 }
@@ -5325,7 +5495,7 @@ fn InvoiceSettlementView(port: SalesPort, slug: String) -> Element {
 }
 
 #[component]
-fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Element {
+fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesRecord>) -> Element {
     let mut screen = use_signal(|| SalesScreen::Home);
     let mut quote_text = use_signal(String::new);
     let mut quote_id = use_signal(|| None::<String>);
@@ -5533,6 +5703,14 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open invoice settlement",
                     onclick: move |_| screen.set(SalesScreen::Settlement),
                     span { class: "fx-tile-label", "Invoice settlement" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == SalesScreen::CustomerIdentityReviews { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::CustomerIdentityReviews { "true" } else { "false" },
+                    aria_label: "Open customer identity reviews",
+                    onclick: move |_| screen.set(SalesScreen::CustomerIdentityReviews),
+                    span { class: "fx-tile-label", "Customer identity reviews" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
@@ -5764,16 +5942,19 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                 SalesScreen::Settlement => rsx! {
                     InvoiceSettlementView { port: port.clone(), slug: slug.clone() }
                 },
+                SalesScreen::CustomerIdentityReviews => rsx! {
+                    SalesCustomerIdentityReviewsView { port: port.clone(), slug: slug.clone() }
+                },
             }
             match &record {
                 Some(SalesRecord::Quote(id)) if !(now == SalesScreen::Quote && quote.as_ref() == Some(id)) => rsx! {
                     div { key: "sales-record-quote-{slug}-{id}",
-                        QuoteRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        SalesQuoteRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 },
                 Some(SalesRecord::Order(id)) if !(now == SalesScreen::Order && order.as_ref() == Some(id)) => rsx! {
                     div { key: "sales-record-order-{slug}-{id}",
-                        OrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        SalesOrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 },
                 Some(SalesRecord::Price(id)) if !(now == SalesScreen::Price && price.as_ref() == Some(id)) => rsx! {
@@ -5789,6 +5970,36 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                 Some(SalesRecord::Notes(id)) if !(now == SalesScreen::Notes && notes.as_ref() == Some(id)) => rsx! {
                     div { key: "sales-record-notes-{slug}-{id}",
                         DocumentNotesView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(SalesRecord::Listing(id)) => rsx! {
+                    div { key: "sales-record-listing-{slug}-{id}",
+                        EcommerceListingRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(SalesRecord::Campaign(id, source)) => rsx! {
+                    div { key: "sales-record-campaign-{slug}-{id}-{source}",
+                        CampaignSourcesRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), source: source.clone() }
+                    }
+                },
+                Some(SalesRecord::Lead(id)) => rsx! {
+                    div { key: "sales-record-lead-{slug}-{id}",
+                        LeadRecordView { port: crm.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(SalesRecord::Party(id)) => rsx! {
+                    div { key: "sales-record-party-{slug}-{id}",
+                        SalesCustomerRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(SalesRecord::CustomerIdentityReviews) if now != SalesScreen::CustomerIdentityReviews => rsx! {
+                    div { key: "sales-record-customer-identity-reviews-{slug}",
+                        SalesCustomerIdentityReviewsView { port: port.clone(), slug: slug.clone() }
+                    }
+                },
+                Some(SalesRecord::Services) if now != SalesScreen::Services => rsx! {
+                    div { key: "sales-record-services-{slug}",
+                        ServiceCatalogueView { port: port.clone(), slug: slug.clone() }
                     }
                 },
                 _ => rsx! {},
@@ -9785,37 +9996,6 @@ fn mfg_id_trims_and_rejects_empty() {
     assert_eq!(mfg_id("  s1  "), Some("s1".to_owned()));
     assert_eq!(mfg_id(""), None);
     assert_eq!(mfg_id("   "), None);
-}
-
-fn overview_query_ok(href: &str) -> bool {
-    let bare = href.split('#').next().unwrap_or_default();
-    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
-        return true;
-    };
-    let mut section = None;
-    for pair in query.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
-        let Some(key) = pct_decode(raw_key) else {
-            return false;
-        };
-        if key != "recordSection" && key != "section" {
-            continue;
-        }
-        if section.is_some() {
-            return false;
-        }
-        let Some(value) = pct_decode(raw_value) else {
-            return false;
-        };
-        if value != "overview" {
-            return false;
-        }
-        section = Some(value);
-    }
-    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30801,7 +30981,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if sales_on {
                     div { key: "sales-{mount_stamp}",
-                        SalesPanel { port: sales.clone(), slug: panel_slug.clone(), record: active_sales_record.clone() }
+                        SalesPanel { port: sales.clone(), crm: crm.clone(), slug: panel_slug.clone(), record: active_sales_record.clone() }
                     }
                 }
                 if assets_on {
@@ -37108,6 +37288,261 @@ mod tests {
     }
 
     #[test]
+    fn sales_record_wires_customer_identity_reviews_bare_only() {
+        let rows = snapshot(&[
+            fin_item(1, "Identity reviews", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity"), None),
+            fin_item(2, "Identity reviews sourced", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity"), Some("rev-1")),
+            fin_item(3, "Identity reviews legacy query", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity?view=reviews&review=identity"), None),
+            fin_item(4, "Identity reviews overview query", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity?recordSection=overview"), None),
+            fin_item(5, "Identity review record", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity/rev-1"), Some("rev-1")),
+            fin_item(6, "Identity review overview", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity/rev-1/overview"), Some("rev-1")),
+            fin_item(7, "Identity bare overview", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity/overview"), None),
+            fin_item(8, "Identity record slot", "sales · identity reviews", Some("/@record/customers-sales/customers/reviews/identity"), None),
+            fin_item(9, "Identity holding record slot", "sales · identity reviews", Some("/holdings/acme/@record/customers-sales/customers/reviews/identity"), None),
+            fin_item(10, "Identity bad section", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity?recordSection=history"), None),
+            fin_item(11, "Identity dup section", "sales · identity reviews", Some("/customers-sales/customers/reviews/identity?recordSection=overview&section=overview"), None),
+            fin_item(12, "Identity doubled prefix", "sales · identity reviews", Some("/customers-sales/customers-sales/customers/reviews/identity"), None),
+        ]);
+        for row in &rows[..4] {
+            assert_eq!(
+                sales_record(row),
+                Some(SalesRecord::CustomerIdentityReviews),
+                "{}",
+                row.title
+            );
+        }
+        for row in &rows[4..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_services_bare_only() {
+        let rows = snapshot(&[
+            fin_item(1, "Services", "sales · services", Some("/customers-sales/sales/settings/services"), None),
+            fin_item(2, "Services sourced", "sales · services", Some("/customers-sales/sales/settings/services"), Some("svc-1")),
+            fin_item(3, "Services overview query", "sales · services", Some("/customers-sales/sales/settings/services?recordSection=overview"), None),
+            fin_item(4, "Service record", "sales · services", Some("/customers-sales/sales/settings/services/svc-1"), Some("svc-1")),
+            fin_item(5, "Service overview", "sales · services", Some("/customers-sales/sales/settings/services/svc-1/overview"), Some("svc-1")),
+            fin_item(6, "Services bare overview", "sales · services", Some("/customers-sales/sales/settings/services/overview"), None),
+            fin_item(7, "Services record slot", "sales · services", Some("/@record/customers-sales/sales/settings/services"), None),
+            fin_item(8, "Services holding record slot", "sales · services", Some("/holdings/acme/@record/customers-sales/sales/settings/services"), None),
+            fin_item(9, "Services bad section", "sales · services", Some("/customers-sales/sales/settings/services?recordSection=history"), None),
+            fin_item(10, "Services dup section", "sales · services", Some("/customers-sales/sales/settings/services?recordSection=overview&section=overview"), None),
+            fin_item(11, "Services doubled prefix", "sales · services", Some("/customers-sales/customers-sales/sales/settings/services"), None),
+        ]);
+        for row in &rows[..3] {
+            assert_eq!(sales_record(row), Some(SalesRecord::Services), "{}", row.title);
+        }
+        for row in &rows[3..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_quote_overview_only() {
+        let rows = snapshot(&[
+            fin_item(1, "Quote", "sales · quote", Some("/customers-sales/sales/documents/quote/q1"), Some("q1")),
+            fin_item(2, "Quote overview", "sales · quote", Some("/customers-sales/sales/documents/quote/q1/overview"), Some("q1")),
+            fin_item(3, "Quote overview query", "sales · quote", Some("/customers-sales/sales/documents/quote/q1/overview?recordSection=overview"), Some("q1")),
+            fin_item(4, "Quote section alias", "sales · quote", Some("/customers-sales/sales/documents/quote/q1?section=overview"), Some("q1")),
+            fin_item(5, "Quote history", "sales · quote", Some("/customers-sales/sales/documents/quote/q1/history"), Some("q1")),
+            fin_item(6, "Quote notes", "sales · quote", Some("/customers-sales/sales/documents/quote/q1/notes"), Some("q1")),
+            fin_item(7, "Quote bad section", "sales · quote", Some("/customers-sales/sales/documents/quote/q1?recordSection=history"), Some("q1")),
+            fin_item(8, "Quote dup section", "sales · quote", Some("/customers-sales/sales/documents/quote/q1?recordSection=overview&section=overview"), Some("q1")),
+            fin_item(9, "Quote mismatch", "sales · quote", Some("/customers-sales/sales/documents/quote/q1/overview"), Some("q9")),
+            fin_item(10, "Quote overview extra", "sales · quote", Some("/customers-sales/sales/documents/quote/q1/overview/extra"), Some("q1")),
+        ]);
+        for row in &rows[..4] {
+            assert_eq!(
+                sales_record(row),
+                Some(SalesRecord::Quote(row.source_id.clone().unwrap())),
+                "{}",
+                row.title
+            );
+        }
+        for row in &rows[4..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_campaign_canonical_records_exactly() {
+        let rows = snapshot(&[
+            fin_item(1, "Campaign canonical", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-1?source=form"), Some("camp-1")),
+            fin_item(2, "Campaign canonical overview", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-2/overview?source=paid%20ads"), Some("camp-2")),
+            fin_item(3, "Campaign canonical plus", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-2?source=paid+ads"), Some("camp-2")),
+            fin_item(4, "Campaign canonical no source", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-1"), Some("camp-1")),
+            fin_item(5, "Campaign canonical empty source", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-1?source="), Some("camp-1")),
+            fin_item(6, "Campaign canonical bad section", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-1?source=form&recordSection=history"), Some("camp-1")),
+            fin_item(7, "Campaign canonical mismatch", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-9/overview?source=form"), Some("camp-1")),
+            fin_item(8, "Campaign canonical history", "sales · campaign", Some("/customers-sales/marketing/records/marketing_campaign_sources/camp-1/history?source=form"), Some("camp-1")),
+            fin_item(9, "Campaign nav form", "sales · campaign", Some("/customers-sales/marketing/camp-1?source=form"), Some("camp-1")),
+        ]);
+        assert_eq!(sales_record(&rows[0]), Some(SalesRecord::Campaign("camp-1".to_owned(), "form".to_owned())));
+        assert_eq!(sales_record(&rows[1]), Some(SalesRecord::Campaign("camp-2".to_owned(), "paid ads".to_owned())));
+        assert_eq!(sales_record(&rows[2]), Some(SalesRecord::Campaign("camp-2".to_owned(), "paid ads".to_owned())));
+        for row in &rows[3..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_order_overview_only() {
+        let rows = snapshot(&[
+            fin_item(1, "Order overview", "sales · order", Some("/customers-sales/sales/documents/sales/o2/overview"), Some("o2")),
+            fin_item(2, "Order overview query", "sales · order", Some("/customers-sales/sales/documents/sales/o2/overview?recordSection=overview"), Some("o2")),
+            fin_item(3, "Order bare section query", "sales · order", Some("/customers-sales/sales/documents/sales/o2?recordSection=overview"), Some("o2")),
+            fin_item(4, "Commerce order section query", "sales · order", Some("/commerce/orders/o1?section=overview"), Some("o1")),
+            fin_item(5, "Order history path", "sales · order", Some("/customers-sales/sales/documents/sales/o2/history"), Some("o2")),
+            fin_item(6, "Order overview extra", "sales · order", Some("/customers-sales/sales/documents/sales/o2/overview/extra"), Some("o2")),
+            fin_item(7, "Order bad section", "sales · order", Some("/customers-sales/sales/documents/sales/o2/overview?recordSection=history"), Some("o2")),
+            fin_item(8, "Order bare bad section", "sales · order", Some("/customers-sales/sales/documents/sales/o2?recordSection=history"), Some("o2")),
+            fin_item(9, "Order bad section alias", "sales · order", Some("/customers-sales/sales/documents/sales/o2?section=history"), Some("o2")),
+            fin_item(10, "Order dup section", "sales · order", Some("/customers-sales/sales/documents/sales/o2?recordSection=overview&section=overview"), Some("o2")),
+            fin_item(11, "Commerce bad section", "sales · order", Some("/commerce/orders/o1?recordSection=history"), Some("o1")),
+            fin_item(12, "Commerce history path", "sales · order", Some("/commerce/orders/o1/history"), Some("o1")),
+            fin_item(13, "Order overview mismatch", "sales · order", Some("/customers-sales/sales/documents/sales/o2/overview"), Some("o9")),
+        ]);
+        for row in &rows[..4] {
+            assert_eq!(
+                sales_record(row),
+                Some(SalesRecord::Order(row.source_id.clone().unwrap())),
+                "{}",
+                row.title
+            );
+        }
+        for row in &rows[4..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_listing_campaign_and_lead_exactly() {
+        let long_source_href =
+            format!("/record-details/marketing_campaign_sources/camp-1?source={}", "s".repeat(181));
+        let rows = snapshot(&[
+            fin_item(1, "Listing", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1"), Some("lst-1")),
+            fin_item(2, "Listing overview", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1/overview"), Some("lst-1")),
+            fin_item(3, "Listing details", "sales · listing", Some("/record-details/ecommerce_listing/lst-2"), Some("lst-2")),
+            fin_item(4, "Campaign sources", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?source=form"), Some("camp-1")),
+            fin_item(5, "Campaign encoded", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-2?source=paid%20ads&recordSection=overview"), Some("camp-2")),
+            fin_item(6, "Campaign key encoded", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-3?sour%63e=ad"), Some("camp-3")),
+            fin_item(7, "Lead", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1"), Some("lead-1")),
+            fin_item(8, "Lead overview", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1/overview"), Some("lead-1")),
+            fin_item(9, "Lead section query", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1?recordSection=overview"), Some("lead-1")),
+            fin_item(10, "Lead section alias", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1?section=overview&tab=lines"), Some("lead-1")),
+            fin_item(29, "Listing overview query", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1?recordSection=overview"), Some("lst-1")),
+            fin_item(30, "Campaign plus source", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-2?source=paid+ads"), Some("camp-2")),
+            fin_item(31, "Campaign encoded plus", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-2?source=paid%2Bads"), Some("camp-2")),
+            fin_item(11, "Listing history", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1/history"), Some("lst-1")),
+            fin_item(12, "Listing lines", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1/lines"), Some("lst-1")),
+            fin_item(13, "Cart", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1"), Some("cart-1")),
+            fin_item(14, "Listing details section", "sales · listing", Some("/record-details/ecommerce_listing/lst-1/history"), Some("lst-1")),
+            fin_item(15, "Campaign no source", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1"), Some("camp-1")),
+            fin_item(16, "Campaign empty source", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?source="), Some("camp-1")),
+            fin_item(17, "Campaign dup source", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?source=a&source=b"), Some("camp-1")),
+            fin_item(18, "Campaign bad section", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?source=form&recordSection=history"), Some("camp-1")),
+            fin_item(19, "Campaign dup section", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?source=form&recordSection=overview&recordSection=overview"), Some("camp-1")),
+            fin_item(20, "Campaign long source", "sales · campaign", Some(long_source_href.as_str()), Some("camp-1")),
+            fin_item(21, "Campaign nav form", "sales · campaign", Some("/customers-sales/marketing/camp-1?source=form"), Some("camp-1")),
+            fin_item(22, "Lead history", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1/history"), Some("lead-1")),
+            fin_item(23, "Lead bad section", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1?recordSection=history"), Some("lead-1")),
+            fin_item(24, "Lead bad section alias", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1?section=history"), Some("lead-1")),
+            fin_item(26, "Lead dup section", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1?recordSection=overview&section=overview"), Some("lead-1")),
+            fin_item(27, "Listing mismatch", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1"), Some("lst-9")),
+            fin_item(28, "Campaign encoded dup", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?%73ource=a&source=b"), Some("camp-1")),
+            fin_item(32, "Listing bad section", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1?recordSection=history"), Some("lst-1")),
+            fin_item(33, "Listing bad section alias", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1?section=history"), Some("lst-1")),
+            fin_item(34, "Listing dup section", "sales · listing", Some("/customers-sales/ecommerce/records/ecommerce_listing/lst-1?recordSection=overview&section=overview"), Some("lst-1")),
+            fin_item(35, "Campaign section alias", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?source=form&section=history"), Some("camp-1")),
+            fin_item(36, "Campaign cross dup section", "sales · campaign", Some("/record-details/marketing_campaign_sources/camp-1?source=form&recordSection=overview&section=overview"), Some("camp-1")),
+        ]);
+        assert_eq!(sales_record(&rows[0]), Some(SalesRecord::Listing("lst-1".to_owned())));
+        assert_eq!(sales_record(&rows[1]), Some(SalesRecord::Listing("lst-1".to_owned())));
+        assert_eq!(sales_record(&rows[2]), Some(SalesRecord::Listing("lst-2".to_owned())));
+        assert_eq!(
+            sales_record(&rows[3]),
+            Some(SalesRecord::Campaign("camp-1".to_owned(), "form".to_owned()))
+        );
+        assert_eq!(
+            sales_record(&rows[4]),
+            Some(SalesRecord::Campaign("camp-2".to_owned(), "paid ads".to_owned()))
+        );
+        assert_eq!(
+            sales_record(&rows[5]),
+            Some(SalesRecord::Campaign("camp-3".to_owned(), "ad".to_owned()))
+        );
+        assert_eq!(sales_record(&rows[6]), Some(SalesRecord::Lead("lead-1".to_owned())));
+        assert_eq!(sales_record(&rows[7]), Some(SalesRecord::Lead("lead-1".to_owned())));
+        assert_eq!(sales_record(&rows[8]), Some(SalesRecord::Lead("lead-1".to_owned())));
+        assert_eq!(sales_record(&rows[9]), Some(SalesRecord::Lead("lead-1".to_owned())));
+        assert_eq!(sales_record(&rows[10]), Some(SalesRecord::Listing("lst-1".to_owned())));
+        assert_eq!(
+            sales_record(&rows[11]),
+            Some(SalesRecord::Campaign("camp-2".to_owned(), "paid ads".to_owned()))
+        );
+        assert_eq!(
+            sales_record(&rows[12]),
+            Some(SalesRecord::Campaign("camp-2".to_owned(), "paid+ads".to_owned()))
+        );
+        for row in &rows[13..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_party_and_legacy_lead_exactly() {
+        let rows = snapshot(&[
+            fin_item(1, "Party", "sales · party", Some("/customers-sales/customers/records/party/party-1"), Some("party-1")),
+            fin_item(2, "Party overview", "sales · party", Some("/customers-sales/customers/records/party/party-1/overview"), Some("party-1")),
+            fin_item(3, "Party legacy", "sales · party", Some("/record-details/party/party-1"), Some("party-1")),
+            fin_item(4, "Party legacy overview", "sales · party", Some("/record-details/party/party-1/overview"), Some("party-1")),
+            fin_item(5, "Party section query", "sales · party", Some("/customers-sales/customers/records/party/party-1?recordSection=overview"), Some("party-1")),
+            fin_item(6, "Party no source", "sales · party", Some("/customers-sales/customers/records/party/party-2"), None),
+            fin_item(7, "Party fragment", "sales · party", Some("/customers-sales/customers/records/party/party-1#history"), Some("party-1")),
+            fin_item(8, "Lead legacy", "sales · lead", Some("/crm/lead-1"), Some("lead-1")),
+            fin_item(9, "Lead legacy overview", "sales · lead", Some("/crm/lead-1/overview"), Some("lead-1")),
+            fin_item(10, "Lead legacy activities", "sales · lead", Some("/crm/lead-1#crm-activities"), Some("lead-1")),
+            fin_item(11, "Lead pipeline activities", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1#crm-activities"), Some("lead-1")),
+            fin_item(12, "Party history", "sales · party", Some("/customers-sales/customers/records/party/party-1/history"), Some("party-1")),
+            fin_item(13, "Party bad section", "sales · party", Some("/customers-sales/customers/records/party/party-1?section=history"), Some("party-1")),
+            fin_item(14, "Party dup section", "sales · party", Some("/customers-sales/customers/records/party/party-1?recordSection=overview&section=overview"), Some("party-1")),
+            fin_item(15, "Party mismatch", "sales · party", Some("/customers-sales/customers/records/party/party-1"), Some("party-9")),
+            fin_item(16, "Lead legacy history", "sales · lead", Some("/crm/lead-1/history"), Some("lead-1")),
+            fin_item(17, "Lead legacy extra", "sales · lead", Some("/crm/lead-1/overview/extra"), Some("lead-1")),
+            fin_item(18, "Party list", "sales · party", Some("/customers-sales/customers/records/party"), Some("party-1")),
+            fin_item(19, "Lead activity source", "sales · lead", Some("/crm/lead-1#crm-activities"), Some("act-1")),
+            fin_item(20, "Lead pipeline activity source", "sales · lead", Some("/customers-sales/sales/pipeline/lead-1#crm-activities"), Some("act-1")),
+            fin_item(21, "Lead activity wrong fragment", "sales · lead", Some("/crm/lead-1#history"), Some("act-1")),
+            fin_item(22, "Party encoded", "sales · party", Some("/customers-sales/customers/records/party/%F0%9F%98%80"), Some("😀")),
+            fin_item(23, "Lead encoded activity", "sales · lead", Some("/crm/%F0%9F%98%80#crm-activities"), Some("act-9")),
+            fin_item(24, "Party encoded mismatch", "sales · party", Some("/customers-sales/customers/records/party/%F0%9F%98%80"), Some("party-9")),
+            fin_item(25, "Lead encoded dot dot", "sales · lead", Some("/crm/%2e%2e"), Some("..")),
+            fin_item(26, "Party encoded space", "sales · party", Some("/customers-sales/customers/records/party/a%20b"), Some("a b")),
+            fin_item(27, "Lead bad pct", "sales · lead", Some("/crm/%zz"), Some("%zz")),
+        ]);
+        for row in &rows[..7] {
+            let id = row.source_id.clone().unwrap_or_else(|| "party-2".to_owned());
+            assert_eq!(sales_record(row), Some(SalesRecord::Party(id)), "{}", row.title);
+        }
+        for row in &rows[7..11] {
+            assert_eq!(sales_record(row), Some(SalesRecord::Lead("lead-1".to_owned())), "{}", row.title);
+        }
+        for row in &rows[11..18] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+        assert_eq!(sales_record(&rows[18]), Some(SalesRecord::Lead("lead-1".to_owned())));
+        assert_eq!(sales_record(&rows[19]), Some(SalesRecord::Lead("lead-1".to_owned())));
+        assert_eq!(sales_record(&rows[21]), Some(SalesRecord::Party("😀".to_owned())));
+        assert_eq!(sales_record(&rows[22]), Some(SalesRecord::Lead("😀".to_owned())));
+        for index in [20, 23, 24, 25, 26] {
+            assert_eq!(sales_record(&rows[index]), None, "{}", rows[index].title);
+        }
+    }
+
+
+    #[test]
     fn manufacturing_record_wires_scoped_links_and_fails_closed() {
         let rows = snapshot(&[
             fin_item(1, "Posting", "manufacturing · posting", Some("/holdings/acme/production/manufacturing/settings/posting"), None),
@@ -37324,6 +37759,7 @@ mod tests {
     #[derive(Clone, PartialEq, Props)]
     struct SalesSwitchRootProps {
         port: SalesPort,
+        crm: CrmPort,
         slug: String,
     }
 
@@ -37332,7 +37768,7 @@ mod tests {
         let current = record.read().clone();
         rsx! {
             button { aria_label: "Switch quote record", onclick: move |_| record.set(Some(SalesRecord::Quote("q2".to_owned()))), "Switch quote" }
-            SalesPanel { port: props.port, slug: props.slug, record: current }
+            SalesPanel { port: props.port, crm: props.crm, slug: props.slug, record: current }
         }
     }
 
@@ -37348,6 +37784,7 @@ mod tests {
             sales_switch_root,
             SalesSwitchRootProps {
                 port: SalesPort(Arc::new(http)),
+                crm: live_crm_port(None),
                 slug: "local".to_owned(),
             },
         );
