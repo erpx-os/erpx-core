@@ -59,7 +59,13 @@ def build(a, at):
     fld(out, DOMAIN)
     fld(out, LABEL)
     fld(out, a.pair_id.encode())
+    fld(out, a.holding_id.encode())
     fld(out, a.company_id.encode())
+    fld(out, a.initiator_company_id.encode())
+    fld(out, a.peer_company_id.encode())
+    fld(out, a.initiator_installation_id.encode())
+    fld(out, a.peer_installation_id.encode())
+    fld(out, a.peer_fingerprint.encode())
     num(out, a.pair_version)
     fld(out, a.agreement_ref.encode())
     fld(out, a.grant_revision.encode())
@@ -135,10 +141,16 @@ def run(exe, args):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Offline Ed25519 signer for a detach successor approval payload. The signature binds the pair, company, agreement, grant revision, role, manifest and rollback plan shown at confirmation."
+        description="Offline Ed25519 signer for a detach successor approval payload. The signature binds the pair, holding, companies, installations, peer fingerprint, agreement, grant revision, role, manifest and rollback plan shown at confirmation."
     )
     ap.add_argument("--pair-id", required=True)
+    ap.add_argument("--holding-id", required=True)
     ap.add_argument("--company-id", required=True)
+    ap.add_argument("--initiator-company-id", required=True)
+    ap.add_argument("--peer-company-id", required=True)
+    ap.add_argument("--initiator-installation-id", required=True)
+    ap.add_argument("--peer-installation-id", required=True)
+    ap.add_argument("--peer-fingerprint", required=True)
     ap.add_argument("--pair-version", required=True, type=int)
     ap.add_argument("--agreement-ref", required=True)
     ap.add_argument("--grant-revision", required=True)
@@ -153,9 +165,11 @@ def main():
     ap.add_argument("--payload-out", default=None, help="Write the exact payload bytes to this file for offline audit.")
     ap.add_argument("--yes", action="store_true", help="Explicit approval confirmation in place of the interactive prompt. The summary is still printed first; use only after reading it.")
     a = ap.parse_args()
-    for name in ("pair_id", "company_id", "agreement_ref", "grant_revision", "person_id", "manifest_ref", "rollback_plan_ref"):
+    for name in ("pair_id", "holding_id", "company_id", "initiator_company_id", "peer_company_id", "initiator_installation_id", "peer_installation_id", "agreement_ref", "grant_revision", "person_id", "manifest_ref", "rollback_plan_ref"):
         if not ok(getattr(a, name)):
             fail(f"invalid --{name.replace('_', '-')}")
+    if not ok(a.peer_fingerprint) or not re.fullmatch(r"[0-9a-f]{64}", a.peer_fingerprint):
+        fail("invalid --peer-fingerprint")
     if not uid_ok(a.user_id):
         fail("invalid --user-id")
     if a.manifest_ref == a.rollback_plan_ref:
@@ -184,7 +198,13 @@ def main():
     e = sys.stderr
     print("Detach successor approval - signing request", file=e)
     print(f"pair_id: {a.pair_id}", file=e)
+    print(f"holding_id: {a.holding_id}", file=e)
     print(f"company_id: {a.company_id}", file=e)
+    print(f"initiator_company_id: {a.initiator_company_id}", file=e)
+    print(f"peer_company_id: {a.peer_company_id}", file=e)
+    print(f"initiator_installation_id: {a.initiator_installation_id}", file=e)
+    print(f"peer_installation_id: {a.peer_installation_id}", file=e)
+    print(f"peer_fingerprint: {a.peer_fingerprint}", file=e)
     print(f"pair_version: {a.pair_version}", file=e)
     print(f"agreement_ref: {a.agreement_ref}", file=e)
     print(f"grant_revision: {a.grant_revision}", file=e)
