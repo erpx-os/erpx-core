@@ -4629,20 +4629,23 @@ mod tests {
             .acquire_lease(0, &cscope)
             .unwrap();
         let key = step_key(&scope(), "s", 0);
-        let done = running
+        let completed = running
             .complete_step(StepArgs {
-                    expected_revision: 1,
-                    scope: &cscope,
-                    lease_generation: 1,
-                    node_id: "s",
-                    key: &key,
-                    output: "out-s",
-                    next_node: Some("t"),
-                })
+                expected_revision: 1,
+                scope: &cscope,
+                lease_generation: 1,
+                node_id: "s",
+                key: &key,
+                output: "out-s",
+                next_node: Some("t"),
+            })
             .unwrap();
-        let revision = done.revision();
-        let generation = done.lease_generation();
-        done.release_lease(revision, &cscope, generation)
+        completed
+            .release_lease(
+                completed.revision(),
+                &cscope,
+                completed.lease_generation(),
+            )
             .unwrap()
             .resume()
             .unwrap()
@@ -5035,6 +5038,68 @@ mod tests {
     }
 
     #[test]
+    fn installation_rejects_stale_default_and_superseded_runs() {
+        use erpx_workflow_server::public::default_workflow::{Origin, WorkflowDefault};
+        let catalogue =
+            Catalogue::new([WorkflowDefault::new("finance", "approve", 3).unwrap()]).unwrap();
+        let run = |workflow: &str, version: i64| {
+            let mut run = run_of(crashed());
+            run.workflow = workflow.into();
+            run.version = version;
+            run
+        };
+        let selection = |workflow: &str, version: i64, origin: Origin| Selection {
+            product: "finance".into(),
+            workflow: workflow.into(),
+            version,
+            origin,
+        };
+        assert!(installation_current(
+            &run("approve", 3),
+            Some(&selection("approve", 3, Origin::Default)),
+            &catalogue
+        ));
+        assert!(!installation_current(
+            &run("approve", 2),
+            Some(&selection("approve", 2, Origin::Default)),
+            &catalogue
+        ));
+        assert!(!installation_current(
+            &run("approve", 2),
+            Some(&selection("approve", 3, Origin::Default)),
+            &catalogue
+        ));
+        assert!(!installation_current(
+            &run("approve", 3),
+            None,
+            &catalogue
+        ));
+        let published = selection("custom", 2, Origin::Published);
+        assert!(installation_current(
+            &run("custom", 2),
+            Some(&published),
+            &catalogue
+        ));
+        assert!(installation_current(
+            &run("custom", 2),
+            Some(&published),
+            &Catalogue::default()
+        ));
+        assert!(!installation_current(
+            &run("approve", 3),
+            Some(&published),
+            &catalogue
+        ));
+        let mut foreign = selection("approve", 3, Origin::Default);
+        foreign.product = "crm".into();
+        assert!(!installation_current(
+            &run("approve", 3),
+            Some(&foreign),
+            &catalogue
+        ));
+    }
+
+    #[test]
     fn restart_plan_resumes_at_cursor_without_replaying_the_committed_step() {
         let document = document();
         let resumed = crashed();
@@ -5056,14 +5121,14 @@ mod tests {
         let running = resumed.acquire_lease(resumed.revision(), &cscope).unwrap();
         let done_t = running
             .complete_step(StepArgs {
-                    expected_revision: running.revision(),
-                    scope: &cscope,
-                    lease_generation: running.lease_generation(),
-                    node_id: "t",
-                    key: &step_key(&scope(), "t", 1),
-                    output: "out-t",
-                    next_node: Some("e"),
-                })
+                expected_revision: running.revision(),
+                scope: &cscope,
+                lease_generation: running.lease_generation(),
+                node_id: "t",
+                key: &step_key(&scope(), "t", 1),
+                output: "out-t",
+                next_node: Some("e"),
+            })
             .unwrap();
         let run2 = run_of(done_t);
         assert_eq!(plan(&run2, &document).unwrap(), Plan::Finish);
@@ -5104,26 +5169,30 @@ mod tests {
         let key = step_key(&scope(), "s", 0);
         let stopped = running
             .complete_step(StepArgs {
-                    expected_revision: 1,
-                    scope: &cscope,
-                    lease_generation: 1,
-                    node_id: "s",
-                    key: &key,
-                    output: "out-s",
-                    next_node: Some("t"),
-                })
+                expected_revision: 1,
+                scope: &cscope,
+                lease_generation: 1,
+                node_id: "s",
+                key: &key,
+                output: "out-s",
+                next_node: Some("t"),
+            })
             .unwrap();
         let mut run = run_of(stopped.clone());
         run.lease_token = Some("owner-2-token-0002".into());
         run.lease_until = Some(1_000);
         assert!(!lease_fresh(&run, &config(), 2_000));
-        let released = stopped
+        let rehydrated = stopped
             .release_lease(stopped.revision(), &cscope, stopped.lease_generation())
+            .unwrap()
+            .resume_for(&document)
             .unwrap();
-        let rehydrated = released.resume_for(&document).unwrap();
         assert_eq!(rehydrated.steps(), stopped.steps());
         assert_eq!(rehydrated.steps().len(), 1);
-        assert_eq!(plan(&run, &document).unwrap(), Plan::Execute("t".to_owned()));
+        assert_eq!(
+            plan(&run, &document).unwrap(),
+            Plan::Execute("t".to_owned())
+        );
         let step = node_step(&run, &scope(), "t");
         assert_eq!(
             step.prior_outputs,
@@ -5135,10 +5204,58 @@ mod tests {
         assert_eq!(code(plan(&run, &other)), "GRAPH_RESUME_SOURCE_INVALID");
         let mut drifted = run_of(crashed());
         drifted.cursor_node = Some("s".into());
-        assert_eq!(code(plan(&drifted, &document)), "GRAPH_RESUME_SOURCE_INVALID");
+        assert_eq!(
+            code(plan(&drifted, &document)),
+            "GRAPH_RESUME_SOURCE_INVALID"
+        );
         drifted.cursor_node = Some("t".into());
         drifted.lease_fence = 99;
-        assert_eq!(code(plan(&drifted, &document)), "GRAPH_RESUME_SOURCE_INVALID");
+        assert_eq!(
+            code(plan(&drifted, &document)),
+            "GRAPH_RESUME_SOURCE_INVALID"
+        );
+    }
+
+    #[test]
+    fn fresh_lease_running_pending_plans_execute_and_domain_guard_stays_closed() {
+        let document = document();
+        let cscope = CheckpointScope::new("company-1", "run-1").unwrap();
+        let running = CheckpointState::for_document(cscope.clone(), "approve", 1, &document, "s")
+            .unwrap()
+            .acquire_lease(0, &cscope)
+            .unwrap();
+        let key = step_key(&scope(), "s", 0);
+        let pending = running
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &cscope,
+                lease_generation: 1,
+                node_id: "s",
+                key: &key,
+                output: "out-s",
+                next_node: Some("t"),
+            })
+            .unwrap();
+        assert_eq!(
+            code(pending.resume()),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        assert_eq!(
+            code(pending.resume_for(&document)),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        let mut run = run_of(pending);
+        run.lease_token = Some(config().owner_token.clone());
+        run.lease_until = Some(601_000);
+        assert!(lease_fresh(&run, &config(), 1_000));
+        assert!(execution_current(&authority(), &scope(), 1_000));
+        assert!(!execution_current(&authority(), &scope(), 2_000));
+        assert_eq!(
+            plan(&run, &document).unwrap(),
+            Plan::Execute("t".to_owned())
+        );
+        run.lease_fence = 99;
+        assert_eq!(code(plan(&run, &document)), "GRAPH_RESUME_SOURCE_INVALID");
     }
 
     #[test]
@@ -5175,6 +5292,198 @@ mod tests {
         assert_eq!(err("GRAPH_CHECKPOINT_PIN_MISMATCH"), PersistErr::Invalid);
         assert_eq!(err("GRAPH_RESUME_SOURCE_INVALID"), PersistErr::Invalid);
         assert_eq!(err("GRAPH_REVISION_CONFLICT"), PersistErr::Propagate);
+    }
+
+    #[test]
+    fn replayed_step_restores_verified_lease_and_resumes_at_the_next_node() {
+        let mut run = run_of(crashed());
+        run.lease_token = None;
+        run.lease_until = Some(3_000);
+        assert!(!lease_fresh(&run, &config(), 1_000));
+        let restored = leased(run.clone(), &config());
+        assert!(lease_fresh(&restored, &config(), 1_000));
+        assert!(!lease_fresh(&restored, &config(), 3_000));
+        assert_eq!(
+            plan(&restored, &document()).unwrap(),
+            Plan::Execute("t".to_owned())
+        );
+        let mut released = run.clone();
+        released.lease_until = None;
+        assert!(leased(released, &config()).lease_token.is_none());
+        let mut other = run;
+        other.lease_token = Some("owner-2-token-0002".to_owned());
+        assert_eq!(
+            leased(other, &config()).lease_token.as_deref(),
+            Some("owner-2-token-0002")
+        );
+    }
+
+    #[test]
+    fn repeated_resume_reuses_owned_live_lease_without_advancing_checkpoint() {
+        let document = document();
+        let cscope = CheckpointScope::new("company-1", "run-1").unwrap();
+        let running = CheckpointState::for_document(cscope.clone(), "approve", 1, &document, "s")
+            .unwrap()
+            .acquire_lease(0, &cscope)
+            .unwrap();
+        let key = step_key(&scope(), "s", 0);
+        let pending = running
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &cscope,
+                lease_generation: 1,
+                node_id: "s",
+                key: &key,
+                output: "out-s",
+                next_node: Some("t"),
+            })
+            .unwrap();
+        let checkpoint_before = pending.clone();
+        let mut run = run_of(pending);
+        run.lease_token = Some(token_digest(&config().owner_token));
+        run.lease_until = Some(3_000);
+        assert_eq!(token_digest(&config().owner_token).len(), 64);
+        assert_ne!(token_digest(&config().owner_token), config().owner_token);
+        assert!(owned_live_lease(&run, &config(), 1_000));
+        assert_eq!(run.checkpoint, checkpoint_before);
+        assert!(!owned_live_lease(&run, &config(), 3_000));
+        let mut other = run.clone();
+        other.lease_token = Some(token_digest("owner-2-token-0002"));
+        assert!(!owned_live_lease(&other, &config(), 1_000));
+        let mut waiting = run_of(crashed());
+        waiting.lease_token = Some(token_digest(&config().owner_token));
+        waiting.lease_until = Some(3_000);
+        assert!(!owned_live_lease(&waiting, &config(), 1_000));
+        let renewed_run =
+            renewed(&run, run.lease_token.as_deref(), &config(), 1_000, 601_000).unwrap();
+        assert_eq!(
+            renewed_run.lease_token.as_deref(),
+            Some(config().owner_token.as_str())
+        );
+        assert_eq!(renewed_run.lease_until, Some(601_000));
+        assert_eq!(renewed_run.updated_at, 1_000);
+        assert_eq!(renewed_run.checkpoint, checkpoint_before);
+        assert_eq!(renewed_run.lease_fence, run.lease_fence);
+        assert_eq!(renewed_run.cursor_seq, run.cursor_seq);
+        assert!(lease_fresh(&renewed_run, &config(), 3_000));
+        assert!(
+            renewed(&other, other.lease_token.as_deref(), &config(), 1_000, 601_000).is_none()
+        );
+        assert!(renewed(&run, run.lease_token.as_deref(), &config(), 3_000, 603_000).is_none());
+        assert!(renewed(&run, None, &config(), 1_000, 601_000).is_none());
+    }
+
+    #[test]
+    fn snapshot_current_rejects_takeover_fence_revision_and_progress_drift() {
+        let run = run_of(crashed());
+        assert!(snapshot_current(&run, &run.clone()));
+        let mut taken_over = run.clone();
+        taken_over.lease_fence += 1;
+        assert!(!snapshot_current(&run, &taken_over));
+        let mut released = run.clone();
+        released.status = "paused".into();
+        assert!(!snapshot_current(&run, &released));
+        let mut foreign = run.clone();
+        foreign.run_key = "run-2".into();
+        assert!(!snapshot_current(&run, &foreign));
+        let cscope = CheckpointScope::new("company-1", "run-1").unwrap();
+        let running = run
+            .checkpoint
+            .resume()
+            .unwrap()
+            .acquire_lease(run.checkpoint.revision(), &cscope)
+            .unwrap();
+        let done_t = running
+            .complete_step(StepArgs {
+                expected_revision: running.revision(),
+                scope: &cscope,
+                lease_generation: running.lease_generation(),
+                node_id: "t",
+                key: &step_key(&scope(), "t", 1),
+                output: "out-t",
+                next_node: Some("e"),
+            })
+            .unwrap();
+        let progressed = run_of(done_t);
+        assert!(!snapshot_current(&run, &progressed));
+        assert!(!snapshot_current(&progressed, &run));
+    }
+
+    #[test]
+    fn snapshot_current_rejects_same_length_foreign_step_output() {
+        let base = run_of(crashed());
+        let cscope = CheckpointScope::new("company-1", "run-1").unwrap();
+        let running = CheckpointState::for_document(cscope.clone(), "approve", 1, &document(), "s")
+            .unwrap()
+            .acquire_lease(0, &cscope)
+            .unwrap();
+        let completed = running
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &cscope,
+                lease_generation: 1,
+                node_id: "s",
+                key: &step_key(&scope(), "s", 0),
+                output: "foreign-out",
+                next_node: Some("t"),
+            })
+            .unwrap();
+        let foreign = completed
+            .release_lease(
+                completed.revision(),
+                &cscope,
+                completed.lease_generation(),
+            )
+            .unwrap()
+            .resume()
+            .unwrap();
+        let foreign = run_of(foreign);
+        assert_eq!(foreign.checkpoint.revision(), base.checkpoint.revision());
+        assert_eq!(foreign.checkpoint.steps().len(), base.checkpoint.steps().len());
+        assert_eq!(
+            foreign.checkpoint.current_node(),
+            base.checkpoint.current_node()
+        );
+        assert!(!snapshot_current(&base, &foreign));
+        assert!(!snapshot_current(&foreign, &base));
+    }
+
+    #[test]
+    fn pinned_rejects_stale_revision_and_cross_run_checkpoint() {
+        use erpx_platform_shared_server::public::UserId;
+
+        let run = run_of(crashed());
+        let revision = GraphRevision {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            version: 1,
+            document: document(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 1_000,
+        };
+        assert!(pinned(&run, &revision));
+        let mut stale = revision.clone();
+        stale.version = 2;
+        assert!(!pinned(&run, &stale));
+        let mut foreign = revision.clone();
+        foreign.workflow = "settle".into();
+        assert!(!pinned(&run, &foreign));
+        foreign = revision;
+        foreign.company = CompanyId::new("company-2").unwrap();
+        assert!(!pinned(&run, &foreign));
+        let other_scope = CheckpointScope::new("company-1", "run-2").unwrap();
+        let future_pin =
+            CheckpointState::for_document(other_scope, "approve", 2, &document(), "s").unwrap();
+        assert!(!pinned(&run_of(future_pin), &GraphRevision {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            version: 1,
+            document: document(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 1_000,
+        }));
     }
 
     #[test]
@@ -5375,19 +5684,21 @@ mod tests {
             let key = step_key(&scope(), done, running.steps().len());
             let completed = running
                 .complete_step(StepArgs {
-                        expected_revision: running.revision(),
-                        scope: &cscope,
-                        lease_generation: running.lease_generation(),
-                        node_id: done,
-                        key: &key,
-                        output: "out",
-                        next_node: Some(next),
-                    })
+                    expected_revision: running.revision(),
+                    scope: &cscope,
+                    lease_generation: running.lease_generation(),
+                    node_id: done,
+                    key: &key,
+                    output: "out",
+                    next_node: Some(next),
+                })
                 .unwrap();
-            let revision = completed.revision();
-            let generation = completed.lease_generation();
             state = completed
-                .release_lease(revision, &cscope, generation)
+                .release_lease(
+                    completed.revision(),
+                    &cscope,
+                    completed.lease_generation(),
+                )
                 .unwrap()
                 .resume()
                 .unwrap();
@@ -5704,40 +6015,40 @@ mod tests {
         let key = step_key(&scope(), "sp", running.steps().len());
         let done = running
             .complete_step(StepArgs {
-                    expected_revision: running.revision(),
-                    scope: &cscope,
-                    lease_generation: running.lease_generation(),
-                    node_id: "sp",
-                    key: &key,
-                    output: "split:j:0",
-                    next_node: Some("j"),
-                })
+                expected_revision: running.revision(),
+                scope: &cscope,
+                lease_generation: running.lease_generation(),
+                node_id: "sp",
+                key: &key,
+                output: "split:j:0",
+                next_node: Some("j"),
+            })
             .unwrap();
         assert_eq!(done.current_node(), Some("j"));
         assert!(done.is_completed("sp"));
         assert!(!done.is_completed("j"));
         let replayed = done
             .complete_step(StepArgs {
-                    expected_revision: done.revision(),
-                    scope: &cscope,
-                    lease_generation: done.lease_generation(),
-                    node_id: "sp",
-                    key: &key,
-                    output: "split:j:0",
-                    next_node: Some("j"),
-                })
+                expected_revision: done.revision(),
+                scope: &cscope,
+                lease_generation: done.lease_generation(),
+                node_id: "sp",
+                key: &key,
+                output: "split:j:0",
+                next_node: Some("j"),
+            })
             .unwrap();
         assert_eq!(replayed.revision(), done.revision());
         assert!(
             done.complete_step(StepArgs {
-                        expected_revision: done.revision(),
-                        scope: &cscope,
-                        lease_generation: done.lease_generation(),
-                        node_id: "sp",
-                        key: &key,
-                        output: "split:j:1",
-                        next_node: Some("j"),
-                    })
+                expected_revision: done.revision(),
+                scope: &cscope,
+                lease_generation: done.lease_generation(),
+                node_id: "sp",
+                key: &key,
+                output: "split:j:1",
+                next_node: Some("j")
+            })
             .is_err()
         );
         let blocked = checkpoint
@@ -5746,14 +6057,14 @@ mod tests {
         assert!(
             blocked
                 .complete_step(StepArgs {
-                        expected_revision: blocked.revision(),
-                        scope: &cscope,
-                        lease_generation: blocked.lease_generation(),
-                        node_id: "sp",
-                        key: &step_key(&scope(), "sp", blocked.steps().len()),
-                        output: "split:j:0",
-                        next_node: Some("s"),
-                    })
+                    expected_revision: blocked.revision(),
+                    scope: &cscope,
+                    lease_generation: blocked.lease_generation(),
+                    node_id: "sp",
+                    key: &step_key(&scope(), "sp", blocked.steps().len()),
+                    output: "split:j:0",
+                    next_node: Some("s")
+                })
                 .is_err()
         );
         assert_eq!(
@@ -5798,19 +6109,21 @@ mod tests {
         let key = step_key(&scope(), "s", running.steps().len());
         let completed = running
             .complete_step(StepArgs {
-                    expected_revision: running.revision(),
-                    scope: &cscope,
-                    lease_generation: running.lease_generation(),
-                    node_id: "s",
-                    key: &key,
-                    output: "out",
-                    next_node: Some("sp"),
-                })
+                expected_revision: running.revision(),
+                scope: &cscope,
+                lease_generation: running.lease_generation(),
+                node_id: "s",
+                key: &key,
+                output: "out",
+                next_node: Some("sp"),
+            })
             .unwrap();
-        let revision = completed.revision();
-        let generation = completed.lease_generation();
         let done = completed
-            .release_lease(revision, &cscope, generation)
+            .release_lease(
+                completed.revision(),
+                &cscope,
+                completed.lease_generation(),
+            )
             .unwrap()
             .resume()
             .unwrap();
@@ -6152,21 +6465,23 @@ mod tests {
             CheckpointState::for_document(cscope.clone(), "approve", 1, &document, "s").unwrap();
         let running = state.acquire_lease(state.revision(), &cscope).unwrap();
         let key = step_key(&scope(), "s", running.steps().len());
-        let done = running
+        let completed = running
             .complete_step(StepArgs {
-                    expected_revision: running.revision(),
-                    scope: &cscope,
-                    lease_generation: running.lease_generation(),
-                    node_id: "s",
-                    key: &key,
-                    output: "out-s",
-                    next_node: Some("sf"),
-                })
+                expected_revision: running.revision(),
+                scope: &cscope,
+                lease_generation: running.lease_generation(),
+                node_id: "s",
+                key: &key,
+                output: "out-s",
+                next_node: Some("sf"),
+            })
             .unwrap();
-        let revision = done.revision();
-        let generation = done.lease_generation();
-        let done = done
-            .release_lease(revision, &cscope, generation)
+        let done = completed
+            .release_lease(
+                completed.revision(),
+                &cscope,
+                completed.lease_generation(),
+            )
             .unwrap()
             .resume()
             .unwrap();
