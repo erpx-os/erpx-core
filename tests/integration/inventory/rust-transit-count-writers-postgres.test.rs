@@ -1,10 +1,13 @@
 //! Actual native Transit dispatch/receive/cancel and generic Count
 //! create/revision effects over leased PostgreSQL. These cases prove owner
-//! reads and writes only; they do not prove IAM, purchase admission, Workflow
-//! receipts, Finance journals or Files evidence.
+//! reads and writes only; the mounted transit-dispatch ledger command also
+//! proves Workflow receipt replay scoping. They do not prove session IAM,
+//! purchase admission, Finance journals or Files evidence.
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
+#[path = "../../support/workflow/command-actor.rs"]
+mod command_actor_fixture;
 
 use erpx_inventory_server::public::counts::{
     CountAllocationInput, CountLineInput, CountSaveInput, apply_count_save, lock_count_sources,
@@ -23,7 +26,13 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, IdentifierSource, RecordId, TimestampMillis,
+};
+use erpx_workflow_server::public::commands::{
+    CommandActor, CommandDisposition, CommandJson, CommandOutcome, PgCommandAuthority,
+    PgCommandLedger, PgOwnerCommandEffects, WorkflowOutput, WorkflowRequest,
+};
 
 struct ActualLineageCounts;
 impl erpx_quality_server::public::purchase_lineage::QualityLineageCountPort
@@ -1718,6 +1727,221 @@ async fn transit_dispatch_read_conflict_denied_actor_and_loss() {
         let source = transit_read(&pool).await;
         assert_eq!(source.transit.status, "completed");
         assert_eq!(source.transit.version, 5);
+    })
+    .await;
+}
+
+type LedgerError = PgTransactionError<BusinessError>;
+
+struct LedgerClock;
+impl Clock for LedgerClock {
+    fn now(&self) -> TimestampMillis {
+        TimestampMillis::new(1)
+    }
+}
+
+struct LedgerIds;
+impl IdentifierSource for LedgerIds {
+    fn next(&mut self) -> RecordId {
+        RecordId::new(uuid::Uuid::new_v4().to_string()).unwrap()
+    }
+}
+
+struct LedgerAuthority(CommandActor);
+impl PgCommandAuthority for LedgerAuthority {
+    async fn lock_sources(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        Ok(())
+    }
+    async fn authorize(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<CommandActor, LedgerError> {
+        Ok(self.0.clone())
+    }
+    async fn verify_command(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+        _: CommandDisposition,
+    ) -> Result<(), LedgerError> {
+        Ok(())
+    }
+}
+
+struct DispatchLedgerEffects {
+    plan: Option<TransitDispatchPlan>,
+}
+impl PgOwnerCommandEffects for DispatchLedgerEffects {
+    async fn lock_sources(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        lock_transit_sources(c).await
+    }
+    async fn prepare(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<WorkflowOutput, LedgerError> {
+        let source = read_transit_source(c, "company", Some("branch"), "transit-1").await?;
+        let plan = plan_dispatch(&source, &dispatch("2026-11-02"))?;
+        let version = plan.version;
+        self.plan = Some(plan);
+        Ok(WorkflowOutput {
+            version,
+            result: CommandJson::parse(
+                r#"{"id":"transit-1","status":"in_transit","version":2}"#,
+            )?,
+            event_scope: None,
+        })
+    }
+    async fn apply(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        actor: &CommandActor,
+        command: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        let plan = self.plan.take().expect("prepared dispatch plan");
+        apply_transit_dispatch(
+            c,
+            "transit-1",
+            &plan,
+            &command.key,
+            actor.user_id.as_str(),
+            10,
+        )
+        .await
+    }
+    async fn retain(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+            .execute(&mut *c)
+            .await?;
+        Ok(())
+    }
+}
+
+async fn ledger_dispatch(
+    pool: &DatabasePool,
+    actor: CommandActor,
+    company: &str,
+) -> Result<CommandOutcome, BusinessError> {
+    let company = CompanyId::new(company).unwrap();
+    transit_business(
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                let company = company.clone();
+                Box::pin(async move {
+                    let request = WorkflowRequest {
+                        key: "supply-transit-dispatch-ledger-1".into(),
+                        operation: "inventory.transit.dispatch".into(),
+                        record_id: "transit-1".into(),
+                        input: CommandJson::parse(
+                            r#"{"expectedVersion":1,"date":"2026-11-02","trackingReference":"TRK-1","evidence":"Loaded onto carrier","attachmentSetIds":[]}"#,
+                        )?,
+                    };
+                    let mut authority = LedgerAuthority(actor);
+                    let mut effects = DispatchLedgerEffects { plan: None };
+                    let mut ids = LedgerIds;
+                    let mut ledger = PgCommandLedger::new(
+                        company,
+                        c,
+                        &mut authority,
+                        &LedgerClock,
+                        &mut ids,
+                    );
+                    ledger.execute(&request, &mut effects).await
+                })
+            })
+            .await,
+    )
+}
+
+async fn ledger_dispatch_receipt_counts(pool: &DatabasePool) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+         (SELECT count(*) FROM command_receipts WHERE command_id='supply-transit-dispatch-ledger-1'),\
+         (SELECT count(*) FROM audit_events WHERE command_id='supply-transit-dispatch-ledger-1'),\
+         (SELECT count(*) FROM outbox_events WHERE command_id='supply-transit-dispatch-ledger-1'),\
+         (SELECT count(*) FROM command_receipts)",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn transit_dispatch_ledger_replay_is_scoped_to_tenant_and_user() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let original = command_actor_fixture::parse_frozen_actor(
+            r#"{"userId":"dispatcher","assignmentId":"assignment","role":"holding_owner","companyId":"company","branchId":"branch","departmentId":null,"authority":{"sessionId":"session","revision":1,"assignmentVersion":1}}"#,
+        );
+        let other_user = command_actor_fixture::parse_frozen_actor(
+            r#"{"userId":"other-dispatcher","assignmentId":"assignment-other","role":"holding_owner","companyId":"company","branchId":"branch","departmentId":null,"authority":{"sessionId":"session-other","revision":1,"assignmentVersion":1}}"#,
+        );
+        let foreign = command_actor_fixture::parse_frozen_actor(
+            r#"{"userId":"foreign-dispatcher","assignmentId":"assignment-foreign","role":"holding_owner","companyId":"foreign","branchId":"foreign-branch","departmentId":null,"authority":{"sessionId":"session-foreign","revision":1,"assignmentVersion":1}}"#,
+        );
+
+        let first = ledger_dispatch(&pool, original.clone(), "company")
+            .await
+            .unwrap();
+        assert!(!first.replayed);
+        assert!(first.result.as_str().contains("\"in_transit\""));
+        assert_eq!(ledger_dispatch_receipt_counts(&pool).await, (1, 1, 1, 1));
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+
+        let retry = ledger_dispatch(&pool, original.clone(), "company")
+            .await
+            .unwrap();
+        assert!(retry.replayed);
+        assert_eq!(retry.result.as_str(), first.result.as_str());
+        assert_eq!(ledger_dispatch_receipt_counts(&pool).await, (1, 1, 1, 1));
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+
+        let denied = ledger_dispatch(&pool, other_user, "company")
+            .await
+            .err()
+            .expect("other-user dispatch must be denied");
+        assert_eq!(denied.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(denied.kind, FailureKind::Conflict);
+
+        let denied = ledger_dispatch(&pool, foreign.clone(), "foreign")
+            .await
+            .err()
+            .expect("foreign-tenant dispatch must be denied");
+        assert_eq!(denied.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(denied.kind, FailureKind::Conflict);
+
+        let denied = ledger_dispatch(&pool, foreign, "company")
+            .await
+            .err()
+            .expect("foreign actor on company ledger must be denied");
+        assert_eq!(denied.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(denied.kind, FailureKind::Conflict);
+
+        assert_eq!(ledger_dispatch_receipt_counts(&pool).await, (1, 1, 1, 1));
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.status, "in_transit");
+        assert_eq!(source.transit.version, 2);
     })
     .await;
 }
