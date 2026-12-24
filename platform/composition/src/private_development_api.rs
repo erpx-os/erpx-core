@@ -11100,6 +11100,11 @@ fn supplementary_menu_gate_slug(path: &str) -> Option<String> {
                 !menu_id.is_empty()
             }
             [menu_id, "pending-review", "decisions"] => !menu_id.is_empty(),
+            [menu_id, "published", "workspace"] => {
+                !menu_id.is_empty()
+                    && menu_id.chars().count() <= 180
+                    && !menu_id.chars().any(char::is_control)
+            }
             [menu_id, "submissions", submission_id] => {
                 !menu_id.is_empty()
                     && menu_id.chars().count() <= 180
@@ -31351,6 +31356,26 @@ fn supplementary_menu_admits(method: &str, path: &str, audience: bool) -> bool {
             ],
         ) => !slug.is_empty() && !menu_id.is_empty(),
         (
+            "GET",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "published",
+                "workspace",
+            ],
+        ) => {
+            !slug.is_empty()
+                && !menu_id.is_empty()
+                && menu_id.chars().count() <= 180
+                && !menu_id.chars().any(char::is_control)
+        }
+        (
             "POST",
             [
                 "",
@@ -42447,6 +42472,7 @@ mod supplementary_menu_gate_tests {
     #[test]
     fn published_and_review_decision_admit_with_audience() {
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published", true));
+        assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace", true));
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions", true));
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions", true));
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions", true));
@@ -42466,6 +42492,13 @@ mod supplementary_menu_gate_tests {
     #[test]
     fn gate_stays_closed_without_audience_id_or_wrong_method() {
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published", false));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace", false));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace", true));
+        assert!(!supplementary_menu_admits("PUT", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace", true));
+        assert!(!supplementary_menu_admits("DELETE", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace/extra", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus//published/workspace", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings//agent/supplementary-menus/menu-1/published/workspace", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions", false));
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus//published", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/pending-review/decisions", true));
@@ -42491,6 +42524,7 @@ mod supplementary_menu_gate_tests {
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus//submissions/7", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/submissions/7", true));
         let long_menu = "m".repeat(181);
+        assert!(!supplementary_menu_admits("GET", &format!("/api/v1/holdings/acme/agent/supplementary-menus/{long_menu}/published/workspace"), true));
         assert!(!supplementary_menu_admits("POST", &format!("/api/v1/holdings/acme/agent/supplementary-menus/{long_menu}/submissions/7"), true));
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/publish", true));
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/generate", true));
@@ -42537,6 +42571,7 @@ mod supplementary_menu_gate_tests {
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/assessments",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/export",
@@ -42552,6 +42587,9 @@ mod supplementary_menu_gate_tests {
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/published/"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/published/extra"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/workspace/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//published/workspace"), None);
+        assert_eq!(supplementary_menu_gate_slug(&format!("/api/v1/holdings/acme/agent/supplementary-menus/{}/published/workspace", "m".repeat(181))), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//published"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//assessments"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//disable"), None);
