@@ -30,27 +30,35 @@ impl Clock for TestClock {
     }
 }
 
-fn actor(permissions: &[&str], assignment: &str, role: &str) -> OrganizationCommandActor {
+fn scoped(
+    user: &str,
+    person: &str,
+    permissions: &[&str],
+    assignment: &str,
+    role: &str,
+    company: &str,
+    session: &str,
+) -> OrganizationCommandActor {
     OrganizationCommandActor {
         holding_id: HoldingId::new("h001").unwrap(),
         command: OrganizationCommand {
-            user_id: UserId::new("owner").unwrap(),
+            user_id: UserId::new(user).unwrap(),
             assignment_id: AssignmentId::new(assignment).unwrap(),
             role: role.into(),
-            company_id: CompanyId::new("company").unwrap(),
+            company_id: CompanyId::new(company).unwrap(),
             branch_id: None,
             department_id: None,
             authority: Some(OrganizationAuthority {
-                session_id: "session-owner".into(),
+                session_id: session.into(),
                 revision: 7,
                 assignment_version: 1,
             }),
             iam_json: json!({
-                "principalId": "principal-owner",
+                "principalId": format!("principal-{user}"),
                 "permissions": permissions,
                 "grantablePermissions": [],
-                "personId": "person-owner",
-                "personUserIds": ["owner"],
+                "personId": person,
+                "personUserIds": [user],
                 "freshUntil": null
             })
             .to_string(),
@@ -60,6 +68,18 @@ fn actor(permissions: &[&str], assignment: &str, role: &str) -> OrganizationComm
         modules: vec!["people".into()],
         permissions: permissions.iter().map(|value| (*value).into()).collect(),
     }
+}
+
+fn actor(permissions: &[&str], assignment: &str, role: &str) -> OrganizationCommandActor {
+    scoped(
+        "owner",
+        "person-owner",
+        permissions,
+        assignment,
+        role,
+        "company",
+        "session-owner",
+    )
 }
 
 fn owner() -> OrganizationCommandActor {
@@ -75,6 +95,30 @@ fn limited() -> OrganizationCommandActor {
         &["organization.manage"],
         "assignment-limited",
         "custom_people_only",
+    )
+}
+
+fn other() -> OrganizationCommandActor {
+    scoped(
+        "other",
+        "person-other",
+        &["organization.manage"],
+        "assignment-other",
+        "custom_organization",
+        "company",
+        "session-other",
+    )
+}
+
+fn other_tenant() -> OrganizationCommandActor {
+    scoped(
+        "other",
+        "person-other-tenant",
+        &["organization.manage"],
+        "assignment-other-tenant",
+        "custom_organization",
+        "other-company",
+        "session-other-tenant",
     )
 }
 
@@ -186,6 +230,7 @@ async fn seed(pool: &DatabasePool) {
     sqlx::raw_sql(
         "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
          VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active'), \
+               ('other-company','company','other','Synthetic Other',NULL,'other-company',NULL,'active'), \
                ('branch','branch','north','North','company','company','branch','active'), \
                ('department','department','service','Service','branch','company','branch','active');\
          INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) \
@@ -196,12 +241,18 @@ async fn seed(pool: &DatabasePool) {
                ('*','custom_people_only',1,'[\"people.manage\"]','[]','[\"holding\"]','fixture',0);\
          UPDATE iam_roles SET published_revision=1 WHERE company_id='*' AND id IN ('custom_organization','custom_people_only');\
          INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) \
-         VALUES('person-owner','owner','company','Owner','TH','active',1,'fixture',0,0);\
+         VALUES('person-owner','owner','company','Owner','TH','active',1,'fixture',0,0), \
+               ('person-other','other','company','Other','TH','active',1,'fixture',0,0), \
+               ('person-other-tenant','other','other-company','Other','TH','active',1,'fixture',0,0);\
          INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) \
-         VALUES('company','owner','local:owner','person-owner','active','local',1);\
+         VALUES('company','owner','local:owner','person-owner','active','local',1), \
+               ('company','other','local:other','person-other','active','local',1), \
+               ('other-company','other','local:other','person-other-tenant','active','local',1);\
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
          VALUES('assignment-owner','owner','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
-               ('assignment-limited','owner','custom_people_only','[\"people\"]','company',0,9999999999999,1,'holding');",
+               ('assignment-limited','owner','custom_people_only','[\"people\"]','company',0,9999999999999,1,'holding'), \
+               ('assignment-other','other','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
+               ('assignment-other-tenant','other','custom_organization','[\"people\"]','other-company',0,9999999999999,1,'holding');",
     )
     .execute(pool.raw())
     .await
@@ -289,6 +340,82 @@ async fn http_install_levels_persists_replays_and_rejects_origin_or_key_abuse() 
             .await;
         assert_eq!(replay.status(), StatusCode::OK);
         assert_eq!(body(replay).await, json!({"data": {"id": "company"}}));
+
+        let denied_user = state(pool.clone(), other())
+            .install_levels(
+                &headers(
+                    Some("organization-levels-http-0001"),
+                    Some("https://acme.example.test"),
+                ),
+                "acme",
+                None,
+                b"{}",
+            )
+            .await;
+        assert_eq!(denied_user.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            body(denied_user).await["error"]["code"],
+            "IDEMPOTENCY_CONFLICT"
+        );
+
+        let denied_tenant = state(pool.clone(), other_tenant())
+            .install_levels(
+                &headers(
+                    Some("organization-levels-http-0001"),
+                    Some("https://acme.example.test"),
+                ),
+                "acme",
+                None,
+                b"{}",
+            )
+            .await;
+        assert_eq!(denied_tenant.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            body(denied_tenant).await["error"]["code"],
+            "IDEMPOTENCY_CONFLICT"
+        );
+
+        let levels: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM staff_levels WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(levels, 6);
+        let other_levels: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_levels WHERE company_id='other-company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(other_levels, 0);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='organization-levels-http-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
+        let receipt_actor: String = sqlx::query_scalar(
+            "SELECT actor_id FROM command_receipts WHERE command_id='organization-levels-http-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipt_actor, "owner");
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE command_id='organization-levels-http-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audits, 1);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE command_id='organization-levels-http-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 1);
 
         let wrong_origin = api
             .install_levels(

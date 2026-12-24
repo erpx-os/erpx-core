@@ -570,6 +570,102 @@ async fn apply_template_persists_positions_replays_and_refuses_stale_or_foreign_
         })
         .await;
         business(foreign, "TEMPLATE_NOT_FOUND");
+
+        let cross_tenant_replay = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationSetup::new(connection);
+                apply_template(
+                    &mut ports,
+                    actor(
+                        "foreign",
+                        "foreign-owner",
+                        "assignment-foreign",
+                        &["organization.manage"],
+                        None,
+                        None,
+                    ),
+                    "organization-apply-0001",
+                    template_id,
+                    ApplyTemplateInput {
+                        expected_version: 1,
+                        branch_id: Some("branch".into()),
+                        department_id: Some("department".into()),
+                        reason: "Apply the reviewed organization template".to_owned(),
+                    },
+                    &clock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await;
+        business(cross_tenant_replay, "IDEMPOTENCY_CONFLICT");
+
+        let cross_user_replay = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationSetup::new(connection);
+                apply_template(
+                    &mut ports,
+                    actor(
+                        "company",
+                        "limited",
+                        "assignment-limited",
+                        &["organization.manage"],
+                        None,
+                        None,
+                    ),
+                    "organization-apply-0001",
+                    template_id,
+                    ApplyTemplateInput {
+                        expected_version: 1,
+                        branch_id: Some("branch".into()),
+                        department_id: Some("department".into()),
+                        reason: "Apply the reviewed organization template".to_owned(),
+                    },
+                    &clock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await;
+        business(cross_user_replay, "IDEMPOTENCY_CONFLICT");
+
+        let effects: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM organization_positions WHERE company_id='company'), \
+             (SELECT count(*) FROM organization_positions WHERE company_id='foreign'), \
+             (SELECT count(*) FROM command_receipts WHERE command_id='organization-apply-0001'), \
+             (SELECT count(*) FROM audit_events WHERE command_id='organization-apply-0001'), \
+             (SELECT count(*) FROM outbox_events WHERE command_id='organization-apply-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(effects, (3, 0, 1, 1, 1));
+
+        let preserved = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationSetup::new(connection);
+                apply_template(
+                    &mut ports,
+                    owner(),
+                    "organization-apply-0001",
+                    template_id,
+                    ApplyTemplateInput {
+                        expected_version: 1,
+                        branch_id: Some("branch".into()),
+                        department_id: Some("department".into()),
+                        reason: "Apply the reviewed organization template".to_owned(),
+                    },
+                    &clock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(preserved, applied);
     })
     .await;
 }

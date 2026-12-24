@@ -253,6 +253,34 @@ async fn node_lifecycle_is_independent_reviewed_replay_safe_and_immutable() {
         .unwrap();
         assert_eq!(counts, (1, 1));
 
+        let cross_user_replay = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        reviewer(),
+                        "organization-create-branch-0001",
+                        None,
+                        change("create", "branch", Some("alpha"), "Alpha branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(cross_user_replay, "IDEMPOTENCY_CONFLICT");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM organization_node_changes WHERE id='org-change-organization-create-branch-0001'), \
+             (SELECT count(*) FROM organization_node_change_events WHERE change_id='org-change-organization-create-branch-0001'), \
+             (SELECT count(*) FROM command_receipts WHERE command_id='organization-create-branch-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
+
         let self_review = PgUnitOfWork::new(pool.clone())
             .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {

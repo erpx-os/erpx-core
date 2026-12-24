@@ -449,6 +449,31 @@ pub async fn ensure_organization_channels(
     })
 }
 
+fn receipt_owner_matches(
+    saved_operation: &str,
+    saved_actor: &str,
+    saved_record: &str,
+    saved_authority: Option<&str>,
+    actor: &OrganizationCommandActor,
+    operation: &str,
+    record_id: &str,
+) -> bool {
+    if saved_operation != operation
+        || saved_actor != actor.command.user_id.as_str()
+        || saved_record != record_id
+    {
+        return false;
+    }
+    let Some(saved_authority) = saved_authority else {
+        return false;
+    };
+    let Ok(authority) = serde_json::from_str::<Value>(saved_authority) else {
+        return false;
+    };
+    authority.get("companyId").and_then(Value::as_str)
+        == Some(actor.command.company_id.as_str())
+}
+
 #[derive(Clone, Copy)]
 struct ReceiptRequest<'a> {
     actor: &'a OrganizationCommandActor,
@@ -508,16 +533,38 @@ impl<'c> PgOrganizationNodes<'c> {
         Ok(())
     }
 
-    async fn receipt(&mut self, key: &str, hash: &str) -> Result<Option<Value>, Error> {
+    async fn receipt(
+        &mut self,
+        actor: &OrganizationCommandActor,
+        key: &str,
+        operation: &str,
+        record_id: &str,
+        hash: &str,
+    ) -> Result<Option<Value>, Error> {
         let row = sqlx::query(
-            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+            "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json \
+             FROM command_receipts WHERE command_id=$1 FOR UPDATE",
         )
         .bind(key)
         .fetch_optional(&mut *self.connection)
         .await?;
         let Some(row) = row else { return Ok(None) };
         let saved: String = row.try_get("request_hash")?;
-        if saved != hash {
+        let saved_operation: String = row.try_get("operation")?;
+        let saved_actor: String = row.try_get("actor_id")?;
+        let saved_record: String = row.try_get("record_id")?;
+        let saved_authority: Option<String> = row.try_get("authority_json")?;
+        if saved != hash
+            || !receipt_owner_matches(
+                &saved_operation,
+                &saved_actor,
+                &saved_record,
+                saved_authority.as_deref(),
+                actor,
+                operation,
+                record_id,
+            )
+        {
             return Err(conflict_code(
                 "IDEMPOTENCY_CONFLICT",
                 "This command key belongs to a different request.",
@@ -1715,7 +1762,7 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
         Box::pin(async move {
             self.transaction()?;
             let hash = fingerprint(actor, operation, record_id, input)?;
-            self.receipt(key, &hash).await
+            self.receipt(actor, key, operation, record_id, &hash).await
         })
     }
 
@@ -2315,4 +2362,99 @@ pub async fn social_department_name(
     .bind(department)
     .fetch_optional(connection)
     .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::organization_nodes::OrganizationCommand;
+    use erpx_platform_shared_server::public::{AssignmentId, HoldingId};
+
+    fn actor(user: &str, company: &str) -> OrganizationCommandActor {
+        OrganizationCommandActor {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            command: OrganizationCommand {
+                user_id: UserId::new(user).unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+                role: "holding_admin".into(),
+                company_id: CompanyId::new(company).unwrap(),
+                branch_id: None,
+                department_id: None,
+                authority: None,
+                iam_json: "{}".into(),
+                assignment_scope_kind: "holding".into(),
+                assignment_scope_node_id: None,
+            },
+            modules: Vec::new(),
+            permissions: Vec::new(),
+        }
+    }
+
+    fn authority(company: &str) -> String {
+        json!({"companyId": company}).to_string()
+    }
+
+    #[test]
+    fn receipt_owner_requires_same_user_company_operation_and_record() {
+        let actor = actor("user-1", "company-1");
+        let operation = "organization.node-change.save";
+        let record = "org-change-key-1";
+        assert!(receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-2",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some(&authority("company-2")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            "organization.node-change.review",
+            "user-1",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            "org-change-other",
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation, "user-1", record, None, &actor, operation, record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some("not-json"),
+            &actor,
+            operation,
+            record,
+        ));
+    }
 }
