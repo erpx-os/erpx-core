@@ -13,11 +13,15 @@ const EVIL: &str = "https://evil.example.test";
 const DEVICE: &str = "/api/v1/account/device-accounts";
 const GROUP: &str = "__Host-erpx-device";
 const ACTIVE: &str = "__Secure-erpx-account.session_token";
+const ACCOUNT_HOST: &str = "account.example.test";
+const ACME_HOST: &str = "acme.example.test";
 
 struct Reply {
     status: u16,
     body: serde_json::Value,
+    raw: String,
     set_cookie: Vec<String>,
+    location: Option<String>,
 }
 
 fn text(head: &str, reply: &str) -> String {
@@ -57,7 +61,12 @@ fn exchange(
     stream
         .set_write_timeout(Some(Duration::from_secs(120)))
         .expect("write timeout");
-    let mut req = format!("{method} {path} HTTP/1.1\r\nhost: account.example.test\r\n");
+    let host = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_else(|| ACCOUNT_HOST.to_owned());
+    let mut req = format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\n");
     for (name, value) in &headers {
         if !name.eq_ignore_ascii_case("host") {
             req.push_str(&format!("{name}: {value}\r\n"));
@@ -88,13 +97,20 @@ fn exchange(
                 .then(|| value.trim().to_owned())
         })
         .collect();
-    let reply = text(head, reply);
+    let location = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("location")
+            .then(|| value.trim().to_owned())
+    });
+    let raw = text(head, reply);
     let body: serde_json::Value =
-        serde_json::from_str(&reply).unwrap_or_else(|_| panic!("response json: {reply}"));
+        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
     Reply {
         status,
         body,
+        raw,
         set_cookie,
+        location,
     }
 }
 
@@ -124,7 +140,19 @@ async fn serve(app: axum::Router) -> std::net::SocketAddr {
 }
 
 fn hdrs(jar: &BTreeMap<String, String>, origin: Option<&str>, json: bool) -> Vec<(String, String)> {
+    hdrs_on(jar, origin, json, None)
+}
+
+fn hdrs_on(
+    jar: &BTreeMap<String, String>,
+    origin: Option<&str>,
+    json: bool,
+    host: Option<&str>,
+) -> Vec<(String, String)> {
     let mut headers = Vec::new();
+    if let Some(host) = host {
+        headers.push(("host".to_owned(), host.to_owned()));
+    }
     if let Some(origin) = origin {
         headers.push(("origin".to_owned(), origin.to_owned()));
     }
@@ -324,6 +352,80 @@ async fn account_live_device_round_trip_and_denied_sign_ins() {
         assert_eq!(reply.body["error"]["code"], "INVALID_ORIGIN", "{}", reply.body);
         assert!(reply.set_cookie.is_empty(), "{:?}", reply.set_cookie);
         assert_eq!(jar, before);
+
+        for (method, path, body) in [
+            ("GET", DEVICE.to_owned(), None),
+            (
+                "POST",
+                format!("{DEVICE}/initialize"),
+                Some("{}".to_owned()),
+            ),
+            (
+                "POST",
+                format!("{DEVICE}/sign-in"),
+                Some(
+                    serde_json::json!({"email":"b@example.test","password":password,"revision":3})
+                        .to_string(),
+                ),
+            ),
+        ] {
+            let reply = call(
+                addr,
+                method,
+                &path,
+                hdrs_on(&jar, Some(ACME), body.is_some(), Some(ACME_HOST)),
+                body,
+            )
+            .await;
+            assert_eq!(reply.status, 404, "{}", reply.raw);
+            assert!(reply.set_cookie.is_empty(), "{:?}", reply.set_cookie);
+            assert_eq!(reply.location, None);
+            for secret in [
+                "a@example.test",
+                "b@example.test",
+                handle_a.as_str(),
+                handle_b.as_str(),
+            ] {
+                assert!(!reply.raw.contains(secret), "{}", reply.raw);
+            }
+            for secret in jar.values() {
+                assert!(!reply.raw.contains(secret.as_str()));
+            }
+            assert_eq!(jar, before);
+        }
+        assert_eq!(sessions(pool).await, (1, 1));
+
+        let reply = call(
+            addr,
+            "GET",
+            "/account/device-return?app=finance&holding=acme",
+            hdrs_on(&jar, Some(ACME), false, Some(ACME_HOST)),
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, 404, "{}", reply.raw);
+        assert_eq!(reply.location, None);
+        assert!(reply.set_cookie.is_empty(), "{:?}", reply.set_cookie);
+        assert!(!reply.raw.contains("a@example.test"), "{}", reply.raw);
+
+        let reply = call(
+            addr,
+            "GET",
+            "/account/device-return?app=finance&holding=acme",
+            hdrs(&jar, Some(ACME), false),
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, 303, "{}", reply.raw);
+        let location = reply.location.clone().expect("device return location");
+        assert!(
+            location.starts_with("https://acme.example.test/sso/start"),
+            "{location}"
+        );
+        assert!(!location.contains("a@example.test"), "{location}");
+        assert!(reply.set_cookie.is_empty(), "{:?}", reply.set_cookie);
+        assert_eq!(jar, before);
+        assert_eq!(sessions(pool).await, (1, 1));
 
         let reply = call(addr, "GET", DEVICE, hdrs(&jar, Some(ACME), false), None).await;
         assert_eq!(reply.status, 200, "{}", reply.body);

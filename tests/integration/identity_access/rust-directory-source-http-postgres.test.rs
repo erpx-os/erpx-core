@@ -311,3 +311,51 @@ async fn duplicate_cookie_proofs_fail_closed_and_http_receipt_replay_cannot_subs
   let replaced=original.replace(ldap::CONNECTION,"second-http-connection");let(status,body,_)=send(&p.router,admin::HOST,&mut p.holding_b,"POST",&replaced,Some("https://acme.example.test"),bytes,headers(true,"http-source-target-apply")).await;assert_eq!(status,StatusCode::CONFLICT);code(&body,"DIRECTORY_SOURCE_ADMIN_SCOPE_REQUIRED");assert_eq!(admin::counts(&p.p).await,(1,1,2,3));p.p.server.finish().await;
  }).await;
 }
+#[tokio::test]
+async fn wrong_company_selector_and_revoked_operator_do_not_disclose_directory_source_preview() {
+    account::with_system(|system| async move {
+        let mut p = prepare(system, true).await;
+        let mut wrong = headers(false, "http-wrong-company-preview");
+        wrong.insert("x-erpx-context-company", "other-company".parse().unwrap());
+        let (status, body, h) = send(
+            &p.router,
+            admin::HOST,
+            &mut p.holding_a,
+            "POST",
+            &preview_path(),
+            Some("https://acme.example.test"),
+            serde_json::to_vec(&preview_body()).unwrap(),
+            wrong,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        code(&body, "DIRECTORY_SOURCE_ADMIN_SCOPE_REQUIRED");
+        private(&h);
+        assert!(body["data"].is_null());
+        assert_eq!(admin::counts(&p.p).await, (0, 0, 0, 0));
+        preview(&mut p, "http-valid-before-revoke-preview").await;
+        assert_eq!(admin::counts(&p.p).await, (0, 1, 1, 1));
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='source-admin-a'")
+            .execute(p.p.system.holdings[0].raw())
+            .await
+            .unwrap();
+        let (status, body, h) = send(
+            &p.router,
+            admin::HOST,
+            &mut p.holding_a,
+            "POST",
+            &preview_path(),
+            Some("https://acme.example.test"),
+            serde_json::to_vec(&preview_body()).unwrap(),
+            headers(false, "http-revoked-operator-preview"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        code(&body, "WORK_ROLE_UNAVAILABLE");
+        private(&h);
+        assert!(body["data"].is_null());
+        assert_eq!(admin::counts(&p.p).await, (0, 1, 1, 1));
+        p.p.server.finish().await;
+    })
+    .await;
+}

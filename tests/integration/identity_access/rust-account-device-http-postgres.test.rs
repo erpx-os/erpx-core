@@ -308,3 +308,70 @@ async fn full_saved_cookie_slots_reauthenticate_and_recover_after_removal_or_exp
   }
  }).await;
 }
+
+#[tokio::test]
+async fn stripped_or_mismatched_origin_device_changes_leave_device_and_session_unchanged() {
+    fixture::with_system(|system| async move {
+        let router = account_auth_router(system.scenario.auth.clone());
+        let mut jar = Jar::default();
+        let a = sign_in(&router, &mut jar, "a@example.test", None, ACME).await;
+        let handle = a["accounts"][0]["handle"].as_str().unwrap().to_owned();
+        let children = fixture::children(&system, &jar.proof(), "fixture-a").await;
+        let (status, before_body, _) = send(&router, &mut jar, "GET", DEVICE, Some(ACME), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let before_cookies = jar.0.clone();
+        for origin in [None, Some("https://evil.example.test")] {
+            for (method, path, body) in [
+                (
+                    "POST",
+                    format!("{DEVICE}/active"),
+                    json!({"handle": handle, "revision": 1}),
+                ),
+                (
+                    "DELETE",
+                    DEVICE.to_owned(),
+                    json!({"handle": handle, "revision": 1}),
+                ),
+                (
+                    "POST",
+                    format!("{DEVICE}/sign-in"),
+                    json!({"email": "b@example.test", "password": fixture::fixture::PASSWORD, "revision": 1}),
+                ),
+            ] {
+                let (status, body, headers) =
+                    send(&router, &mut jar, method, &path, origin, Some(body)).await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                assert_eq!(body["error"]["code"], "INVALID_ORIGIN");
+                assert!(!headers.contains_key(header::SET_COOKIE));
+                assert_eq!(jar.0, before_cookies);
+            }
+        }
+        assert_eq!(
+            system
+                .scenario
+                .auth
+                .devices(&jar.proof())
+                .await
+                .unwrap()
+                .revision,
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM session WHERE \"userId\"='fixture-b'"
+            )
+            .fetch_one(system.control.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        let (status, body, _) = send(&router, &mut jar, "GET", DEVICE, Some(ACME), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, before_body);
+        assert_eq!(jar.0, before_cookies);
+        for (pool, child) in system.holdings.iter().zip(&children) {
+            assert!(!fixture::fenced(pool, child, "fixture-a").await);
+        }
+    })
+    .await;
+}

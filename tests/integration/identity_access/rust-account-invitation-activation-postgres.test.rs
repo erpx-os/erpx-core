@@ -421,3 +421,91 @@ async fn direct_invitation_rejects_a_revoked_or_out_of_scope_relationship() {
         );
     }).await}).await;
 }
+
+#[tokio::test]
+async fn cross_company_replay_cannot_grant_a_second_role() {
+    database::with_database(1,|control|async move {database::with_database(1,|holding|async move {
+        let (scenario,token)=fixture::setup(&control,&holding).await;
+        let invitations=invitations(&control,&holding,&scenario);
+        assert_eq!(grant_effects(&holding).await,(0,0,0));
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company-b','company','acme-b','Synthetic Company B',NULL,'company-b',NULL,'active'),('branch-b','branch','north-b','North B','company-b','company-b','branch-b','active'),('department-b','department','payroll-b','Payroll B','branch-b','company-b','branch-b','active')").execute(holding.raw()).await.unwrap();
+        let retarget="UPDATE account_invitations SET company_id='company-b',branch_id='branch-b',department_id='department-b' WHERE id='invitation'";
+        sqlx::query(retarget).execute(control.raw()).await.unwrap();
+        assert!(invitations.accept(token.expose().into(),fixture::credentials::PASSWORD.into()).await.is_err());
+        assert_eq!(grant_effects(&holding).await,(0,0,0));
+        assert_eq!(sqlx::query_scalar::<_,Option<String>>("SELECT user_id FROM hr_people WHERE id='person'").fetch_one(holding.raw()).await.unwrap(),None);
+        assert_eq!(sqlx::query_scalar::<_,Option<i64>>("SELECT accepted_at FROM account_invitations WHERE id='invitation'").fetch_one(control.raw()).await.unwrap(),None);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM assignments WHERE company_id='company-b'").fetch_one(holding.raw()).await.unwrap(),0);
+        sqlx::query("UPDATE account_invitations SET company_id='company',branch_id='branch',department_id='department' WHERE id='invitation'").execute(control.raw()).await.unwrap();
+        sqlx::raw_sql("CREATE FUNCTION fail_invitation_finalize() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.accepted_at IS NOT NULL THEN RAISE EXCEPTION 'synthetic Control finalization failure' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_invitation_finalize BEFORE UPDATE ON account_invitations FOR EACH ROW EXECUTE FUNCTION fail_invitation_finalize()").execute(control.raw()).await.unwrap();
+        assert!(invitations.accept(token.expose().into(),fixture::credentials::PASSWORD.into()).await.is_err());
+        assert_eq!(grant_effects(&holding).await,(1,1,1));
+        assert_eq!(sqlx::query_scalar::<_,Option<i64>>("SELECT accepted_at FROM account_invitations WHERE id='invitation'").fetch_one(control.raw()).await.unwrap(),None);
+        sqlx::query(retarget).execute(control.raw()).await.unwrap();
+        assert!(invitations.accept(token.expose().into(),fixture::credentials::PASSWORD.into()).await.is_err());
+        assert_eq!(grant_effects(&holding).await,(1,1,1));
+        assert_eq!(sqlx::query_scalar::<_,Option<i64>>("SELECT accepted_at FROM account_invitations WHERE id='invitation'").fetch_one(control.raw()).await.unwrap(),None);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM assignments WHERE user_id='usr_invite_invitation'").fetch_one(holding.raw()).await.unwrap(),1);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM assignments WHERE company_id='company-b'").fetch_one(holding.raw()).await.unwrap(),0);
+        sqlx::query("DROP TRIGGER fail_invitation_finalize ON account_invitations").execute(control.raw()).await.unwrap();
+        sqlx::query("UPDATE account_invitations SET company_id='company',branch_id='branch',department_id='department' WHERE id='invitation'").execute(control.raw()).await.unwrap();
+        invitations.accept(token.expose().into(),fixture::credentials::PASSWORD.into()).await.unwrap();
+        assert_eq!(grant_effects(&holding).await,(1,1,1));
+        assert_eq!(sqlx::query_scalar::<_,Option<i64>>("SELECT accepted_at FROM account_invitations WHERE id='invitation'").fetch_one(control.raw()).await.unwrap(),Some(fixture::credentials::account::NOW));
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM assignments WHERE user_id='usr_invite_invitation' AND company_id='company'").fetch_one(holding.raw()).await.unwrap(),1);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM assignments WHERE company_id='company-b'").fetch_one(holding.raw()).await.unwrap(),0);
+    }).await}).await;
+}
+
+#[tokio::test]
+async fn direct_invitation_rejects_a_tampered_subject_binding() {
+    database::with_database(1,|control|async move {database::with_database(1,|holding|async move {
+        let (scenario,token)=direct_setup(&control,&holding,None).await;
+        let invitations=invitations(&control,&holding,&scenario);
+        sqlx::query("UPDATE account_invitations SET person_id='subject-missing' WHERE id='invitation'")
+            .execute(control.raw())
+            .await
+            .unwrap();
+        assert!(invitations.accept(token.expose().into(), fixture::credentials::PASSWORD.into()).await.is_err());
+        assert_eq!(direct_effects(&holding).await,(1,0,0,0));
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT status FROM iam_access_subjects \
+             WHERE id='subject-direct'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+            "invited"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT state FROM iam_access_invitations \
+             WHERE id='invitation'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+            "authorized"
+        );
+        assert_eq!(sqlx::query_scalar::<_,Option<i64>>("SELECT accepted_at FROM account_invitations WHERE id='invitation'").fetch_one(control.raw()).await.unwrap(),None);
+        sqlx::query("UPDATE account_invitations SET person_id='subject-direct' WHERE id='invitation'")
+            .execute(control.raw())
+            .await
+            .unwrap();
+        invitations.accept(token.expose().into(), fixture::credentials::PASSWORD.into()).await.unwrap();
+        assert_eq!(direct_effects(&holding).await,(1,1,1,0));
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT status FROM iam_access_subjects \
+             WHERE id='subject-direct'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+            "active"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT state FROM iam_access_invitations \
+             WHERE id='invitation'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+            "accepted"
+        );
+    }).await}).await;
+}

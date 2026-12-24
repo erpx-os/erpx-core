@@ -19,7 +19,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, CompanyId, HoldingId, RecordId, UserId,
+    AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -144,6 +144,7 @@ struct FakeDirectory {
     inventory: Inventory,
     operations: Vec<(String, GpoAction)>,
     ignore_apply: bool,
+    fail_apply: bool,
 }
 
 impl FakeDirectory {
@@ -152,6 +153,7 @@ impl FakeDirectory {
             inventory: inventory(),
             operations: vec![],
             ignore_apply: false,
+            fail_apply: false,
         }
     }
 }
@@ -172,6 +174,13 @@ impl PositionGpoDirectory for FakeDirectory {
         before: &'a Inventory,
     ) -> GpoFuture<'a, (), BusinessError> {
         Box::pin(async move {
+            if self.fail_apply {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "DIRECTORY_UNAVAILABLE",
+                    "The approved directory endpoint is unavailable.",
+                ));
+            }
             if self.ignore_apply {
                 return Ok(());
             }
@@ -460,6 +469,7 @@ async fn publish_requires_it_authority_fresh_mfa_and_the_reviewed_preview() {
             inventory: changed,
             operations: vec![],
             ignore_apply: false,
+            fail_apply: false,
         };
         let mut tx = pool
             .raw()
@@ -828,6 +838,7 @@ async fn an_unconfirmed_directory_write_blocks_the_configuration() {
             inventory: inventory(),
             operations: vec![],
             ignore_apply: true,
+            fail_apply: false,
         };
         let mut tx = pool
             .raw()
@@ -1131,6 +1142,169 @@ async fn not_required_command_guards_task_version_and_replays_exactly() {
             .err()
             .map(business);
         assert_eq!(blocked.unwrap().code, "GPO_TASK_CHANGED");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn provider_failure_rolls_back_and_retry_applies_exactly_once() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let (_, token) = preview(&pool, 0).await;
+        publish(&pool, token, KEY, &it_actor()).await.unwrap();
+
+        let mut directory = FakeDirectory {
+            inventory: inventory(),
+            operations: vec![],
+            ignore_apply: false,
+            fail_apply: true,
+        };
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        {
+            let mut repository = PgPositionGpo::new(&mut tx);
+            drain_position_gpo_locked(&mut repository, &mut directory, 10, NOW)
+                .await
+                .unwrap();
+        }
+        tx.rollback().await.unwrap();
+
+        assert!(directory.operations.is_empty());
+        assert_eq!(directory.inventory, inventory());
+        let ownership: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM position_gpo_config_ownership \
+             WHERE connection_id='connection-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(ownership, 0);
+        let rule: String = sqlx::query_scalar(
+            "SELECT directory_config_status FROM organization_gpo_rules \
+             WHERE id='legacy-position:position-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(rule, "pending");
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM position_gpo_jobs WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(jobs, 0);
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM people_directory_membership_sources \
+             WHERE connection_id='connection-1' AND member_id='CN=Ada'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(claims, 0);
+
+        directory.fail_apply = false;
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        {
+            let mut repository = PgPositionGpo::new(&mut tx);
+            drain_position_gpo_locked(&mut repository, &mut directory, 10, NOW)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        assert_eq!(directory.operations.len(), 3);
+        for kind in ["filter", "link", "members"] {
+            let count = directory
+                .operations
+                .iter()
+                .filter(|(_, action)| {
+                    let name = match action {
+                        GpoAction::Filter { .. } => "filter",
+                        GpoAction::Link { .. } => "link",
+                        GpoAction::Members { .. } => "members",
+                    };
+                    name == kind
+                })
+                .count();
+            assert_eq!(count, 1, "{kind} applied exactly once");
+        }
+        let rule: String = sqlx::query_scalar(
+            "SELECT directory_config_status FROM organization_gpo_rules \
+             WHERE id='legacy-position:position-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(rule, "directory_applied");
+        let ownership: Vec<String> = sqlx::query_scalar(
+            "SELECT kind||':'||target_id||':'||status FROM position_gpo_config_ownership \
+             ORDER BY kind,target_id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            ownership,
+            vec![
+                "filter_group:group-1:confirmed".to_owned(),
+                "ou_link:ou-1:confirmed".to_owned()
+            ]
+        );
+        let job: String = sqlx::query_scalar(
+            "SELECT status FROM position_gpo_jobs WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(job, "directory_applied");
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM people_directory_membership_sources \
+             WHERE connection_id='connection-1' AND member_id='CN=Ada' \
+             AND source_id='position-gpo:engagement-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(claims, 1);
+
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        {
+            let mut repository = PgPositionGpo::new(&mut tx);
+            drain_position_gpo_locked(&mut repository, &mut directory, 10, NOW)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        assert_eq!(directory.operations.len(), 3);
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM position_gpo_jobs WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(jobs, 1);
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM people_directory_membership_sources \
+             WHERE connection_id='connection-1' AND member_id='CN=Ada' \
+             AND source_id='position-gpo:engagement-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(claims, 1);
     })
     .await;
 }
