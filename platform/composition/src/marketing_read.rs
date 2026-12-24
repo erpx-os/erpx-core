@@ -464,4 +464,66 @@ mod tests {
         assert!(payload.get("data").is_none());
         assert_eq!(acme_seen.lock().unwrap().len(), 2);
     }
+
+    #[tokio::test]
+    async fn published_form_read_stays_on_resolved_target() {
+        let (router, acme_seen, north_seen) = stub_router(
+            serde_json::json!([{"id": "form-1", "status": "active"}]),
+            serde_json::json!([{"id": "form-9", "status": "draft"}]),
+            false,
+        );
+        let body = format!(r#"{{"kind":"active-form-public","scope":{FULL_SCOPE}}}"#);
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/marketing/read-plan",
+            "acme.example.test",
+            "https://acme.example.test",
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["id"], "form-1");
+        let sql = payload["data"]["statement"]["sql"].as_str().unwrap();
+        assert!(sql.contains("kind='form' AND status='active'"), "{sql}");
+        assert_eq!(
+            acme_seen.lock().unwrap().as_slice(),
+            &["acme.example.test|acme|active-form-public".to_owned()]
+        );
+        assert!(north_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_executor_fails_closed() {
+        let north_seen = Arc::new(Mutex::new(Vec::new()));
+        let mut executors: BTreeMap<(String, String), Arc<dyn MarketingPlanExecutePort>> =
+            BTreeMap::new();
+        executors.insert(
+            ("north.example.test".to_owned(), "north".to_owned()),
+            Arc::new(Stub {
+                seen: north_seen.clone(),
+                rows: Some(serde_json::json!([{"id": "form-9", "status": "draft"}])),
+                deny: false,
+            }),
+        );
+        let targets = vec![NativeReadPlanTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(MarketingReadPlanBackend),
+        }];
+        let router = composed(targets, executors).unwrap();
+        let body = format!(r#"{{"kind":"active-form-public","scope":{FULL_SCOPE}}}"#);
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/marketing/read-plan",
+            "acme.example.test",
+            "https://acme.example.test",
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{payload}");
+        assert_eq!(payload["error"]["code"], "NOT_FOUND");
+        assert!(payload.get("data").is_none());
+        assert!(north_seen.lock().unwrap().is_empty());
+    }
 }
