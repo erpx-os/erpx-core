@@ -146,6 +146,18 @@ fn selector(headers: &HeaderMap, name: &'static str, max: usize) -> Result<Strin
     Ok(value)
 }
 
+fn authority_header(headers: &HeaderMap) -> Result<String, BusinessError> {
+    let raw = unique_header(headers, HeaderName::from_static("x-erpx-authority-json"))?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(invalid)?
+        .to_owned();
+    let value: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    if !value.is_object() || value.as_object().is_some_and(|object| object.is_empty()) {
+        return Err(invalid());
+    }
+    Ok(raw)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WriteCommand {
@@ -246,9 +258,7 @@ async fn write(
         CompanyId::new(&company).map_err(|_| invalid())?;
         let user = selector(&headers, "x-erpx-actor-user", 200)?;
         let assignment = selector(&headers, "x-erpx-context-assignment", 200)?;
-        let authority = unique_header(&headers, HeaderName::from_static("x-erpx-authority-json"))?
-            .unwrap_or("{}")
-            .to_owned();
+        let authority = authority_header(&headers)?;
         let context = context_value(&headers, &company, &user, &assignment);
         let data = target
             .backend
@@ -286,20 +296,19 @@ async fn company_write(
         let key = command_key(&headers)?;
         let command = decode(body(request).await?)?;
         CompanyId::new(&company).map_err(|_| invalid())?;
-        let user = unique_header(&headers, HeaderName::from_static("x-erpx-actor-user"))
-            .ok()
-            .flatten()
-            .unwrap_or("system:pms")
-            .to_owned();
-        let context = serde_json::json!({"companyId": company, "userId": user, "system": true});
+        let user = selector(&headers, "x-erpx-actor-user", 200)?;
+        let assignment = selector(&headers, "x-erpx-context-assignment", 200)?;
+        let authority = authority_header(&headers)?;
+        let context =
+            serde_json::json!({"companyId": company, "userId": user, "assignmentId": assignment});
         let data = backend
             .execute(PmsOwnerWriteRequest {
                 host: "",
                 holding_slug: "",
                 company_id: &company,
                 user_id: &user,
-                assignment_id: "system:pms",
-                authority_json: "{}",
+                assignment_id: &assignment,
+                authority_json: &authority,
                 headers: &headers,
                 key: key.as_str(),
                 kind: &command.kind,
