@@ -120,10 +120,22 @@ pub fn roster_operation(input: &Value) -> String {
 /// `application/people-roster.ts:248`); the engine recomputes the
 /// same value and the commit uses the engine outcome.
 pub fn roster_record_id(input: &Value, key: &str) -> String {
-    match input.get("id").and_then(Value::as_str) {
-        Some(id) if !id.is_empty() => id.to_owned(),
-        _ => format!("roster-{key}"),
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let has_id = matches!(
+        action,
+        "template.save" | "week.publish" | "shift.save" | "shift.cancel" | "request.decide"
+    );
+    if has_id {
+        if let Some(id) = input.get("id").and_then(Value::as_str) {
+            if !id.is_empty() {
+                return id.to_owned();
+            }
+        }
     }
+    format!("roster-{key}")
 }
 
 /// Retained `rosterPurchasePurpose` mapped to the Commercial enum
@@ -242,8 +254,9 @@ pub trait RosterGuardPort: Send + Sync {
 }
 
 /// `command_receipts` replay lookup (`replayCommand` port receipt).
-pub const SQL_ROSTER_RECEIPT_SELECT: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_ROSTER_RECEIPT_SELECT: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5 AND authority_json::jsonb->>'assignmentId'=$6";
+
+const SQL_ROSTER_RECEIPT_EXISTS: &str = "SELECT 1 FROM command_receipts WHERE command_id=$1";
 
 /// Receipt ledger insert (`nativePpLedger` shape, overtime mirror).
 pub const SQL_ROSTER_RECEIPT_INSERT: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING";
@@ -918,9 +931,19 @@ fn roster_outbox_id(key: &str) -> String {
 async fn roster_receipt_row(
     connection: &mut PgConnection,
     key: &str,
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    company_id: &str,
+    assignment_id: &str,
 ) -> Result<Option<(String, Option<String>)>, BusinessError> {
     let row = sqlx::query(SQL_ROSTER_RECEIPT_SELECT)
         .bind(key)
+        .bind(operation)
+        .bind(actor_id)
+        .bind(record_id)
+        .bind(company_id)
+        .bind(assignment_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
@@ -932,6 +955,18 @@ async fn roster_receipt_row(
                 .map_err(|_| unavailable())?,
         ))),
     }
+}
+
+async fn roster_receipt_exists(
+    connection: &mut PgConnection,
+    key: &str,
+) -> Result<bool, BusinessError> {
+    let recalled: Option<i32> = sqlx::query_scalar(SQL_ROSTER_RECEIPT_EXISTS)
+        .bind(key)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(recalled.is_some())
 }
 
 /// Production receipt port (`replayCommand` + `nativePpCommit`
@@ -968,9 +1003,20 @@ impl RosterReceiptPort for PgRosterReceiptPort {
         input: &'a Value,
     ) -> RosterPortFuture<'a, Option<Value>> {
         Box::pin(async move {
-            let Some((stored_hash, result_json)) =
-                roster_receipt_row(&mut *connection, key).await?
+            let Some((stored_hash, result_json)) = roster_receipt_row(
+                &mut *connection,
+                key,
+                operation,
+                &actor.user_id,
+                record_id,
+                &actor.company_id,
+                &actor.assignment_id,
+            )
+            .await?
             else {
+                if roster_receipt_exists(&mut *connection, key).await? {
+                    return Err(roster_idempotency_conflict());
+                }
                 return Ok(None);
             };
             let expected = roster_request_hash(actor, operation, record_id, input)?;
@@ -1010,12 +1056,25 @@ impl RosterReceiptPort for PgRosterReceiptPort {
                 ));
             }
             let request_hash = roster_request_hash(actor, operation, record_id, input)?;
-            if let Some((stored_hash, _)) = roster_receipt_row(&mut *connection, key).await? {
+            if let Some((stored_hash, _)) = roster_receipt_row(
+                &mut *connection,
+                key,
+                operation,
+                &actor.user_id,
+                record_id,
+                &scope.company_id,
+                &actor.assignment_id,
+            )
+            .await?
+            {
                 if stored_hash != request_hash {
                     return Err(roster_idempotency_conflict());
                 }
                 // Retained commit returns the prior result untouched.
                 return Ok(());
+            }
+            if roster_receipt_exists(&mut *connection, key).await? {
+                return Err(roster_idempotency_conflict());
             }
             stage_roster_guards(&mut *connection, actor, key, true).await?;
             // Retained authority envelope with the commit scope
@@ -1405,6 +1464,12 @@ mod tests {
         let body = json!({"action": "shift.save"});
         assert_eq!(roster_operation(&body), "roster.shift.save");
         assert_eq!(roster_record_id(&body, "key-1"), "roster-key-1");
+        let body = json!({"action": "week.create", "id": "stray-1"});
+        assert_eq!(roster_record_id(&body, "key-1"), "roster-key-1");
+        let body = json!({"action": "request.create", "id": "stray-1"});
+        assert_eq!(roster_record_id(&body, "key-1"), "roster-key-1");
+        let body = json!({"action": "template.save", "id": "t-1"});
+        assert_eq!(roster_record_id(&body, "key-1"), "t-1");
     }
 
     #[test]
@@ -1580,6 +1645,17 @@ mod tests {
         assert_eq!(conflict.code, "IDEMPOTENCY_CONFLICT");
         assert_eq!(conflict.kind, FailureKind::Conflict);
         assert!(SQL_ROSTER_RECEIPT_INSERT.contains("ON CONFLICT(command_id) DO NOTHING"));
+        assert!(SQL_ROSTER_RECEIPT_SELECT.contains("command_id=$1"));
+        assert!(SQL_ROSTER_RECEIPT_SELECT.contains("operation=$2"));
+        assert!(SQL_ROSTER_RECEIPT_SELECT.contains("actor_id=$3"));
+        assert!(SQL_ROSTER_RECEIPT_SELECT.contains("record_id=$4"));
+        assert!(
+            SQL_ROSTER_RECEIPT_SELECT.contains("authority_json::jsonb->>'companyId'=$5")
+        );
+        assert!(
+            SQL_ROSTER_RECEIPT_SELECT.contains("authority_json::jsonb->>'assignmentId'=$6")
+        );
+        assert!(!SQL_ROSTER_RECEIPT_SELECT.contains('?'));
         assert_eq!(roster_audit_id("k"), "pp-native-audit-k");
         assert_eq!(roster_outbox_id("k"), "pp-native-outbox-k");
         assert_eq!(
@@ -1720,6 +1796,120 @@ mod tests {
                 }
                 PgTransactionError::Persistence(_) => panic!("unexpected persistence error"),
             }
+            let mut other_company = actor.clone();
+            other_company.company_id = "company-2".into();
+            let cross_company = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                    let other_company = other_company.clone();
+                    let input = input.clone();
+                    let receipts = receipts.clone();
+                    Box::pin(async move {
+                        receipts
+                            .replay(
+                                &mut *connection,
+                                &other_company,
+                                key,
+                                "roster.week.publish",
+                                "week-1",
+                                &input,
+                            )
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await;
+            match cross_company.unwrap_err() {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.code, "IDEMPOTENCY_CONFLICT")
+                }
+                PgTransactionError::Persistence(_) => panic!("unexpected persistence error"),
+            }
+            let mut other_user = actor.clone();
+            other_user.user_id = "other-user".into();
+            let cross_user = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                    let other_user = other_user.clone();
+                    let input = input.clone();
+                    let receipts = receipts.clone();
+                    Box::pin(async move {
+                        receipts
+                            .replay(
+                                &mut *connection,
+                                &other_user,
+                                key,
+                                "roster.week.publish",
+                                "week-1",
+                                &input,
+                            )
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await;
+            match cross_user.unwrap_err() {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.code, "IDEMPOTENCY_CONFLICT")
+                }
+                PgTransactionError::Persistence(_) => panic!("unexpected persistence error"),
+            }
+            let generated_key = "roster-week-create-0001";
+            let generated_input = json!({"action": "week.create", "departmentId": "dept-a", "weekStart": "2026-11-23"});
+            let generated_record = roster_record_id(&generated_input, generated_key);
+            let generated_result = json!({"id": generated_record.clone(), "version": 1});
+            let generated = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                    let actor = actor.clone();
+                    let generated_input = generated_input.clone();
+                    let generated_result = generated_result.clone();
+                    let generated_record = generated_record.clone();
+                    let scope = scope.clone();
+                    let receipts = receipts.clone();
+                    Box::pin(async move {
+                        receipts
+                            .commit(
+                                &mut *connection,
+                                RosterCommitRequest {
+                                    actor: &actor,
+                                    key: generated_key,
+                                    operation: "roster.week.create",
+                                    input: &generated_input,
+                                    record_id: &generated_record,
+                                    version: 1,
+                                    result: &generated_result,
+                                    scope: &scope,
+                                },
+                            )
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await;
+            assert!(matches!(generated, Ok(())));
+            let stray_input = json!({"action": "week.create", "departmentId": "dept-a", "weekStart": "2026-11-23", "id": "stray-1"});
+            let stray_record = roster_record_id(&stray_input, generated_key);
+            assert_eq!(stray_record, generated_record);
+            let generated_replay = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                    let actor = actor.clone();
+                    let stray_input = stray_input.clone();
+                    let stray_record = stray_record.clone();
+                    let receipts = receipts.clone();
+                    Box::pin(async move {
+                        receipts
+                            .replay(
+                                &mut *connection,
+                                &actor,
+                                generated_key,
+                                "roster.week.create",
+                                &stray_record,
+                                &stray_input,
+                            )
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await;
+            assert_eq!(generated_replay.unwrap(), Some(generated_result.clone()));
             // Ledger rows landed; assertions were cleared at commit.
             let receipt_count: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")

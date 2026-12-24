@@ -44,6 +44,14 @@ fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin for this action.",
+    )
+}
+
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "PEOPLE_PAYROLL_WORKER_PEOPLE_CONFIG_INVALID",
@@ -288,6 +296,11 @@ async fn options(
             .targets
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+            && origin != format!("https://{host}")
+        {
+            return Err(origin_forbidden());
+        }
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| valid_id(value))
             .ok_or_else(invalid)?;
@@ -535,6 +548,28 @@ mod tests {
             seen.lock().unwrap().last().cloned(),
             Some(("acme-co".to_owned(), "Ada".to_owned()))
         );
+        let good_origin = http(
+            addr,
+            "GET /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(good_origin.0, 200);
+        let bad_origin = http(
+            addr,
+            "GET /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nOrigin: https://other.test\r\nx-erpx-context-company: acme-co\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(bad_origin.0, 403);
+        assert_eq!(bad_origin.1["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let post = http(
+            addr,
+            "POST /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\nContent-Length: 0\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(post.0, 405);
         assert_eq!(
             http(addr, get("other.test", "acme", "acme-co", "")).await.0,
             404

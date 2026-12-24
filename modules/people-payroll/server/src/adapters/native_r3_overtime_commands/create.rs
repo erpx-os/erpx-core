@@ -667,6 +667,56 @@ async fn insert_ledger(
     Ok(())
 }
 
+async fn replay_receipt(
+    connection: &mut PgConnection,
+    actor: &OvertimeActor,
+    operation: &str,
+    id: &str,
+    key: &str,
+    hash: &str,
+) -> Result<Option<Value>, TxError> {
+    let prior = sqlx::query(
+        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 \
+         AND operation=$2 AND actor_id=$3 AND record_id=$4 \
+         AND authority_json::jsonb->>'companyId'=$5 \
+         AND authority_json::jsonb->>'assignmentId'=$6 \
+         AND authority_json::jsonb->>'userId'=$7",
+    )
+    .bind(key)
+    .bind(operation)
+    .bind(&actor.user_id)
+    .bind(id)
+    .bind(&actor.company_id)
+    .bind(&actor.assignment_id)
+    .bind(&actor.user_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| biz(unavailable()))?;
+    if let Some(row) = prior {
+        let stored: String = row
+            .try_get("request_hash")
+            .map_err(|_| biz(unavailable()))?;
+        if stored != hash {
+            return Err(biz(conflict()));
+        }
+        let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
+        let result = raw
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .ok_or_else(|| biz(unavailable()))?;
+        return Ok(Some(result));
+    }
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_id=$1)")
+            .bind(key)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| biz(unavailable()))?;
+    if exists {
+        return Err(biz(conflict()));
+    }
+    Ok(None)
+}
+
 /// One binding context (`prepareAttachmentBinding` contract
 /// context; `componentKind` is always `"action"` on this path).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -913,25 +963,7 @@ async fn run_command(
     binding: &Arc<dyn OvertimeAttachmentBindingPort>,
     notification: &Arc<dyn OvertimeNotificationPort>,
 ) -> Result<Value, TxError> {
-    // Replay first (retained order): a stored receipt with a
-    // matching fingerprint returns before any row read.
-    let prior =
-        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
-            .bind(key)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(|_| biz(unavailable()))?;
-    if let Some(row) = prior {
-        let stored: String = row
-            .try_get("request_hash")
-            .map_err(|_| biz(unavailable()))?;
-        if stored != hash {
-            return Err(biz(conflict()));
-        }
-        let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
-        let result = raw
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .ok_or_else(|| biz(unavailable()))?;
+    if let Some(result) = replay_receipt(connection, actor, operation, id, key, hash).await? {
         return Ok(result);
     }
     // Retained discarded lock-first read.
@@ -1395,28 +1427,10 @@ impl OvertimeCommandPort for PgOvertimeCreate {
                 let id = id.clone();
                 let hash = hash.clone();
                 Box::pin(async move {
-                    // Replay first (retained `applyCreate` order): a
-                    // stored receipt with a matching fingerprint
-                    // returns before any staff/preview read.
-                    let prior = sqlx::query(
-                        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-                    )
-                    .bind(&key)
-                    .fetch_optional(&mut *connection)
-                    .await
-                    .map_err(|_| biz(unavailable()))?;
-                    if let Some(row) = prior {
-                        let stored: String = row
-                            .try_get("request_hash")
-                            .map_err(|_| biz(unavailable()))?;
-                        if stored != hash {
-                            return Err(biz(conflict()));
-                        }
-                        let raw: Option<String> =
-                            row.try_get("result_json").map_err(|_| biz(unavailable()))?;
-                        let result = raw
-                            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                            .ok_or_else(|| biz(unavailable()))?;
+                    if let Some(result) =
+                        replay_receipt(&mut *connection, &actor, "overtime.create", &id, &key, &hash)
+                            .await?
+                    {
                         return Ok(result);
                     }
                     let staff = read_staff(&mut *connection, &actor, now).await?;
@@ -2019,6 +2033,90 @@ mod tests {
                 error.message,
                 "An active employee or contractor engagement and account are required in this company."
             );
+        })
+        .await;
+    }
+
+    async fn seed_receipt(
+        pool: &DatabasePool,
+        key: &str,
+        operation: &str,
+        actor_id: &str,
+        assignment_id: &str,
+        company_id: &str,
+        hash: &str,
+        record_id: &str,
+    ) {
+        let authority = format!(
+            "{{\"role\":\"\",\"assignmentId\":\"{assignment_id}\",\"companyId\":\"{company_id}\",\"branchId\":null,\"departmentId\":null,\"userId\":\"{actor_id}\"}}"
+        );
+        let result = json!({"id": record_id, "version": 1, "state": "draft"}).to_string();
+        sqlx::query(
+            "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(key)
+        .bind(operation)
+        .bind(actor_id)
+        .bind(hash)
+        .bind(record_id)
+        .bind(result)
+        .bind(0_i64)
+        .bind(authority)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn replay_requires_persisted_receipt_context() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let port = PgOvertimeCreate::new(pool.clone());
+            let who = actor();
+            let body = details();
+            let key = "replay-context-001";
+            let id = "ot-replay-context-001";
+            let hash = request_hash(&who, &preview_input(&body).unwrap(), &id);
+            seed_receipt(
+                &pool, key, "overtime.create", "other-user", "a-other", "company", &hash, &id,
+            )
+            .await;
+            let error = port.create(&who, &body, key).await.unwrap_err();
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+            assert_eq!(error.message, "This command key belongs to a different request.");
+            assert_eq!(count(&pool, format!("SELECT count(*) FROM overtime_requests WHERE id='{id}'")).await, 0);
+            let op_key = "replay-context-002";
+            let op_id = "ot-replay-context-002";
+            let op_hash = request_hash(&who, &preview_input(&body).unwrap(), &op_id);
+            seed_receipt(
+                &pool, op_key, "overtime.save", "requester-user", "a-req", "other-company",
+                &op_hash, &op_id,
+            )
+            .await;
+            let error = port.create(&who, &body, op_key).await.unwrap_err();
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+            let cmd_key = "replay-context-003";
+            let save_body = json!({"action": "save", "expectedVersion": 1, "details": details()});
+            let cmd_input = parse_command(&save_body).unwrap();
+            let cmd_hash = command_request_hash(
+                &who,
+                "overtime.save",
+                "ot-save",
+                &command_input_json(&cmd_input),
+            );
+            seed_receipt(
+                &pool, cmd_key, "overtime.save", "other-user", "a-other", "company", &cmd_hash,
+                "ot-save",
+            )
+            .await;
+            let error = port.command(&who, "ot-save", &save_body, cmd_key).await.unwrap_err();
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
         })
         .await;
     }

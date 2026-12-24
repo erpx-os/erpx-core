@@ -160,10 +160,20 @@ fn finish(targets: Targets) -> Router {
         .route(base, get(workspace_get))
         .route(base, post(post_missing))
         .route(&format!("{base}/accounts"), get(accounts_get))
+        .route(&format!("{base}/accounts"), post(post_missing))
+        .route(&format!("{base}/prepare"), get(get_missing))
         .route(&format!("{base}/prepare"), post(prepare))
         .route(
             &format!("{base}/{{person_id}}/placement/preview"),
+            get(get_missing),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placement/preview"),
             post(preview),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placement/submit"),
+            get(get_missing),
         )
         .route(
             &format!("{base}/{{person_id}}/placement/submit"),
@@ -171,8 +181,23 @@ fn finish(targets: Targets) -> Router {
         )
         .route(
             &format!("{base}/{{person_id}}/placements/{{case_id}}/cancel"),
+            get(get_missing),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placements/{{case_id}}/cancel"),
             post(cancel),
         )
+        .route(&format!("{base}/{{person_id}}"), get(get_missing))
+        .route(&format!("{base}/{{person_id}}"), post(post_missing_rest))
+        .route(&format!("{base}/{{person_id}}/"), get(get_missing))
+        .route(&format!("{base}/{{person_id}}/"), post(post_missing_rest))
+        .route(&format!("{base}/{{person_id}}/{{*rest}}"), get(get_missing))
+        .route(
+            &format!("{base}/{{person_id}}/{{*rest}}"),
+            post(post_missing_tail),
+        )
+        .route(&format!("{base}/"), get(get_missing))
+        .route(&format!("{base}/"), post(post_missing))
         .with_state(Arc::new(AppState { targets }))
 }
 
@@ -529,10 +554,51 @@ async fn cancel(
     }
 }
 
-// The retired route answers POST on the bare collection with NOT_FOUND;
-// an explicit POST arm keeps that (instead of axum 405) before
-// composition mounts any sibling POST.
-async fn post_missing() -> Response {
+// The retired catch-all answers a mismatched GET/POST pair with
+// NOT_FOUND (POST keeps its Origin-first 403); explicit arms keep
+// that instead of axum's bare 405.
+fn post_missing_response(state: &AppState, slug: &str, headers: &HeaderMap) -> Response {
+    let expected = match ports_for(state, headers, slug) {
+        Ok(((target, _, _), _)) => target.origin.clone(),
+        Err(_) => match unique(headers, header::HOST) {
+            Ok(Some(host)) if !host.is_empty() && host.len() <= 253 => format!("https://{host}"),
+            _ => return error_response(not_found()),
+        },
+    };
+    if let Err(error) = check_origin(headers, &expected) {
+        return error_response(error);
+    }
+    error_response(not_found())
+}
+
+async fn post_missing(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    post_missing_response(&state, &slug, &headers)
+}
+
+async fn post_missing_rest(
+    State(state): State<Arc<AppState>>,
+    Path((slug, _segment)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    post_missing_response(&state, &slug, &headers)
+}
+
+async fn post_missing_tail(
+    State(state): State<Arc<AppState>>,
+    Path((slug, _segment, _rest)): Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    post_missing_response(&state, &slug, &headers)
+}
+
+async fn get_missing() -> Response {
     error_response(not_found())
 }
 
@@ -1065,6 +1131,122 @@ mod tests {
             body["error"]["code"],
             json!("PEOPLE_PAYROLL_WORKER_STARTUP_UNAVAILABLE")
         );
+    }
+
+    #[tokio::test]
+    async fn method_mismatches_are_not_found_not_405() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mismatch = |code: u16, body: &Value| {
+            assert_eq!(code, 404);
+            assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        };
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(&format!("{base}/accounts"), "{}", "Idempotency-Key: k0\r\n"),
+        )
+        .await;
+        mismatch(code, &body);
+        for path in [
+            "/prepare",
+            "/p-1/placement/preview",
+            "/p-1/placement/submit",
+            "/p-1/placements/lifecycle-k2/cancel",
+        ] {
+            let (code, body) =
+                serve(ports_seen(false, seen.clone()), get(&format!("{base}{path}"))).await;
+            mismatch(code, &body);
+        }
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                base,
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                &format!("{base}/accounts"),
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                base,
+                "{}",
+                "Origin: https://acme.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        mismatch(code, &body);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_subpaths_are_json_not_found_with_origin_first() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for path in [
+            "/unknown",
+            "/unknown/deep",
+            "/p-1/unknown",
+            "/accounts/extra",
+            "/prepare/extra",
+            "/p-1/placement/unknown",
+            "/p-1/placements/lifecycle-k2/extra",
+            "/",
+            "/p-1/",
+        ] {
+            let (code, body) =
+                serve(ports_seen(false, seen.clone()), get(&format!("{base}{path}"))).await;
+            assert_eq!(code, 404);
+            assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        }
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                &format!("{base}/p-1/unknown"),
+                "{}",
+                "Idempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                &format!("{base}/p-1/unknown"),
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let raw = format!(
+            "POST {base}/accounts HTTP/1.1\r\nHost: other.test\r\nOrigin: https://evil.test\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (code, body) = serve(ports_seen(false, seen.clone()), raw).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let raw = format!(
+            "POST {base}/accounts HTTP/1.1\r\nHost: other.test\r\nOrigin: https://other.test\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (code, body) = serve(ports_seen(false, seen.clone()), raw).await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -50,6 +50,9 @@ fn accounting_value(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
     Ok(serde_json::from_str(&raw).unwrap_or(Value::Null))
 }
 
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json FROM command_receipts \
+ WHERE command_id=$1 AND actor_id=$2 AND authority_json::jsonb->>'companyId'=$3";
+
 pub struct PgExpenseCommand<'c> {
     connection: &'c mut PgConnection,
     company: CompanyId,
@@ -263,13 +266,22 @@ impl ExpenseCommandRepository for PgExpenseCommand<'_> {
     ) -> ExpenseCommandFuture<'a, Option<StoredExpenseReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-            )
-            .bind(key)
-            .fetch_optional(&mut *self.connection)
-            .await?;
+            let row = sqlx::query(RECEIPT_SQL)
+                .bind(key)
+                .bind(&self.user_id)
+                .bind(self.company.as_str())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             let Some(row) = row else {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_id=$1)",
+                )
+                .bind(key)
+                .fetch_one(&mut *self.connection)
+                .await?;
+                if exists {
+                    return Err(idempotency_conflict().into());
+                }
                 return Ok(None);
             };
             let request_hash = row.try_get::<String, _>("request_hash")?;
@@ -1086,5 +1098,28 @@ impl<'c> PgExpenseReader<'c> {
         .fetch_optional(&mut *self.connection)
         .await?;
         row.map(map_payment_draft).transpose().map_err(Error::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_lookup_binds_trusted_actor_and_company_without_record_id() {
+        assert!(RECEIPT_SQL.contains("actor_id=$2"));
+        assert!(RECEIPT_SQL.contains("authority_json::jsonb->>'companyId'=$3"));
+        assert!(!RECEIPT_SQL.contains("record_id="));
+    }
+
+    #[test]
+    fn scope_mismatch_reuses_existing_idempotency_conflict() {
+        let error = idempotency_conflict();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            error.message,
+            "This command was already used for a different request. Start a new action."
+        );
     }
 }

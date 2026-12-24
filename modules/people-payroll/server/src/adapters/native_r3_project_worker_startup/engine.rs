@@ -155,6 +155,8 @@ mod tests {
     struct Fake {
         states: Mutex<VecDeque<WsState>>,
         calls: Arc<Mutex<Vec<String>>>,
+        receipt: Option<Value>,
+        replay: Option<Value>,
     }
 
     fn blank_state() -> WsState {
@@ -255,18 +257,19 @@ mod tests {
             'a,
             Option<Value>,
         > {
-            Box::pin(async move { Ok(None) })
+            Box::pin(async move { Ok(self.receipt.clone()) })
         }
 
         fn source_witness<'a>(
             &'a self,
             _: &'a LearningWorkerStartupActor,
-            _: WsConsumer,
+            consumer: WsConsumer,
             _: &'a str,
             _: &'a str,
             _: &'a str,
         ) -> crate::adapters::native_r3_learning_worker_startup::LearningWorkerStartupFuture<'a, bool>
         {
+            assert_eq!(consumer, WsConsumer::Projects);
             Box::pin(async move { Ok(true) })
         }
 
@@ -292,7 +295,7 @@ mod tests {
             'a,
             Option<Value>,
         > {
-            Box::pin(async move { Ok(None) })
+            Box::pin(async move { Ok(self.replay.clone()) })
         }
 
         fn directory<'a>(
@@ -420,6 +423,8 @@ mod tests {
         let backend = Arc::new(Fake {
             states: Mutex::new([blank_state()].into()),
             calls: Arc::new(Mutex::new(Vec::new())),
+            receipt: None,
+            replay: None,
         });
         let writes = Arc::new(Mutex::new(Vec::new()));
         let engine = ProjectWorkerStartupEngine::new(
@@ -442,6 +447,47 @@ mod tests {
         });
         let error = engine.prepare(&who(), &body, "key-1").await.unwrap_err();
         assert_eq!(error.code, "PROJECT_WORKER_CONTEXT_CHANGED");
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn project_twin_replay_after_restart_skips_writers() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let backend = Arc::new(Fake {
+            states: Mutex::new([blank_state(), blank_state()].into()),
+            calls: calls.clone(),
+            receipt: Some(json!({"recordId": "person-key-1"})),
+            replay: Some(json!({"id": "person-key-1", "version": 1})),
+        });
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let first = ProjectWorkerStartupEngine::new(
+            backend.clone(),
+            Arc::new(FakeWrites {
+                calls: writes.clone(),
+            }),
+        );
+        drop(first);
+        let engine = ProjectWorkerStartupEngine::new(
+            backend,
+            Arc::new(FakeWrites {
+                calls: writes.clone(),
+            }),
+        );
+        let body = json!({
+            "mode": "create", "accountId": "acct-1", "expectedVersion": 0,
+            "contextKey": "0".repeat(64),
+            "input": {
+                "legalName": "Ada Lovelace", "preferredName": "", "email": "ada@example.com",
+                "phone": "", "countryCode": "TH", "branchId": "br-1", "departmentId": null,
+                "jobTitle": "Engineer", "workerType": "employee", "employmentType": "salaried",
+                "startDate": "2026-01-05", "currency": "THB", "managerPersonId": null,
+                "levelId": null, "positionId": null, "acceptRecommendedPay": false,
+                "acceptRecommendedLeave": false
+            }
+        });
+        let result = engine.prepare(&who(), &body, "key-1").await.unwrap();
+        assert_eq!(result, json!({"id": "person-key-1", "version": 1}));
+        assert!(!calls.lock().unwrap().contains(&"directory".to_owned()));
         assert!(writes.lock().unwrap().is_empty());
     }
 

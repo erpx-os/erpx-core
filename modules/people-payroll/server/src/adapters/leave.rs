@@ -12,9 +12,11 @@ use crate::application::leave::{
     LeaveUpdate, StoredLeaveReceipt,
 };
 use crate::domain::leave::{
-    LeaveAccrualDue, LeaveAccrualWrite, LeaveBalance, LeaveBalanceWrite,
-    LeaveEvidenceManifestWrite, LeaveEvidencePolicyRule, LeaveRequestRow, idempotency_conflict,
-    request_invalid,
+    LEAVE_APPROVE_OPERATION, LEAVE_CANCELLATION_APPROVE_OPERATION, LEAVE_CANCELLATION_OPERATION,
+    LEAVE_CANCELLATION_REJECT_OPERATION, LEAVE_CREATE_OPERATION, LEAVE_REJECT_OPERATION,
+    LEAVE_SAVE_OPERATION, LEAVE_SUBMIT_OPERATION, LeaveAccrualDue, LeaveAccrualWrite,
+    LeaveBalance, LeaveBalanceWrite, LeaveEvidenceManifestWrite, LeaveEvidencePolicyRule,
+    LeaveRequestRow, idempotency_conflict, request_invalid,
 };
 use crate::domain::workforce::WorkforceCommandActor;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -43,6 +45,33 @@ fn write_error(error: sqlx::Error) -> Error {
     } else {
         error.into()
     }
+}
+
+fn receipt_scope_matches(
+    operation: &str,
+    actor_id: &str,
+    authority_json: Option<&str>,
+    user_id: &str,
+    company_id: &str,
+) -> bool {
+    matches!(
+        operation,
+        LEAVE_CREATE_OPERATION
+            | LEAVE_SAVE_OPERATION
+            | LEAVE_SUBMIT_OPERATION
+            | LEAVE_APPROVE_OPERATION
+            | LEAVE_REJECT_OPERATION
+            | LEAVE_CANCELLATION_OPERATION
+            | LEAVE_CANCELLATION_APPROVE_OPERATION
+            | LEAVE_CANCELLATION_REJECT_OPERATION
+    ) && actor_id == user_id
+        && authority_json.is_some_and(|raw| {
+            let Ok(authority) = serde_json::from_str::<Value>(raw) else {
+                return false;
+            };
+            authority.get("companyId").and_then(Value::as_str) == Some(company_id)
+                && authority.get("userId").and_then(Value::as_str) == Some(user_id)
+        })
 }
 
 pub struct PgLeaveCommand<'c> {
@@ -223,7 +252,8 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT operation,actor_id,authority_json,request_hash,result_json \
+                 FROM command_receipts WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -231,6 +261,18 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
+            let operation = row.try_get::<String, _>("operation")?;
+            let actor_id = row.try_get::<String, _>("actor_id")?;
+            let authority_json = row.try_get::<Option<String>, _>("authority_json")?;
+            if !receipt_scope_matches(
+                &operation,
+                &actor_id,
+                authority_json.as_deref(),
+                &self.user_id,
+                self.company.as_str(),
+            ) {
+                return Err(idempotency_conflict().into());
+            }
             let request_hash = row.try_get::<String, _>("request_hash")?;
             let result = match row.try_get::<Option<String>, _>("result_json")? {
                 None => None,
@@ -929,5 +971,76 @@ impl<'c> PgLeaveReader<'c> {
             used: row.try_get("used")?,
             accrued: row.try_get("accrued")?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn authority(company: &str, user: &str) -> String {
+        serde_json::json!({"companyId": company, "userId": user}).to_string()
+    }
+
+    #[test]
+    fn receipt_scope_matches_valid_replay() {
+        let stored = authority("company-1", "user-1");
+        assert!(receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+        assert!(receipt_scope_matches(
+            LEAVE_SUBMIT_OPERATION,
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+    }
+
+    #[test]
+    fn receipt_scope_rejects_cross_user_replay() {
+        let stored = authority("company-1", "user-2");
+        assert!(!receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-2",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+    }
+
+    #[test]
+    fn receipt_scope_rejects_cross_company_replay() {
+        let stored = authority("company-2", "user-1");
+        assert!(!receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+    }
+
+    #[test]
+    fn receipt_scope_rejects_cross_operation_replay() {
+        let stored = authority("company-1", "user-1");
+        assert!(!receipt_scope_matches(
+            "people.directory.create",
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+        assert!(!receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-1",
+            None,
+            "user-1",
+            "company-1",
+        ));
     }
 }
