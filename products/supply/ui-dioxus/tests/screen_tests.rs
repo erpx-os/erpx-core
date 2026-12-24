@@ -10,7 +10,7 @@ use erpx_supply_product_ui::port::{
     Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
     BillDetail, BillPage, CaptureReceiptRef, CountProductOption,
     CountStockOption, CountWarehouseOption, Fut, HttpSupplyPort, LandedCost, LandedCostDetail,
-    LandedCostEvent, LandedCostLine, LandedCostLot, PostingSetupInput, PromiseDetail,
+    LandedCostEvent, LandedCostLine, LandedCostLot, PostingSetupInput, PromiseDetail, QualityCancelInput,
     PromiseLine,
     Movement, Product, ProductPage, PromiseOrder, PromiseRecordInput, PurchaseOrderDetail,
     PurchaseOrderDetailLine, QualityDecision,
@@ -8382,4 +8382,112 @@ fn http_save_supplier_stale_and_denied_keep_retry_key() {
         "{}",
         posts[2].1
     );
+}
+
+#[test]
+fn http_initialize_posting_setup_forbidden_on_read_and_write() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-2";
+    let context_key = "a".repeat(64);
+    let input = PostingSetupInput {
+        context_key: context_key.clone(),
+        chart_id: "chart-1".to_owned(),
+        currency: "THB".to_owned(),
+        reason: "Initial company setup".to_owned(),
+        receivable_account_id: "a1".to_owned(),
+        payable_account_id: "a2".to_owned(),
+        revenue_account_id: "a3".to_owned(),
+        inventory_account_id: "a4".to_owned(),
+        clearing_account_id: "a5".to_owned(),
+        cogs_account_id: "a6".to_owned(),
+        input_tax_account_id: "a7".to_owned(),
+        output_tax_account_id: "a8".to_owned(),
+        cash_account_id: "a9".to_owned(),
+    };
+    let denied_body = "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}";
+    let read_rec = Rec::new(403, denied_body);
+    let read_port = http(read_rec.clone());
+    assert_eq!(
+        run(read_port.initialize_posting_setup(&input, key)),
+        Err(SupplyError::Forbidden)
+    );
+    let read_calls = read_rec.calls();
+    assert_eq!(read_calls.len(), 1);
+    assert_eq!(read_calls[0].0, "GET");
+    assert!(
+        read_calls[0].1.ends_with("/commerce/posting-setup"),
+        "{}",
+        read_calls[0].1
+    );
+    let view_body = serde_json::json!({
+        "data": {
+            "id": "co1",
+            "status": "configured",
+            "companyId": "co1",
+            "available": true,
+            "configured": false,
+            "version": 0,
+            "canConfigure": true,
+            "contextKey": context_key,
+            "configuration": null,
+            "charts": [{"id": "chart-1", "name": "Main", "baseCurrency": "THB"}],
+            "accounts": [{"id": "a1", "chartId": "chart-1", "code": "1100", "name": "Cash", "category": "asset", "currency": "THB", "controlKind": "bank"}],
+            "unavailableReason": null,
+        }
+    })
+    .to_string();
+    let write_rec = SeqRec::new(vec![(200, view_body), (403, denied_body.to_owned())]);
+    let write_port = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        write_rec.clone(),
+    )
+    .with_context(ctx());
+    assert_eq!(
+        run(write_port.initialize_posting_setup(&input, key)),
+        Err(SupplyError::Forbidden)
+    );
+    let write_calls = write_rec.calls();
+    assert_eq!(write_calls.len(), 2);
+    assert_eq!(write_calls[0].0, "GET");
+    assert!(
+        write_calls[1].0.starts_with("POST "),
+        "{}",
+        write_calls[1].0
+    );
+    assert!(
+        write_calls[1].1.ends_with("/commerce/posting-setup"),
+        "{}",
+        write_calls[1].1
+    );
+    assert_eq!(header(&write_calls[1].2, "idempotency-key"), Some(key));
+}
+
+#[test]
+fn http_cancel_quality_hold_forbidden_for_request_approve_and_reject() {
+    let denied_body = "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}";
+    for (index, action) in ["request", "approve", "reject"].into_iter().enumerate() {
+        let key = format!("supply-quality-cancel-0123456789abcdef0123456789abcdef-{index}");
+        let input = QualityCancelInput {
+            expected_version: 2,
+            action: action.to_owned(),
+            reason: "Incorrect hold created in error.".to_owned(),
+        };
+        let rec = Rec::new(403, denied_body);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.cancel_quality_hold("hold-1", &input, &key)),
+            Err(SupplyError::Forbidden),
+            "{action}"
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "{action}");
+        assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+        assert!(
+            calls[0].1.ends_with("/quality/hold-1/cancel"),
+            "{}",
+            calls[0].1
+        );
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    }
 }

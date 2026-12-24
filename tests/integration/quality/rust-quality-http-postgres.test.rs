@@ -343,6 +343,84 @@ async fn quality_http_reads_history_and_cancels_over_the_real_session() {
             "INDEPENDENT_CANCELLATION_REQUIRED"
         );
 
+        sqlx::query(
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+             VALUES('*','custom_finance_review',3,'[\"finance.read\",\"quality.read\",\"quality.hold\",\"quality.inspect\",\"module.quality.read\",\"inventory.approve\"]','[]','[\"holding\"]','fixture',0)",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE iam_roles SET published_revision=3 WHERE company_id='*' AND id='custom_finance_review'",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        let unreleased_approve = app
+            .clone()
+            .oneshot(command_request(
+                "/api/v1/holdings/acme/quality/cancel-hold/cancel",
+                &p,
+                true,
+                "quality-history-unreleased-approve",
+                r#"{"expectedVersion":2,"action":"approve","reason":"Independent review without release permission must not approve."}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unreleased_approve.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json(unreleased_approve).await["error"]["code"],
+            "QUALITY_ACCESS_CHANGED"
+        );
+        let unreleased_reject = app
+            .clone()
+            .oneshot(command_request(
+                "/api/v1/holdings/acme/quality/cancel-hold/cancel",
+                &p,
+                true,
+                "quality-history-unreleased-reject",
+                r#"{"expectedVersion":2,"action":"reject","reason":"Independent review without release permission must not reject."}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unreleased_reject.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json(unreleased_reject).await["error"]["code"],
+            "QUALITY_ACCESS_CHANGED"
+        );
+        let (state, version, cancellations): (String, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT status FROM inventory_quality_holds WHERE id='cancel-hold'),\
+                    (SELECT version FROM inventory_quality_holds WHERE id='cancel-hold'),\
+                    (SELECT count(*) FROM inventory_quality_cancellations WHERE hold_id='cancel-hold')",
+        )
+        .fetch_one(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (state.as_str(), version, cancellations),
+            ("cancel_pending", 2, 1),
+            "denied approve and reject leave the pending cancellation untouched"
+        );
+        let (receipts, audits, outbox): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN ('quality-history-unreleased-approve','quality-history-unreleased-reject')),\
+                    (SELECT count(*) FROM audit_events WHERE command_id IN ('quality-history-unreleased-approve','quality-history-unreleased-reject')),\
+                    (SELECT count(*) FROM outbox_events WHERE command_id IN ('quality-history-unreleased-approve','quality-history-unreleased-reject'))",
+        )
+        .fetch_one(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (receipts, audits, outbox),
+            (0, 0, 0),
+            "denied approve and reject write no receipt, audit or outbox event"
+        );
+        sqlx::query(
+            "UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review'",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+
         let approved = app
             .clone()
             .oneshot(command_request(

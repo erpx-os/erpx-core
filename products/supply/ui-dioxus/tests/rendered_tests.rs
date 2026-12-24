@@ -8,8 +8,8 @@ use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations,
 use dioxus::prelude::*;
 use erpx_client::{Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
-    Availability, AvailabilityPage, Bill, BillAccount, BillDecisionInput, BillDecisionReceipt,
-    BillDetail, BillPage, CountProductOption, CountStockOption, CountWarehouseOption, Fut,
+    Availability, AvailabilityPage, Bill, BillAccount, BillCaptureInput, BillCaptureReceipt,
+    BillDecisionInput, BillDecisionReceipt, BillDetail, BillPage, CountProductOption, CountStockOption, CountWarehouseOption, Fut,
     HttpSupplyPort, LandedCost, LandedCostDetail, LandedCostEvent, LandedCostLine, LandedCostLot,
     Movement,
     MovementPage, Product, ProductPage, PromiseDetail, PromiseLine, PromiseOrder,
@@ -19,7 +19,8 @@ use erpx_supply_product_ui::port::{
     PromiseRecordInput, QualityCancellationCursor, QualityCancellationPage, QualityDecision,
     PostingAccount, PostingChart, PostingReceipt, PostingSetupInput, PostingSetupView,
     QualityAlertPage, QualityWorkspace,
-    QualityDetail, QualityHoldRow, QualityInspection, QualityMetric, Rfq, RfqActInput,
+    QualityCancelInput, QualityDetail, QualityHoldRow, QualityInspection, QualityMetric,
+    QualityReceipt, Rfq, RfqActInput,
     RfqActReceipt, RfqCreateInput, RfqCurrentOffer,
     RfqDetail, RfqDetailLine, RfqPage, RfqReceipt, RfqSupplierOption, RfqSupplierOptions,
     StockCount, StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountPageQuery,
@@ -532,6 +533,19 @@ impl Tree {
                     .any(|(key, value)| key == "id" && value == html_id)
             })
             .expect("field element");
+        self.id_of(node)
+    }
+
+    fn labelled_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx].attrs.iter().any(|(key, value)| {
+                    (key == "aria-label" || key == "aria_label") && value == label
+                })
+            })
+            .expect("labelled element");
         self.id_of(node)
     }
 }
@@ -1444,6 +1458,8 @@ struct Fake {
     landed_calls: Arc<AtomicUsize>,
     posting_calls: Arc<AtomicUsize>,
     posting_init_calls: Arc<AtomicUsize>,
+    capture_calls: Arc<AtomicUsize>,
+    quality_cancel_calls: Arc<AtomicUsize>,
     quality_detail: Option<QualityDetail>,
     purchase_orders: Vec<PurchaseOrder>,
     reorder_policies: Vec<ReorderPolicy>,
@@ -1490,6 +1506,8 @@ impl Fake {
             landed_calls: Arc::new(AtomicUsize::new(0)),
             posting_calls: Arc::new(AtomicUsize::new(0)),
             posting_init_calls: Arc::new(AtomicUsize::new(0)),
+            capture_calls: Arc::new(AtomicUsize::new(0)),
+            quality_cancel_calls: Arc::new(AtomicUsize::new(0)),
             quality_detail: Some(sample_quality_detail()),
             purchase_orders: sample_purchase_orders(),
             reorder_policies: vec![sample_reorder_policy()],
@@ -1542,6 +1560,8 @@ impl Fake {
             landed_calls: Arc::new(AtomicUsize::new(0)),
             posting_calls: Arc::new(AtomicUsize::new(0)),
             posting_init_calls: Arc::new(AtomicUsize::new(0)),
+            capture_calls: Arc::new(AtomicUsize::new(0)),
+            quality_cancel_calls: Arc::new(AtomicUsize::new(0)),
             quality_detail: None,
             purchase_orders: Vec::new(),
             reorder_policies: Vec::new(),
@@ -2396,7 +2416,7 @@ impl SupplyPort for Fake {
             .as_ref()
             .map(|view| view.company_id.clone())
             .unwrap_or_default();
-        let fail = self.fail.clone();
+        let fail = self.act_error.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -2404,6 +2424,63 @@ impl SupplyPort for Fake {
                     id: company_id,
                     status: "configured".to_owned(),
                     version: 1,
+                }),
+            }
+        })
+    }
+
+    fn capture_bill<'a>(
+        &'a self,
+        input: &'a BillCaptureInput,
+        _key: &'a str,
+    ) -> Fut<'a, BillCaptureReceipt> {
+        self.capture_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let receipt_count = input.receipts.len() as i64;
+        let fail = self.act_error.clone().or_else(|| self.fail.clone());
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(BillCaptureReceipt {
+                    id: "bill-1".to_owned(),
+                    version: 1,
+                    receipt_count,
+                }),
+            }
+        })
+    }
+
+    fn cancel_quality_hold<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a QualityCancelInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        self.quality_cancel_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let id = id.to_owned();
+        let status = match input.action.as_str() {
+            "approve" => "cancelled",
+            "reject" => "held",
+            _ => "cancel_pending",
+        }
+        .to_owned();
+        let version = input.expected_version + 1;
+        let fail = self.act_error.clone().or_else(|| self.fail.clone());
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(QualityReceipt {
+                    id: id.clone(),
+                    status,
+                    version,
+                    result: None,
+                    hold_id: Some(id),
+                    cancellation_id: None,
                 }),
             }
         })
@@ -4585,6 +4662,20 @@ impl RootLive {
         self.settle();
     }
 
+    fn fill_labelled(&mut self, label: &str, value: &str) {
+        let id = self.tree.labelled_id(label);
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+        self.settle();
+    }
+
     fn showing(&self, needle: &str) -> bool {
         self.tree.text_of(0).contains(needle)
     }
@@ -4793,4 +4884,170 @@ fn posting_setup_rendered_submit_validation_then_configure_succeeds() {
         "{}",
         pending.tree.text_of(0)
     );
+}
+
+#[test]
+fn bill_capture_rendered_forbidden_shows_no_permission_and_no_success() {
+    let mut fake = Fake::sample();
+    fake.act_error = Some(SupplyError::Forbidden);
+    let calls = fake.capture_calls.clone();
+    let mut live = RootLive::start(bill_list_root, fake);
+    assert!(
+        live.showing("Capture supplier bill"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.click("New bill");
+    live.fill("sup-capture-reference", "input", "INV-900");
+    live.fill("sup-capture-invoice-date", "input", "2027-01-20");
+    live.fill("sup-capture-due-date", "input", "2027-02-19");
+    live.fill(
+        "sup-capture-evidence",
+        "input",
+        "Verified against the goods receipts.",
+    );
+    live.fill_labelled("Goods receipt", "ful1");
+    live.fill_labelled("Goods receipt version", "2");
+    live.fill_labelled("Receipt line", "fline1");
+    live.fill_labelled("Quantity", "12.5");
+    live.fill_labelled("Price", "100.00");
+    live.fill_labelled("Tax basis points", "700");
+    live.click("Capture bill");
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Supplier bill captured —"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[test]
+fn posting_setup_rendered_write_forbidden_shows_no_permission_and_no_success() {
+    let mut fake = Fake::sample();
+    fake.act_error = Some(SupplyError::Forbidden);
+    let init_calls = fake.posting_init_calls.clone();
+    let mut live = RootLive::start(posting_setup_root, fake);
+    assert!(
+        live.showing("Configure posting accounts"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.fill("sup-posting-chart", "change", "chart-1");
+    live.fill("sup-posting-receivable", "change", "recv");
+    live.fill("sup-posting-payable", "change", "pay");
+    live.fill("sup-posting-revenue", "change", "rev");
+    live.fill("sup-posting-inventory", "change", "inv");
+    live.fill("sup-posting-clearing", "change", "clear");
+    live.fill("sup-posting-cogs", "change", "cogs");
+    live.fill("sup-posting-inputTax", "change", "vat-in");
+    live.fill("sup-posting-outputTax", "change", "vat-out");
+    live.fill("sup-posting-cash", "change", "cash");
+    live.fill("sup-posting-reason", "input", "Initial company setup");
+    live.click("Configure posting accounts");
+    assert_eq!(
+        init_calls.load(Ordering::Relaxed),
+        1,
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Posting accounts configured —"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[test]
+fn quality_cancel_rendered_request_forbidden_shows_no_permission_and_no_success() {
+    let mut fake = Fake::sample();
+    fake.act_error = Some(SupplyError::Forbidden);
+    let calls = fake.quality_cancel_calls.clone();
+    let mut live = RootLive::start(quality_hold_list_root, fake);
+    live.click("Quality widget");
+    assert!(live.showing("Cancel hold"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Request cancellation"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Approve cancellation"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.fill(
+        "sup-quality-cancel-reason",
+        "input",
+        "Incorrect hold created in error.",
+    );
+    live.click("Record cancellation");
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Cancellation recorded —"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[test]
+fn quality_cancel_rendered_approve_and_reject_forbidden_show_no_permission_and_no_success() {
+    for action in ["approve", "reject"] {
+        let mut fake = Fake::sample();
+        fake.act_error = Some(SupplyError::Forbidden);
+        let mut detail = sample_quality_detail();
+        detail.hold.decision.can_cancel = false;
+        detail.hold.decision.can_review_cancellation = true;
+        fake.quality_detail = Some(detail);
+        let calls = fake.quality_cancel_calls.clone();
+        let mut live = RootLive::start(quality_hold_list_root, fake);
+        live.click("Quality widget");
+        assert!(
+            live.showing("Approve cancellation"),
+            "{action} {}",
+            live.tree.text_of(0)
+        );
+        assert!(
+            live.showing("Reject cancellation"),
+            "{action} {}",
+            live.tree.text_of(0)
+        );
+        if action == "reject" {
+            live.fill("sup-quality-cancel-action", "change", "reject");
+        }
+        live.fill(
+            "sup-quality-cancel-reason",
+            "input",
+            "Incorrect hold created in error.",
+        );
+        live.click("Record cancellation");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "{action} {}",
+            live.tree.text_of(0)
+        );
+        assert!(
+            live.showing("No permission"),
+            "{action} {}",
+            live.tree.text_of(0)
+        );
+        assert!(
+            !live.showing("Cancellation recorded —"),
+            "{action} {}",
+            live.tree.text_of(0)
+        );
+    }
 }
