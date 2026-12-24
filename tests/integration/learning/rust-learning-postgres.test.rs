@@ -1032,6 +1032,104 @@ async fn course_catalogue_is_independently_reviewed_versioned_and_evidenced() {
             .unwrap(),
             2
         );
+        let rejected_course = run_create_course(
+            &pool,
+            author(),
+            "learning-course-0006",
+            course_input(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rejected_course,
+            serde_json::json!({"id":"learning-course-learning-course-0006","status":"draft","version":1})
+        );
+        let self_reject = run_change_course(
+            &pool,
+            author(),
+            "learning-course-learning-course-0006",
+            "learning-course-0007",
+            change(CourseAction::Reject, 1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(self_reject.code, "LEARNING_REVIEW_REQUIRED");
+        let rejected = run_change_course(
+            &pool,
+            reviewer(),
+            "learning-course-learning-course-0006",
+            "learning-course-0008",
+            change(CourseAction::Reject, 1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rejected,
+            serde_json::json!({"id":"learning-course-learning-course-0006","status":"rejected","version":2})
+        );
+        let rejected_row = sqlx::query(
+            "SELECT status,version,reviewed_by FROM learning_courses WHERE id=$1",
+        )
+        .bind("learning-course-learning-course-0006")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(rejected_row.get::<String, _>("status"), "rejected");
+        assert_eq!(rejected_row.get::<i64, _>("version"), 2);
+        assert_eq!(rejected_row.get::<String, _>("reviewed_by"), "reviewer");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM learning_course_events WHERE course_id=$1 AND action='reject'"
+            )
+            .bind("learning-course-learning-course-0006")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        let self_retire = run_change_course(
+            &pool,
+            author(),
+            "learning-course-learning-course-0001",
+            "learning-course-0009",
+            change(CourseAction::Retire, 2),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(self_retire.code, "LEARNING_REVIEW_REQUIRED");
+        let retired = run_change_course(
+            &pool,
+            reviewer(),
+            "learning-course-learning-course-0001",
+            "learning-course-0010",
+            change(CourseAction::Retire, 2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            retired,
+            serde_json::json!({"id":"learning-course-learning-course-0001","status":"retired","version":3})
+        );
+        let retired_row = sqlx::query(
+            "SELECT status,version,reviewed_by FROM learning_courses WHERE id=$1",
+        )
+        .bind("learning-course-learning-course-0001")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(retired_row.get::<String, _>("status"), "retired");
+        assert_eq!(retired_row.get::<i64, _>("version"), 3);
+        assert_eq!(retired_row.get::<String, _>("reviewed_by"), "reviewer");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM learning_course_events WHERE course_id=$1 AND action='retire'"
+            )
+            .bind("learning-course-learning-course-0001")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
     })
     .await;
 }
