@@ -9,7 +9,8 @@ use erpx_crm_product_ui::port::{
     CaptureContext, CrmError, CrmPort, Fut, HttpCrmPort, Identities, IdentityAccount,
     IdentityAccountCreate, IdentityContact, IdentityContactCreate, IdentityGuestLink,
     IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest, Lead, LeadCreate, LeadPage,
-    LeadQualify, LeadReassign, LeadStateChange, OpportunityChange, QualifyCustomer, ReportFilters,
+    LeadQualify, LeadReassign, LeadStateChange, OpportunityChange, OpportunityReceipt,
+    QualifyCustomer, ReportFilters,
     ReportValue, activity_change_key, activity_key, command_key, guest_sharing_key,
     identity_account_key, identity_contact_key, identity_link_finance_key, identity_link_guest_key,
     lead_create_key, lead_state_key, qualify_key, reassign_key,
@@ -19,7 +20,7 @@ use erpx_crm_product_ui::screens::{
     build_identity_guest_link, build_identity_guest_sharing, build_identity_link_finance,
     build_lead_create, build_report_filters, campaign_label, capture_block, contact_row,
     error_line, guest_link_label, home_overview_error, lead_record_ready, lead_rows, money,
-    qualified_count, report_access_text,
+    opp_receipt_matches_held, pick_for_stamp, qualified_count, report_access_text,
     report_block, report_rows, report_value_text, retryable, source_fingerprint, tenant_key,
     tenant_record_current, unlinked_accounts, valid_close_reference,
 };
@@ -1523,6 +1524,7 @@ fn css_fallbacks_are_canonical_horizon_pulse_values() {
 struct PostRec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     reply: Arc<Result<(u16, String), String>>,
+    get_reply: Arc<Result<(u16, String), String>>,
 }
 
 impl PostRec {
@@ -1530,6 +1532,15 @@ impl PostRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
+            get_reply: Arc::new(Err("get is not used by qualify".to_owned())),
+        }
+    }
+
+    fn new_with_get(post_status: u16, post_body: &str, get_status: u16, get_body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((post_status, post_body.to_owned()))),
+            get_reply: Arc::new(Ok((get_status, get_body.to_owned()))),
         }
     }
 
@@ -1537,6 +1548,7 @@ impl PostRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
+            get_reply: Arc::new(Err("get is not used by qualify".to_owned())),
         }
     }
 
@@ -1552,7 +1564,13 @@ impl Transport for PostRec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("get is not used by qualify".to_owned())
+        match self.get_reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 
     fn post(
@@ -2173,21 +2191,34 @@ fn opp_change(intent: &str) -> OpportunityChange {
     }
 }
 
+fn opp_readback(stage: &str, opportunity_version: i64) -> String {
+    format!(
+        r#"{{"data":{{"row":{{"id":"lead1","status":"qualified","stage":"{stage}","opportunity_id":"opp1","version":3,"opportunity_version":{opportunity_version}}},"companyCurrency":"THB","canAct":true,"canManage":false}},"context":{{}}}}"#
+    )
+}
+
 #[test]
 fn http_change_opportunity_request_shape_and_receipt() {
     let change = opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    let rec = PostRec::new(
+    let rec = PostRec::new_with_get(
         200,
-        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"negotiation"},"context":{}}"#,
+        r#"{"data":{"id":"lead1","version":2,"leadVersion":3,"stage":"negotiation"},"context":{}}"#,
+        200,
+        &opp_readback("negotiation", 2),
     );
     let port = http_post(rec.clone());
     let receipt = run(port.change_opportunity("lead1", &change)).expect("opportunity receipt");
-    assert_eq!(receipt.id, "opp1");
+    assert_eq!(receipt.id, "lead1");
     assert_eq!(receipt.version, 2);
     assert_eq!(receipt.lead_version, 3);
     assert_eq!(receipt.stage, "negotiation");
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace/lead1"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/opportunity/changes"
@@ -2274,6 +2305,89 @@ fn http_change_opportunity_result_unknown_is_unavailable_and_retryable() {
         CrmError::Unavailable("mismatched opportunity receipt in CRM response".to_owned())
     );
     assert!(retryable(&err));
+}
+
+#[test]
+fn http_change_opportunity_stale_readback_after_ack_is_unknown_without_resubmission() {
+    let rec = PostRec::new_with_get(
+        200,
+        r#"{"data":{"id":"lead1","version":2,"leadVersion":3,"stage":"negotiation"},"context":{}}"#,
+        200,
+        &opp_readback("negotiation", 1),
+    );
+    let port = http_post(rec.clone());
+    let err = run(port.change_opportunity(
+        "lead1",
+        &opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ))
+    .expect_err("stale readback after ack must not report success");
+    assert_eq!(
+        err,
+        CrmError::Unavailable(
+            "opportunity change outcome is unknown; reload the record before retrying".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace/lead1"
+    );
+}
+
+#[test]
+fn http_list_leads_stale_envelope_context_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false},"context":{"companyId":"co2"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_leads(None)).expect_err("stale envelope must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("stale work context in CRM response".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn held_opportunity_receipt_and_pick_require_current_scope() {
+    let change = opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let done = OpportunityReceipt {
+        id: "lead1".to_owned(),
+        version: 2,
+        lead_version: 3,
+        stage: "negotiation".to_owned(),
+    };
+    assert!(opp_receipt_matches_held(&done, "lead1", &change));
+    let opportunity_id_receipt = OpportunityReceipt {
+        id: "opp1".to_owned(),
+        ..done.clone()
+    };
+    assert!(!opp_receipt_matches_held(
+        &opportunity_id_receipt,
+        "lead1",
+        &change
+    ));
+    let wrong_stage = OpportunityReceipt {
+        stage: "won".to_owned(),
+        ..done.clone()
+    };
+    assert!(!opp_receipt_matches_held(&wrong_stage, "lead1", &change));
+    let wrong_version = OpportunityReceipt {
+        version: 1,
+        ..done
+    };
+    assert!(!opp_receipt_matches_held(&wrong_version, "lead1", &change));
+    let picked = Some("lead1".to_owned());
+    assert_eq!(pick_for_stamp(&picked, "stamp-a", "stamp-a"), picked);
+    assert_eq!(pick_for_stamp(&picked, "stamp-a", "stamp-b"), None);
 }
 
 fn act_create(intent: &str) -> ActivityCreate {
@@ -2546,18 +2660,25 @@ fn opp_win(intent: &str) -> OpportunityChange {
 #[test]
 fn http_win_opportunity_request_shape_and_receipt() {
     let change = opp_win("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    let rec = PostRec::new(
+    let rec = PostRec::new_with_get(
         200,
-        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+        r#"{"data":{"id":"lead1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+        200,
+        &opp_readback("won", 2),
     );
     let port = http_post(rec.clone());
     let receipt = run(port.change_opportunity("lead1", &change)).expect("win receipt");
-    assert_eq!(receipt.id, "opp1");
+    assert_eq!(receipt.id, "lead1");
     assert_eq!(receipt.version, 2);
     assert_eq!(receipt.lead_version, 3);
     assert_eq!(receipt.stage, "won");
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace/lead1"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/opportunity/changes"
@@ -2890,25 +3011,29 @@ fn http_change_activity_replay_reuses_key_body_and_receipt() {
 #[test]
 fn http_win_opportunity_replay_reuses_key_body_and_receipt() {
     let change = opp_win("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    let rec = PostRec::new(
+    let rec = PostRec::new_with_get(
         200,
-        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+        r#"{"data":{"id":"lead1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+        200,
+        &opp_readback("won", 2),
     );
     let port = http_post(rec.clone());
     let first = run(port.change_opportunity("lead1", &change)).expect("first receipt");
     let replay = run(port.change_opportunity("lead1", &change)).expect("replay receipt");
     assert_eq!(first, replay);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].0, calls[1].0);
-    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].0, calls[2].0);
+    assert_eq!(calls[0].1, calls[2].1);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(calls[3].0, "GET");
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some(command_key("lead1", &change).as_str())
     );
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
-        header(&calls[1].2, "idempotency-key")
+        header(&calls[2].2, "idempotency-key")
     );
 }
 

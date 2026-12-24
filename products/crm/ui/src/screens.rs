@@ -16,14 +16,16 @@ use crate::port::{
     LeadQualify, LeadReassign, LeadStateChange,
     LinkedSales, MarketingReportView, MarketingTouch,
     OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
-    Opportunity, OpportunityChange, PurchaseContext, PurchaseControls, QualifyCustomer,
+    Opportunity, OpportunityChange, OpportunityReceipt, PurchaseContext, PurchaseControls,
+    QualifyCustomer,
     ReferencePurchases, ReportAccess, ReportBreak, ReportFilters,
     ReportMetric, ReportOutcome, ReportValue, ReportView, WorkEntry,
     activity_change_key, activity_change_receipt_matches, activity_key, activity_reassign_key,
     activity_reassign_receipt_matches, activity_create_receipt_matches, command_key,
     guest_sharing_key, identity_account_key, identity_contact_key, identity_link_finance_key,
     identity_link_guest_key, identity_link_guest_receipt_matches,
-    lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
+    lead_create_key, lead_create_receipt_matches, lead_state_key, opportunity_receipt_matches,
+    qualify_key, reassign_key,
     valid_activity_date, valid_case_event_id, valid_expected_value, valid_guest_contact_id,
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
@@ -78,6 +80,14 @@ pub fn activity_record_current<'a>(
     match tenant_record_current(value, &key) {
         Some(Ok(Some(activity))) if picked.is_none() || activity.id != picked.unwrap() => None,
         found => found,
+    }
+}
+
+pub fn pick_for_stamp(picked: &Option<String>, held_stamp: &str, stamp_now: &str) -> Option<String> {
+    if held_stamp == stamp_now {
+        picked.clone()
+    } else {
+        None
     }
 }
 
@@ -528,6 +538,14 @@ pub fn opp_matches_held(built: &OpportunityChange, prev: &OpportunityChange) -> 
     held.expected_version = prev.expected_version;
     held.lead_version = prev.lead_version;
     held == *prev
+}
+
+pub fn opp_receipt_matches_held(
+    done: &OpportunityReceipt,
+    lead_id: &str,
+    change: &OpportunityChange,
+) -> bool {
+    done.id == lead_id && opportunity_receipt_matches(done, change)
 }
 
 thread_local! {
@@ -3411,16 +3429,13 @@ pub fn OpportunityPanel(
         p.restart();
     });
     let got_submit = submit.read();
-    let opp_id_now = opportunity
-        .as_ref()
-        .and_then(|opp| opp.opportunity_id.clone());
     let held_change = intent.read().clone();
     let held_for = intent_for.read().clone();
     let held_bound =
         held_change.is_some() && intent_bound(held_for.as_deref(), &lead_id);
     let (receipt, submit_error) = match ((*got_submit).as_ref(), &held_change) {
-        (Some(Ok(Some(done))), Some(_))
-            if held_bound && opp_id_now.as_deref() == Some(done.id.as_str()) =>
+        (Some(Ok(Some(done))), Some(change))
+            if held_bound && opp_receipt_matches_held(done, &lead_id, change) =>
         {
             (Some(done.clone()), None)
         }
@@ -8482,7 +8497,12 @@ fn ScopedLeadList(port: HomePort, holding_slug: String) -> Element {
         port.scope_ids().join("\u{1f}"),
     ]);
     let mut live_stamp = use_signal(|| stamp_now.clone());
+    let mut picked = use_signal(|| None::<String>);
     if *live_stamp.read() != stamp_now {
+        let held_pick = picked.read().clone();
+        let held_stamp = live_stamp.read().clone();
+        let next_pick = pick_for_stamp(&held_pick, &held_stamp, &stamp_now);
+        picked.set(next_pick);
         live_stamp.set(stamp_now.clone());
     }
     let first = port.clone();
@@ -8537,7 +8557,6 @@ fn ScopedLeadList(port: HomePort, holding_slug: String) -> Element {
             (stamp, result)
         }
     });
-    let mut picked = use_signal(|| None::<String>);
     let mut capture_open = use_signal(|| false);
     let mut search_text = use_signal(String::new);
     let mut stage_text = use_signal(String::new);
@@ -8759,6 +8778,12 @@ fn ScopedLeadList(port: HomePort, holding_slug: String) -> Element {
             if let Some(id) = &activities_id {
                 section { class: "crm-card", aria_label: "Lead record",
                     h2 { class: "crm-h2", "Lead {id}" }
+                    button {
+                        class: "crm-btn crm-btn-ghost",
+                        r#type: "button",
+                        onclick: move |_| picked.set(None),
+                        "Close lead"
+                    }
                     match view(record_now) {
                         View::Wait => rsx! { p { class: "crm-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
@@ -10739,7 +10764,7 @@ mod tests {
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
         attachment_home_block, build_home_tab, calendar_home_block, definitive_error,
         forget_intent, held_locked, home_overview_error, home_tab_label,
-        intent_bound, lead_record_ready, activity_record_current,
+        intent_bound, lead_record_ready, activity_record_current, pick_for_stamp,
         tenant_key, tenant_record_current,
         capture_purchase_block, lead_purchase_block, opportunity_purchase_block,
         activity_purchase_block, identity_purchase_block, guest_sharing_purchase_block,
@@ -10748,7 +10773,8 @@ mod tests {
         crm_redirect_view, crm_redirect_href, crm_redirect_label, CRM_PIPELINE_VIEW,
         CRM_REPORTS_VIEW, REPORT_DRILLDOWN_LIMIT, report_drilldown_ids, break_drilldown_ids,
         report_row,
-        opp_matches_held, remember_intent, restore_intent, stored_intent,
+        opp_matches_held, opp_receipt_matches_held, remember_intent, restore_intent,
+        stored_intent,
     };
     use crate::port::{
         Activity, ActivityChangeContext, ActivityReassignContext, ActivityRecipient, CalendarLeadFact,
@@ -10758,7 +10784,7 @@ mod tests {
         Identities,
         IdentityAccount,
         IdentityContact, IdentityGuestLink, Lead, LeadGuestCandidate, LeadGuestContext, LeadPage,
-        LinkedSales, Opportunity, OpportunityChange,
+        LinkedSales, Opportunity, OpportunityChange, OpportunityReceipt,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
         AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
@@ -12050,6 +12076,30 @@ mod tests {
     }
 
     #[test]
+    fn opp_receipt_matches_held_accepts_lead_receipt_and_rejects_mismatch() {
+        let prev = held_change();
+        let done = OpportunityReceipt {
+            id: "lead-1".to_owned(),
+            version: 4,
+            lead_version: 3,
+            stage: "won".to_owned(),
+        };
+        assert!(opp_receipt_matches_held(&done, "lead-1", &prev));
+        let mut wrong_id = done.clone();
+        wrong_id.id = "opp-1".to_owned();
+        assert!(!opp_receipt_matches_held(&wrong_id, "lead-1", &prev));
+        let mut wrong_stage = done.clone();
+        wrong_stage.stage = "negotiation".to_owned();
+        assert!(!opp_receipt_matches_held(&wrong_stage, "lead-1", &prev));
+        let mut wrong_version = done.clone();
+        wrong_version.version = 3;
+        assert!(!opp_receipt_matches_held(&wrong_version, "lead-1", &prev));
+        let mut wrong_lead_version = done.clone();
+        wrong_lead_version.lead_version = 2;
+        assert!(!opp_receipt_matches_held(&wrong_lead_version, "lead-1", &prev));
+    }
+
+    #[test]
     fn intent_binding_and_restore_rules_cover_stale_and_definitive() {
         assert!(intent_bound(Some("lead-1"), "lead-1"));
         assert!(!intent_bound(Some("lead-1"), "lead-2"));
@@ -12063,6 +12113,15 @@ mod tests {
         assert!(definitive_error(Some(&CrmError::Conflict("changed".to_owned()))));
         assert!(!definitive_error(Some(&CrmError::Unavailable("down".to_owned()))));
         assert!(!definitive_error(None));
+    }
+
+    #[test]
+    fn pick_for_stamp_retains_only_within_same_stamp() {
+        let picked = Some("lead-1".to_owned());
+        assert_eq!(pick_for_stamp(&picked, "stamp-a", "stamp-a"), picked);
+        assert_eq!(pick_for_stamp(&picked, "stamp-a", "stamp-b"), None);
+        assert_eq!(pick_for_stamp(&None, "stamp-a", "stamp-a"), None);
+        assert_eq!(pick_for_stamp(&None, "stamp-a", "stamp-b"), None);
     }
 
     #[test]

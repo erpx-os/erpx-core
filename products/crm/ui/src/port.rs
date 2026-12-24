@@ -1223,6 +1223,101 @@ impl<T: Transport> HttpCrmPort<T> {
         out
     }
 
+    fn check_envelope(&self, body: &str) -> Result<(), CrmError> {
+        let stale = || CrmError::Unavailable("stale work context in CRM response".into());
+        let bad = || CrmError::Unavailable("malformed context in CRM response".into());
+        let Ok(root) = serde_json::from_str::<Value>(body) else {
+            return Ok(());
+        };
+        let Some(context) = root.get("context").filter(|value| !value.is_null()) else {
+            return Ok(());
+        };
+        if !context.is_object() {
+            return Err(bad());
+        }
+        if let Some(held) = &self.context {
+            match context.get("companyId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if claimed.as_str() != held.company() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+            match context.get("assignmentId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if claimed.as_str() != held.assignment() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+            match context.get("assignmentVersion") {
+                None | Some(Value::Null) => {}
+                Some(value) => match value.as_u64() {
+                    Some(claimed) if claimed == held.assignment_version() => {}
+                    Some(_) => return Err(stale()),
+                    None => return Err(bad()),
+                },
+            }
+            match context.get("revision") {
+                None | Some(Value::Null) => {}
+                Some(value) => match value.as_u64() {
+                    Some(claimed) if claimed == held.revision() => {}
+                    Some(_) => return Err(stale()),
+                    None => return Err(bad()),
+                },
+            }
+            match context.get("branchSlug") {
+                None => {}
+                Some(Value::Null) => {
+                    if held.branch().is_some() {
+                        return Err(stale());
+                    }
+                }
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if Some(claimed.as_str()) != held.branch() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+            match context.get("departmentSlug") {
+                None => {}
+                Some(Value::Null) => {
+                    if held.department().is_some() {
+                        return Err(stale());
+                    }
+                }
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if Some(claimed.as_str()) != held.department() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        if let Some(user) = &self.context_user {
+            match context.get("userId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(claimed)) if !claimed.is_empty() => {
+                    if claimed.as_str() != user.as_str() {
+                        return Err(stale());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        Ok(())
+    }
+
+    fn checked(&self, reply: TransportResponse) -> Result<TransportResponse, CrmError> {
+        self.check_envelope(&reply.body)?;
+        Ok(reply)
+    }
+
     fn url(&self, suffix: &str) -> String {
         format!(
             "{}/api/v1/holdings/{}/crm{}",
@@ -1270,11 +1365,11 @@ impl<T: Transport> HttpCrmPort<T> {
     }
 
     fn get(&self, suffix: &str) -> Result<TransportResponse, CrmError> {
-        self.send(suffix).map_err(FetchError::into_error)
+        self.checked(self.send(suffix).map_err(FetchError::into_error)?)
     }
 
     fn get_root(&self, suffix: &str) -> Result<TransportResponse, CrmError> {
-        self.send_root(suffix).map_err(FetchError::into_error)
+        self.checked(self.send_root(suffix).map_err(FetchError::into_error)?)
     }
 
     fn post(
@@ -1306,7 +1401,7 @@ impl<T: Transport> HttpCrmPort<T> {
             .post(&self.url(suffix), &headers, body)
             .map_err(CrmError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            return Ok(reply);
+            return self.checked(reply);
         }
         let message = error_message(&reply.body)
             .unwrap_or_else(|| format!("http {}", reply.status));
@@ -1349,7 +1444,7 @@ impl<T: Transport> HttpCrmPort<T> {
         not_found_codes: &[&str],
     ) -> Result<Option<TransportResponse>, CrmError> {
         match self.send(suffix) {
-            Ok(reply) => Ok(Some(reply)),
+            Ok(reply) => Ok(Some(self.checked(reply)?)),
             Err(FetchError::Http {
                 status: 404,
                 code: Some(code),
@@ -3053,6 +3148,21 @@ pub(crate) fn opportunity_receipt_matches(
         && change.lead_version.checked_add(1) == Some(receipt.lead_version)
 }
 
+pub(crate) fn opportunity_readback_matches(
+    receipt: &OpportunityReceipt,
+    lead_id: &str,
+    current: &Opportunity,
+) -> bool {
+    current.lead_id == lead_id
+        && current
+            .opportunity_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+        && current.opportunity_version == Some(receipt.version)
+        && current.lead_version == Some(receipt.lead_version)
+        && current.stage == receipt.stage
+}
+
 pub(crate) fn activity_change_receipt_matches(
     receipt: &ActivityReceipt,
     activity_id: &str,
@@ -4654,6 +4764,18 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                     "mismatched opportunity receipt in CRM response".into(),
                 ));
             }
+            let confirmed = self
+                .workspace_data(lead_id)
+                .ok()
+                .flatten()
+                .and_then(|data| data.get("row").and_then(opportunity_of))
+                .is_some_and(|current| opportunity_readback_matches(&receipt, lead_id, &current));
+            if !confirmed {
+                return Err(CrmError::Unavailable(
+                    "opportunity change outcome is unknown; reload the record before retrying"
+                        .into(),
+                ));
+            }
             Ok(receipt)
         })
     }
@@ -5966,7 +6088,7 @@ mod tests {
     fn opportunity_receipt_matches_only_bound_stage_and_versions() {
         let change = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         let receipt = OpportunityReceipt {
-            id: "opp-1".to_owned(),
+            id: "lead-1".to_owned(),
             version: 2,
             lead_version: 3,
             stage: "negotiation".to_owned(),
@@ -5989,6 +6111,143 @@ mod tests {
         let mut unknown = change.clone();
         unknown.action = "reassign".to_owned();
         assert!(!opportunity_receipt_matches(&receipt, &unknown));
+    }
+
+    struct OppRec {
+        posts: Arc<Mutex<usize>>,
+        post_body: String,
+        get_reply: Result<(u16, String), String>,
+    }
+
+    impl Transport for OppRec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            match &self.get_reply {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.posts.lock().expect("posts lock") += 1;
+            Ok(TransportResponse {
+                status: 200,
+                body: self.post_body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    fn opp_http(
+        get_reply: Result<(u16, String), String>,
+    ) -> (HttpCrmPort<OppRec>, Arc<Mutex<usize>>) {
+        let posts = Arc::new(Mutex::new(0));
+        let transport = OppRec {
+            posts: posts.clone(),
+            post_body: r#"{"data":{"id":"lead-1","version":2,"leadVersion":3,"stage":"negotiation"}}"#
+                .to_owned(),
+            get_reply,
+        };
+        (
+            HttpCrmPort::new("https://host.test", "acme", Vec::new(), transport),
+            posts,
+        )
+    }
+
+    fn opp_readback(opportunity_version: i64) -> String {
+        serde_json::json!({
+            "data": {"row": {
+                "id": "lead-1",
+                "status": "open",
+                "stage": "negotiation",
+                "opportunity_id": "opportunity-1",
+                "version": 3,
+                "opportunity_version": opportunity_version,
+            }}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn opp_change_failed_readback_after_ack_is_unknown_without_resubmission() {
+        let (port, posts) = opp_http(Ok((500, r#"{"message":"down"}"#.to_owned())));
+        let change = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let err = run(port.change_opportunity("lead-1", &change))
+            .expect_err("failed readback after ack must not report success");
+        assert_eq!(
+            err,
+            CrmError::Unavailable(
+                "opportunity change outcome is unknown; reload the record before retrying"
+                    .to_owned()
+            )
+        );
+        assert_eq!(*posts.lock().expect("posts lock"), 1);
+    }
+
+    #[test]
+    fn opp_change_mismatched_readback_after_ack_is_unknown_without_resubmission() {
+        let (port, posts) = opp_http(Ok((200, opp_readback(1))));
+        let change = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let err = run(port.change_opportunity("lead-1", &change))
+            .expect_err("stale readback after ack must not report success");
+        assert!(matches!(err, CrmError::Unavailable(_)));
+        assert_eq!(*posts.lock().expect("posts lock"), 1);
+    }
+
+    #[test]
+    fn opp_change_readback_without_opportunity_id_after_ack_is_unknown_without_resubmission() {
+        let body = serde_json::json!({
+            "data": {"row": {
+                "id": "lead-1",
+                "status": "open",
+                "stage": "negotiation",
+                "version": 3,
+                "opportunity_version": 2,
+            }}
+        })
+        .to_string();
+        let (port, posts) = opp_http(Ok((200, body)));
+        let change = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let err = run(port.change_opportunity("lead-1", &change))
+            .expect_err("readback without opportunity id must not report success");
+        assert!(matches!(err, CrmError::Unavailable(_)));
+        assert_eq!(*posts.lock().expect("posts lock"), 1);
+    }
+
+    #[test]
+    fn opp_change_confirmed_readback_after_ack_returns_receipt() {
+        let (port, posts) = opp_http(Ok((200, opp_readback(2))));
+        let change = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = run(port.change_opportunity("lead-1", &change)).expect("confirmed change");
+        assert_eq!(
+            receipt,
+            OpportunityReceipt {
+                id: "lead-1".to_owned(),
+                version: 2,
+                lead_version: 3,
+                stage: "negotiation".to_owned(),
+            }
+        );
+        assert_eq!(*posts.lock().expect("posts lock"), 1);
     }
 
     #[test]
@@ -9191,5 +9450,55 @@ mod tests {
         assert_eq!(hdr_header(&sent, "x-erpx-context-proof"), None);
         assert_eq!(hdr_header(&sent, "x-erpx-requested-company"), None);
         assert_eq!(hdr_header(&sent, "authorization"), Some("Bearer token-1"));
+    }
+
+    #[test]
+    fn http_envelope_context_mismatch_is_unavailable() {
+        let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        let page = |context: &str| format!(r#"{{"data":{{"items":[]}},"context":{context}}}"#);
+        let stale = CrmError::Unavailable("stale work context in CRM response".to_owned());
+        let bad = CrmError::Unavailable("malformed context in CRM response".to_owned());
+        for claimed in [
+            r#"{"companyId":"co2"}"#,
+            r#"{"companyId":"co1","assignmentId":"asg2"}"#,
+            r#"{"companyId":"co1","assignmentVersion":9}"#,
+            r#"{"companyId":"co1","revision":8}"#,
+            r#"{"companyId":"co1","branchSlug":"cnx"}"#,
+            r#"{"companyId":"co1","branchSlug":null}"#,
+            r#"{"companyId":"co1","userId":"u-2"}"#,
+        ] {
+            let (port, _) = hist_http(Ok((200, page(claimed))));
+            let port = port.with_context(ctx.clone()).with_context_user("u-1");
+            assert_eq!(run(port.list_leads(None)), Err(stale.clone()), "{claimed}");
+        }
+        let (port, _) = hist_http(Ok((200, page(r#"{"companyId":"co1","revision":"7"}"#))));
+        let port = port.with_context(ctx.clone()).with_context_user("u-1");
+        assert_eq!(run(port.list_leads(None)), Err(bad), "string revision");
+        let (port, _) = hist_http(Ok((
+            200,
+            page(
+                r#"{"companyId":"co1","assignmentId":"asg1","assignmentVersion":3,"revision":7,"branchSlug":"bkk","departmentSlug":null,"userId":"u-1"}"#,
+            ),
+        )));
+        let port = port.with_context(ctx.clone()).with_context_user("u-1");
+        run(port.list_leads(None)).expect("matching envelope");
+        let (port, _) = hist_http(Ok((200, page(r#"{"companyId":"co2"}"#))));
+        run(port.list_leads(None)).expect("no held context skips binding");
+        let (port, _) = hist_http(Ok((200, page(r#"{"companyId":"co1"}"#))));
+        let port = port.with_context(ctx);
+        run(port.list_leads(None)).expect("absent claims skip binding");
+    }
+
+    #[test]
+    fn http_post_envelope_context_mismatch_is_unavailable() {
+        let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        let stale = CrmError::Unavailable("stale work context in CRM response".to_owned());
+        let rec = HdrRec::new(r#"{"data":{},"context":{"companyId":"co2"}}"#);
+        let port =
+            HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec).with_context(ctx.clone());
+        assert!(matches!(port.post("/leads", "{}", &[]), Err(e) if e == stale));
+        let rec = HdrRec::new(r#"{"data":{},"context":{"companyId":"co1","branchSlug":"bkk"}}"#);
+        let port = HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec).with_context(ctx);
+        port.post("/leads", "{}", &[]).expect("matching envelope");
     }
 }

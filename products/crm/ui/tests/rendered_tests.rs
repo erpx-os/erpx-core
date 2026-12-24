@@ -2088,3 +2088,46 @@ fn crm_home_overview_unavailable_shows_retry_without_tiles() {
     assert!(!live.showing("Qualified"));
     assert!(!live.showing("Loading"));
 }
+
+#[test]
+fn activity_record_success_then_denied_detail_clears_previous_and_recovers() {
+    let mut fake = Fake::sample();
+    fake.activities.push(Activity {
+        id: "act2".to_owned(),
+        lead_title: "Northstar booth".to_owned(),
+        subject: "Denied visit subject".to_owned(),
+        kind: "meeting".to_owned(),
+        owner_name: "Somsri".to_owned(),
+        due_date: "2026-12-22".to_owned(),
+        state: "open".to_owned(),
+        outcome: String::new(),
+    });
+    fake.act_fail.insert(
+        "act2".to_owned(),
+        CrmError::Denied("Second activity access denied".to_owned()),
+    );
+    let mut live = Live::start_act_swap(fake);
+    assert!(live.showing("Call Niran"));
+    assert!(live.showing("Acme expansion"));
+    assert!(live.showing("2026-12-20"));
+    assert!(live.showing("Complete activity"));
+    live.swap_pending("act2");
+    live.settle();
+    assert!(live.showing("Second activity access denied"));
+    assert!(!live.showing("Call Niran"));
+    assert!(!live.showing("Acme expansion"));
+    assert!(!live.showing("2026-12-20"));
+    assert!(!live.showing("Denied visit subject"));
+    assert!(!live.showing("Northstar booth"));
+    assert!(!live.showing("Complete activity"));
+    assert!(!live.showing("Cancel activity"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Loading…"));
+    live.swap_pending("act1");
+    live.settle();
+    assert!(live.showing("Call Niran"));
+    assert!(live.showing("Acme expansion"));
+    assert!(live.showing("Complete activity"));
+    assert!(!live.showing("Second activity access denied"));
+    assert!(!live.showing("Denied visit subject"));
+}
