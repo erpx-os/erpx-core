@@ -1516,6 +1516,10 @@ impl DevelopmentApiConfiguration {
         &self.environment
     }
 
+    pub(crate) fn is_test(&self) -> bool {
+        self.profile == Profile::Test
+    }
+
     pub(crate) fn product_hosts(&self) -> Vec<String> {
         self.policy
             .products

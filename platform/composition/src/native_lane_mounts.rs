@@ -3009,6 +3009,61 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_PMS_COMMAND_LEDGER_INVALID")?,
     );
 
+    if config.is_test() {
+        let mut by_company: BTreeMap<String, DatabasePool> = BTreeMap::new();
+        let mut holding_of: BTreeMap<String, HoldingId> = BTreeMap::new();
+        let mut targets: Vec<(String, String, String, Arc<dyn crate::pms_owner_write::PmsOwnerWriteExecutor>)> =
+            Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let pool = match config.scoped_product_database(&holding.registration.holding_id, "pms") {
+                Ok(_) => holding_product_pools
+                    .get(&(holding.registration.holding_id.clone(), "pms".to_owned()))
+                    .cloned()
+                    .ok_or("PRIVATE_API_PMS_OWNER_WRITE_INVALID")?,
+                Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {
+                    pools[i + 1].clone()
+                }
+                Err(_) => return Err("PRIVATE_API_PMS_OWNER_WRITE_INVALID"),
+            };
+            let mut local: BTreeMap<String, DatabasePool> = BTreeMap::new();
+            for company in config.holding_companies(&holding.registration.holding_id) {
+                let company = company.as_str().to_owned();
+                match holding_of.get(&company) {
+                    Some(owner) if *owner != holding.registration.holding_id => {
+                        return Err("PRIVATE_API_PMS_OWNER_WRITE_INVALID");
+                    }
+                    Some(_) => {}
+                    None => {
+                        holding_of.insert(company.clone(), holding.registration.holding_id.clone());
+                        by_company.insert(company.clone(), pool.clone());
+                    }
+                }
+                local.insert(company, pool.clone());
+            }
+            if !local.is_empty() {
+                targets.push((
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    format!("https://{}", holding.host),
+                    Arc::new(crate::pms_owner_write::PmsOwnerWriteCompanyExecutor::new(local)),
+                ));
+            }
+        }
+        if !by_company.is_empty() {
+            router = router.merge(
+                crate::pms_owner_write::targets_router(targets)
+                    .map_err(|_| "PRIVATE_API_PMS_OWNER_WRITE_INVALID")?,
+            );
+            let executor: Arc<dyn crate::pms_owner_write::PmsOwnerWriteExecutor> = Arc::new(
+                crate::pms_owner_write::PmsOwnerWriteCompanyExecutor::new(by_company.clone()),
+            );
+            router = router.merge(
+                crate::pms_owner_write::company_router(executor, by_company.keys().cloned().collect())
+                    .map_err(|_| "PRIVATE_API_PMS_OWNER_WRITE_INVALID")?,
+            );
+        }
+    }
+
     // Marketing: workflow-compatible native command commit.
     router = router.merge(
         erpx_marketing_server::public::native_commit_http::native_commit_router(

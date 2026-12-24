@@ -18,10 +18,10 @@ use erpx_platform_runtime_server::public::http_support::Router;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
 use sqlx::PgConnection;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -97,6 +97,78 @@ impl PmsOwnerWriteBackend for PmsOwnerWriteBackendAdapter {
                 .await
         })
     }
+}
+
+fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "PMS_OWNER_WRITE_INVALID",
+        "Review the hotel write request.",
+    )
+}
+
+pub struct PmsOwnerWriteCompanyExecutor {
+    companies: BTreeMap<String, DatabasePool>,
+}
+
+impl PmsOwnerWriteCompanyExecutor {
+    pub fn new(companies: BTreeMap<String, DatabasePool>) -> Self {
+        Self { companies }
+    }
+}
+
+impl PmsOwnerWriteExecutor for PmsOwnerWriteCompanyExecutor {
+    fn execute<'a>(&'a self, call: &'a PmsOwnerWriteCall<'a>) -> OwnerFuture<'a, Value> {
+        Box::pin(async move {
+            if CompanyId::new(call.company_id).is_err() || call.user_id.is_empty() {
+                return Err(invalid());
+            }
+            let pool = self
+                .companies
+                .get(call.company_id)
+                .cloned()
+                .ok_or_else(unavailable)?;
+            let actor = PmsOwnerWriteActor {
+                user_id: call.user_id.to_owned(),
+                assignment_id: call.assignment_id.to_owned(),
+                company_id: call.company_id.to_owned(),
+                authority_json: call.authority_json.to_owned(),
+            };
+            let kind = call.kind.to_owned();
+            let values = call.values.to_vec();
+            let key = call.key.to_owned();
+            let now = call.now;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let actor = actor.clone();
+                    let kind = kind.clone();
+                    let values = values.clone();
+                    let key = key.clone();
+                    Box::pin(async move {
+                        execute_on_unit(connection, &actor, &kind, values, now, &key)
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+pub fn targets_router(
+    targets: Vec<(String, String, String, Arc<dyn PmsOwnerWriteExecutor>)>,
+) -> Result<Router, BusinessError> {
+    let targets = targets
+        .into_iter()
+        .map(|(host, holding_slug, origin, executor)| PmsOwnerWriteTarget {
+            host,
+            holding_slug,
+            origin,
+            backend: Arc::new(PmsOwnerWriteBackendAdapter::new(executor)),
+        })
+        .collect();
+    pms_owner_write_router(targets)
 }
 
 /// Browser-facing router with exact registered Holding host/origin targets.
