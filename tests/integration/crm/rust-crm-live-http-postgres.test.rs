@@ -1366,6 +1366,16 @@ async fn crm_get_denial_http_gates_postgres() {
         assert!(denied_read["data"].is_null());
         assert!(!denied_read.to_string().contains(&lead));
         assert!(!denied_read.to_string().contains("CRM live round trip"));
+        let (status, denied_detail) = call(
+            addr,
+            request("GET", &format!("{list}/{lead}"), &reviewer, "crm-fixture-b-noread", None, None),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(denied_detail["error"]["code"], "PERMISSION_REQUIRED");
+        assert!(denied_detail["data"].is_null());
+        assert!(!denied_detail.to_string().contains(&lead));
+        assert!(!denied_detail.to_string().contains("CRM live round trip"));
 
         cprep566_assign(
             db,
@@ -1386,6 +1396,16 @@ async fn crm_get_denial_http_gates_postgres() {
         assert!(denied_module["data"].is_null());
         assert!(!denied_module.to_string().contains(&lead));
         assert!(!denied_module.to_string().contains("CRM live round trip"));
+        let (status, denied_detail) = call(
+            addr,
+            request("GET", &format!("{list}/{lead}"), &reviewer, "crm-fixture-b-nomodule", None, None),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(denied_detail["error"]["code"], "MODULE_UNAVAILABLE");
+        assert!(denied_detail["data"].is_null());
+        assert!(!denied_detail.to_string().contains(&lead));
+        assert!(!denied_detail.to_string().contains("CRM live round trip"));
 
         cprep566_select(db, "crm-fixture-b-manager", now, expires).await;
         let mut lapse = db.begin().await.unwrap();
@@ -1416,6 +1436,25 @@ async fn crm_get_denial_http_gates_postgres() {
         assert!(denied_package["data"].is_null());
         assert!(!denied_package.to_string().contains(&lead));
         assert!(!denied_package.to_string().contains("CRM live round trip"));
+        let (status, detail) = call(
+            addr,
+            request("GET", &format!("{list}/{lead}"), &reviewer, "crm-fixture-b-manager", None, None),
+        )
+        .await;
+        if matches!(
+            std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").as_deref(),
+            Ok("shadow" | "enforced")
+        ) {
+            assert_eq!(status, 403);
+            assert_eq!(detail["error"]["code"], "PACKAGE_REQUIRED");
+            assert!(detail["data"].is_null());
+            assert!(!detail.to_string().contains(&lead));
+            assert!(!detail.to_string().contains("CRM live round trip"));
+        } else {
+            assert_eq!(status, 200);
+            assert!(!detail["data"].is_null());
+            assert!(detail.to_string().contains(&lead));
+        }
 
         let mut restore = db.begin().await.unwrap();
         let restored = sqlx::query(
