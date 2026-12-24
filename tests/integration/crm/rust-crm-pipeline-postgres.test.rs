@@ -2365,3 +2365,93 @@ async fn sales_report_preserves_bangkok_cohort_scope_and_source_availability() {
         tx.rollback().await.unwrap();
     }).await;
 }
+
+#[tokio::test]
+async fn closed_deal_is_not_counted_twice_when_external_close_is_replayed() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,currency,order_date,due_date,state,subtotal_minor,tax_minor,source_id,version,created_by,created_at,updated_at) VALUES \
+             ('replay-quote','company','branch',NULL,'quote','Q-REPLAY','customer','THB','2026-11-01','2026-12-01','confirmed',4321,0,NULL,1,'owner',100,100),\
+             ('replay-sale','company','branch',NULL,'sales','S-REPLAY','customer','THB','2026-11-01','2026-12-01','confirmed',4321,0,'replay-quote',1,'owner',100,100)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let actor = LeadActor { user_id: "owner".into(), company_id: "company".into(), can_read: true, can_sales: true, can_manage: false, can_pms: false, can_support: false, same_person_ids: vec![] };
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+        let link = OpportunityChangeInput {
+            action: "link-quote".into(), expected_version: 1, lead_version: 2,
+            quote_id: Some("replay-quote".into()), quote_version: Some(1),
+            loss_reason: None, sales_id: None, sales_version: None,
+            reservation_id: None, property_id: None, reason: "Approved quotation linked".into(),
+        };
+        let mut prepared = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &link).await.unwrap();
+        prepared.reference_minor = Some(4321);
+        let linked = PgCrmLeadCommands::new(&mut tx).apply_opportunity_change(&actor, "lead-proposal", "replay-link-quote", prepared, NOW.get()).await.unwrap();
+        assert_eq!((linked.facts().lead_version, linked.facts().opportunity_version, linked.facts().stage.as_str()), (3, 2, "proposal"));
+        sqlx::query("UPDATE commerce_orders SET state='converted' WHERE id='replay-quote'").execute(&mut *tx).await.unwrap();
+        let win = OpportunityChangeInput {
+            action: "win".into(), expected_version: 2, lead_version: 3,
+            quote_id: None, quote_version: None, loss_reason: None,
+            sales_id: Some("replay-sale".into()), sales_version: Some(1),
+            reservation_id: None, property_id: None, reason: "Confirmed source sales order wins".into(),
+        };
+        let mut first = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &win).await.unwrap();
+        first.reference_minor = Some(4321);
+        let mut replay = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &win).await.unwrap();
+        replay.reference_minor = Some(4321);
+        let won = PgCrmLeadCommands::new(&mut tx).apply_opportunity_change(&actor, "lead-proposal", "replay-win", first, NOW.get() + 1).await.unwrap();
+        assert_eq!((won.facts().lead_version, won.facts().opportunity_version, won.facts().stage.as_str()), (4, 3, "won"));
+        won.require_current(&mut tx).await.unwrap();
+        let replay_error = PgCrmLeadCommands::new(&mut tx).apply_opportunity_change(&actor, "lead-proposal", "replay-win", replay, NOW.get() + 1).await.err().unwrap();
+        assert_eq!(business(replay_error).code, "CRM_OPPORTUNITY_STATE_CHANGED");
+        let effects: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM crm_case_events WHERE lead_id='lead-proposal' AND action='win'),(SELECT count(*) FROM crm_case_events WHERE lead_id='lead-proposal')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(effects, (1, 4));
+        tx.commit().await.unwrap();
+
+        let read_won = |pool: DatabasePool| async move {
+            PgUnitOfWork::new(pool).run::<String, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let current = self::actor("company", None, None, &["commerce.read", "commerce.sales"]);
+                    let mut reader = PgCrmPipelineRead::new(connection);
+                    let mut people = People;
+                    let mut customers = Customers;
+                    let mut packages = Packages;
+                    let page = crm_pipeline(&current, &CrmPipelineQuery::default(), &mut reader, &mut people, &mut customers, &mut packages, NOW).await?;
+                    Ok(page.forecast["THB"].won_minor.clone())
+                })
+            }).await
+        };
+        assert_eq!(read_won(pool.clone()).await.unwrap(), "9321");
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+        let stale = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &win).await.err().unwrap();
+        assert_eq!(business(stale).code, "CRM_LEAD_VERSION_CHANGED");
+        let fresh = OpportunityChangeInput { expected_version: 3, lead_version: 4, ..win.clone() };
+        let closed = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &fresh).await.err().unwrap();
+        assert_eq!(business(closed).code, "CRM_STATE_CHANGED");
+        tx.rollback().await.unwrap();
+
+        assert_eq!(read_won(pool.clone()).await.unwrap(), "9321");
+        let stored: (String, i64, i64, Option<String>, String, i64) = sqlx::query_as(
+            "SELECT o.stage,o.version,o.expected_minor,o.sales_id,o.win_source,l.version FROM crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id WHERE o.id='opp-proposal'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(stored, ("won".into(), 3, 4321, Some("replay-sale".into()), "sales".into(), 4));
+        let win_events: i64 = sqlx::query_scalar("SELECT count(*) FROM crm_case_events WHERE lead_id='lead-proposal' AND action='win'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(win_events, 1);
+    }).await;
+}

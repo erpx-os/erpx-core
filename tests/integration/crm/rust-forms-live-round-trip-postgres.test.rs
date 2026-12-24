@@ -176,6 +176,11 @@ async fn seed(pool: &erpx_platform_runtime_server::public::postgres::DatabasePoo
         .execute(pool.raw())
         .await
         .unwrap();
+    sqlx::query("INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at)VALUES('campaign-foreign','northstar-company','FORMS-FOREIGN','Foreign forms campaign','synthetic-fixture',$1) ON CONFLICT DO NOTHING")
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO marketing_assets(id,company_id,kind,name,configuration_json,preview_json,status,created_by,reviewed_by,version,created_at,updated_at)VALUES('form-1','company','form','Forms Live Contact','{\"consentRequired\":true}','{\"headline\":\"Forms live headline\",\"summary\":\"Forms live summary\"}','active','synthetic-fixture','synthetic-fixture',2,$1,$1) ON CONFLICT DO NOTHING")
         .bind(now)
         .execute(pool.raw())
@@ -261,6 +266,10 @@ async fn forms_live_round_trip_postgres() {
             {"holdingId": "h001", "companyId": "company"},
             {"holdingId": "h002", "companyId": "northstar-company"}
         ]);
+        document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "company"},
+            {"holdingId": "h002", "companyId": "northstar-company"}
+        ]);
         let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
         let listener = bounded("forms listener bind", SOCKET_CONNECT_DEADLINE, async { tokio::net::TcpListener::bind("127.0.0.1:0").await }).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -288,10 +297,13 @@ async fn forms_live_round_trip_postgres() {
             let transport = LoopbackTransport { addr };
             let forged = transport.raw_get("/api/public/marketing/acme/form-1", &addr.to_string()).unwrap();
             assert_eq!(forged.status, 404, "{}", forged.body);
-            assert!(forged.body.contains("NOT_FOUND"), "{}", forged.body);
+            assert_eq!(forged.body, "Not Found");
             let valid = transport.get("https://acme.example.test/api/public/marketing/acme/form-1", &[]).unwrap();
             assert_eq!(valid.status, 200, "{}", valid.body);
             assert!(valid.body.contains("\"id\":\"form-1\""), "{}", valid.body);
+            let admitted_missing = transport.get("https://acme.example.test/api/public/marketing/acme/form-missing", &[]).unwrap();
+            assert_eq!(admitted_missing.status, 404, "{}", admitted_missing.body);
+            assert!(admitted_missing.body.contains("NOT_FOUND"), "{}", admitted_missing.body);
             assert!(
                 transport
                     .get(
@@ -388,6 +400,18 @@ async fn forms_live_round_trip_postgres() {
         assert!(matches!(foreign, FormError::NotFound(_)), "{foreign:?}");
         let foreign_submit = submit(addr, config("northstar", "form-1", "northstar.example.test"), 2, submission(None), "forms-live-denied-foreign").await.unwrap_err();
         assert!(matches!(foreign_submit, FormError::Gone(_)), "{foreign_submit:?}");
+        assert_eq!(totals(db).await, (1, 1, 1));
+        assert_eq!(totals(other_db).await, (0, 0, 0));
+
+        let foreign_campaign = submit(addr, acme("form-1"), presentation.version, submission(Some("campaign-foreign")), "forms-live-denied-foreign-campaign").await.unwrap_err();
+        assert!(matches!(foreign_campaign, FormError::Campaign(_)), "{foreign_campaign:?}");
+        assert_eq!(totals(db).await, (1, 1, 1));
+        assert_eq!(totals(other_db).await, (0, 0, 0));
+
+        let mismatched = load(addr, config("acme", "form-1", "northstar.example.test")).await.unwrap_err();
+        assert!(matches!(mismatched, FormError::NotFound(_)), "{mismatched:?}");
+        let mismatched_submit = submit(addr, config("acme", "form-1", "northstar.example.test"), 2, submission(None), "forms-live-denied-mismatched").await.unwrap_err();
+        assert!(matches!(mismatched_submit, FormError::Unavailable(_)), "{mismatched_submit:?}");
         assert_eq!(totals(db).await, (1, 1, 1));
         assert_eq!(totals(other_db).await, (0, 0, 0));
 
