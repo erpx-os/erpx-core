@@ -8,7 +8,8 @@ use axum::{
 use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, CommandTarget,
     CommandTransportOutcome, DecidePair, DetachApproval, DetachSuccessorProof,
-    DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem, DetachWorkKind, FieldClass,
+    DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem, DetachWorkKind,
+    FieldAccessGrant, FieldClass,
     FieldPublication, FieldRevocationTombstone, FieldSharingError, FieldSharingKey,
     FieldSharingPolicy, InstallationId, InstallationPair,
     InstallationPairRepository, PairCommandRepository, PairCommandTransport, PairDirection,
@@ -1337,6 +1338,80 @@ fn require_not_revoked(
     Ok(())
 }
 
+fn enforce_wildcard_ceiling(
+    pair: &erpx_identity_access_server::public::field_sharing::InstallationPair,
+    wildcards: &[&FieldSharingPolicy],
+    access_grants: &[FieldAccessGrant],
+    tombstones: &[FieldRevocationTombstone],
+    key: &FieldSharingKey,
+    purpose: &str,
+    value: i64,
+    now: i64,
+) -> Result<(), FieldSharingError> {
+    if wildcards.len() != 1 {
+        return Ok(());
+    }
+    let ceiling_policy = wildcards[0];
+    if decide_field_sharing(
+        pair,
+        &[ceiling_policy.clone()],
+        key,
+        purpose,
+        &pair.grant_revision,
+        now,
+    )
+    .is_err()
+    {
+        return Ok(());
+    }
+    if tombstones
+        .iter()
+        .any(|tombstone| tombstone.blocks_replay_for_key(ceiling_policy, key))
+    {
+        return Ok(());
+    }
+    let mut matched: Vec<_> = access_grants
+        .iter()
+        .filter(|grant| {
+            grant.key.field_id == "*"
+                && grant.key.app_id == key.app_id
+                && grant.key.module_id == key.module_id
+                && grant.key.record_type == key.record_type
+        })
+        .collect();
+    if matched.len() != 1 {
+        return Ok(());
+    }
+    let ceiling_access = &matched.pop().unwrap().access;
+    admit_field_write(
+        pair,
+        ceiling_policy,
+        ceiling_access,
+        value,
+        &pair.grant_revision,
+        now,
+    )?;
+    Ok(())
+}
+
+fn policy_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "FIELD_SHARING_POLICY_STALE",
+        "This field sharing policy is not at the current grant revision.",
+    )
+}
+
+fn stale_denied(receipt: &CommandReceipt) -> bool {
+    receipt.outcome == ReceiptOutcome::Denied
+        && receipt.reason.as_deref() == Some("FIELD_SHARING_POLICY_STALE")
+}
+
+fn transient_denied(receipt: &CommandReceipt) -> bool {
+    receipt.outcome == ReceiptOutcome::Denied
+        && receipt.reason.as_deref() == Some("PAIR_DESTINATION_UNAVAILABLE")
+}
+
 async fn destination_gate<R>(
     repo: &mut R,
     pair: &erpx_identity_access_server::public::field_sharing::InstallationPair,
@@ -1357,12 +1432,7 @@ where
         }
     }
     if envelope.grant_revision != pair.grant_revision {
-        return Err(BusinessError::new(
-            FailureKind::Conflict,
-            "FIELD_SHARING_POLICY_STALE",
-            "This field sharing policy is not at the current grant revision.",
-        )
-        .into());
+        return Err(policy_stale().into());
     }
     let grants = repo.load_app_grants(pair.id.as_str()).await?;
     admits(pair, &grants, &envelope.package_id, PairDirection::Transact, now)?;
@@ -1404,10 +1474,20 @@ where
     let tombstones = repo.load_revocation_tombstones(pair.id.as_str()).await?;
     let access_grants = repo.load_field_access(pair.id.as_str()).await?;
     for field in &envelope.fields {
-        let policy = match policies
+        let exact = policies
             .iter()
-            .find(|row| row.pair_id == pair.id && row.key() == field.key)
-        {
+            .find(|row| row.pair_id == pair.id && row.key() == field.key);
+        let mut defaulted: Vec<_> = policies
+            .iter()
+            .filter(|row| {
+                row.pair_id == pair.id
+                    && row.field_id == "*"
+                    && row.app_id == field.key.app_id
+                    && row.module_id == field.key.module_id
+                    && row.record_type == field.key.record_type
+            })
+            .collect();
+        let policy = match exact {
             Some(policy) => {
                 decide_field_sharing(
                     pair,
@@ -1418,6 +1498,20 @@ where
                     now,
                 )?;
                 policy
+            }
+            None if defaulted.len() == 1 => {
+                decide_field_sharing(
+                    pair,
+                    &policies,
+                    &field.key,
+                    &envelope.purpose,
+                    &pair.grant_revision,
+                    now,
+                )?;
+                defaulted.pop().unwrap()
+            }
+            None if defaulted.len() > 1 => {
+                return Err(field_not_registered().into());
             }
             None => {
                 let mut matched: Vec<_> = policies
@@ -1451,6 +1545,18 @@ where
             .or_else(|| {
                 let mut matched: Vec<_> = access_grants
                     .iter()
+                    .filter(|grant| {
+                        grant.key.field_id == "*"
+                            && grant.key.app_id == field.key.app_id
+                            && grant.key.module_id == field.key.module_id
+                            && grant.key.record_type == field.key.record_type
+                    })
+                    .collect();
+                (matched.len() == 1).then(|| matched.pop().unwrap())
+            })
+            .or_else(|| {
+                let mut matched: Vec<_> = access_grants
+                    .iter()
                     .filter(|grant| key_matches(&grant.key, &field.key))
                     .collect();
                 (matched.len() == 1).then(|| matched.pop().unwrap())
@@ -1458,8 +1564,35 @@ where
             .map(|grant| &grant.access)
             .ok_or_else(field_write_denied)?;
         admit_field_write(pair, policy, access, field.value, &pair.grant_revision, now)?;
+        if exact.is_some() {
+            enforce_wildcard_ceiling(
+                pair,
+                &defaulted,
+                &access_grants,
+                &tombstones,
+                &field.key,
+                &envelope.purpose,
+                field.value,
+                now,
+            )?;
+        }
     }
     Ok(())
+}
+
+fn payload_hash_matches(
+    pair_id: &RecordId,
+    envelope: &CommandEnvelope,
+    target: Option<&PairChargeTargetWire>,
+) -> Result<bool, FieldSharingError> {
+    Ok(charge_payload_hash(
+        pair_id,
+        &envelope.package_id,
+        &envelope.kind,
+        &envelope.purpose,
+        &envelope.fields,
+        target,
+    )? == envelope.payload_hash)
 }
 
 pub async fn execute_pair_command_destination<R>(
@@ -1521,6 +1654,70 @@ where
             if cross_company_pair(&pair, &envelope.company_id) {
                 return Err(cross_company_forbidden().into());
             }
+            if stale_denied(&existing) {
+                if !payload_hash_matches(&pair.id, envelope, effective_target.as_ref())? {
+                    return Err(transport_invalid().into());
+                }
+                let Some((outcome, reason)) =
+                    owner.recorded(envelope, effective_target.as_ref()).await
+                else {
+                    return Err(policy_stale().into());
+                };
+                let mut reconciled = existing.clone();
+                reconciled.outcome = outcome;
+                reconciled.reason = reason;
+                reconciled.checked_at = now;
+                reconciled.validate()?;
+                if let Err(error) = repo.save_command_receipt(&reconciled).await {
+                    if let Some(stored) =
+                        repo.load_command_receipt(&envelope.command_id).await?
+                    {
+                        if !stale_denied(&stored) {
+                            return Ok(stored);
+                        }
+                        return Err(policy_stale().into());
+                    }
+                    return Err(error);
+                }
+                if let Some(stored) = repo.load_command_receipt(&envelope.command_id).await? {
+                    if !stale_denied(&stored) {
+                        return Ok(stored);
+                    }
+                }
+                return Err(policy_stale().into());
+            }
+            if transient_denied(&existing) {
+                if !payload_hash_matches(&pair.id, envelope, effective_target.as_ref())? {
+                    return Err(transport_invalid().into());
+                }
+                let (outcome, reason) =
+                    owner.execute_addressed(envelope, effective_target.as_ref()).await;
+                let mut retried = existing.clone();
+                retried.outcome = outcome;
+                retried.reason = reason;
+                retried.checked_at = now;
+                if transient_denied(&retried) {
+                    return Ok(retried);
+                }
+                retried.validate()?;
+                if let Err(error) = repo.save_command_receipt(&retried).await {
+                    if let Some(stored) =
+                        repo.load_command_receipt(&envelope.command_id).await?
+                    {
+                        if !transient_denied(&stored) {
+                            return Ok(stored);
+                        }
+                        return Ok(retried);
+                    }
+                    return Err(error);
+                }
+                if let Some(stored) = repo.load_command_receipt(&envelope.command_id).await? {
+                    if !transient_denied(&stored) {
+                        return Ok(stored);
+                    }
+                }
+                return Ok(retried);
+            }
             return Ok(existing);
         }
         let mut receipt = existing;
@@ -1570,9 +1767,21 @@ where
     let (outcome, reason) =
         match destination_gate(repo, &pair, envelope, effective_target.as_ref(), now).await {
             Ok(()) => {
-                owner
+                let executed = owner
                     .execute_addressed(envelope, effective_target.as_ref())
-                    .await
+                    .await;
+                (executed.0, executed.1)
+            }
+            Err(FieldSharingError::Business(error))
+                if error.code == "FIELD_SHARING_POLICY_STALE" =>
+            {
+                if !payload_hash_matches(&pair.id, envelope, effective_target.as_ref())? {
+                    return Err(transport_invalid().into());
+                }
+                match owner.recorded(envelope, effective_target.as_ref()).await {
+                    Some(recorded) => (recorded.0, recorded.1),
+                    None => return Err(policy_stale().into()),
+                }
             }
             Err(FieldSharingError::Business(error)) => {
                 (ReceiptOutcome::Denied, Some(error.code.to_owned()))
@@ -1591,6 +1800,12 @@ where
         checked_at: now,
     };
     receipt.validate()?;
+    if stale_denied(&receipt) {
+        return Err(policy_stale().into());
+    }
+    if transient_denied(&receipt) {
+        return Ok(receipt);
+    }
     repo.save_command_receipt(&receipt).await?;
     Ok(repo
         .load_command_receipt(&envelope.command_id)
@@ -1615,7 +1830,75 @@ where
     let receipt = repo.load_command_receipt(command_id).await?;
     let kind = receipt.as_ref().map(|row| row.kind.as_str());
     authenticate_sender(&pair, sender, local, kind)?;
-    Ok(receipt.filter(|row| row.pair_id.as_str() == pair_id))
+    let receipt = receipt.filter(|row| row.pair_id.as_str() == pair_id);
+    if receipt.as_ref().is_some_and(stale_denied) {
+        return Err(policy_stale().into());
+    }
+    Ok(receipt)
+}
+
+pub async fn lookup_pair_command_destination_recorded<R>(
+    repo: &mut R,
+    owner: &dyn PairCommandOwner,
+    sender: &PairSenderIdentity,
+    local: Option<&PairInstallationIdentity>,
+    pair_id: &str,
+    command_id: &str,
+    now: i64,
+) -> Result<Option<CommandReceipt>, FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+{
+    let pair = repo
+        .load_pair(pair_id)
+        .await?
+        .ok_or_else(|| -> FieldSharingError { pair_not_found().into() })?;
+    let receipt = repo.load_command_receipt(command_id).await?;
+    let kind = receipt.as_ref().map(|row| row.kind.as_str());
+    authenticate_sender(&pair, sender, local, kind)?;
+    let Some(receipt) = receipt.filter(|row| row.pair_id.as_str() == pair_id) else {
+        return Ok(None);
+    };
+    if !stale_denied(&receipt) {
+        return Ok(Some(receipt));
+    }
+    let intent = repo.load_command_intent(command_id).await?;
+    let Some(intent) = intent.filter(|intent| {
+        intent.pair_id.as_str() == pair_id && intent.payload_hash == receipt.payload_hash
+    }) else {
+        return Err(policy_stale().into());
+    };
+    if cross_company_pair(&pair, &intent.company_id) {
+        return Err(cross_company_forbidden().into());
+    }
+    let envelope = intent.envelope();
+    let target = effective_charge_target(&envelope, None);
+    if !payload_hash_matches(&pair.id, &envelope, target.as_ref())? {
+        return Err(transport_invalid().into());
+    }
+    let Some((outcome, reason)) = owner.recorded(&envelope, target.as_ref()).await else {
+        return Err(policy_stale().into());
+    };
+    let mut reconciled = receipt;
+    reconciled.outcome = outcome;
+    reconciled.reason = reason;
+    reconciled.checked_at = now;
+    reconciled.validate()?;
+    if let Err(error) = repo.save_command_receipt(&reconciled).await {
+        if let Some(stored) = repo.load_command_receipt(command_id).await? {
+            if !stale_denied(&stored) && stored.pair_id.as_str() == pair_id {
+                return Ok(Some(stored));
+            }
+            return Err(policy_stale().into());
+        }
+        return Err(error);
+    }
+    if let Some(stored) = repo.load_command_receipt(command_id).await? {
+        if !stale_denied(&stored) && stored.pair_id.as_str() == pair_id {
+            return Ok(Some(stored));
+        }
+    }
+    Err(policy_stale().into())
 }
 
 fn detach_self_approval_forbidden() -> BusinessError {
@@ -4672,7 +4955,7 @@ mod tests {
             effective_at: 150,
             grant_revision: revision(),
             version: 1,
-            field_class: None,
+            field_class: Some(FieldClass::Normal),
             fresh_until: Some(i64::MAX / 2),
         }
     }
@@ -5574,6 +5857,86 @@ mod tests {
         }
     }
 
+    struct RecordedOwner {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl PairCommandOwner for RecordedOwner {
+        fn execute<'a>(&'a self, _envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (ReceiptOutcome::Confirmed, None)
+            })
+        }
+
+        fn execute_addressed<'a>(
+            &'a self,
+            envelope: &'a CommandEnvelope,
+            _target: Option<&'a PairChargeTargetWire>,
+        ) -> PairOwnerFuture<'a> {
+            self.execute(envelope)
+        }
+
+        fn recorded<'a>(
+            &'a self,
+            _envelope: &'a CommandEnvelope,
+            _target: Option<&'a PairChargeTargetWire>,
+        ) -> PairOwnerRecordedFuture<'a> {
+            Box::pin(async move { Some((ReceiptOutcome::Confirmed, None)) })
+        }
+    }
+
+    struct ProbeOwner {
+        calls: Arc<AtomicUsize>,
+        recorded_entered: Arc<tokio::sync::Notify>,
+        recorded_gate: Arc<tokio::sync::Notify>,
+    }
+
+    impl PairCommandOwner for ProbeOwner {
+        fn execute<'a>(&'a self, _envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (ReceiptOutcome::Confirmed, None)
+            })
+        }
+
+        fn recorded<'a>(
+            &'a self,
+            _envelope: &'a CommandEnvelope,
+            _target: Option<&'a PairChargeTargetWire>,
+        ) -> PairOwnerRecordedFuture<'a> {
+            let entered = self.recorded_entered.clone();
+            let gate = self.recorded_gate.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                gate.notified().await;
+                None
+            })
+        }
+    }
+
+    struct TransientOwner {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl PairCommandOwner for TransientOwner {
+        fn execute<'a>(&'a self, _envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        ReceiptOutcome::Denied,
+                        Some("PAIR_DESTINATION_UNAVAILABLE".to_owned()),
+                    )
+                } else {
+                    (ReceiptOutcome::Confirmed, None)
+                }
+            })
+        }
+    }
+
     fn error_code(error: &FieldSharingError) -> &'static str {
         match error {
             FieldSharingError::Business(error) => error.code,
@@ -5618,6 +5981,493 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(fake.receipts.len(), 1);
         assert_eq!(fake.intents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unclassified_policy_denied_before_owner() {
+        let mut fake = repo();
+        let mut pol = policy();
+        pol.field_class = None;
+        fake.policies = vec![pol];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let local = local();
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some("FIELD_SHARING_NOT_SHAREABLE")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_recorded_owner_outcome_survives_revision_migration() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counting: Arc<dyn PairCommandOwner> = Arc::new(CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        });
+        let owner = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            counting,
+        )]))
+        .unwrap();
+        let local = local();
+        let first = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        fake.receipts.clear();
+        fake.pair.as_mut().unwrap().grant_revision = "b".repeat(64);
+        let replayed = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.command_id, "cmd-0001");
+        assert_eq!(replayed.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Confirmed);
+        let mut fresh_env = envelope();
+        fresh_env.command_id = "cmd-0002".to_owned();
+        let fresh = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &fresh_env,
+            410,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&fresh), "FIELD_SHARING_POLICY_STALE");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.receipts.len(), 1);
+        let retried = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &fresh_env,
+            420,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&retried), "FIELD_SHARING_POLICY_STALE");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stale_migration_reconciles_scoped_recorded_owner_without_execute() {
+        let mut fake = repo();
+        fake.pair.as_mut().unwrap().grant_revision = "b".repeat(64);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let recorded: Arc<dyn PairCommandOwner> = Arc::new(RecordedOwner {
+            calls: calls.clone(),
+        });
+        let owner = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            recorded,
+        )]))
+        .unwrap();
+        let local = local();
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Confirmed);
+        let mut forged = envelope();
+        forged.command_id = "cmd-forged".to_owned();
+        forged.payload_hash = "f".repeat(64);
+        let error = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &forged,
+            410,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == transport_invalid().code
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn legacy_stale_denied_receipt_reconsults_recorded_owner() {
+        let mut fake = repo();
+        fake.pair.as_mut().unwrap().grant_revision = "b".repeat(64);
+        let env = envelope();
+        fake.receipts.push(CommandReceipt {
+            command_id: env.command_id.clone(),
+            pair_id: env.pair_id.clone(),
+            package_id: env.package_id.clone(),
+            kind: env.kind.clone(),
+            payload_hash: env.payload_hash.clone(),
+            outcome: ReceiptOutcome::Denied,
+            reason: Some("FIELD_SHARING_POLICY_STALE".to_owned()),
+            recorded_at: 300,
+            checked_at: 300,
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let recorded: Arc<dyn PairCommandOwner> = Arc::new(RecordedOwner {
+            calls: calls.clone(),
+        });
+        let owner = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            recorded,
+        )]))
+        .unwrap();
+        let local = local();
+        let error = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &env,
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "FIELD_SHARING_POLICY_STALE");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            fake.receipts[0].reason.as_deref(),
+            Some("FIELD_SHARING_POLICY_STALE")
+        );
+        let lookup_error = lookup_pair_command_destination(
+            &mut fake,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &env.command_id,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&lookup_error), "FIELD_SHARING_POLICY_STALE");
+    }
+
+    #[tokio::test]
+    async fn default_wildcard_policy_and_access_destination_confirmed() {
+        let mut fake = repo();
+        let mut pol = policy();
+        pol.field_id = "*".to_owned();
+        fake.policies = vec![pol];
+        let mut acc = access();
+        acc.key.field_id = "*".to_owned();
+        fake.access = vec![acc];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let local = local();
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn duplicate_wildcard_policies_deny_as_not_registered() {
+        let mut fake = repo();
+        let mut pol = policy();
+        pol.field_id = "*".to_owned();
+        fake.policies = vec![pol.clone(), pol];
+        let mut acc = access();
+        acc.key.field_id = "*".to_owned();
+        fake.access = vec![acc];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let local = local();
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some("FIELD_SHARING_NOT_REGISTERED")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn wildcard_ceiling_repo(disposition: FieldDisposition) -> FakeRepo {
+        let mut fake = repo();
+        let mut ceiling_policy = policy();
+        ceiling_policy.field_id = "*".to_owned();
+        fake.policies.push(ceiling_policy);
+        let mut ceiling_access = access();
+        ceiling_access.key.field_id = "*".to_owned();
+        ceiling_access.access.disposition = disposition;
+        fake.access.push(ceiling_access);
+        fake
+    }
+
+    fn envelope_with_value(value: i64) -> CommandEnvelope {
+        let mut env = envelope();
+        env.fields[0].value = value;
+        env.payload_hash = command_payload_hash(
+            &env.pair_id,
+            "pos",
+            "charge_to_room",
+            "charge",
+            &env.fields,
+        )
+        .unwrap();
+        env
+    }
+
+    #[tokio::test]
+    async fn explicit_wildcard_ceiling_denies_exact_value_outside_default_range() {
+        let mut fake = wildcard_ceiling_repo(FieldDisposition::Ranged { min: 0, max: 2_000 });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope_with_value(3_500),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some("FIELD_SHARING_VALUE_OUT_OF_RANGE")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut fake = wildcard_ceiling_repo(FieldDisposition::Locked);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(receipt.reason.as_deref(), Some("FIELD_SHARING_LOCKED"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stale_or_ambiguous_wildcard_does_not_block_exact_destination() {
+        let mut fake = wildcard_ceiling_repo(FieldDisposition::Ranged { min: 0, max: 2_000 });
+        fake.policies[1].grant_revision = "b".repeat(64);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope_with_value(3_500),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut fake = wildcard_ceiling_repo(FieldDisposition::Ranged { min: 0, max: 2_000 });
+        let mut successor = fake.policies[1].clone();
+        successor.version = 2;
+        fake.policies.push(successor);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope_with_value(3_500),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_recorded_waits_for_in_flight_owner() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gated: Arc<dyn PairCommandOwner> = Arc::new(GatedOwner {
+            calls: calls.clone(),
+            gate: gate.clone(),
+            entered: entered.clone(),
+        });
+        let scoped = Arc::new(
+            ScopedPairCommandOwner::try_new(BTreeMap::from([(
+                "charge_to_room".to_owned(),
+                gated,
+            )]))
+            .unwrap(),
+        );
+        let mut blocked_env = envelope();
+        blocked_env.command_id = "cmd-blocked".to_owned();
+        let scoped_first = scoped.clone();
+        let first_env = blocked_env.clone();
+        let first = tokio::spawn(async move {
+            scoped_first.execute_addressed(&first_env, None).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let scoped_probe = scoped.clone();
+        let probe_env = blocked_env.clone();
+        let probe = tokio::spawn(async move { scoped_probe.recorded(&probe_env, None).await });
+        wait_for_waiters(&scoped, "cmd-blocked", 1).await;
+        gate.notify_waiters();
+        let recorded = tokio::time::timeout(Duration::from_secs(5), probe)
+            .await
+            .expect("recorded probe must settle after leader completion")
+            .unwrap();
+        assert_eq!(recorded, Some((ReceiptOutcome::Confirmed, None)));
+        let outcome = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("leader must finish")
+            .unwrap();
+        assert_eq!(outcome.0, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_recorded_delegation_blocks_concurrent_execute_until_probe_resolves() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let recorded_entered = Arc::new(tokio::sync::Notify::new());
+        let recorded_gate = Arc::new(tokio::sync::Notify::new());
+        let probe_owner: Arc<dyn PairCommandOwner> = Arc::new(ProbeOwner {
+            calls: calls.clone(),
+            recorded_entered: recorded_entered.clone(),
+            recorded_gate: recorded_gate.clone(),
+        });
+        let scoped = Arc::new(
+            ScopedPairCommandOwner::try_new(BTreeMap::from([(
+                "charge_to_room".to_owned(),
+                probe_owner,
+            )]))
+            .unwrap(),
+        );
+        let mut env = envelope();
+        env.command_id = "cmd-probe".to_owned();
+        let scoped_probe = scoped.clone();
+        let probe_env = env.clone();
+        let probe = tokio::spawn(async move { scoped_probe.recorded(&probe_env, None).await });
+        tokio::time::timeout(Duration::from_secs(5), recorded_entered.notified())
+            .await
+            .unwrap();
+        let scoped_first = scoped.clone();
+        let first_env = env.clone();
+        let first = tokio::spawn(async move {
+            scoped_first.execute_addressed(&first_env, None).await
+        });
+        wait_for_waiters(&scoped, "cmd-probe", 1).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        recorded_gate.notify_waiters();
+        let recorded = tokio::time::timeout(Duration::from_secs(5), probe)
+            .await
+            .expect("recorded probe must settle after inner resolves")
+            .unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("leader must finish after probe")
+            .unwrap();
+        assert_eq!(outcome.0, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            recorded.is_none()
+                || recorded == Some((ReceiptOutcome::Confirmed, None))
+        );
     }
 
     #[test]
@@ -6582,70 +7432,176 @@ mod tests {
             )]))
             .unwrap(),
         );
-        let mut blocked_env = envelope();
-        blocked_env.command_id = "cmd-blocked".to_owned();
+        let mut env = envelope();
+        env.command_id = "cmd-transient-waiters".to_owned();
         let scoped_first = scoped.clone();
-        let first_env = blocked_env.clone();
+        let first_env = env.clone();
         let first = tokio::spawn(async move {
             scoped_first.execute_addressed(&first_env, None).await
         });
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
             .unwrap();
-        let scoped_dup = scoped.clone();
-        let dup_env = blocked_env.clone();
-        let duplicate = tokio::spawn(async move {
-            scoped_dup.execute_addressed(&dup_env, None).await
-        });
-        wait_for_waiters(&scoped, "cmd-blocked", 1).await;
-        duplicate.abort();
-        let _ = duplicate.await;
-        wait_for_waiters(&scoped, "cmd-blocked", 0).await;
+        let mut duplicates = Vec::new();
+        for _ in 0..2 {
+            let scoped_dup = scoped.clone();
+            let dup_env = env.clone();
+            duplicates.push(tokio::spawn(async move {
+                scoped_dup.execute_addressed(&dup_env, None).await
+            }));
+        }
+        wait_for_waiters(&scoped, "cmd-transient-waiters", 2).await;
         gate.notify_waiters();
-        let outcome = tokio::time::timeout(Duration::from_secs(5), first)
+        let first_outcome = tokio::time::timeout(Duration::from_secs(5), first)
             .await
-            .expect("leader must finish after waiter cancellation")
+            .expect("leader must finish")
             .unwrap();
-        assert_eq!(outcome.0, ReceiptOutcome::Confirmed);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let replayed = scoped.execute_addressed(&blocked_env, None).await;
-        assert_eq!(replayed, outcome);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            first_outcome,
+            (
+                ReceiptOutcome::Denied,
+                Some("PAIR_DESTINATION_UNAVAILABLE".to_owned())
+            )
+        );
+        for duplicate in duplicates {
+            let outcome = tokio::time::timeout(Duration::from_secs(5), duplicate)
+                .await
+                .expect("waiter must retry after transient denial")
+                .unwrap();
+            assert_eq!(outcome, (ReceiptOutcome::Confirmed, None));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let replayed = scoped.execute_addressed(&env, None).await;
+        assert_eq!(replayed, (ReceiptOutcome::Confirmed, None));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
-    async fn scoped_owner_seen_cache_is_bounded() {
+    async fn destination_transient_denied_is_not_persisted_and_retry_confirms() {
+        let mut fake = repo();
         let calls = Arc::new(AtomicUsize::new(0));
-        let counting: Arc<dyn PairCommandOwner> = Arc::new(CountingOwner {
+        let transient: Arc<dyn PairCommandOwner> = Arc::new(TransientOwner {
             calls: calls.clone(),
-            outcome: ReceiptOutcome::Confirmed,
         });
-        let scoped = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+        let owner = ScopedPairCommandOwner::try_new(BTreeMap::from([(
             "charge_to_room".to_owned(),
-            counting,
+            transient,
         )]))
         .unwrap();
-        let mut env = envelope();
-        for index in 0..=SCOPED_PAIR_COMMAND_SEEN_MAX {
-            env.command_id = format!("cmd-{index}");
-            scoped.execute_addressed(&env, None).await;
-        }
+        let local = local();
+        let first = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.outcome, ReceiptOutcome::Denied);
         assert_eq!(
-            calls.load(Ordering::SeqCst),
-            SCOPED_PAIR_COMMAND_SEEN_MAX + 1
+            first.reason.as_deref(),
+            Some("PAIR_DESTINATION_UNAVAILABLE")
         );
-        env.command_id = format!("cmd-{}", SCOPED_PAIR_COMMAND_SEEN_MAX);
-        scoped.execute_addressed(&env, None).await;
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            SCOPED_PAIR_COMMAND_SEEN_MAX + 1
-        );
-        env.command_id = "cmd-0".to_owned();
-        scoped.execute_addressed(&env, None).await;
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            SCOPED_PAIR_COMMAND_SEEN_MAX + 2
-        );
+        assert!(fake.receipts.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let retried = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Confirmed);
+        let replayed = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, retried);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn destination_preseeded_transient_denied_receipt_retries_owner() {
+        let mut fake = repo();
+        let env = envelope();
+        fake.receipts.push(CommandReceipt {
+            command_id: env.command_id.clone(),
+            pair_id: env.pair_id.clone(),
+            package_id: env.package_id.clone(),
+            kind: env.kind.clone(),
+            payload_hash: env.payload_hash.clone(),
+            outcome: ReceiptOutcome::Denied,
+            reason: Some("PAIR_DESTINATION_UNAVAILABLE".to_owned()),
+            recorded_at: 300,
+            checked_at: 300,
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transient: Arc<dyn PairCommandOwner> = Arc::new(TransientOwner {
+            calls: calls.clone(),
+        });
+        let owner = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            transient,
+        )]))
+        .unwrap();
+        let local = local();
+        let first = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &env,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.outcome, ReceiptOutcome::Denied);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let retried = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &env,
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let replayed = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &env,
+            600,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(replayed.reason, None);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -7063,16 +8019,18 @@ mod tests {
             pair_id: &'a str,
             command_id: &'a str,
             sender: &'a PairSenderIdentity,
-            _now: i64,
+            now: i64,
         ) -> PairDestinationFuture<'a, Option<CommandReceipt>> {
             Box::pin(async move {
                 let mut fake = self.fake.lock().await;
-                lookup_pair_command_destination(
+                lookup_pair_command_destination_recorded(
                     &mut *fake,
+                    self.owner.as_ref(),
                     sender,
                     Some(&self.local),
                     pair_id,
                     command_id,
+                    now,
                 )
                 .await
                 .map_err(business)
