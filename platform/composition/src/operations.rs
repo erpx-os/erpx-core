@@ -59,8 +59,9 @@ use erpx_operations_server::public::staff_work_http::{
     StaffWorkHttpBackend, StaffWorkHttpCommand, StaffWorkHttpCommandRequest, StaffWorkHttpFuture,
     StaffWorkHttpReadKind, StaffWorkHttpReadRequest, StaffWorkHttpResponse,
 };
+use erpx_organization_server::public::sql_for as organization_sql_for;
 use erpx_organization_server::public::staff_department_route::{
-    DepartmentPersonFact, staff_department_route,
+    DepartmentPersonFact, DepartmentRouteCheckFact, staff_department_route,
 };
 use erpx_people_payroll_server::public::staff_facts as people_staff_facts;
 use erpx_pos_server::public::record_source as pos_source;
@@ -78,6 +79,13 @@ use erpx_workflow_server::public::commands::{
     CommandActor as WorkflowCommandActor, CommandDisposition, CommandField,
     CommandJson as WorkflowCommandJson, PgCommandAuthority, WorkAuthority, WorkflowRequest,
 };
+use erpx_workflow_server::public::approval_decision_guards::ApprovalDecisionGuardFacts;
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+use erpx_workflow_server::public::approval_decision_guards::stage_and_execute_decision_guards;
+use erpx_workflow_server::public::approval_open_guards::{ApprovalOpenGuardFacts, RouteGuardCheck};
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+use erpx_workflow_server::public::approval_open_guards::stage_and_execute_open_guards;
+use erpx_workflow_server::public::approval_planning::current_approval;
 use erpx_workflow_server::public::staff_approval::{
     CloseStaffApprovals, OpenStaffApproval, PrepareStaffDecision, StaffApprovalStep,
     ViewStaffApproval, close_staff_approvals, open_staff_approval, prepare_staff_decision,
@@ -1722,16 +1730,114 @@ pub(crate) struct StaffWorkFactDelegates {
     pub(crate) now: i64,
     pub(crate) actor_user_id: String,
     pub(crate) actor_company_id: String,
+    pub(crate) actor_assignment_id: String,
+    pub(crate) actor_role: String,
+}
+
+fn decision_step_candidates(pool_json: &Option<String>, approver_user_id: &str) -> Vec<String> {
+    pool_json
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .filter(|candidates| !candidates.is_empty())
+        .unwrap_or_else(|| vec![approver_user_id.to_owned()])
+}
+
+fn decision_guard_facts_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "TASK_WORKFLOW_DECISION_GUARD_FACTS_UNAVAILABLE",
+        "Staff Work requires the current Workflow decision guards, which are unavailable for this actor.",
+    )
+}
+
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+async fn run_decision_guards(
+    connection: &mut PgConnection,
+    facts: &ApprovalDecisionGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    stage_and_execute_decision_guards(
+        connection,
+        &crate::approval_open_policy::OwnerPolicy,
+        &crate::approval_decision_policy::OwnerPolicy,
+        facts,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(not(any(feature = "existing-business", feature = "field-service")))]
+async fn run_decision_guards(
+    _connection: &mut PgConnection,
+    _facts: &ApprovalDecisionGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    Err(decision_guard_facts_unavailable())
+}
+
+fn open_guard_facts_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "TASK_WORKFLOW_OPEN_GUARD_FACTS_UNAVAILABLE",
+        "Staff Work requires the current Workflow open guards, which are unavailable for this actor.",
+    )
+}
+
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+async fn run_open_guards(
+    connection: &mut PgConnection,
+    facts: &ApprovalOpenGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    stage_and_execute_open_guards(
+        connection,
+        &crate::approval_open_policy::OwnerPolicy,
+        facts,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(not(any(feature = "existing-business", feature = "field-service")))]
+async fn run_open_guards(
+    _connection: &mut PgConnection,
+    _facts: &ApprovalOpenGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    Err(open_guard_facts_unavailable())
+}
+
+fn route_guard_checks(
+    facts: &[DepartmentRouteCheckFact],
+) -> Result<Vec<RouteGuardCheck>, BusinessError> {
+    facts
+        .iter()
+        .map(|fact| {
+            let kind = match fact.kind.as_str() {
+                "department-policy" => "dept_auth_read_policy_check",
+                "staff-engagement" => "dept_auth_read_engagement_check",
+                _ => return Err(open_guard_facts_unavailable()),
+            };
+            let query =
+                organization_sql_for(kind, &[]).ok_or_else(open_guard_facts_unavailable)?;
+            Ok(RouteGuardCheck {
+                query,
+                args: vec![
+                    Value::String(fact.id.clone()),
+                    Value::String(fact.company_id.clone()),
+                    Value::Number(fact.version.into()),
+                ],
+            })
+        })
+        .collect()
 }
 
 struct ComputedRoute {
     steps: Vec<StaffApprovalStep>,
+    checks: Vec<RouteGuardCheck>,
     blocked_reason: Option<String>,
 }
 
 fn blocked_route(reason: impl Into<String>) -> ComputedRoute {
     ComputedRoute {
         steps: Vec::new(),
+        checks: Vec::new(),
         blocked_reason: Some(reason.into()),
     }
 }
@@ -1776,6 +1882,7 @@ async fn compute_staff_route(
         }
     }
     let mut steps = Vec::new();
+    let mut checks = Vec::new();
     if !approvers.is_empty()
         && creator_user_id == assignee_user_id
         && scope.department_id.is_some()
@@ -1800,6 +1907,7 @@ async fn compute_staff_route(
         if let Some(reason) = route.blocked_reason {
             return Ok(blocked_route(reason));
         }
+        checks = route_guard_checks(&route.checks)?;
         steps.extend(route.steps.into_iter().map(|step| StaffApprovalStep {
             user_id: step.user_id,
             authority: step.authority,
@@ -1819,6 +1927,7 @@ async fn compute_staff_route(
     }));
     Ok(ComputedRoute {
         steps,
+        checks,
         blocked_reason: None,
     })
 }
@@ -2155,6 +2264,27 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                     "The approval route is invalid for the selected scope.",
                 ));
             }
+            if !computed.steps.is_empty() {
+                let replayed = current_approval(connection, &task.company_id, "task", &task.id)
+                    .await?
+                    .is_some_and(|instance| instance.id == format!("approval-{key}"));
+                if !replayed {
+                    let facts = ApprovalOpenGuardFacts {
+                        key,
+                        company_id: &task.company_id,
+                        branch_id: task.branch_id.as_deref(),
+                        department_id: task.department_id.as_deref(),
+                        kind: "task",
+                        record_id: &task.id,
+                        phase,
+                        record_version: version,
+                        now: self.now,
+                        checks: &computed.checks,
+                        steps: &computed.steps,
+                    };
+                    run_open_guards(connection, &facts).await?;
+                }
+            }
             open_staff_approval(
                 connection,
                 OpenStaffApproval {
@@ -2215,12 +2345,95 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                     "Staff Work requires the current Workflow decision port, which composition has not mounted.",
                 ));
             };
+            let replayed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM approval_decisions d JOIN approval_instances i ON i.id=d.instance_id WHERE d.command_id=$1 AND i.company_id=$2 AND i.record_type='task' AND i.record_id=$3)",
+            )
+            .bind(key)
+            .bind(&task.company_id)
+            .bind(&task.id)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|error| business(PgTransactionError::from(error)))?;
+            if !replayed
+                && let Some(instance) =
+                    current_approval(connection, &task.company_id, "task", &task.id)
+                        .await?
+                        .filter(|instance| instance.state == "pending")
+            {
+                let rows: Vec<(
+                    String,
+                    i64,
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                )> = sqlx::query_as(
+                    "SELECT id,ordinal,approver_user_id,authority,state,approver_pool_json,required_role,stage,route_snapshot_json FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal LIMIT 100",
+                )
+                .bind(&instance.id)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|error| business(PgTransactionError::from(error)))?;
+                if let Some(current) = rows
+                    .iter()
+                    .find(|row| row.1 == instance.current_step && row.4 == "pending")
+                {
+                    if self.actor_assignment_id.is_empty() || self.actor_role.is_empty() {
+                        return Err(decision_guard_facts_unavailable());
+                    }
+                    let step = StaffApprovalStep {
+                        user_id: current.2.clone(),
+                        authority: current.3.clone(),
+                        candidate_user_ids: decision_step_candidates(&current.5, &current.2),
+                        required_role: current.6.clone(),
+                        stage: current.7.clone(),
+                        snapshot_json: current.8.clone(),
+                    };
+                    let next = rows
+                        .iter()
+                        .filter(|row| row.1 > current.1 && row.4 == "pending")
+                        .min_by_key(|row| row.1);
+                    let next_recipients: Vec<String> = next
+                        .map(|row| decision_step_candidates(&row.5, &row.2))
+                        .unwrap_or_default();
+                    let facts = ApprovalDecisionGuardFacts {
+                        key,
+                        company_id: &task.company_id,
+                        kind: "task",
+                        record_id: &task.id,
+                        actor_user_id: &self.actor_user_id,
+                        actor_assignment_id: &self.actor_assignment_id,
+                        actor_role: &self.actor_role,
+                        approve,
+                        is_override: false,
+                        instance_id: &instance.id,
+                        instance_version: instance.version,
+                        instance_requester_user_id: &instance.requester_user_id,
+                        instance_assignee_user_id: instance.assignee_user_id.as_deref(),
+                        instance_branch_id: instance.branch_id.as_deref(),
+                        instance_department_id: instance.department_id.as_deref(),
+                        step: &step,
+                        step_id: &current.0,
+                        step_ordinal: current.1,
+                        step_pool_present: current.5.is_some(),
+                        record_version: expected_version,
+                        now: self.now,
+                        authority_snapshot_guard: None,
+                        has_next: next.is_some(),
+                        next_recipients: &next_recipients,
+                    };
+                    run_decision_guards(connection, &facts).await?;
+                }
+            }
             let decision = prepare_staff_decision(
                 connection,
                 PrepareStaffDecision {
                     company_id: &task.company_id,
                     user_id: &self.actor_user_id,
-                    role: "",
+                    role: &self.actor_role,
                     key,
                     task_id: &task.id,
                     approve,
@@ -2544,6 +2757,8 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                             now,
                             actor_user_id: actor.user_id.clone(),
                             actor_company_id: actor.company_id.clone(),
+                            actor_assignment_id: actor.assignment_id.clone(),
+                            actor_role: current.selection().assignment().role.clone(),
                         });
                         let data = match kind {
                             StaffWorkHttpReadKind::Workspace { project_id } => {
@@ -2616,6 +2831,8 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                             now,
                             actor_user_id: actor.user_id.clone(),
                             actor_company_id: actor.company_id.clone(),
+                            actor_assignment_id: actor.assignment_id.clone(),
+                            actor_role: current.selection().assignment().role.clone(),
                         });
                         let receipt: serde_json::Value = match command {
                             StaffWorkHttpCommand::Save {
@@ -2864,6 +3081,8 @@ mod staff_work_tests {
             now: 9_999_999_999_999,
             actor_user_id: "user".into(),
             actor_company_id: "company".into(),
+            actor_assignment_id: "assignment".into(),
+            actor_role: "manager".into(),
         };
         let actor = staff_work_actor(
             "user",
@@ -2940,5 +3159,139 @@ mod staff_work_tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "TASK_PMS_FEATURE_SOURCE_REQUIRED");
+    }
+
+    #[test]
+    fn decision_step_candidates_parse_pool_or_fall_back_to_approver() {
+        assert_eq!(
+            decision_step_candidates(&Some("[\"alice\",\"bob\"]".into()), "alice"),
+            ["alice", "bob"]
+        );
+        assert_eq!(decision_step_candidates(&None, "alice"), ["alice"]);
+        assert_eq!(
+            decision_step_candidates(&Some("[]".into()), "alice"),
+            ["alice"]
+        );
+        assert_eq!(
+            decision_step_candidates(&Some("not-json".into()), "alice"),
+            ["alice"]
+        );
+    }
+
+    #[test]
+    fn decision_guard_facts_unavailable_is_typed_unavailable() {
+        let error = decision_guard_facts_unavailable();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "TASK_WORKFLOW_DECISION_GUARD_FACTS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn open_guard_facts_unavailable_is_typed_unavailable() {
+        let error = open_guard_facts_unavailable();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "TASK_WORKFLOW_OPEN_GUARD_FACTS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn route_guard_checks_render_owner_conditions_in_fact_order() {
+        let facts = vec![
+            DepartmentRouteCheckFact {
+                kind: "department-policy".into(),
+                id: "policy-1".into(),
+                company_id: "company".into(),
+                version: 7,
+            },
+            DepartmentRouteCheckFact {
+                kind: "staff-engagement".into(),
+                id: "engagement-1".into(),
+                company_id: "company".into(),
+                version: 3,
+            },
+        ];
+        let checks = route_guard_checks(&facts).expect("owner check facts");
+        assert_eq!(checks.len(), 2);
+        assert!(
+            checks[0].query.contains("department_flow_versions"),
+            "{}",
+            checks[0].query
+        );
+        assert_eq!(
+            checks[0].args,
+            vec![
+                Value::String("policy-1".into()),
+                Value::String("company".into()),
+                Value::Number(7.into()),
+            ]
+        );
+        assert!(checks[1].query.contains("hr_engagements"), "{}", checks[1].query);
+        assert!(checks[1].query.contains("status='active'"), "{}", checks[1].query);
+        assert_eq!(
+            checks[1].args,
+            vec![
+                Value::String("engagement-1".into()),
+                Value::String("company".into()),
+                Value::Number(3.into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn route_guard_checks_refuse_unknown_kind() {
+        let facts = vec![DepartmentRouteCheckFact {
+            kind: "unknown".into(),
+            id: "fact-1".into(),
+            company_id: "company".into(),
+            version: 1,
+        }];
+        let error = route_guard_checks(&facts).expect_err("unknown check kind must refuse");
+        assert_eq!(error.code, "TASK_WORKFLOW_OPEN_GUARD_FACTS_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn prepare_decision_refuses_without_the_owner_unit_before_guards() {
+        let mut delegates = StaffWorkFactDelegates {
+            now: 0,
+            actor_user_id: "user".into(),
+            actor_company_id: "company".into(),
+            actor_assignment_id: "assignment".into(),
+            actor_role: "manager".into(),
+        };
+        let task = TaskRow {
+            id: "task-1".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            title: "Task".into(),
+            description: String::new(),
+            creator_user_id: "creator".into(),
+            assignee_user_id: "assignee".into(),
+            due_at: None,
+            project_id: None,
+            source_post_id: None,
+            start_approvers_json: "[]".into(),
+            completion_approvers_json: "[]".into(),
+            state: "in_progress".into(),
+            blocked_reason: None,
+            revision: 1,
+            version: 1,
+            template_id: None,
+            template_version: None,
+            schedule_id: None,
+            occurrence_at: None,
+            completion_note: String::new(),
+            active_delegation_id: None,
+            active_delegate_user_id: None,
+            active_delegate_name: None,
+            active_delegate_expires_at: None,
+            active_delegate_reason: None,
+            active_delegate_version: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let error = delegates
+            .prepare_decision(None::<&mut PgConnection>, "key", &task, true, "", 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "TASK_WORKFLOW_DECISION_SOURCE_REQUIRED");
     }
 }
