@@ -42,6 +42,20 @@ pub fn key_for(holding: &str, workspace: &str, form: &str, nonce: &str) -> Strin
     command_key("workspace-form.submit", &[holding, workspace, form, nonce])
 }
 
+pub fn key_for_submission(
+    holding: &str,
+    workspace: &str,
+    form: &str,
+    actor: &str,
+    nonce: &str,
+    body: &str,
+) -> String {
+    command_key(
+        "workspace-form.submit",
+        &[holding, workspace, form, actor, nonce, body],
+    )
+}
+
 pub fn url(base: &str, holding: &str, workspace: &str, form: &str) -> Option<String> {
     if !slug(holding) || !seg_ok(workspace) || !seg_ok(form) {
         return None;
@@ -359,13 +373,34 @@ pub fn receipt_legacy_v1(
     )
 }
 
+fn retry_fingerprint(req: &Req, actor: &str) -> String {
+    command_key(
+        "workspace-form.retry",
+        &[
+            req.key(),
+            actor,
+            req.holding(),
+            req.workspace(),
+            req.form(),
+            &req.expected_menu_version().to_string(),
+            &req.expected_document_version().to_string(),
+            &body(req).unwrap_or_default(),
+        ],
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fail {
     pub error: HttpError,
     pub key: String,
+    retry: String,
 }
 
 impl Fail {
+    pub fn retry_matches(&self, req: &Req, actor: &str) -> bool {
+        self.retry == retry_fingerprint(req, actor)
+    }
+
     pub fn unknown(&self) -> bool {
         match &self.error {
             HttpError::Transport(_) | HttpError::Malformed(_) => true,
@@ -385,10 +420,11 @@ impl fmt::Display for Fail {
 
 impl std::error::Error for Fail {}
 
-fn fail(req: &Req, error: HttpError) -> Fail {
+fn fail(req: &Req, actor: &str, error: HttpError) -> Fail {
     Fail {
         error,
         key: req.key().to_owned(),
+        retry: retry_fingerprint(req, actor),
     }
 }
 
@@ -470,9 +506,10 @@ pub fn submit_with_version_if_current<T: Transport>(
     run(args)
 }
 
-fn stale(req: &Req) -> Fail {
+fn stale(req: &Req, actor: &str) -> Fail {
     fail(
         req,
+        actor,
         HttpError::Malformed("stale or malformed submission receipt".into()),
     )
 }
@@ -491,12 +528,14 @@ fn run<T: Transport>(args: SubmitArgs<'_, T>) -> Result<Receipt, Fail> {
     if !req.valid() {
         return Err(fail(
             req,
+            actor,
             HttpError::Invalid("invalid workspace form submission request".into()),
         ));
     }
     let Some(url) = url(base, req.holding(), req.workspace(), req.form()) else {
         return Err(fail(
             req,
+            actor,
             HttpError::Invalid("invalid workspace form submission path".into()),
         ));
     };
@@ -504,21 +543,32 @@ fn run<T: Transport>(args: SubmitArgs<'_, T>) -> Result<Receipt, Fail> {
     else {
         return Err(fail(
             req,
+            actor,
             HttpError::Invalid("invalid workspace form submission headers".into()),
         ));
     };
     let Some(body) = body(req) else {
         return Err(fail(
             req,
+            actor,
             HttpError::Invalid("invalid workspace form submission body".into()),
         ));
     };
     if !current() {
-        return Err(stale(req));
+        return Err(stale(req, actor));
     }
-    let reply = transport
-        .post(&url, &headers, &body)
-        .map_err(|message| fail(req, HttpError::Transport(message)))?;
+    let reply = match transport.post(&url, &headers, &body) {
+        Ok(reply) => reply,
+        Err(message) => {
+            if !current() {
+                return Err(stale(req, actor));
+            }
+            return Err(fail(req, actor, HttpError::Transport(message)));
+        }
+    };
+    if !current() {
+        return Err(stale(req, actor));
+    }
     if !(200..300).contains(&reply.status) {
         let (code, message) = error_fields(&reply.body);
         let code = code.unwrap_or_else(|| "HTTP_ERROR".to_owned());
@@ -536,22 +586,20 @@ fn run<T: Transport>(args: SubmitArgs<'_, T>) -> Result<Receipt, Fail> {
                 message,
             }
         };
-        return Err(fail(req, error));
-    }
-    if !current() {
-        return Err(stale(req));
+        return Err(fail(req, actor, error));
     }
     let parsed = match version {
         ReceiptVersion::V2 => receipt(&reply.body, req, context, actor),
         ReceiptVersion::V1 => receipt_legacy_v1(&reply.body, req, context, actor),
     };
-    parsed.ok_or_else(|| stale(req))
+    parsed.ok_or_else(|| stale(req, actor))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ReceiptVersion, Req, SubmitArgs, body, key_for, receipt, receipt_legacy_v1, send_headers,
+        ReceiptVersion, Req, SubmitArgs, body, key_for, key_for_submission, receipt,
+        receipt_legacy_v1, send_headers,
         send_headers_with_version, submit, submit_if_current, submit_with_version,
         submit_with_version_if_current, url,
     };
@@ -644,11 +692,11 @@ mod tests {
             self.seen
                 .borrow_mut()
                 .push((url.to_owned(), headers.to_vec(), body.to_owned()));
-            if let Some(message) = self.err.borrow().clone() {
-                return Err(message);
-            }
             if let Some(nav) = self.nav.borrow().as_ref() {
                 nav.set(false);
+            }
+            if let Some(message) = self.err.borrow().clone() {
+                return Err(message);
             }
             Ok(TransportResponse {
                 status: *self.status.borrow(),
@@ -1097,6 +1145,125 @@ mod tests {
             a,
             key_for("acme", "workspace-other", "form-shift", "nonce-1")
         );
+        let sent = body(&req()).unwrap();
+        let bound = key_for_submission(
+            "acme",
+            "workspace-shift",
+            "form-shift",
+            "editor-1",
+            "nonce-1",
+            &sent,
+        );
+        assert_eq!(
+            bound,
+            key_for_submission(
+                "acme",
+                "workspace-shift",
+                "form-shift",
+                "editor-1",
+                "nonce-1",
+                &sent
+            )
+        );
+        assert_ne!(a, bound);
+        assert_ne!(
+            bound,
+            key_for_submission(
+                "acme",
+                "workspace-shift",
+                "form-shift",
+                "editor-2",
+                "nonce-1",
+                &sent
+            )
+        );
+        assert_ne!(
+            bound,
+            key_for_submission(
+                "acme",
+                "workspace-shift",
+                "form-shift",
+                "editor-1",
+                "nonce-2",
+                &sent
+            )
+        );
+        let edited = Req::new(
+            "acme",
+            "workspace-shift",
+            "form-shift",
+            4,
+            7,
+            json!({"note": "hi", "count": 3}),
+            "submission-key-001",
+        )
+        .unwrap();
+        assert_ne!(
+            bound,
+            key_for_submission(
+                "acme",
+                "workspace-shift",
+                "form-shift",
+                "editor-1",
+                "nonce-1",
+                &body(&edited).unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn failed_submission_retry_identity_binds_payload_and_caller() {
+        let fake = Fake {
+            err: RefCell::new(Some("network down".to_owned())),
+            ..Fake::default()
+        };
+        let fail = submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
+        assert!(fail.unknown());
+        assert!(fail.retry_matches(&req(), "editor-1"));
+        let edited = Req::new(
+            "acme",
+            "workspace-shift",
+            "form-shift",
+            4,
+            7,
+            json!({"note": "hi", "count": 3}),
+            "submission-key-001",
+        )
+        .unwrap();
+        let restated = Req::new(
+            "acme",
+            "workspace-shift",
+            "form-shift",
+            4,
+            8,
+            json!({"note": "hi", "count": 2}),
+            "submission-key-001",
+        )
+        .unwrap();
+        let rescoped = Req::new(
+            "acme",
+            "workspace-other",
+            "form-shift",
+            4,
+            7,
+            json!({"note": "hi", "count": 2}),
+            "submission-key-001",
+        )
+        .unwrap();
+        assert!(!fail.retry_matches(&edited, "editor-1"));
+        assert!(!fail.retry_matches(&restated, "editor-1"));
+        assert!(!fail.retry_matches(&rescoped, "editor-1"));
+        assert!(!fail.retry_matches(&req(), "editor-2"));
+        assert!(!fail.retry_matches(&req(), ""));
+        let fake = Fake::ok(
+            409,
+            json!({"error": {"code": "VERSION_CONFLICT", "message": "stale"}}),
+        );
+        let fail = submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
+        assert!(!fail.unknown());
+        assert!(fail.retry_matches(&req(), "editor-1"));
+        assert!(!fail.retry_matches(&edited, "editor-1"));
+        assert!(!fail.retry_matches(&req(), "editor-2"));
     }
 
     #[test]
@@ -1168,6 +1335,52 @@ mod tests {
         assert_eq!(fail.key, "submission-key-001");
         assert!(matches!(fail.error, HttpError::Malformed(_)));
         assert!(fail.unknown());
+        assert_eq!(fake.seen.borrow().len(), 1);
+    }
+
+    #[test]
+    fn delayed_error_after_invalidation_is_stale() {
+        let cur = Rc::new(Cell::new(true));
+        let fake = Fake {
+            nav: RefCell::new(Some(cur.clone())),
+            ..Fake::ok(
+                409,
+                json!({"error": {"code": "VERSION_CONFLICT", "message": "stale"}}),
+            )
+        };
+        let fail = submit_if_current(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "editor-1",
+            &req(),
+            &|| cur.get(),
+        )
+        .unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        assert!(fail.retry_matches(&req(), "editor-1"));
+        assert_eq!(fake.seen.borrow().len(), 1);
+        let cur = Rc::new(Cell::new(true));
+        let fake = Fake {
+            nav: RefCell::new(Some(cur.clone())),
+            err: RefCell::new(Some("network down".to_owned())),
+            ..Fake::default()
+        };
+        let fail = submit_if_current(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "editor-1",
+            &req(),
+            &|| cur.get(),
+        )
+        .unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        assert!(fail.retry_matches(&req(), "editor-1"));
         assert_eq!(fake.seen.borrow().len(), 1);
     }
 

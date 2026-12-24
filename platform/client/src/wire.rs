@@ -184,6 +184,68 @@ fn scope_field(
     }
 }
 
+fn refund_segment(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+        {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn asserted_id(value: Option<&Value>) -> Result<Option<&str>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(got)) if !got.is_empty() => Ok(Some(got)),
+        _ => Err("inbox refund source mismatch".to_owned()),
+    }
+}
+
+fn refund_source(item: &Value) -> Result<(), String> {
+    let mismatch = || "inbox refund source mismatch".to_owned();
+    let source = item.get("source");
+    let kind = source.and_then(|source| source.get("kind")).and_then(Value::as_str);
+    if item.get("sourceType").and_then(Value::as_str) != Some("refund") && kind != Some("refund") {
+        return Ok(());
+    }
+    let mut id = asserted_id(item.get("sourceId"))?;
+    if let Some(source) = source.filter(|source| !source.is_null()) {
+        if !source.is_object() || source.get("kind").and_then(Value::as_str) != Some("refund") {
+            return Err(mismatch());
+        }
+        let source_id = asserted_id(source.get("id"))?.ok_or_else(mismatch)?;
+        if id.is_some_and(|top| top != source_id) {
+            return Err(mismatch());
+        }
+        id = Some(source_id);
+        if let Some(href) = source.get("href").filter(|href| !href.is_null()) {
+            let want = format!("/finance/refunds/{}", refund_segment(source_id));
+            if href.as_str() != Some(want.as_str()) {
+                return Err(mismatch());
+            }
+        }
+        if let Some(version) = source.get("version").filter(|version| !version.is_null())
+            && !(version.as_i64().is_some_and(|version| version >= 0)
+                || version.as_u64().is_some())
+        {
+            return Err(mismatch());
+        }
+    }
+    if let Some(href) = item.get("href").filter(|href| !href.is_null()) {
+        let id = id.ok_or_else(mismatch)?;
+        let want = format!("/finance/refunds/{}", refund_segment(id));
+        if href.as_str() != Some(want.as_str()) {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
+}
+
 pub fn inbox_data(
     body: &str,
     company: Option<&str>,
@@ -206,6 +268,7 @@ pub fn inbox_data(
             }
             scope_field(item, "companyId", company, "company")?;
             scope_field(item, "branchSlug", branch, "branch")?;
+            refund_source(item)?;
             if let Some(id) = item.get("id").and_then(Value::as_str) {
                 match seen.get(id) {
                     Some(first) if *first != item => {
@@ -728,5 +791,39 @@ mod tests {
         assert!(inbox_data(identical, Some("co-a"), Some("hq")).is_ok());
         let distinct = r#"{"data":{"items":[{"id":"n-1","message":"One"},{"id":"n-2","message":"One"}]}}"#;
         assert!(inbox_data(distinct, Some("co-a"), Some("hq")).is_ok());
+    }
+
+    #[test]
+    fn inbox_data_reconciles_refund_source() {
+        for body in [
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":{"kind":"refund","id":"ref-1","href":"/finance/refunds/ref-1","label":"Refund"}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"seg/one two","href":"/finance/refunds/seg%2Fone%20two","source":{"kind":"refund","id":"seg/one two","href":"/finance/refunds/seg%2Fone%20two","label":"Refund","version":3}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"a!'~*()b","href":"/finance/refunds/a!'~*()b","source":{"kind":"refund","id":"a!'~*()b","href":"/finance/refunds/a!'~*()b","label":"Refund"}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":null}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":null,"source":null}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"invoice","sourceId":"inv-1","href":"/x","source":{"kind":"journal","id":"inv-1"}}]}}"#,
+        ] {
+            assert!(inbox_data(body, Some("co-a"), Some("hq")).is_ok(), "{body}");
+            assert!(inbox_data(body, None, None).is_ok(), "{body}");
+        }
+        for body in [
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":{"kind":"invoice","id":"ref-1","href":"/finance/refunds/ref-1"}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":{"kind":"refund","id":"ref-2","href":"/finance/refunds/ref-2"}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-2","source":{"kind":"refund","id":"ref-1","href":"/finance/refunds/ref-1"}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":{"kind":"refund","id":"ref-1","href":"/holdings/other/finance/refunds/ref-1"}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"https://evil.example/finance/refunds/ref-1","source":null}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":{"kind":"refund","id":"ref-1","href":"/finance/refunds/ref-1","version":"3"}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":{"kind":"refund","id":"ref-1","href":"/finance/refunds/ref-1","version":-1}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":"ref-1","href":"/finance/refunds/ref-1","source":{"kind":"refund","id":"ref-1","href":"/finance/refunds/ref-1","version":1.5}}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceType":"refund","sourceId":7,"href":"/finance/refunds/ref-1","source":null}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","sourceId":"ref-1","href":"/finance/refunds/ref-2","source":{"kind":"refund","id":"ref-1","href":"/finance/refunds/ref-1"}}]}}"#,
+        ] {
+            assert_eq!(
+                inbox_data(body, Some("co-a"), Some("hq")),
+                Err("inbox refund source mismatch".to_owned()),
+                "{body}"
+            );
+            assert!(inbox_data(body, None, None).is_err(), "{body}");
+        }
     }
 }

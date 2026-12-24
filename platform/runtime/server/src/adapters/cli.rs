@@ -9,13 +9,16 @@ fn reserved_port(port: u16) -> bool {
 }
 
 pub fn validate_foundation_address(address: &str) -> Result<SocketAddr, String> {
-    let address: SocketAddr = address
+    let addr: SocketAddr = address
         .parse()
         .map_err(|_| "EXPLICIT_LOOPBACK_ADDRESS_REQUIRED")?;
-    if !address.ip().is_loopback() || reserved_port(address.port()) {
+    if addr.to_string() != address {
+        return Err("EXPLICIT_LOOPBACK_ADDRESS_REQUIRED".to_owned());
+    }
+    if !addr.ip().is_loopback() || reserved_port(addr.port()) {
         return Err("DISPOSABLE_FOUNDATION_PORT_REQUIRED".to_owned());
     }
-    Ok(address)
+    Ok(addr)
 }
 
 pub fn validate_lan_address(address: &str) -> Result<SocketAddr, String> {
@@ -234,6 +237,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loopback_addresses_are_accepted() {
+        for address in [
+            "127.0.0.1:3443",
+            "127.0.0.2:3443",
+            "[::1]:3443",
+            "127.0.0.1:3199",
+            "127.0.0.1:3300",
+        ] {
+            assert_eq!(
+                validate_foundation_address(address).map(|value| value.to_string()),
+                Ok(address.to_owned()),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_loopback_reserved_and_noncanonical_loopback_addresses_are_rejected() {
+        for address in [
+            "0.0.0.0:3443",
+            "192.168.1.50:3443",
+            "10.0.0.8:3443",
+            "172.16.0.9:3443",
+            "192.168.1.50:3100",
+            "8.8.8.8:3443",
+            "[::]:3443",
+            "[fe80::1]:3443",
+            "[fd00::1]:3443",
+            "[::ffff:127.0.0.1]:3443",
+            "[::ffff:192.168.1.50]:3443",
+            "http://192.168.1.50:3443",
+            " 127.0.0.1:3443",
+            "127.0.0.1:3443 ",
+            "127.0.0.1:3100",
+            "127.0.0.1:3201",
+            "127.0.0.1:0",
+            "127.0.0.1:+3443",
+            "127.0.0.1:03443",
+            "[0:0:0:0:0:0:0:1]:3443",
+            "127.000.0.1:3443",
+            "localhost:3443",
+            "127.0.0.1",
+            "",
+        ] {
+            assert!(validate_foundation_address(address).is_err(), "{address}");
+        }
+    }
+
+    #[test]
     fn private_lan_addresses_are_accepted() {
         for address in [
             "192.168.1.50:3443",
@@ -257,6 +309,7 @@ mod tests {
         for address in [
             "0.0.0.0:3443",
             "127.0.0.1:3443",
+            "127.0.0.2:3443",
             "8.8.8.8:3443",
             "169.254.1.1:3443",
             "224.0.0.1:3443",

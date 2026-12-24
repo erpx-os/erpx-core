@@ -4,7 +4,8 @@ use sha2::{Digest, Sha256};
 
 pub const MAX_TRIES: u32 = 6;
 
-const TAG: &str = "erpx-client-outbox/v4";
+const TAG: &str = "erpx-client-outbox/v5";
+const TAG4: &str = "erpx-client-outbox/v4";
 const TAG3: &str = "erpx-client-outbox/v3";
 const TAG2: &str = "erpx-client-outbox/v2";
 const MAX_TEXT: usize = 256;
@@ -72,6 +73,9 @@ pub struct Draft {
     pub target: String,
     pub base: i64,
     pub body: String,
+    pub user: Option<String>,
+    pub role: Option<String>,
+    pub branch: Option<String>,
 }
 
 impl Draft {
@@ -90,8 +94,23 @@ impl Draft {
             target: target.into(),
             base,
             body: body.into(),
+            user: None,
+            role: None,
+            branch: None,
         };
         draft.valid().then_some(draft)
+    }
+
+    pub fn with_identity(
+        mut self,
+        user: Option<String>,
+        role: Option<String>,
+        branch: Option<String>,
+    ) -> Option<Self> {
+        self.user = user;
+        self.role = role;
+        self.branch = branch;
+        self.valid().then_some(self)
     }
 
     fn valid(&self) -> bool {
@@ -102,10 +121,28 @@ impl Draft {
             && self.base >= 0
             && !self.body.is_empty()
             && self.body.len() <= MAX_BODY
+            && self.user.as_deref().map_or(true, ok_text)
+            && self.role.as_deref().map_or(true, ok_text)
+            && self.branch.as_deref().map_or(true, ok_text)
             && serde_json::from_str::<serde_json::Value>(&self.body).is_ok()
     }
 
     fn hash(&self) -> String {
+        let base = self.base.to_string();
+        bind(&[
+            &self.company,
+            &self.key,
+            &self.op,
+            &self.target,
+            &base,
+            &self.body,
+            self.user.as_deref().unwrap_or_default(),
+            self.role.as_deref().unwrap_or_default(),
+            self.branch.as_deref().unwrap_or_default(),
+        ])
+    }
+
+    fn legacy_hash(&self) -> String {
         let base = self.base.to_string();
         bind(&[
             &self.company,
@@ -145,6 +182,28 @@ fn seal_of(seq: u64, draft: &Draft, state: State, tries: u32, next: i64) -> Stri
         &state.name(),
         &tries,
         &next,
+        draft.user.as_deref().unwrap_or_default(),
+        draft.role.as_deref().unwrap_or_default(),
+        draft.branch.as_deref().unwrap_or_default(),
+    ])
+}
+
+fn seal_legacy(seq: u64, draft: &Draft, state: State, tries: u32, next: i64) -> String {
+    let seq = seq.to_string();
+    let base = draft.base.to_string();
+    let tries = tries.to_string();
+    let next = next.to_string();
+    bind(&[
+        &draft.company,
+        &draft.key,
+        &draft.op,
+        &draft.target,
+        &base,
+        &draft.body,
+        &seq,
+        &state.name(),
+        &tries,
+        &next,
     ])
 }
 
@@ -157,6 +216,9 @@ pub struct Entry {
     pub target: String,
     pub base: i64,
     pub body: String,
+    pub user: Option<String>,
+    pub role: Option<String>,
+    pub branch: Option<String>,
     pub hash: String,
     pub state: State,
     pub tries: u32,
@@ -172,6 +234,9 @@ impl Entry {
             target: self.target.clone(),
             base: self.base,
             body: self.body.clone(),
+            user: self.user.clone(),
+            role: self.role.clone(),
+            branch: self.branch.clone(),
         }
     }
 
@@ -201,6 +266,9 @@ pub struct Lease {
     pub now: Option<i64>,
     pub checked: Option<i64>,
     pub company: Option<String>,
+    pub user: Option<String>,
+    pub role: Option<String>,
+    pub branch: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -228,6 +296,9 @@ pub fn classify_leased(entry: &Entry, fact: &Fact, lease: &Lease) -> Result<Plan
             .company
             .as_deref()
             .is_some_and(|company| company != entry.company)
+        || lease.user.as_deref() != entry.user.as_deref()
+        || lease.role.as_deref() != entry.role.as_deref()
+        || lease.branch.as_deref() != entry.branch.as_deref()
     {
         return Ok(Plan::Manual);
     }
@@ -341,6 +412,9 @@ impl Outbox {
             target: draft.target,
             base: draft.base,
             body: draft.body,
+            user: draft.user,
+            role: draft.role,
+            branch: draft.branch,
             hash: String::new(),
             state: State::Pending,
             tries: 0,
@@ -377,6 +451,9 @@ impl Outbox {
             now: lease.now,
             checked: mark,
             company: lease.company.clone(),
+            user: lease.user.clone(),
+            role: lease.role.clone(),
+            branch: lease.branch.clone(),
         };
         let plan = {
             let entry = self.get(seq).ok_or(Error::Missing)?;
@@ -458,6 +535,9 @@ impl Outbox {
             now: lease.now,
             checked: mark,
             company: lease.company.clone(),
+            user: lease.user.clone(),
+            role: lease.role.clone(),
+            branch: lease.branch.clone(),
         };
         let plan = {
             let entry = self.get(seq).ok_or(Error::Missing)?;
@@ -505,6 +585,9 @@ impl Outbox {
                     "target": entry.target,
                     "base": entry.base,
                     "body": entry.body,
+                    "user": entry.user,
+                    "role": entry.role,
+                    "branch": entry.branch,
                     "hash": entry.hash,
                     "state": entry.state.name(),
                     "tries": entry.tries,
@@ -519,7 +602,8 @@ impl Outbox {
     pub fn parse(text: &str) -> Result<Self, Error> {
         let root: serde_json::Value = serde_json::from_str(text).map_err(|_| Error::Bad)?;
         let version = match root.get("tag").and_then(serde_json::Value::as_str) {
-            Some(TAG) => 4,
+            Some(TAG) => 5,
+            Some(TAG4) => 4,
             Some(TAG3) => 3,
             Some(TAG2) => 2,
             _ => return Err(Error::Bad),
@@ -564,7 +648,7 @@ impl Outbox {
             }
         }
         for entry in &mut items {
-            if version < 4 {
+            if version < 5 {
                 if matches!(entry.state, State::Pending | State::Claimed) {
                     entry.state = State::Manual;
                 }
@@ -585,6 +669,17 @@ fn parse_entry(row: &serde_json::Value, version: u8) -> Result<Entry, Error> {
             .map(str::to_owned)
             .ok_or(Error::Bad)
     };
+    let opt = |name: &str| -> Result<Option<String>, Error> {
+        match row.get(name) {
+            None if version < 5 => Ok(None),
+            None => Err(Error::Bad),
+            Some(serde_json::Value::Null) => Ok(None),
+            Some(value) => value
+                .as_str()
+                .map(|part| Some(part.to_owned()))
+                .ok_or(Error::Bad),
+        }
+    };
     let body = text("body")?;
     let draft = Draft {
         company: text("company")?,
@@ -593,6 +688,9 @@ fn parse_entry(row: &serde_json::Value, version: u8) -> Result<Entry, Error> {
         target: text("target")?,
         base: field("base")?.as_i64().ok_or(Error::Bad)?,
         body: body.clone(),
+        user: opt("user")?,
+        role: opt("role")?,
+        branch: opt("branch")?,
     };
     let tries = field("tries")?.as_u64().ok_or(Error::Bad)?;
     if tries > u64::from(MAX_TRIES) {
@@ -607,7 +705,8 @@ fn parse_entry(row: &serde_json::Value, version: u8) -> Result<Entry, Error> {
     let state = State::from_name(&text("state")?).ok_or(Error::Bad)?;
     let want = match version {
         2 => digest(&body),
-        3 => draft.hash(),
+        3 => draft.legacy_hash(),
+        4 => seal_legacy(seq, &draft, state, tries, next),
         _ => seal_of(seq, &draft, state, tries, next),
     };
     if !draft.valid() || text("hash")? != want {
@@ -622,6 +721,9 @@ fn parse_entry(row: &serde_json::Value, version: u8) -> Result<Entry, Error> {
         target: draft.target,
         base: draft.base,
         body,
+        user: draft.user,
+        role: draft.role,
+        branch: draft.branch,
         hash,
         state,
         tries,
@@ -668,6 +770,9 @@ mod tests {
             now,
             checked,
             company: None,
+            user: None,
+            role: None,
+            branch: None,
         }
     }
 
@@ -677,6 +782,9 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         }
     }
 
@@ -748,6 +856,9 @@ mod tests {
             target: "t".to_owned(),
             base: 0,
             body: "nope".to_owned(),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(outbox.add(raw, 0), Err(Error::Bad));
         assert!(outbox.is_empty());
@@ -916,6 +1027,9 @@ mod tests {
             now: Some(200),
             checked: Some(200),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(outbox.reclaim(1, &live, &expired), Ok(Plan::Manual));
         let after = outbox.get(1).unwrap();
@@ -939,6 +1053,9 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-other".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(outbox.reclaim(2, &live, &other), Ok(Plan::Manual));
         assert_eq!(outbox.get(2).unwrap().state, State::Manual);
@@ -1059,6 +1176,9 @@ mod tests {
             now: Some(10),
             checked: Some(500),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(outbox.settle(99, &live, &bogus), Err(Error::Missing));
         assert_eq!(outbox.reclaim(99, &live, &bogus), Err(Error::Missing));
@@ -1076,6 +1196,9 @@ mod tests {
             now: Some(50),
             checked: None,
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(outbox.settle(1, &live, &valid), Ok(Plan::Replay));
         assert_eq!(outbox.get(1).unwrap().state, State::Claimed);
@@ -1085,6 +1208,9 @@ mod tests {
             now: Some(50),
             checked: Some(60),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(outbox.settle(1, &live, &checked), Ok(Plan::Replay));
         assert_eq!(outbox.mark, Some(60));
@@ -1093,6 +1219,9 @@ mod tests {
             now: Some(10),
             checked: None,
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(outbox.settle(1, &live, &stale), Ok(Plan::Manual));
         assert_eq!(outbox.get(1).unwrap().state, State::Manual);
@@ -1114,6 +1243,9 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-other".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(win_b.settle(1, &live_fact, &other), Ok(Plan::Manual));
         assert_eq!(win_b.get(1).unwrap().state, State::Manual);
@@ -1123,6 +1255,9 @@ mod tests {
             now: Some(50),
             checked: Some(150),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(win_a2.settle(2, &live_fact, &advanced), Ok(Plan::Manual));
         win_a2.save(&store).unwrap();
@@ -1132,6 +1267,9 @@ mod tests {
             now: Some(50),
             checked: None,
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(win_b2.settle(3, &live_fact, &stale), Ok(Plan::Manual));
         assert_eq!(win_b2.get(3).unwrap().state, State::Manual);
@@ -1141,6 +1279,9 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(win_b3.settle(3, &live_fact, &valid), Ok(Plan::Replay));
         assert_eq!(win_b3.get(3).unwrap().state, State::Pending);
@@ -1171,12 +1312,18 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         let other_lease = Lease {
             exp: Some(1_000),
             now: Some(10),
             checked: Some(10),
             company: Some("co-other".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(win_c.settle(2, &live_fact, &acme_lease), Ok(Plan::Manual));
         assert_eq!(win_c.settle(1, &live_fact, &other_lease), Ok(Plan::Manual));
@@ -1317,6 +1464,9 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(
             migrated.settle(1, &fact(3, false, false, true), &lease),
@@ -1345,6 +1495,9 @@ mod tests {
                 now: Some(10),
                 checked: Some(10),
                 company: Some(company.to_owned()),
+                user: None,
+                role: None,
+                branch: None,
             };
             assert_eq!(
                 migrated.settle(1, &fact(3, false, false, true), &lease),
@@ -1395,6 +1548,9 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-other".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         let mut migrated = migrated;
         assert_eq!(
@@ -1466,7 +1622,7 @@ mod tests {
                     "target": "sale-1",
                     "base": 3,
                     "body": r#"{"a":1}"#,
-                    "hash": first.hash(),
+                    "hash": first.legacy_hash(),
                     "state": "pending",
                     "tries": 0,
                     "next": 100,
@@ -1479,7 +1635,7 @@ mod tests {
                     "target": "sale-1",
                     "base": 3,
                     "body": r#"{"b":2}"#,
-                    "hash": second.hash(),
+                    "hash": second.legacy_hash(),
                     "state": "claimed",
                     "tries": 1,
                     "next": 2100,
@@ -1498,6 +1654,9 @@ mod tests {
             now: Some(10),
             checked: Some(10),
             company: Some("co-acme".to_owned()),
+            user: None,
+            role: None,
+            branch: None,
         };
         assert_eq!(
             migrated.settle(1, &fact(3, false, false, true), &lease),
@@ -1601,6 +1760,122 @@ mod tests {
         assert_eq!(outbox.add(draft("k4", 0, "{}"), 0), Err(Error::Bad));
         assert_eq!(outbox.len(), 3);
         assert!(outbox.get(u64::MAX - 1).is_some());
+    }
+
+    #[test]
+    fn identity_drift_blocks_replay_and_retains_entry() {
+        fn who(user: &str, role: &str, branch: &str) -> Lease {
+            Lease {
+                exp: Some(1_000_000),
+                now: Some(10),
+                checked: Some(10),
+                company: Some("co-acme".to_owned()),
+                user: Some(user.to_owned()),
+                role: Some(role.to_owned()),
+                branch: Some(branch.to_owned()),
+            }
+        }
+        let mut outbox = Outbox::new();
+        let bound = Draft::new("co-acme", "k1", "sale.upsert", "sale-1", 3, r#"{"a":1}"#)
+            .unwrap()
+            .with_identity(
+                Some("us-1".to_owned()),
+                Some("cashier".to_owned()),
+                Some("bangkok".to_owned()),
+            )
+            .unwrap();
+        assert_eq!(outbox.add(bound, 100), Ok(Queued::Added(1)));
+        let live = fact(3, false, false, true);
+        assert_eq!(
+            outbox.settle(1, &live, &who("us-1", "cashier", "bangkok")),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(outbox.fail(1, 1_000), Ok(()));
+        let entry = outbox.get(1).unwrap().clone();
+        assert_eq!(entry.tries, 1);
+        assert_eq!(
+            classify_leased(&entry, &live, &who("us-1", "cashier", "bangkok")),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(
+            classify_leased(&entry, &live, &who("us-2", "cashier", "bangkok")),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(
+            classify_leased(&entry, &live, &who("us-1", "manager", "bangkok")),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(
+            classify_leased(&entry, &live, &who("us-1", "cashier", "north")),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(
+            classify_leased(&entry, &live, &Lease::default()),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(
+            outbox.reclaim(1, &live, &who("us-1", "manager", "bangkok")),
+            Ok(Plan::Manual)
+        );
+        let kept = outbox.get(1).unwrap();
+        assert_eq!(kept.state, State::Manual);
+        assert_eq!(kept.company, "co-acme");
+        assert_eq!(kept.key, "k1");
+        assert_eq!(kept.body, r#"{"a":1}"#);
+        assert_eq!(kept.user.as_deref(), Some("us-1"));
+        assert_eq!(kept.role.as_deref(), Some("cashier"));
+        assert_eq!(kept.branch.as_deref(), Some("bangkok"));
+        assert_eq!(kept.tries, 1);
+        assert!(outbox.due(i64::MAX, 10).is_empty());
+        assert_eq!(outbox.claim(1), Err(Error::State));
+        let text = outbox.text();
+        assert!(text.contains("us-1"));
+        assert_eq!(
+            Outbox::parse(&text.replace("us-1", "us-9")),
+            Err(Error::Bad)
+        );
+        let restored = Outbox::parse(&text).unwrap();
+        assert_eq!(restored.get(1).unwrap().state, State::Manual);
+        assert_eq!(restored.get(1).unwrap().user.as_deref(), Some("us-1"));
+        assert_eq!(restored.get(1).unwrap().role.as_deref(), Some("cashier"));
+        assert_eq!(restored.get(1).unwrap().branch.as_deref(), Some("bangkok"));
+        assert!(Draft::new("co-acme", "k9", "sale.upsert", "sale-1", 0, "{}")
+            .unwrap()
+            .with_identity(Some(String::new()), None, None)
+            .is_none());
+    }
+
+    #[test]
+    fn v4_entries_quarantine_to_manual_on_upgrade() {
+        let bound =
+            Draft::new("co-acme", "k1", "sale.upsert", "sale-1", 3, r#"{"a":1}"#).unwrap();
+        let text = serde_json::json!({
+            "tag": TAG4,
+            "next": 2,
+            "mark": null,
+            "items": [{
+                "seq": 1,
+                "company": "co-acme",
+                "key": "k1",
+                "op": "sale.upsert",
+                "target": "sale-1",
+                "base": 3,
+                "body": r#"{"a":1}"#,
+                "hash": seal_legacy(1, &bound, State::Pending, 0, 100),
+                "state": "pending",
+                "tries": 0,
+                "next": 100,
+            }],
+        })
+        .to_string();
+        let mut migrated = Outbox::parse(&text).unwrap();
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(1).unwrap().body, r#"{"a":1}"#);
+        assert_eq!(migrated.get(1).unwrap().user, None);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+        assert_eq!(migrated.claim(1), Err(Error::State));
+        assert!(migrated.text().contains(TAG));
     }
 
     #[test]

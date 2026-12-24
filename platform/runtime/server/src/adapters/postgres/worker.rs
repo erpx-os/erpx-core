@@ -5,7 +5,7 @@
 //! the exact leased event. It never discovers targets from request input and
 //! never opens a business transaction on a handler's behalf.
 use crate::adapters::postgres::PersistenceError;
-use crate::adapters::postgres::jobs::{claim, complete, fail, renew};
+use crate::adapters::postgres::jobs::{LeaseCompletion, claim, complete_lease, fail, renew};
 use crate::adapters::postgres::unit_of_work::PgTransactionError;
 use crate::domain::jobs::OutboxJob;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -105,6 +105,7 @@ impl WorkerSupervisor {
             };
             drop(connection);
 
+            let mut deadline = lease_deadline(now);
             let started = std::time::Instant::now();
             let work = target.handler.handle(&target.write, &job, now);
             tokio::pin!(work);
@@ -119,14 +120,30 @@ impl WorkerSupervisor {
                         if !renew(&mut connection, &job.id, &token, clock).await? {
                             return Err(lease_lost().into());
                         }
+                        deadline = lease_deadline(clock);
                     }
                 }
             };
             let clock = now.saturating_add(elapsed_millis(started));
+            if clock > deadline {
+                return Err(lease_lost().into());
+            }
             let mut connection = target.write.acquire().await?;
             match result {
                 Ok(WorkerOutcome::Complete) => {
-                    if !complete(&mut connection, &job.id, &token, clock).await? {
+                    let completion =
+                        complete_lease(&mut connection, &job.id, &token, clock).await?;
+                    let processed_at = if completion == LeaseCompletion::AlreadyCompleted {
+                        sqlx::query_scalar::<_, Option<i64>>(
+                            "SELECT processed_at FROM outbox_events WHERE id=$1",
+                        )
+                        .bind(&job.id)
+                        .fetch_one(&mut *connection)
+                        .await?
+                    } else {
+                        None
+                    };
+                    if !ack_applied(completion, processed_at, deadline) {
                         return Err(lease_lost().into());
                     }
                     completed = completed.saturating_add(1);
@@ -190,6 +207,18 @@ fn lease_lost() -> PersistenceError {
     PersistenceError::new("WORKER_LEASE_LOST")
 }
 
+fn lease_deadline(clock: i64) -> i64 {
+    clock.saturating_add(crate::domain::jobs::DEFAULT_LEASE_MILLIS)
+}
+
+fn ack_applied(completion: LeaseCompletion, processed_at: Option<i64>, deadline: i64) -> bool {
+    match completion {
+        LeaseCompletion::Applied => true,
+        LeaseCompletion::AlreadyCompleted => processed_at.is_some_and(|value| value <= deadline),
+        LeaseCompletion::LeaseLost => false,
+    }
+}
+
 /// A stable error used when a handler must fail without leaking provider text.
 pub fn worker_failure(code: &'static str) -> BusinessError {
     BusinessError::new(
@@ -197,4 +226,44 @@ pub fn worker_failure(code: &'static str) -> BusinessError {
         code,
         "The durable worker effect is unavailable.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_acknowledgement_is_not_counted_completed() {
+        let deadline = lease_deadline(1_800_000_000_000);
+        assert!(ack_applied(LeaseCompletion::Applied, None, deadline));
+        assert!(ack_applied(
+            LeaseCompletion::AlreadyCompleted,
+            Some(deadline),
+            deadline
+        ));
+        assert!(!ack_applied(
+            LeaseCompletion::AlreadyCompleted,
+            Some(deadline + 1),
+            deadline
+        ));
+        assert!(!ack_applied(
+            LeaseCompletion::AlreadyCompleted,
+            None,
+            deadline
+        ));
+        assert!(!ack_applied(
+            LeaseCompletion::LeaseLost,
+            Some(0),
+            deadline
+        ));
+    }
+
+    #[test]
+    fn lease_deadline_extends_and_saturates() {
+        assert_eq!(
+            lease_deadline(1_800_000_000_000),
+            1_800_000_000_000 + crate::domain::jobs::DEFAULT_LEASE_MILLIS
+        );
+        assert_eq!(lease_deadline(i64::MAX), i64::MAX);
+    }
 }

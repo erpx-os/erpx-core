@@ -2385,6 +2385,12 @@ const LOOP_STALE: u8 = 1;
 const LOOP_STALL: u8 = 2;
 
 #[cfg(not(target_arch = "wasm32"))]
+const LOOP_REFUND: u8 = 3;
+
+#[cfg(not(target_arch = "wasm32"))]
+const REFUND_PAGE: &str = r#"{"data":{"items":[{"id":"n-refund","eventId":"e-refund","category":"work","message":"Refund obligation ref-1 awaits payment","href":"/finance/refunds/ref-1","createdAt":1710000002,"readAt":null,"archivedAt":null,"sourceType":"refund","sourceId":"ref-1","source":{"kind":"refund","id":"ref-1","href":"/finance/refunds/ref-1","label":"Refund"}}],"nextCursor":null,"hasMore":false}}"#;
+
+#[cfg(not(target_arch = "wasm32"))]
 struct Loopback {
     timeout: Duration,
 }
@@ -2565,7 +2571,13 @@ fn serve(stream: &mut TcpStream, mode: &Arc<AtomicU8>, seen: &Arc<Mutex<Vec<Stri
             HEALTH_OK.to_owned()
         };
         (200, body)
-    } else if path.ends_with("/inbox/notifications") {
+    } else if path == "/api/v1/holdings/acme/inbox/notifications"
+        && mode.load(Ordering::SeqCst) == LOOP_REFUND
+    {
+        (200, REFUND_PAGE.to_owned())
+    } else if path.ends_with("/inbox/notifications")
+        && mode.load(Ordering::SeqCst) != LOOP_REFUND
+    {
         (200, OPEN_PAGE.to_owned())
     } else {
         (
@@ -2748,6 +2760,76 @@ fn loopback_stalling_health_probe_times_out_without_business_fetch() {
     assert_eq!(mutations(&seen), 0, "{seen:?}");
     assert!(
         seen.iter().all(|line| line.starts_with("GET /api/health")),
+        "{seen:?}"
+    );
+
+    let port = srv.port;
+    srv.halt();
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn loopback_refund_without_source_version_loads_for_allowed_holding_only() {
+    let srv = Srv::start();
+    srv.set(LOOP_REFUND);
+    let mut inbox = HttpInbox::new(
+        srv.base(),
+        "acme",
+        Vec::new(),
+        Loopback {
+            timeout: Duration::from_secs(2),
+        },
+    );
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(inbox.items().len(), 1);
+    assert_eq!(inbox.items()[0].title, "Refund obligation ref-1 awaits payment");
+    assert_eq!(inbox.items()[0].context, "work · refund");
+    assert!(!inbox.items()[0].done);
+    assert_eq!(inbox.items()[0].href.as_deref(), Some("/finance/refunds/ref-1"));
+    assert_eq!(inbox.items()[0].source_id.as_deref(), Some("ref-1"));
+    assert_eq!(inbox.items()[0].created_at, Some(1710000002));
+    assert_eq!(inbox.wire_id(1), Some("n-refund"));
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 1,
+            open: 1,
+            done: 0,
+            total_known: Some(1),
+        }
+    );
+
+    let mut wrong = HttpInbox::new(
+        srv.base(),
+        "northstar",
+        Vec::new(),
+        Loopback {
+            timeout: Duration::from_secs(2),
+        },
+    );
+    assert_eq!(
+        wrong.refresh(),
+        Err(HttpError::Status {
+            status: 404,
+            code: "NOT_FOUND".into(),
+            message: "Not found.".into(),
+        })
+    );
+    assert!(wrong.items().is_empty());
+
+    let seen = srv.seen();
+    assert_eq!(mutations(&seen), 0, "{seen:?}");
+    assert!(
+        seen.iter()
+            .any(|line| line == "GET /api/v1/holdings/acme/inbox/notifications?limit=100"),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|line| line == "GET /api/v1/holdings/northstar/inbox/notifications?limit=100"),
         "{seen:?}"
     );
 
