@@ -66,6 +66,14 @@ export type ChargeCorrectionRow = {
     reviewed_at: number | null;
     updated_at: number;
 };
+export type LinenPoolRow = {
+    item_id: string;
+    property_id: string;
+    fresh_units: number;
+    deducted_units: number;
+    legacy_deducted_units: number;
+    version: number;
+};
 type PmsRows<Row> = {
     results: Row[];
 };
@@ -709,6 +717,22 @@ export type PmsUnit<Effect extends PmsEffect> = {
         version: number;
         updatedAt: number;
     }>): Promise<PmsRows<Record<string, unknown>>>;
+    lockLinenPool(facts: {
+        itemId: string;
+        propertyId: string;
+        legacy: number;
+    }): Promise<LinenPoolRow | null>;
+    updateLinenPool(facts: {
+        itemId: string;
+        propertyId: string;
+        fresh: number;
+        deducted: number;
+        version: number;
+        now: number;
+        expectedFresh: number;
+        expectedDeducted: number;
+        expectedLegacy: number;
+    }): Promise<boolean>;
     readMoneyTransactionSnapshots(facts: {
         companyId: string;
         fact1: string;
@@ -1894,6 +1918,29 @@ export function createPmsApplication<Effect extends PmsEffect>(ports: {
                         throw ports.error(409, "PMS_BOOKING_REVISION_REQUIRED", "Review the booking change and its payment difference before confirming it");
                 }
                 await hydrateReceiptAllocationCredits(tx,s);
+                let linenPool: LinenPoolRow | null = null;
+                let linenQuantity = 0;
+                if (op.startsWith("linen.")) {
+                    const v = z.object({ itemId: idField, quantity: z.number().int().min(1).max(100000) }).parse(command.input);
+                    linenQuantity = v.quantity;
+                    const item = records(s, "item").find(row => row.id === v.itemId);
+                    if (item?.data.kind === "linen") {
+                        const counters = [item.data.clean, item.data.issued, item.data.laundry];
+                        if (!counters.every(n => Number.isSafeInteger(n) && n >= 0))
+                            throw ports.error(409, "PMS_LINEN_SHORT", "Insufficient clean linen");
+                        linenPool = await tx.lockLinenPool({ itemId: item.id, propertyId: s.property.id, legacy: counters[0]! + counters[1]! + counters[2]! });
+                        const poolFresh = linenPool ? Number(linenPool.fresh_units) : -1;
+                        const poolDeducted = linenPool ? Number(linenPool.deducted_units) : -1;
+                        const poolLegacy = linenPool ? Number(linenPool.legacy_deducted_units) : -1;
+                        const poolVersion = linenPool ? Number(linenPool.version) : -1;
+                        if (!linenPool || linenPool.property_id !== s.property.id
+                            || !Number.isSafeInteger(poolFresh) || poolFresh < 0 || poolFresh > item.data.clean
+                            || !Number.isSafeInteger(poolDeducted) || !Number.isSafeInteger(poolLegacy) || poolLegacy < 0 || poolDeducted < poolLegacy
+                            || !Number.isSafeInteger(poolVersion) || poolVersion < 1)
+                            throw ports.error(409, "PMS_LINEN_SHORT", "Insufficient clean linen");
+                        item.data.fresh = poolFresh;
+                    }
+                }
                 const outcome = op === "property.create"
                     ? {
                         id: s.property.id,
@@ -1969,6 +2016,34 @@ export function createPmsApplication<Effect extends PmsEffect>(ports: {
                     await tx.updatePmsDocuments({ toGuestAccountId: v.toGuestAccountId, id: s.property.id, id2: v.id });
                 }
                 await effects(tx, actor, s, outcome.effects);
+                if (linenPool) {
+                    const poolItemId = linenPool.item_id;
+                    const loadedFresh = Number(linenPool.fresh_units);
+                    const loadedDeducted = Number(linenPool.deducted_units);
+                    const loadedLegacy = Number(linenPool.legacy_deducted_units);
+                    const loadedVersion = Number(linenPool.version);
+                    const item = records(s, "item").find(row => row.id === poolItemId);
+                    if (!item)
+                        throw ports.error(409, "PMS_LINEN_SHORT", "Insufficient clean linen");
+                    const fresh = item.data.fresh ?? 0;
+                    const excess = op === "linen.issue" ? outcome.effects.stock.filter(effect => effect.id === outcome.id && effect.description === "linen.issue").reduce((sum, effect) => sum - effect.quantityMilli / 1000, 0) : 0;
+                    if (!Number.isSafeInteger(fresh) || fresh < 0 || fresh > item.data.clean
+                        || !Number.isSafeInteger(excess) || excess < 0
+                        || (op === "linen.receive" && fresh !== loadedFresh + linenQuantity)
+                        || (op === "linen.issue" && fresh !== loadedFresh - excess)
+                        || (!["linen.receive", "linen.issue"].includes(op) && fresh !== loadedFresh))
+                        throw ports.error(409, "PMS_LINEN_SHORT", "Insufficient clean linen");
+                    const deducted = loadedDeducted + excess;
+                    if (fresh !== loadedFresh || deducted !== loadedDeducted) {
+                        const updated = await tx.updateLinenPool({ itemId: poolItemId, propertyId: s.property.id, fresh: fresh, deducted: deducted, version: loadedVersion + 1, now: ports.clock.now(), expectedFresh: loadedFresh, expectedDeducted: loadedDeducted, expectedLegacy: loadedLegacy });
+                        if (!updated)
+                            throw ports.error(409, "PMS_LINEN_SHORT", "Insufficient clean linen");
+                    }
+                } else if (op === "item.save") {
+                    const created = records(s, "item").find(row => row.id === outcome.id && !original.has(row.id) && row.data.kind === "linen");
+                    if (created)
+                        await tx.lockLinenPool({ itemId: created.id, propertyId: s.property.id, legacy: 0 });
+                }
                 if (verifiedTransfer && matchedBankId) {
                     const receipt = outcome.effects.documents.find(doc => doc.kind === 'receipt' && doc.entryId === outcome.id);
                     if (!receipt)

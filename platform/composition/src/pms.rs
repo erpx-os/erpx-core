@@ -113,11 +113,12 @@ use erpx_pms_server::public::property::{
     decode_property_command, lock_property_sources, pms_property,
 };
 use erpx_pms_server::public::records::{
-    PgPmsRecordsRepository, PmsRecordsActor, PmsRecordsCommand, decode_records_command,
-    lock_records_sources, pms_records,
+    PgPmsRecordsRepository, PmsRecordsActor, PmsRecordsCommand, PmsRecordsOperation,
+    decode_records_command, lock_records_sources, pms_records,
 };
 use erpx_pms_server::public::refund::{
-    PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsProviderReceipt, PmsProviderRefund,
+    PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsPostingLine, PmsProviderReceipt,
+    PmsProviderRefund,
     PmsRefundEffects, PmsRefundEffectsOut, PmsRefundMail, PmsRefundPart, PmsRefundPayment,
     PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard, PmsRefundRepository,
     PmsRefundRequest, PmsRefundRequestContext, PmsRefundResult, PmsRefundSelection, RetryRefund,
@@ -2622,6 +2623,100 @@ async fn post_pms_journals<C: Clock + Send + Sync + 'static>(
             .map_err(|_| refund_provider_unavailable())?;
     }
     Ok(())
+}
+
+fn linen_gl_amount(value_minor: Option<i64>, posted: bool) -> Result<Option<i64>, BusinessError> {
+    if posted {
+        return Ok(None);
+    }
+    let Some(value_minor) = value_minor else {
+        return Ok(None);
+    };
+    let cost = value_minor.checked_neg().ok_or_else(unavailable)?;
+    match cost {
+        0 => Ok(None),
+        cost if cost > 0 => Ok(Some(cost)),
+        _ => Err(unavailable()),
+    }
+}
+
+async fn post_linen_stock<C: Clock + Send + Sync + 'static>(
+    connection: &mut PgConnection,
+    finance_actor: &FinanceActor,
+    clock: &C,
+    actor: &PmsBoardActor,
+    property_id: &str,
+    move_id: &str,
+) -> Result<(), BusinessError> {
+    let source = format!("stock:{move_id}");
+    let posted = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM pms_postings WHERE property_id=$1 AND source_key=$2",
+    )
+    .bind(property_id)
+    .bind(&source)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let row = sqlx::query_as::<_, (i64, String)>(
+        "SELECT value_minor,movement_date FROM pms_stock_moves \
+         WHERE id=$1 AND property_id=$2 AND source_number='linen.issue'",
+    )
+    .bind(move_id)
+    .bind(property_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let Some(cost) = linen_gl_amount(row.as_ref().map(|row| row.0), posted > 0)? else {
+        return Ok(());
+    };
+    let date = row.ok_or_else(unavailable)?.1;
+    sqlx::query("SELECT set_config('erpx.pms_write','on',true)")
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    let (id, company_id, branch_id, business_date, config_json) =
+        sqlx::query_as::<_, (String, String, String, String, String)>(
+            "SELECT id,company_id,branch_id,business_date,config_json FROM pms_properties \
+         WHERE id=$1 AND company_id=$2",
+        )
+        .bind(property_id)
+        .bind(&actor.company_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    let property = PmsRefundProperty {
+        id,
+        company_id,
+        branch_id,
+        business_date,
+        config_json,
+    };
+    post_pms_journals(
+        connection,
+        finance_actor,
+        clock,
+        actor,
+        &property,
+        &[PmsPosting {
+            source,
+            record_id: move_id.to_owned(),
+            date,
+            lines: vec![
+                PmsPostingLine {
+                    account: "consumption".to_owned(),
+                    debit: cost,
+                    credit: 0,
+                },
+                PmsPostingLine {
+                    account: "inventory".to_owned(),
+                    debit: 0,
+                    credit: cost,
+                },
+            ],
+        }],
+    )
+    .await
 }
 
 /// Allocation tail (TS `effects` tail + `syncAllocations`,
@@ -6502,6 +6597,23 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let now = clock.now().get();
                         let result =
                             pms_records(&actor, &key, &command, &mut repository, now).await?;
+                        if command.operation == PmsRecordsOperation::LinenIssue {
+                            let finance_actor = FinanceActor {
+                                user_id: current.user_id().clone(),
+                                holding_id: current.holding_id().clone(),
+                                company_id: company.clone(),
+                                assignment_id: current.selection().assignment().id.clone(),
+                            };
+                            post_linen_stock(
+                                connection,
+                                &finance_actor,
+                                clock.as_ref(),
+                                &actor.board,
+                                &result.property_id,
+                                &result.id,
+                            )
+                            .await?;
+                        }
                         Ok(PmsHttpResponse {
                             data: serde_json::to_value(result)
                                 .map_err(|_| Error::from(unavailable()))?,
@@ -7816,7 +7928,7 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend for PmsBacken
 mod tests {
     use super::{
         Error, POS_CONNECTION_SQL, POS_SETTINGS_SQL, PmsPosConnection, PmsPosReadPort,
-        PmsPosReadsBinding, resolve_pos_reads,
+        PmsPosReadsBinding, linen_gl_amount, resolve_pos_reads,
     };
     use serde_json::Value;
     use std::sync::Arc;
@@ -7898,6 +8010,15 @@ mod tests {
         assert!(!resolve_pos_reads(Some(port), true).unconfigured());
         assert!(resolve_pos_reads(None, false).unconfigured());
         assert!(!resolve_pos_reads(None, true).unconfigured());
+    }
+
+    #[test]
+    fn linen_gl_amount_posts_once_for_positive_cost_only() {
+        assert_eq!(linen_gl_amount(Some(-2500), false).expect("amount"), Some(2500));
+        assert_eq!(linen_gl_amount(Some(-2500), true).expect("amount"), None);
+        assert_eq!(linen_gl_amount(None, false).expect("amount"), None);
+        assert_eq!(linen_gl_amount(Some(0), false).expect("amount"), None);
+        assert!(linen_gl_amount(Some(1), false).is_err());
     }
 
     #[test]

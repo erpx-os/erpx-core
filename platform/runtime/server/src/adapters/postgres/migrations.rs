@@ -596,6 +596,7 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1143_crm_vip_reward_grants.sql", include_str!("../../../../../../migrations/postgres/holding-write/1143_crm_vip_reward_grants.sql")),
     ("1144_graph_branch_receipt_instance.sql", include_str!("../../../../../../migrations/postgres/holding-write/1144_graph_branch_receipt_instance.sql")),
     ("1145_graph_approvals.sql", include_str!("../../../../../../migrations/postgres/holding-write/1145_graph_approvals.sql")),
+    ("1146_pms_linen_pools.sql", include_str!("../../../../../../migrations/postgres/holding-write/1146_pms_linen_pools.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),

@@ -35,7 +35,8 @@ use erpx_pms_product_ui::screens::{
     can_start_night, night_controls_ready,
     channel_row, error_line, filter_tasks, find_guest, find_item, find_refund, find_room, find_shift, find_stay,
     folio_due_line, group_blocks, guest_rows, import_terms_changed, item_counts_line, item_rows,
-    linked_stays, lost_rows, money, next_import_intent, next_intent, next_section_intent,
+    linked_stays, lost_rows, money, movement_label, movement_stock_hint, next_import_intent, next_intent,
+    next_section_intent,
     occupancy_line, open_requests, own_open_shift, pace_line,
     pick_account, pick_guest, pick_item, pick_night, pick_reservation, pick_room, pick_shift,
     pick_stay, pick_task, picked_refund, property_rows, rates_for_type, readiness_line,
@@ -10631,4 +10632,69 @@ fn rendered_night_audit_denied_without_audit_permission() {
     assert!(denied.contains("Access denied"), "deny missing:\n{denied}");
     assert!(!denied.contains("2025-12-31"), "deny leaked night:\n{denied}");
     assert!(!denied.contains("Completed"), "deny leaked state:\n{denied}");
+}
+
+#[test]
+fn linen_issue_hint_charged_first_and_excess_once() {
+    assert_eq!(
+        movement_stock_hint("linen.receive"),
+        "Adds clean linen. No warehouse stock is deducted on receipt."
+    );
+    assert_eq!(
+        movement_stock_hint("linen.issue"),
+        "Already-charged clean linen is used first, including legacy and recycled units. Only the excess above that deducts warehouse stock once, from fresh units."
+    );
+    assert_eq!(movement_stock_hint("linen.return"), "Does not deduct warehouse stock.");
+    assert_eq!(movement_stock_hint("linen.wash"), "Does not deduct warehouse stock.");
+    assert_eq!(movement_stock_hint("linen.clean"), "Does not deduct warehouse stock.");
+    assert_eq!(movement_stock_hint("linen.loss"), "Does not deduct warehouse stock.");
+    assert_eq!(movement_stock_hint("minibar.charge"), "");
+    assert_eq!(movement_stock_hint("supply.consume"), "");
+    assert!(!movement_stock_hint("linen.issue").contains("Moves clean linen to issued and deducts"));
+    assert_eq!(movement_label("linen.receive"), "Linen received");
+    assert_eq!(movement_label("linen.issue"), "Linen issued");
+    assert_eq!(movement_label("linen.return"), "Linen returned");
+    assert_eq!(movement_label("linen.wash"), "Linen to laundry");
+    assert_eq!(movement_label("linen.clean"), "Linen cleaned");
+    assert_eq!(movement_label("linen.loss"), "Linen lost");
+    let receive = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent(
+            "i2",
+            SectionAction::LinenReceive {
+                item_id: "i2".to_owned(),
+                quantity: 3,
+                room_id: String::new(),
+                guest_account_id: String::new(),
+                reason: String::new(),
+            },
+        ),
+    )
+    .expect("linen receive");
+    assert_eq!(receive["operation"], "linen.receive");
+    assert_eq!(receive["input"]["quantity"], 3);
+    let charged_only = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent("i2", movement_action("i2", 3)),
+    )
+    .expect("linen issue within already-charged clean");
+    assert_eq!(charged_only["operation"], "linen.issue");
+    assert_eq!(charged_only["input"]["quantity"], 3);
+    let mixed = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent("i2", movement_action("i2", 7)),
+    )
+    .expect("linen issue above already-charged clean");
+    assert_eq!(mixed["operation"], "linen.issue");
+    assert_eq!(mixed["input"]["quantity"], 7);
+    assert!(!can_stock_move(&["pms.read".to_owned()], "open"));
+    assert!(!can_stock_move(&["pms.housekeeping".to_owned()], "setup"));
+    assert!(!can_stock_move(&["pms.cashier".to_owned()], "open"));
+    assert!(can_stock_move(&["pms.housekeeping".to_owned()], "open"));
 }

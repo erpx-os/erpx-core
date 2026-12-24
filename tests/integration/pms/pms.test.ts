@@ -2335,32 +2335,65 @@ it("preserves linen custody and original stock cost through replay, laundry and 
   const receivedSnapshot = await snapshot();
   expect(await pmsCommand(db, cleaner, body, receiveKey)).toEqual(received);
   expect((await snapshot()).property.version).toBe(receivedSnapshot.property.version);
+  expect(record(receivedSnapshot,"item",item).data).toMatchObject({clean:4,issued:0,laundry:0,lost:0,fresh:4});
+  expect(await db.prepare("SELECT fresh_units,deducted_units,legacy_deducted_units,version FROM pms_linen_pools WHERE item_id=?")
+    .bind(item).first()).toMatchObject({fresh_units:4,deducted_units:0,legacy_deducted_units:0,version:2});
   expect(await db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?")
-    .bind(warehouse,product).first()).toMatchObject({quantity_milli:2000,value_minor:400});
+    .bind(warehouse,product).first()).toMatchObject({quantity_milli:6000,value_minor:1200});
+  expect(await db.prepare("SELECT count(*)::int n FROM inventory_ledger WHERE source_type='pms' AND product_id=?")
+    .bind(product).first("n")).toBe(0);
+  expect(await balance(accounts.inventory)).toBe(0);
+  expect(await balance(accounts.consumption)).toBe(0);
+  expect(await balance(accounts.revenue)).toBe(0);
+  await cmd("linen.issue", {itemId:item,quantity:3,roomId},cleaner);
+  expect(record(await snapshot(),"item",item).data).toMatchObject({clean:1,issued:3,laundry:0,lost:0,fresh:1});
+  expect(await db.prepare("SELECT fresh_units,deducted_units,legacy_deducted_units,version FROM pms_linen_pools WHERE item_id=?")
+    .bind(item).first()).toMatchObject({fresh_units:1,deducted_units:3,legacy_deducted_units:0,version:3});
+  expect(await db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?")
+    .bind(warehouse,product).first()).toMatchObject({quantity_milli:3000,value_minor:600});
   expect(await db.prepare("SELECT count(*)::int n FROM inventory_ledger WHERE source_type='pms' AND product_id=?")
     .bind(product).first("n")).toBe(1);
-  expect(await balance(accounts.inventory)).toBe(-800);
-  expect(await balance(accounts.consumption)).toBe(800);
-  expect(await balance(accounts.revenue)).toBe(0);
-  await expect(cmd("linen.receive", {itemId:item,quantity:3},cleaner)).rejects.toMatchObject({code:"PMS_STOCK_SHORT"});
-  expect(record(await snapshot(),"item",item)).toEqual(record(receivedSnapshot,"item",item));
-  expect(records(await snapshot(),"movement")).toHaveLength(1);
-  await cmd("linen.issue", {itemId:item,quantity:3,roomId},cleaner);
+  expect(await balance(accounts.inventory)).toBe(-600);
+  expect(await balance(accounts.consumption)).toBe(600);
   await cmd("linen.return", {itemId:item,quantity:1,roomId},cleaner);
   await cmd("linen.wash", {itemId:item,quantity:1,roomId},cleaner);
   await cmd("linen.clean", {itemId:item,quantity:2,roomId},cleaner);
   await expect(cmd("linen.loss", {itemId:item,quantity:1,roomId},cleaner)).rejects.toMatchObject({code:"PMS_LINEN_SHORT"});
   await cmd("linen.loss", {itemId:item,quantity:1,roomId,reason:"Torn towel"},cleaner);
   const completed = await snapshot();
-  expect(record(completed,"item",item).data).toMatchObject({clean:3,issued:0,laundry:0,lost:1});
-  await expect(cmd("linen.issue", {itemId:item,quantity:4,roomId},cleaner)).rejects.toMatchObject({code:"PMS_LINEN_SHORT"});
-  await expect(cmd("linen.return", {itemId:item,quantity:1,roomId},cleaner)).rejects.toMatchObject({code:"PMS_LINEN_SHORT"});
-  expect(record(await snapshot(),"item",item)).toEqual(record(completed,"item",item));
-  expect(records(await snapshot(),"movement")).toHaveLength(6);
+  expect(record(completed,"item",item).data).toMatchObject({clean:3,issued:0,laundry:0,lost:1,fresh:1});
+  expect(records(completed,"movement")).toHaveLength(6);
+  await cmd("linen.issue", {itemId:item,quantity:3,roomId},cleaner);
+  expect(record(await snapshot(),"item",item).data).toMatchObject({clean:0,issued:3,laundry:0,lost:1,fresh:0});
+  expect(await db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?")
+    .bind(warehouse,product).first()).toMatchObject({quantity_milli:2000,value_minor:400});
+  expect(await db.prepare("SELECT count(*)::int n FROM inventory_ledger WHERE source_type='pms' AND product_id=?")
+    .bind(product).first("n")).toBe(2);
   expect(await balance(accounts.inventory)).toBe(-800);
   expect(await balance(accounts.consumption)).toBe(800);
+  await cmd("linen.receive", {itemId:item,quantity:2},cleaner);
+  await cmd("linen.issue", {itemId:item,quantity:2,roomId},cleaner);
+  expect(record(await snapshot(),"item",item).data).toMatchObject({clean:0,issued:5,laundry:0,lost:1,fresh:0});
+  expect(await db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?")
+    .bind(warehouse,product).first()).toMatchObject({quantity_milli:0,value_minor:0});
   expect(await db.prepare("SELECT count(*)::int n FROM inventory_ledger WHERE source_type='pms' AND product_id=?")
-    .bind(product).first("n")).toBe(1);
+    .bind(product).first("n")).toBe(3);
+  expect(await balance(accounts.inventory)).toBe(-1200);
+  expect(await balance(accounts.consumption)).toBe(1200);
+  await cmd("linen.receive", {itemId:item,quantity:1},cleaner);
+  const drained = await snapshot();
+  await expect(cmd("linen.issue", {itemId:item,quantity:1,roomId},cleaner)).rejects.toMatchObject({code:"PMS_STOCK_SHORT"});
+  expect(await db.prepare("SELECT fresh_units,deducted_units,legacy_deducted_units,version FROM pms_linen_pools WHERE item_id=?")
+    .bind(item).first()).toMatchObject({fresh_units:1,deducted_units:6,legacy_deducted_units:0,version:7});
+  expect(record(await snapshot(),"item",item)).toEqual(record(drained,"item",item));
+  expect(records(await snapshot(),"movement")).toHaveLength(10);
+  expect(await db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?")
+    .bind(warehouse,product).first()).toMatchObject({quantity_milli:0,value_minor:0});
+  expect(await db.prepare("SELECT count(*)::int n FROM inventory_ledger WHERE source_type='pms' AND product_id=?")
+    .bind(product).first("n")).toBe(3);
+  expect(await balance(accounts.inventory)).toBe(-1200);
+  expect(await balance(accounts.consumption)).toBe(1200);
+  await expect(cmd("linen.issue", {itemId:item,quantity:2,roomId},cleaner)).rejects.toMatchObject({code:"PMS_LINEN_SHORT"});
 });
 
 it("releases unused future room nights on early departure without duplicate revenue or checkout", async () => {

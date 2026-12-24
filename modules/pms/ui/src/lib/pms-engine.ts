@@ -2286,6 +2286,7 @@ export function executePms(
           issued: 0,
           laundry: 0,
           lost: 0,
+          fresh: 0,
         }).id;
       break;
     }
@@ -2335,7 +2336,7 @@ export function executePms(
           sourceKey: `minibar:${move.id}`,
         });
       }
-      if (["minibar.charge", "supply.consume", "linen.receive"].includes(op)) {
+      if (["minibar.charge", "supply.consume"].includes(op)) {
         effects.stock.push({
           id: move.id,
           itemId: r.id,
@@ -2345,13 +2346,34 @@ export function executePms(
           date: p.businessDate,
           description: op,
         });
-        if (op === "linen.receive") r.data.clean += v.quantity;
+      } else if (kind === "receive") {
+        r.data.clean += v.quantity;
+        r.data.fresh = (r.data.fresh ?? 0) + v.quantity;
       } else if (kind === "issue") {
         need(
           r.data.clean >= v.quantity,
           "PMS_LINEN_SHORT",
           "Insufficient clean linen",
         );
+        const fresh = r.data.fresh ?? 0;
+        need(
+          fresh >= 0 && fresh <= r.data.clean,
+          "PMS_LINEN_SHORT",
+          "Insufficient clean linen",
+        );
+        const excess = Math.max(0, v.quantity - (r.data.clean - fresh));
+        if (excess > 0) {
+          effects.stock.push({
+            id: move.id,
+            itemId: r.id,
+            productId: r.data.productId,
+            warehouseId: r.data.warehouseId,
+            quantityMilli: -excess * 1000,
+            date: p.businessDate,
+            description: op,
+          });
+          r.data.fresh = fresh - excess;
+        }
         r.data.clean -= v.quantity;
         r.data.issued += v.quantity;
       } else if (kind === "return" || kind === "wash") {

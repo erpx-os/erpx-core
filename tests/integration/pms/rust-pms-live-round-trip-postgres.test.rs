@@ -510,3 +510,384 @@ async fn pms_live_guest_reservation_round_trip_and_denied_role() {
     })
     .await;
 }
+
+fn linen_config() -> String {
+    serde_json::json!({
+        "country": "TH",
+        "currency": "THB",
+        "minorUnit": 2,
+        "timezone": "Asia/Bangkok",
+        "checkIn": "14:00",
+        "checkOut": "12:00",
+        "cancellationPolicy": "",
+        "chartId": "chart",
+        "accounts": {
+            "cash": "cash", "bank": "bank", "edc": "edc", "receivable": "receivable",
+            "advance": "advance", "deposit": "deposit", "revenue": "revenue",
+            "service": "service", "tax": "tax", "prepaidTax": "prepaidTax",
+            "inventory": "inventory", "consumption": "consumption",
+            "commission": "commission", "cashDifference": "cashDifference"
+        },
+        "taxBps": 700,
+        "serviceBps": 1000,
+        "taxInclusive": false,
+        "advanceTax": true,
+        "preparedBy": "maker",
+        "approvedBy": "reviewer",
+        "revision": 1
+    })
+    .to_string()
+}
+
+async fn grant_linen(p: &review::Prepared) {
+    grant(
+        p,
+        2,
+        &[
+            "finance.read",
+            "finance.approve",
+            "records.read",
+            "pms.read",
+            "pms.housekeeping",
+            "module.finance.read",
+            "module.pms.read",
+        ],
+        4,
+    )
+    .await;
+}
+
+async fn seed_linen_gl(p: &review::Prepared, period_state: &str) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query(
+        "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-1','company','north','Riverside','2026-11-04','open',$1,1,'maker',1)",
+    )
+    .bind(linen_config())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('item-1','property-1','item',$1,1,1)",
+    )
+    .bind(
+        serde_json::json!({"name": "Towel", "kind": "linen", "productId": "prod-1", "warehouseId": "wh-1", "price": 500, "clean": 10, "issued": 2, "laundry": 2, "lost": 0})
+            .to_string(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pms_linen_pools(item_id,property_id,fresh_units,deducted_units,legacy_deducted_units,version,updated_at) VALUES('item-1','property-1',5,9,9,1,1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','company','Company',NULL,'company',NULL,'active'),('north','branch','north','North','company','company','north','active') ON CONFLICT(id) DO NOTHING;\
+         INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('wh-1','company','north','WH-1','Main warehouse');\
+         INSERT INTO commerce_products(id,company_id,sku,name,price_minor) VALUES('prod-1','company','TOWEL-1','Towel',500);\
+         INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor,version) VALUES('wh-1','prod-1',10000,5000,1);\
+         INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('chart','company','Chart','THB','fixture-a',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES('inventory','company','chart','130','Inventory','asset',0,0),('consumption','company','chart','500','Consumption','expense',0,0) ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finance_periods(id,company_id,name,start_date,end_date,state,created_at) VALUES('period-2026-11','company','2026-11','2026-11-01','2026-11-30',$1,0)",
+    )
+    .bind(period_state)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn open_linen_period(p: &review::Prepared) {
+    sqlx::query("UPDATE finance_periods SET state='open' WHERE id='period-2026-11'")
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+}
+
+async fn linen_issue(
+    addr: std::net::SocketAddr,
+    p: &review::Prepared,
+    key: &str,
+    quantity: i64,
+    expected_version: i64,
+) -> (u16, serde_json::Value) {
+    let body = serde_json::json!({
+        "operation": "linen.issue",
+        "propertyId": "property-1",
+        "expectedVersion": expected_version,
+        "input": {"itemId": "item-1", "quantity": quantity}
+    })
+    .to_string();
+    let mut headers = hdrs(p, "4", Some(key));
+    headers.push(("content-type".to_owned(), "application/json".to_owned()));
+    call(
+        addr,
+        "POST",
+        "/api/v1/holdings/acme/pms",
+        headers,
+        Some(body),
+    )
+    .await
+}
+
+async fn linen_item(p: &review::Prepared) -> (i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        r#"SELECT (data_json::jsonb->>'clean')::bigint,(data_json::jsonb->>'issued')::bigint,(data_json::jsonb->>'laundry')::bigint,(data_json::jsonb->>'lost')::bigint,version FROM pms_records WHERE property_id='property-1' AND id='item-1'"#,
+    )
+    .fetch_one(p.system.holdings[0].raw())
+    .await
+    .unwrap()
+}
+
+async fn linen_pool(p: &review::Prepared) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT fresh_units,deducted_units,legacy_deducted_units FROM pms_linen_pools WHERE item_id='item-1'",
+    )
+    .fetch_one(p.system.holdings[0].raw())
+    .await
+    .unwrap()
+}
+
+async fn linen_stock(p: &review::Prepared) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT quantity_milli,value_minor,version FROM commerce_stock WHERE warehouse_id='wh-1' AND product_id='prod-1'",
+    )
+    .fetch_one(p.system.holdings[0].raw())
+    .await
+    .unwrap()
+}
+
+async fn linen_property_version(p: &review::Prepared) -> i64 {
+    sqlx::query_scalar("SELECT version FROM pms_properties WHERE id='property-1'")
+        .fetch_one(p.system.holdings[0].raw())
+        .await
+        .unwrap()
+}
+
+async fn linen_move_count(p: &review::Prepared) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM pms_stock_moves WHERE property_id='property-1'")
+        .fetch_one(p.system.holdings[0].raw())
+        .await
+        .unwrap()
+}
+
+async fn key_counts(p: &review::Prepared, key: &str) -> (i64, i64, i64) {
+    let pool = p.system.holdings[0].raw();
+    let receipts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+            .bind(key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE command_id=$1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let outbox: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE command_id=$1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    (receipts, audit, outbox)
+}
+
+async fn gl_counts(p: &review::Prepared) -> (i64, i64, i64, i64) {
+    let pool = p.system.holdings[0].raw();
+    let journals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM finance_journals WHERE company_id='company' AND source_type='pms' AND period_id='period-2026-11'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let lines: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company' AND j.source_type='pms' AND j.period_id='period-2026-11'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let postings: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pms_postings WHERE property_id='property-1'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let credit: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(l.credit_minor),0)::bigint FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company' AND j.source_type='pms' AND l.account_id='inventory'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (journals, lines, postings, credit)
+}
+
+async fn journal_head(
+    p: &review::Prepared,
+) -> (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+) {
+    sqlx::query_as(
+        "SELECT id,chart_id,period_id,entry_date,currency,status,source_id,memo FROM finance_journals WHERE company_id='company' AND source_type='pms' AND period_id='period-2026-11'",
+    )
+    .fetch_one(p.system.holdings[0].raw())
+    .await
+    .unwrap()
+}
+
+async fn journal_lines(p: &review::Prepared) -> Vec<(String, i64, i64, i64, i64)> {
+    sqlx::query_as(
+        "SELECT l.account_id,l.debit_minor,l.credit_minor,l.base_debit_minor,l.base_credit_minor FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company' AND j.source_type='pms' AND j.period_id='period-2026-11' ORDER BY l.ordinal",
+    )
+    .fetch_all(p.system.holdings[0].raw())
+    .await
+    .unwrap()
+}
+
+async fn posting_head(p: &review::Prepared) -> (String, String, String, String) {
+    sqlx::query_as(
+        "SELECT source_key,record_id,journal_id,business_date FROM pms_postings WHERE property_id='property-1'",
+    )
+    .fetch_one(p.system.holdings[0].raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn linen_excess_issue_posts_single_gl_journal_at_exact_cost() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_linen(&p).await;
+        seed_linen_gl(&p, "open").await;
+        let addr = serve(router(&p)).await;
+        let (status, issued) = linen_issue(addr, &p, "linen-gl-excess-0001", 7, 1).await;
+        assert_eq!(status, 200, "{issued}");
+        let move_id = issued["data"]["id"].as_str().expect("move id").to_owned();
+        assert_eq!(issued["data"]["version"], 2, "{issued}");
+        assert_eq!(linen_item(&p).await, (3, 9, 2, 0, 2));
+        assert_eq!(linen_pool(&p).await, (3, 11, 9));
+        assert_eq!(linen_stock(&p).await, (8_000, 4_000, 2));
+        assert_eq!(linen_move_count(&p).await, 1);
+        assert_eq!(key_counts(&p, "linen-gl-excess-0001").await, (1, 1, 1));
+        assert_eq!(gl_counts(&p).await, (1, 2, 1, 1_000));
+        assert_eq!(
+            journal_lines(&p).await,
+            vec![
+                ("consumption".to_owned(), 1_000, 0, 1_000, 0),
+                ("inventory".to_owned(), 0, 1_000, 0, 1_000),
+            ]
+        );
+        let head = journal_head(&p).await;
+        assert_eq!(head.1, "chart");
+        assert_eq!(head.2, "period-2026-11");
+        assert_eq!(head.3, "2026-11-04");
+        assert_eq!(head.4, "THB");
+        assert_eq!(head.5, "posted");
+        assert_eq!(head.6, "property-1");
+        assert_eq!(head.7, format!("stock:{move_id}"));
+        let posting = posting_head(&p).await;
+        assert_eq!(posting.0, format!("stock:{move_id}"));
+        assert_eq!(posting.1, move_id);
+        assert_eq!(posting.2, head.0);
+        assert_eq!(posting.3, "2026-11-04");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn linen_excess_issue_rolls_back_fully_when_period_closed() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_linen(&p).await;
+        seed_linen_gl(&p, "closed").await;
+        let addr = serve(router(&p)).await;
+        let (status, denied) = linen_issue(addr, &p, "linen-gl-closed-001", 7, 1).await;
+        assert_eq!(status, 409, "{denied}");
+        assert_eq!(denied["error"]["code"], "PMS_PERIOD_CLOSED", "{denied}");
+        assert_eq!(linen_item(&p).await, (10, 2, 2, 0, 1));
+        assert_eq!(linen_pool(&p).await, (5, 9, 9));
+        assert_eq!(linen_stock(&p).await, (10_000, 5_000, 1));
+        assert_eq!(linen_property_version(&p).await, 1);
+        assert_eq!(linen_move_count(&p).await, 0);
+        assert_eq!(gl_counts(&p).await, (0, 0, 0, 0));
+        assert_eq!(key_counts(&p, "linen-gl-closed-001").await, (0, 0, 0));
+        open_linen_period(&p).await;
+        let (status, issued) = linen_issue(addr, &p, "linen-gl-closed-001", 7, 1).await;
+        assert_eq!(status, 200, "{issued}");
+        assert_eq!(linen_item(&p).await, (3, 9, 2, 0, 2));
+        assert_eq!(linen_pool(&p).await, (3, 11, 9));
+        assert_eq!(linen_stock(&p).await, (8_000, 4_000, 2));
+        assert_eq!(linen_move_count(&p).await, 1);
+        assert_eq!(gl_counts(&p).await, (1, 2, 1, 1_000));
+        assert_eq!(key_counts(&p, "linen-gl-closed-001").await, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn linen_covered_issue_posts_no_gl_journal() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_linen(&p).await;
+        seed_linen_gl(&p, "open").await;
+        let addr = serve(router(&p)).await;
+        let (status, issued) = linen_issue(addr, &p, "linen-gl-covered01", 3, 1).await;
+        assert_eq!(status, 200, "{issued}");
+        assert_eq!(linen_item(&p).await, (7, 5, 2, 0, 2));
+        assert_eq!(linen_pool(&p).await, (5, 9, 9));
+        assert_eq!(linen_stock(&p).await, (10_000, 5_000, 1));
+        assert_eq!(linen_move_count(&p).await, 0);
+        assert_eq!(gl_counts(&p).await, (0, 0, 0, 0));
+        let (status, issued) = linen_issue(addr, &p, "linen-gl-covered02", 2, 2).await;
+        assert_eq!(status, 200, "{issued}");
+        assert_eq!(linen_item(&p).await, (5, 7, 2, 0, 3));
+        assert_eq!(linen_pool(&p).await, (5, 9, 9));
+        assert_eq!(linen_stock(&p).await, (10_000, 5_000, 1));
+        assert_eq!(linen_move_count(&p).await, 0);
+        assert_eq!(gl_counts(&p).await, (0, 0, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn linen_excess_replay_posts_no_duplicate_gl_credit() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_linen(&p).await;
+        seed_linen_gl(&p, "open").await;
+        let addr = serve(router(&p)).await;
+        let (status, issued) = linen_issue(addr, &p, "linen-gl-replay-001", 7, 1).await;
+        assert_eq!(status, 200, "{issued}");
+        let move_id = issued["data"]["id"].as_str().expect("move id").to_owned();
+        assert_eq!(gl_counts(&p).await, (1, 2, 1, 1_000));
+        let (status, replayed) = linen_issue(addr, &p, "linen-gl-replay-001", 7, 1).await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["id"], move_id.as_str(), "{replayed}");
+        assert_eq!(replayed["data"]["version"], 2, "{replayed}");
+        assert_eq!(linen_item(&p).await, (3, 9, 2, 0, 2));
+        assert_eq!(linen_pool(&p).await, (3, 11, 9));
+        assert_eq!(linen_stock(&p).await, (8_000, 4_000, 2));
+        assert_eq!(linen_move_count(&p).await, 1);
+        assert_eq!(key_counts(&p, "linen-gl-replay-001").await, (1, 1, 1));
+        assert_eq!(gl_counts(&p).await, (1, 2, 1, 1_000));
+        let (status, conflict) = linen_issue(addr, &p, "linen-gl-replay-001", 3, 1).await;
+        assert_eq!(status, 409, "{conflict}");
+        assert_eq!(
+            conflict["error"]["code"], "IDEMPOTENCY_CONFLICT",
+            "{conflict}"
+        );
+        assert_eq!(linen_stock(&p).await, (8_000, 4_000, 2));
+        assert_eq!(gl_counts(&p).await, (1, 2, 1, 1_000));
+    })
+    .await;
+}

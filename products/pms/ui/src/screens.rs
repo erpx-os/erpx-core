@@ -1184,6 +1184,15 @@ pub fn movement_label(kind: &str) -> &str {
     }
 }
 
+pub fn movement_stock_hint(kind: &str) -> &str {
+    match kind {
+        "linen.receive" => "Adds clean linen. No warehouse stock is deducted on receipt.",
+        "linen.issue" => "Already-charged clean linen is used first, including legacy and recycled units. Only the excess above that deducts warehouse stock once, from fresh units.",
+        "linen.return" | "linen.wash" | "linen.clean" | "linen.loss" => "Does not deduct warehouse stock.",
+        _ => "",
+    }
+}
+
 pub fn lost_state_label(state: &str) -> &str {
     match state {
         "stored" => "Stored",
@@ -12519,6 +12528,9 @@ fn MovementForm(
         div { class: "pms-actions",
             h3 { class: "pms-h3", "Move stock" }
             p { class: "pms-muted", "{item_counts_line(&item)}" }
+            if !movement_stock_hint(&op_now).is_empty() {
+                p { class: "pms-muted", "{movement_stock_hint(&op_now)}" }
+            }
             if !allowed {
                 p { class: "pms-muted",
                     if is_minibar {

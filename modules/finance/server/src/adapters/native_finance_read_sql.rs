@@ -7366,7 +7366,7 @@ const SQL_READ_HOSPITALITY_ADDON_PMS_HOTEL: &str = r#"WITH scope AS (SELECT ?::t
       i.data->>'warehouseId' warehouse_id,i.data->>'productId' product_id
     FROM records r LEFT JOIN records i ON i.id=r.data->>'itemId' AND i.property_id=r.property_id AND i.kind='item'
     WHERE r.kind='movement' AND r.data->>'kind' IN ('minibar.charge','linen.receive','linen.issue','linen.return','linen.wash','linen.clean','linen.loss')) SELECT DISTINCT source.package_id,p.company_id,pp.property_id,pp.source_key,pp.journal_id,p.id expected_source_id,p.config_json::jsonb->>'currency' expected_currency FROM pms_postings pp JOIN pms_properties p ON p.id=pp.property_id JOIN (
-    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive')) source
+    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive','linen.issue')) source
     ON source.company_id=p.company_id AND source.property_id=pp.property_id AND source.id=pp.record_id) p,scope WHERE p.company_id=scope.company_id AND p.package_id=scope.package_id),
     accounts AS MATERIALIZED (SELECT a.* FROM (WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.data_json::jsonb data FROM pms_records r JOIN pms_properties p ON p.id=r.property_id),
   origins AS MATERIALIZED (SELECT 'pos-hotel-charge'::text package_id,p.company_id,s.property_id,s.source_key,s.record_id entry_id,sale.total_minor expected_total FROM pms_sources s JOIN pms_properties p ON p.id=s.property_id
@@ -7495,7 +7495,7 @@ const SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR: &str = r#"WITH scope AS (SELECT ?:
       i.data->>'warehouseId' warehouse_id,i.data->>'productId' product_id
     FROM records r LEFT JOIN records i ON i.id=r.data->>'itemId' AND i.property_id=r.property_id AND i.kind='item'
     WHERE r.kind='movement' AND r.data->>'kind' IN ('minibar.charge','linen.receive','linen.issue','linen.return','linen.wash','linen.clean','linen.loss')) SELECT DISTINCT source.package_id,p.company_id,pp.property_id,pp.source_key,pp.journal_id,p.id expected_source_id,p.config_json::jsonb->>'currency' expected_currency FROM pms_postings pp JOIN pms_properties p ON p.id=pp.property_id JOIN (
-    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive')) source
+    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive','linen.issue')) source
     ON source.company_id=p.company_id AND source.property_id=pp.property_id AND source.id=pp.record_id) p,scope WHERE p.company_id=scope.company_id AND p.package_id=scope.package_id),
     accounts AS MATERIALIZED (SELECT a.* FROM (WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.data_json::jsonb data FROM pms_records r JOIN pms_properties p ON p.id=r.property_id),
   origins AS MATERIALIZED (SELECT 'pms-minibar-linen'::text package_id,m.company_id,m.property_id,'minibar:'||m.id source_key,s.record_id entry_id,NULL::bigint expected_total FROM records m LEFT JOIN pms_sources s ON s.property_id=m.property_id AND s.source_key='minibar:'||m.id

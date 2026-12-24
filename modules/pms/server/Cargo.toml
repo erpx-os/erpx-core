@@ -126,3 +126,7 @@ path = "../../../tests/integration/pms/rust-pms-home-metrics-postgres.test.rs"
 [[test]]
 name = "pms_workspace_catchall"
 path = "../../../tests/unit/pms/rust-pms-workspace-catchall.test.rs"
+
+[[test]]
+name = "pms_linen_stock_postgres"
+path = "../../../tests/integration/pms/rust-pms-linen-stock-postgres.test.rs"

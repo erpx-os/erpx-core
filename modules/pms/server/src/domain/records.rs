@@ -7,11 +7,11 @@
 //! charge — the open guest account it posts to. Stock effects travel on the
 //! plan (the PostgreSQL adapter records them on the outbox payload) for the
 //! composition stock port; this module posts no stock itself.
-use super::guest_account::{price_amounts, MAX_MONEY};
+use super::guest_account::{MAX_MONEY, price_amounts};
 use super::pms_workspace_command::permission;
 use super::room_board::{
-    cp_len, ecma_trim, not_found, parse_date, record_not_found, PmsBoardActor, PmsPropertyRow,
-    PmsRecord,
+    PmsBoardActor, PmsPropertyRow, PmsRecord, cp_len, ecma_trim, not_found, parse_date,
+    record_not_found,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -222,9 +222,7 @@ impl PmsRecordsCommand {
         let matches = match &self.input {
             PmsRecordsInput::Movement(_) => self.operation.is_movement(),
             PmsRecordsInput::LostSave(_) => self.operation == PmsRecordsOperation::LostSave,
-            PmsRecordsInput::LostRelease(_) => {
-                self.operation == PmsRecordsOperation::LostRelease
-            }
+            PmsRecordsInput::LostRelease(_) => self.operation == PmsRecordsOperation::LostRelease,
         };
         if !matches || !valid_id(&self.property_id) || self.expected_version < 1 {
             return Err(invalid());
@@ -404,6 +402,16 @@ pub struct PmsStockEffect {
     pub description: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsLinenPool {
+    pub item_id: String,
+    pub property_id: String,
+    pub fresh_units: i64,
+    pub deducted_units: i64,
+    pub legacy_deducted_units: i64,
+    pub version: i64,
+}
+
 /// Authoritative owner snapshot loaded under the property row lock.
 #[derive(Clone, Debug)]
 pub struct PmsRecordsFacts {
@@ -423,6 +431,7 @@ pub struct PmsRecordsFacts {
     pub account_refunds: Vec<PmsRecord>,
     /// Existing entry retained for this movement's minibar source key.
     pub source_entry: Option<PmsRecord>,
+    pub linen_pool: Option<PmsLinenPool>,
 }
 
 impl PmsRecordsFacts {
@@ -436,6 +445,7 @@ impl PmsRecordsFacts {
             account: None,
             account_refunds: Vec::new(),
             source_entry: None,
+            linen_pool: None,
         }
     }
 }
@@ -456,6 +466,7 @@ pub struct PmsRecordsPlan {
     /// Stock effect for composition to post, when the retained engine
     /// emits one.
     pub stock_effect: Option<PmsStockEffect>,
+    pub linen_pool: Option<PmsLinenPool>,
     /// Provider source key to retain for the new entry.
     pub source_key: Option<String>,
     /// Property version after this command. Audit/outbox rows use this.
@@ -566,6 +577,29 @@ fn linen_short(message: &'static str) -> BusinessError {
     conflict("PMS_LINEN_SHORT", message)
 }
 
+fn linen_pool_deduction(clean: i64, fresh: i64, quantity: i64) -> i64 {
+    quantity.saturating_sub(clean.saturating_sub(fresh)).max(0)
+}
+
+fn linen_pool_for(
+    facts: &PmsRecordsFacts,
+    item_id: &str,
+    clean: i64,
+) -> Result<PmsLinenPool, BusinessError> {
+    let pool = facts.linen_pool.clone().ok_or_else(record_invalid)?;
+    if pool.item_id != item_id
+        || pool.property_id != facts.property.id
+        || pool.fresh_units < 0
+        || pool.fresh_units > clean
+        || pool.deducted_units < pool.legacy_deducted_units
+        || pool.legacy_deducted_units < 0
+        || pool.version < 1
+    {
+        return Err(record_invalid());
+    }
+    Ok(pool)
+}
+
 /// Plan one retained stock-record / lost-property command. The property row
 /// is already locked and `command.expected_version` must match it. Every
 /// stored fact is validated before any row is written.
@@ -628,6 +662,7 @@ pub fn plan_records(
         new_record: None,
         new_entry: None,
         stock_effect: None,
+        linen_pool: None,
         source_key: None,
         property_version,
     };
@@ -761,11 +796,44 @@ fn plan_movement(
             plan,
         )?;
     }
+    let mut linen_deduction = 0;
     if matches!(
         operation,
-        PmsRecordsOperation::MinibarCharge
-            | PmsRecordsOperation::SupplyConsume
-            | PmsRecordsOperation::LinenReceive
+        PmsRecordsOperation::LinenReceive
+            | PmsRecordsOperation::LinenIssue
+            | PmsRecordsOperation::LinenReturn
+            | PmsRecordsOperation::LinenWash
+            | PmsRecordsOperation::LinenClean
+            | PmsRecordsOperation::LinenLoss
+    ) {
+        let mut pool = linen_pool_for(facts, &input.item_id, item_facts.clean)?;
+        match operation {
+            PmsRecordsOperation::LinenReceive => {
+                pool.fresh_units = pool
+                    .fresh_units
+                    .checked_add(quantity)
+                    .ok_or_else(record_invalid)?;
+                pool.version += 1;
+            }
+            PmsRecordsOperation::LinenIssue => {
+                linen_deduction =
+                    linen_pool_deduction(item_facts.clean, pool.fresh_units, quantity);
+                pool.fresh_units -= linen_deduction;
+                pool.deducted_units = pool
+                    .deducted_units
+                    .checked_add(linen_deduction)
+                    .ok_or_else(record_invalid)?;
+                if linen_deduction > 0 {
+                    pool.version += 1;
+                }
+            }
+            _ => {}
+        }
+        plan.linen_pool = Some(pool);
+    }
+    if matches!(
+        operation,
+        PmsRecordsOperation::MinibarCharge | PmsRecordsOperation::SupplyConsume
     ) {
         plan.stock_effect = Some(PmsStockEffect {
             id: movement_id,
@@ -776,6 +844,16 @@ fn plan_movement(
             date: facts.property.business_date.clone(),
             description: operation.as_str().to_owned(),
         });
+    } else if operation == PmsRecordsOperation::LinenIssue && linen_deduction > 0 {
+        plan.stock_effect = Some(PmsStockEffect {
+            id: movement_id,
+            item_id: input.item_id.clone(),
+            product_id: item_facts.product_id.clone(),
+            warehouse_id: item_facts.warehouse_id.clone(),
+            quantity_milli: -linen_deduction * 1000,
+            date: facts.property.business_date.clone(),
+            description: operation.as_str().to_owned(),
+        });
     }
     {
         let data = object(&mut item)?;
@@ -783,6 +861,9 @@ fn plan_movement(
         set_counter(data, "issued", issued);
         set_counter(data, "laundry", laundry);
         set_counter(data, "lost", lost);
+        if let Some(pool) = &plan.linen_pool {
+            set_counter(data, "fresh", pool.fresh_units);
+        }
     }
     touch(&mut item, now);
     plan.item = Some(item);
@@ -1107,6 +1188,37 @@ mod tests {
         CommandKey::new("records-command-0001").unwrap()
     }
 
+    fn pool(fresh: i64, deducted: i64, legacy: i64) -> PmsLinenPool {
+        PmsLinenPool {
+            item_id: "item-1".into(),
+            property_id: "property".into(),
+            fresh_units: fresh,
+            deducted_units: deducted,
+            legacy_deducted_units: legacy,
+            version: 1,
+        }
+    }
+
+    fn linen_facts(fresh: i64, deducted: i64, legacy: i64) -> PmsRecordsFacts {
+        let mut facts = PmsRecordsFacts::empty(property());
+        facts.item = Some(item("linen"));
+        facts.linen_pool = Some(pool(fresh, deducted, legacy));
+        facts
+    }
+
+    fn linen_command(
+        operation: PmsRecordsOperation,
+        quantity: i64,
+        reason: &str,
+    ) -> PmsRecordsCommand {
+        let mut command = movement(operation);
+        if let PmsRecordsInput::Movement(input) = &mut command.input {
+            input.quantity = quantity;
+            input.reason = reason.to_owned();
+        }
+        command
+    }
+
     fn movement(op: PmsRecordsOperation) -> PmsRecordsCommand {
         PmsRecordsCommand {
             operation: op,
@@ -1124,8 +1236,7 @@ mod tests {
 
     #[test]
     fn linen_issue_moves_counters_and_creates_movement() {
-        let mut facts = PmsRecordsFacts::empty(property());
-        facts.item = Some(item("linen"));
+        let facts = linen_facts(5, 5, 5);
         let plan = plan_records(
             &actor(),
             &key(),
@@ -1134,14 +1245,148 @@ mod tests {
             NOW,
         )
         .unwrap();
-        let updated = plan.item.unwrap();
+        let updated = plan.item.clone().unwrap();
         assert_eq!(updated.data["clean"], json!(7));
         assert_eq!(updated.data["issued"], json!(7));
+        assert_eq!(updated.data["fresh"], json!(5));
         assert_eq!(updated.version, 4);
-        let movement = plan.new_record.unwrap();
+        let movement = plan.new_record.clone().unwrap();
         assert_eq!(movement.kind, "movement");
         assert_eq!(movement.data["kind"], json!("linen.issue"));
         assert!(plan.stock_effect.is_none());
+        assert_eq!(plan.linen_pool, Some(pool(5, 5, 5)));
+    }
+
+    #[test]
+    fn linen_issue_excess_over_charged_clean_deducts_fresh_once() {
+        let facts = linen_facts(5, 5, 5);
+        let plan = plan_records(
+            &actor(),
+            &key(),
+            &facts,
+            &linen_command(PmsRecordsOperation::LinenIssue, 7, ""),
+            NOW,
+        )
+        .unwrap();
+        let updated = plan.item.clone().unwrap();
+        assert_eq!(updated.data["clean"], json!(3));
+        assert_eq!(updated.data["issued"], json!(11));
+        assert_eq!(updated.data["fresh"], json!(3));
+        let movement = plan.new_record.clone().unwrap();
+        let stock = plan.stock_effect.clone().unwrap();
+        assert_eq!(stock.id, movement.id);
+        assert_eq!(stock.item_id, "item-1");
+        assert_eq!(stock.product_id, "prod-1");
+        assert_eq!(stock.warehouse_id, "wh-1");
+        assert_eq!(stock.quantity_milli, -2000);
+        assert_eq!(stock.date, "2026-11-04");
+        assert_eq!(stock.description, "linen.issue");
+        let mut expected = pool(3, 7, 5);
+        expected.version = 2;
+        assert_eq!(plan.linen_pool, Some(expected));
+    }
+
+    #[test]
+    fn linen_issue_of_already_charged_units_writes_no_stock() {
+        let facts = linen_facts(0, 16, 16);
+        let plan = plan_records(
+            &actor(),
+            &key(),
+            &facts,
+            &linen_command(PmsRecordsOperation::LinenIssue, 3, ""),
+            NOW,
+        )
+        .unwrap();
+        let updated = plan.item.clone().unwrap();
+        assert_eq!(updated.data["clean"], json!(7));
+        assert_eq!(updated.data["issued"], json!(7));
+        assert_eq!(updated.data["fresh"], json!(0));
+        assert!(plan.stock_effect.is_none());
+        assert_eq!(plan.linen_pool, Some(pool(0, 16, 16)));
+    }
+
+    #[test]
+    fn linen_receive_adds_fresh_without_stock() {
+        let facts = linen_facts(5, 5, 5);
+        let plan = plan_records(
+            &actor(),
+            &key(),
+            &facts,
+            &linen_command(PmsRecordsOperation::LinenReceive, 3, ""),
+            NOW,
+        )
+        .unwrap();
+        let updated = plan.item.clone().unwrap();
+        assert_eq!(updated.data["clean"], json!(13));
+        assert_eq!(updated.data["issued"], json!(4));
+        assert_eq!(updated.data["laundry"], json!(2));
+        assert_eq!(updated.data["lost"], json!(0));
+        assert_eq!(updated.data["fresh"], json!(8));
+        assert_eq!(updated.version, 4);
+        let movement = plan.new_record.clone().unwrap();
+        assert_eq!(movement.kind, "movement");
+        assert_eq!(movement.data["kind"], json!("linen.receive"));
+        assert!(plan.stock_effect.is_none());
+        let mut expected = pool(8, 5, 5);
+        expected.version = 2;
+        assert_eq!(plan.linen_pool, Some(expected));
+    }
+
+    #[test]
+    fn linen_custody_moves_without_stock_and_keep_pool() {
+        let cases = [
+            (PmsRecordsOperation::LinenReturn, 3, "", (10, 1, 5, 0)),
+            (PmsRecordsOperation::LinenWash, 3, "", (10, 1, 5, 0)),
+            (PmsRecordsOperation::LinenClean, 2, "", (12, 4, 0, 0)),
+            (PmsRecordsOperation::LinenLoss, 1, "weeks", (10, 3, 2, 1)),
+        ];
+        for (operation, quantity, reason, counters) in cases {
+            let facts = linen_facts(5, 5, 5);
+            let plan = plan_records(
+                &actor(),
+                &key(),
+                &facts,
+                &linen_command(operation, quantity, reason),
+                NOW,
+            )
+            .unwrap();
+            let updated = plan.item.clone().unwrap();
+            assert_eq!(updated.data["clean"], json!(counters.0));
+            assert_eq!(updated.data["issued"], json!(counters.1));
+            assert_eq!(updated.data["laundry"], json!(counters.2));
+            assert_eq!(updated.data["lost"], json!(counters.3));
+            assert_eq!(updated.data["fresh"], json!(5));
+            assert_eq!(updated.version, 4);
+            let movement = plan.new_record.clone().unwrap();
+            assert_eq!(movement.data["kind"], json!(operation.as_str()));
+            assert!(plan.stock_effect.is_none());
+            assert_eq!(plan.linen_pool, Some(pool(5, 5, 5)));
+        }
+    }
+
+    #[test]
+    fn linen_pool_missing_or_inconsistent_facts_fail() {
+        let mut facts = PmsRecordsFacts::empty(property());
+        facts.item = Some(item("linen"));
+        let error = plan_records(
+            &actor(),
+            &key(),
+            &facts,
+            &linen_command(PmsRecordsOperation::LinenReceive, 1, ""),
+            NOW,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_RECORDS_RECORD_INVALID");
+        let facts = linen_facts(11, 5, 5);
+        let error = plan_records(
+            &actor(),
+            &key(),
+            &facts,
+            &linen_command(PmsRecordsOperation::LinenIssue, 1, ""),
+            NOW,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_RECORDS_RECORD_INVALID");
     }
 
     #[test]
@@ -1191,10 +1436,11 @@ mod tests {
         let stock = plan.stock_effect.unwrap();
         assert_eq!(stock.quantity_milli, -2000);
         assert_eq!(stock.product_id, "prod-1");
-        assert!(plan
-            .source_key
-            .unwrap()
-            .starts_with("minibar:pms-movement-"));
+        assert!(
+            plan.source_key
+                .unwrap()
+                .starts_with("minibar:pms-movement-")
+        );
     }
 
     #[test]

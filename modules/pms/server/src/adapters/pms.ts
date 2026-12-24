@@ -27,7 +27,7 @@ import { type PmsReadSelection } from "@erpx/pms-ui/lib/pms-read-selection";
 import { isTransactionalSqlDatabase, type SqlDatabase, type TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { Kind } from "@erpx/pms-server/domain/pms-model";
-import { createPmsApplication, type PmsUnit, type PropertyRow, type TransferRequestRow, type ChargeCorrectionRow } from "@erpx/pms-server/application/pms";
+import { createPmsApplication, type LinenPoolRow, type PmsUnit, type PropertyRow, type TransferRequestRow, type ChargeCorrectionRow } from "@erpx/pms-server/application/pms";
 import type { LaneActor } from "./native-lane-20/client";
 import { pmsOperationalWork } from "@erpx/pms-server/public/pms/home";
 import { pmsIdentityAccessFacts } from "@erpx/identity-access-server/public/pms-command-facts";
@@ -176,6 +176,11 @@ function unit(db: SqlDatabase, companyId = '', actor: LaneActor = {}): PmsUnit<W
             date: string;
         }) => nativePmsReadFirst('pms_rd_command_inventory_ledger',[facts.warehouseId, facts.productId, facts.date],db),
         updateCommerceStock: facts => commerce.updateCommerceStock(facts),
+        lockLinenPool: async facts => {
+            await nativePmsLockFirst<{ item_id: string }>('pms_lock_linen_pool_insert', [facts.itemId, facts.propertyId, facts.legacy, facts.legacy], db);
+            return nativePmsLockFirst<LinenPoolRow>('pms_lock_linen_pool', [facts.itemId, facts.propertyId], db);
+        },
+        updateLinenPool: async facts => nativePmsLockFirst<{ item_id: string }>('pms_lock_linen_pool_update', [facts.fresh, facts.deducted, facts.version, facts.now, facts.itemId, facts.propertyId, facts.version - 1, facts.expectedFresh, facts.expectedDeducted, facts.expectedLegacy], db).then(row => row !== null),
         insertPmsStockMoves: (facts: {
             id: string;
             id2: string;
