@@ -172,7 +172,7 @@ impl<T: Transport + Send + Sync> RolePort for HttpRolePort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(fail(reply.status, &reply.body));
         }
-        parse_list(&reply.body)
+        parse_list(&reply.body, &self.company)
     }
 
     fn select(&self, id: &str, version: i64, revision: i64) -> Result<Selected, RoleError> {
@@ -277,7 +277,47 @@ fn stamp_options(options: Vec<RoleOption>) -> Vec<RoleOption> {
     kept
 }
 
-fn parse_list(body: &str) -> Result<RoleList, RoleError> {
+fn href_branch(href: &str) -> Option<String> {
+    let path = href.split(['?', '#']).next().unwrap_or(href);
+    let mut segments = path.split('/');
+    while let Some(segment) = segments.next() {
+        if segment == "branches" {
+            return segments
+                .next()
+                .map(|segment| pct_decode(segment).unwrap_or_default());
+        }
+    }
+    None
+}
+
+fn branch_matches(href: &str, want: Option<&str>) -> bool {
+    match href_branch(href) {
+        None => true,
+        Some(segment) if segment.is_empty() => false,
+        Some(segment) => want == Some(segment.as_str()),
+    }
+}
+
+fn option_company_ok(row: &Value, company: &str) -> bool {
+    match row.get("companyId") {
+        None => true,
+        Some(Value::String(value)) => value == company,
+        Some(_) => false,
+    }
+}
+
+fn option_branch_ok(row: &Value, href: &str) -> bool {
+    match row.get("branchSlug") {
+        None => href_branch(href).is_none(),
+        Some(Value::Null) => href_branch(href).is_none(),
+        Some(Value::String(slug)) if !slug.is_empty() => {
+            href_branch(href).as_deref() == Some(slug.as_str())
+        }
+        Some(_) => false,
+    }
+}
+
+fn parse_list(body: &str, company: &str) -> Result<RoleList, RoleError> {
     let data = data_of(body)?;
     let mut options = Vec::new();
     if let Some(rows) = data.get("options").and_then(Value::as_array) {
@@ -286,11 +326,15 @@ fn parse_list(body: &str) -> Result<RoleList, RoleError> {
             if id.is_empty() {
                 continue;
             }
+            let href = text_of(row, "href");
+            if !option_company_ok(row, company) || !option_branch_ok(row, &href) {
+                continue;
+            }
             options.push(RoleOption {
                 id,
                 version: row.get("version").and_then(Value::as_i64).unwrap_or(0),
                 label: text_of(row, "label"),
-                href: text_of(row, "href"),
+                href,
             });
         }
     }
@@ -311,6 +355,7 @@ fn parse_list(body: &str) -> Result<RoleList, RoleError> {
     };
     if list.selected.is_some() {
         let kept = list.valid
+            && list.company == company
             && company_ok(&list.company)
             && list.options.iter().any(|option| {
                 Some(option.id.as_str()) == list.selected.as_deref()
@@ -344,6 +389,9 @@ fn parse_selected(body: &str, expected: &str, company: &str) -> Result<Selected,
     let href = text_of(&data, "href");
     if !erpx_ui::safe_nav_href(&href) || param_denied(&href) {
         return Err(RoleError::Malformed("selected href is unsafe".into()));
+    }
+    if data.get("branchSlug").is_some() && !option_branch_ok(&data, &href) {
+        return Err(RoleError::Malformed("selected branch mismatch".into()));
     }
     Ok(Selected {
         id,
@@ -396,6 +444,10 @@ fn fully_decoded(value: &str) -> Option<String> {
 
 fn launch_slug(next: &str) -> Option<String> {
     let path = next.split(['?', '#']).next().unwrap_or(next);
+    let path = match path.strip_prefix("/dom") {
+        Some(rest) if rest.starts_with('/') => rest,
+        _ => path,
+    };
     let mut segments = path.split('/');
     if segments.next() != Some("") || segments.next() != Some("holdings") {
         return None;
@@ -511,6 +563,10 @@ fn loop_path(value: &str) -> bool {
 
 fn scope_ok(next: &str) -> bool {
     let path = next.split(['?', '#']).next().unwrap_or(next);
+    let path = match path.strip_prefix("/dom") {
+        Some(rest) if rest.starts_with('/') => rest,
+        _ => path,
+    };
     let mut segments = path.split('/');
     if segments.next() != Some("") || segments.next() != Some("holdings") {
         return false;
@@ -563,6 +619,10 @@ fn target_ok(value: &str) -> bool {
         return false;
     }
     let path = value.split(['?', '#']).next().unwrap_or(value);
+    let path = match path.strip_prefix("/dom") {
+        Some(rest) if rest.starts_with('/') => rest,
+        _ => path,
+    };
     if path.contains('\\') {
         return false;
     }
@@ -647,9 +707,88 @@ fn nested_home_ok(home: &str, value: &str, depth: usize) -> bool {
         .all(|(_, inner)| home_covers(home, inner) && nested_home_ok(home, inner, depth - 1))
 }
 
-fn safe_next(next: &str) -> Option<String> {
+fn seg_ok(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && segment != "."
+        && segment != ".."
+        && !segment
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | '?' | '#'))
+}
+
+fn wrapper_next(value: &str) -> Option<String> {
+    let path = value.split(['?', '#']).next().unwrap_or(value);
+    let segments: Option<Vec<String>> = path.split('/').map(fully_decoded).collect();
+    let segments = segments?;
+    let scoped = match segments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["", "launch"] | ["", "choose-work-role"] => true,
+        ["", "holdings", slug, "launch"] | ["", "holdings", slug, "choose-work-role"] => {
+            slug_ok(slug)
+        }
+        ["", "holdings", slug, "branches", branch, "launch"] => {
+            slug_ok(slug) && seg_ok(branch)
+        }
+        ["", "holdings", slug, "departments", dept, "launch"] => slug_ok(slug) && seg_ok(dept),
+        ["", "holdings", slug, "branches", branch, "departments", dept, "launch"] => {
+            slug_ok(slug) && seg_ok(branch) && seg_ok(dept)
+        }
+        ["", "dom", "launch"] | ["", "dom", "choose-work-role"] => true,
+        ["", "dom", "holdings", slug, "launch"] | ["", "dom", "holdings", slug, "choose-work-role"] => {
+            slug_ok(slug)
+        }
+        ["", "dom", "holdings", slug, "branches", branch, "launch"] => {
+            slug_ok(slug) && seg_ok(branch)
+        }
+        ["", "dom", "holdings", slug, "departments", dept, "launch"] => {
+            slug_ok(slug) && seg_ok(dept)
+        }
+        ["", "dom", "holdings", slug, "branches", branch, "departments", dept, "launch"] => {
+            slug_ok(slug) && seg_ok(branch) && seg_ok(dept)
+        }
+        _ => false,
+    };
+    if !scoped {
+        return None;
+    }
+    let mut company: Option<String> = None;
+    let mut inner: Option<String> = None;
+    for (key, pair_value) in next_pairs(value) {
+        match key.as_str() {
+            "companyid" => {
+                if company.is_some() {
+                    return None;
+                }
+                company = Some(pair_value);
+            }
+            "next" => {
+                if inner.is_some() {
+                    return None;
+                }
+                inner = Some(pair_value);
+            }
+            _ => {}
+        }
+    }
+    if !company_ok(company.as_deref()?) {
+        return None;
+    }
+    inner
+}
+
+fn unwrapped(next: &str, depth: usize) -> Option<String> {
     if next_ok(next, 4) {
         return Some(next.to_owned());
+    }
+    if depth == 0 {
+        return None;
+    }
+    unwrapped(&wrapper_next(next)?, depth - 1)
+}
+
+fn safe_next(next: &str) -> Option<String> {
+    if let Some(value) = unwrapped(next, 4) {
+        return Some(value);
     }
     let slug = launch_slug(next)?;
     if !slug_ok(&slug) {
@@ -756,14 +895,44 @@ pub fn roles_revoked(list: &RoleList, company: &str) -> bool {
         || list.company != company
 }
 
-pub fn visible_options(list: &RoleList, company: &str) -> Vec<RoleOption> {
+fn scoped_options(
+    list: &RoleList,
+    company: &str,
+    branch: Option<Option<&str>>,
+) -> Vec<RoleOption> {
     if roles_revoked(list, company) {
         return Vec::new();
     }
     stamp_options(list.options.clone())
         .into_iter()
         .filter(|option| option_ok(option))
+        .filter(|option| match branch {
+            None => true,
+            Some(want) => branch_matches(&option.href, want),
+        })
         .collect()
+}
+
+pub fn visible_options(list: &RoleList, company: &str) -> Vec<RoleOption> {
+    scoped_options(list, company, None)
+}
+
+pub fn visible_options_in_scope(
+    list: &RoleList,
+    company: &str,
+    branch: Option<&str>,
+) -> Vec<RoleOption> {
+    scoped_options(list, company, Some(branch))
+}
+
+fn pick_in(
+    options: &[RoleOption],
+    pick: Option<&RoleOption>,
+) -> bool {
+    let Some(pick) = pick else {
+        return false;
+    };
+    options.iter().any(|option| option == pick)
 }
 
 pub fn pick_still_valid(
@@ -771,19 +940,35 @@ pub fn pick_still_valid(
     company: &str,
     pick: Option<&RoleOption>,
 ) -> bool {
-    let Some(pick) = pick else {
-        return false;
-    };
-    visible_options(list, company)
-        .iter()
-        .any(|option| option == pick)
+    pick_in(&visible_options(list, company), pick)
+}
+
+pub fn pick_still_valid_in_scope(
+    list: &RoleList,
+    company: &str,
+    branch: Option<&str>,
+    pick: Option<&RoleOption>,
+) -> bool {
+    pick_in(&visible_options_in_scope(list, company, branch), pick)
+}
+
+fn current_in(options: Vec<RoleOption>, list: &RoleList) -> Option<RoleOption> {
+    let selected = list.selected.as_deref()?;
+    options
+        .into_iter()
+        .find(|option| option.id == selected && option.version == list.selected_version)
 }
 
 pub fn current_option(list: &RoleList, company: &str) -> Option<RoleOption> {
-    let selected = list.selected.as_deref()?;
-    visible_options(list, company)
-        .into_iter()
-        .find(|option| option.id == selected && option.version == list.selected_version)
+    current_in(visible_options(list, company), list)
+}
+
+pub fn current_option_in_scope(
+    list: &RoleList,
+    company: &str,
+    branch: Option<&str>,
+) -> Option<RoleOption> {
+    current_in(visible_options_in_scope(list, company, branch), list)
 }
 
 pub fn is_current(list: &RoleList, company: &str, option: &RoleOption) -> bool {
@@ -792,6 +977,14 @@ pub fn is_current(list: &RoleList, company: &str, option: &RoleOption) -> bool {
 
 pub fn selected_still_valid(list: &RoleList, company: &str) -> bool {
     current_option(list, company).is_some()
+}
+
+pub fn selected_still_valid_in_scope(
+    list: &RoleList,
+    company: &str,
+    branch: Option<&str>,
+) -> bool {
+    current_option_in_scope(list, company, branch).is_some()
 }
 
 fn inner_ok(path: &str) -> bool {
@@ -842,10 +1035,10 @@ pub fn go(path: &str) -> bool {
 mod tests {
     use super::{
         HttpRolePort, RoleError, RoleList, RoleOption, RolePort, Selected, current_option,
-        go_target_ok, is_current, landing_path, launch_path, pick_still_valid, reentry_path,
-        role_query,
-        roles_revoked,
-        selected_still_valid, visible_options,
+        current_option_in_scope, go_target_ok, is_current, landing_path, launch_path,
+        pick_still_valid, pick_still_valid_in_scope, reentry_path, role_query, roles_revoked,
+        selected_still_valid, selected_still_valid_in_scope, visible_options,
+        visible_options_in_scope,
     };
     use erpx_client::{Transport, TransportResponse};
     use std::sync::{Arc, Mutex};
@@ -1120,7 +1313,7 @@ mod tests {
                 "co-acme",
                 "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
             ),
-            "/launch?companyId=co-acme&next=%2F"
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
         );
         assert_eq!(
             launch_path("co-acme", "/holdings/acme/branches/main/departments/eng/home?x=1"),
@@ -1149,11 +1342,22 @@ mod tests {
             "/holdings/",
             "/holdings/main%2Fevil/home",
             "/holdings/../home",
-            "/launch?companyId=co1&next=%2Fholdings%2Facme%2Fhome",
-            "/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fhome",
+            "/launch?companyId=co1&next=%2F",
+            "/launch?next=%2Fholdings%2Facme%2Fhome",
             "/",
         ] {
             assert_eq!(reentry_path("co1", next), None, "{next}");
+        }
+        for wrapped in [
+            "/launch?companyId=co1&next=%2Fholdings%2Facme%2Fhome",
+            "/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fhome",
+            "/holdings/acme/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fhome",
+        ] {
+            assert_eq!(
+                reentry_path("co1", wrapped).as_deref(),
+                Some("/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fhome&notice=access-changed"),
+                "{wrapped}"
+            );
         }
     }
 
@@ -1305,6 +1509,38 @@ mod tests {
     }
 
     #[test]
+    fn select_rejects_branch_mismatched_selected_href() {
+        for (slug, href) in [
+            (r#""branchSlug":"new-york","#, "/holdings/acme/branches/bangkok/home"),
+            (r#""branchSlug":null,"#, "/holdings/acme/branches/bangkok/home"),
+            (r#""branchSlug":"bangkok","#, "/holdings/acme/home"),
+            ("\"branchSlug\":\"\",", "/holdings/acme/home"),
+            (r#""branchSlug":7,"#, "/holdings/acme/home"),
+        ] {
+            let body = format!(
+                r#"{{"data":{{"assignmentId":"as-2","revision":8,"href":"{href}","companyId":"co-acme",{slug}"appliesToWorkspace":true}}}}"#
+            );
+            let (port, _) = port(Fake::reply(200, &body));
+            assert!(
+                matches!(port.select("as-2", 1, 7), Err(RoleError::Malformed(_))),
+                "{slug} {href}"
+            );
+        }
+        for (slug, href) in [
+            (r#""branchSlug":"bangkok","#, "/holdings/acme/branches/bangkok/home"),
+            (r#""branchSlug":null,"#, "/holdings/acme/home"),
+            ("", "/holdings/acme/branches/bangkok/home"),
+            ("", "/holdings/acme/home"),
+        ] {
+            let body = format!(
+                r#"{{"data":{{"assignmentId":"as-2","revision":8,"href":"{href}","companyId":"co-acme",{slug}"appliesToWorkspace":true}}}}"#
+            );
+            let (port, _) = port(Fake::reply(200, &body));
+            assert_eq!(port.select("as-2", 1, 7).expect("valid selected").href, href);
+        }
+    }
+
+    #[test]
     fn roles_revoked_fails_closed_on_empty_company() {
         let rows = || vec![option("as-1", 2, "/holdings/acme/home")];
         assert!(!roles_revoked(&list(true, "co-acme", rows()), "co-acme"));
@@ -1409,7 +1645,7 @@ mod tests {
     fn same_label_other_branch_alias_does_not_satisfy_exact_pick_or_selected() {
         let (p, _) = port(Fake::reply(
             200,
-            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-2","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-2","version":2,"label":"Manager","href":"/holdings/acme/branches/new-york/home"},{"id":"as-3","version":2,"label":"Manager","href":"/holdings/acme/branches/bangkok/departments/operations/home"}]}}"#,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-2","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-2","version":2,"label":"Manager","branchSlug":"new-york","href":"/holdings/acme/branches/new-york/home"},{"id":"as-3","version":2,"label":"Manager","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/departments/operations/home"}]}}"#,
         ));
         let list = p.list().expect("list");
         assert_eq!(visible_options(&list, "co-acme").len(), 3);
@@ -1461,7 +1697,7 @@ mod tests {
         assert_eq!(current_option(&alias_only, "co-acme"), None);
         let (port, _) = port(Fake::reply(
             200,
-            r#"{"data":{"valid":true,"revision":10,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","href":"/holdings/acme/home"},{"id":"as-1","version":3,"label":"Manager","href":"/holdings/acme/branches/bangkok/home"}]}}"#,
+            r#"{"data":{"valid":true,"revision":10,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-1","version":3,"label":"Manager","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"}]}}"#,
         ));
         let versions = port.list().expect("versions");
         assert_eq!(versions.options.len(), 2);
@@ -1627,7 +1863,7 @@ mod tests {
     fn duplicate_and_unstamped_options_never_become_visible() {
         let (port, _) = port(Fake::reply(
             200,
-            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","href":"/holdings/acme/home"},{"id":"as-1","version":2,"label":"Alias","href":"/holdings/acme/branches/other/home"},{"id":"as-3","version":0,"label":"Unstamped","href":"/holdings/acme/home"}]}}"#,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-1","version":2,"label":"Alias","branchSlug":"other","href":"/holdings/acme/branches/other/home"},{"id":"as-3","version":0,"label":"Unstamped","branchSlug":null,"href":"/holdings/acme/home"}]}}"#,
         ));
         let list = port.list().expect("list");
         assert_eq!(list.options.len(), 1);
@@ -1667,7 +1903,7 @@ mod tests {
         assert!(is_current(&exact, "co-acme", &bangkok));
         let (port, _) = port(Fake::reply(
             200,
-            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-1","version":2,"label":"Manager","href":"/holdings/acme/branches/new-york/home"}]}}"#,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-1","version":2,"label":"Manager","branchSlug":"new-york","href":"/holdings/acme/branches/new-york/home"}]}}"#,
         ));
         let refreshed = port.list().expect("list");
         assert!(refreshed.options.is_empty());
@@ -1773,5 +2009,205 @@ mod tests {
         ] {
             assert!(!go_target_ok(path), "{path}");
         }
+    }
+
+    #[test]
+    fn refreshed_list_drops_foreign_company_and_branch_mismatched_options() {
+        let (acme_port, _) = port(Fake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","companyId":"co-other","branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-2","version":2,"label":"Manager","companyId":"co-acme","branchSlug":"new-york","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-3","version":2,"label":"Manager","companyId":"co-acme","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"}]}}"#,
+        ));
+        let list = acme_port.list().expect("list");
+        assert_eq!(
+            list.options.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["as-3"]
+        );
+        assert_eq!(list.selected, None);
+        assert_eq!(list.selected_version, 0);
+        assert_eq!(current_option(&list, "co-acme"), None);
+        let foreign_pick = option("as-1", 2, "/holdings/acme/home");
+        assert!(!pick_still_valid(&list, "co-acme", Some(&foreign_pick)));
+        let moved_pick =
+            option("as-2", 2, "/holdings/acme/branches/bangkok/home");
+        assert!(!pick_still_valid(&list, "co-acme", Some(&moved_pick)));
+        let (foreign_port, _) = port(Fake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-3","assignmentVersion":2,"companyId":"co-other","options":[{"id":"as-3","version":2,"label":"Manager","companyId":"co-acme","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"}]}}"#,
+        ));
+        let foreign = foreign_port.list().expect("list");
+        assert_eq!(foreign.selected, None);
+        assert_eq!(foreign.selected_version, 0);
+        assert!(roles_revoked(&foreign, "co-acme"));
+        assert_eq!(current_option(&foreign, "co-acme"), None);
+    }
+
+    #[test]
+    fn branch_scoped_option_without_branch_slug_fails_closed() {
+        let (port, _) = port(Fake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":9,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-2","version":2,"label":"Manager","branchSlug":"bangkok","href":"/holdings/acme/branches/bangkok/home"},{"id":"as-3","version":2,"label":"Manager","href":"/holdings/acme/home"},{"id":"as-4","version":2,"label":"Manager","branchSlug":null,"href":"/holdings/acme/home"},{"id":"as-5","version":2,"label":"Manager","branchSlug":null,"href":"/holdings/acme/branches/bangkok/home"}]}}"#,
+        ));
+        let list = port.list().expect("list");
+        assert_eq!(
+            list.options.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["as-2", "as-3", "as-4"]
+        );
+        assert_eq!(list.selected, None);
+        assert_eq!(list.selected_version, 0);
+        assert_eq!(current_option(&list, "co-acme"), None);
+        let forged = labelled("as-1", 2, "Manager", "/holdings/acme/branches/bangkok/home");
+        assert!(!pick_still_valid_in_scope(
+            &list,
+            "co-acme",
+            Some("bangkok"),
+            Some(&forged)
+        ));
+        let legacy = labelled("as-3", 2, "Manager", "/holdings/acme/home");
+        assert!(pick_still_valid(&list, "co-acme", Some(&legacy)));
+        let unscoped = labelled("as-4", 2, "Manager", "/holdings/acme/home");
+        assert!(pick_still_valid_in_scope(
+            &list,
+            "co-acme",
+            Some("bangkok"),
+            Some(&unscoped)
+        ));
+    }
+
+    #[test]
+    fn branch_scoped_refresh_revokes_pick_from_other_branch_window() {
+        let bangkok = option("as-1", 2, "/holdings/acme/branches/bangkok/home");
+        let holding = option("as-3", 1, "/holdings/acme/home");
+        let refreshed = selected_list(
+            "co-acme",
+            "as-1",
+            2,
+            vec![bangkok.clone(), holding.clone()],
+        );
+        assert!(pick_still_valid(&refreshed, "co-acme", Some(&bangkok)));
+        assert!(pick_still_valid_in_scope(
+            &refreshed,
+            "co-acme",
+            Some("bangkok"),
+            Some(&bangkok)
+        ));
+        assert!(!pick_still_valid_in_scope(
+            &refreshed,
+            "co-acme",
+            Some("new-york"),
+            Some(&bangkok)
+        ));
+        assert!(!pick_still_valid_in_scope(
+            &refreshed,
+            "co-acme",
+            None,
+            Some(&bangkok)
+        ));
+        assert!(pick_still_valid_in_scope(
+            &refreshed,
+            "co-acme",
+            Some("new-york"),
+            Some(&holding)
+        ));
+        assert!(selected_still_valid_in_scope(
+            &refreshed,
+            "co-acme",
+            Some("bangkok")
+        ));
+        assert!(!selected_still_valid_in_scope(
+            &refreshed,
+            "co-acme",
+            Some("new-york")
+        ));
+        assert_eq!(
+            current_option_in_scope(&refreshed, "co-acme", Some("new-york")),
+            None
+        );
+        assert_eq!(
+            visible_options_in_scope(&refreshed, "co-acme", Some("new-york")),
+            vec![holding]
+        );
+        assert!(visible_options_in_scope(&refreshed, "co-acme", None)
+            .iter()
+            .all(|row| row.id == "as-3"));
+    }
+
+    #[test]
+    fn wrappers_retain_validated_record_destination_through_role_reselection() {
+        let assets_launch = "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Fassets%252Fregister%252Fast-1%252Foverview%26notice%3Daccess-changed";
+        let assets_record = "/holdings/acme/services/assets/register/ast-1/overview";
+        assert_eq!(
+            launch_path("co-acme", assets_launch),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%2Foverview"
+        );
+        let reentry = reentry_path("co-acme", assets_launch).expect("reentry");
+        assert_eq!(
+            reentry,
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%2Foverview&notice=access-changed"
+        );
+        let entry = role_query(&reentry).expect("role entry");
+        assert_eq!(entry.next, assets_record);
+        assert!(entry.changed);
+        assert_eq!(
+            role_query("companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Fassets%252Fregister%252Fast-1%252Foverview")
+                .expect("choose wrapped")
+                .next,
+            assets_record
+        );
+        assert_eq!(
+            landing_path("co-acme", assets_launch, "/holdings/acme/home"),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Fassets%2Fregister%2Fast-1%2Foverview"
+        );
+        assert_eq!(
+            landing_path(
+                "co-acme",
+                assets_launch,
+                "/holdings/acme/branches/bangkok/home"
+            ),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fbangkok%2Fhome"
+        );
+        let sales_launch = "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fcustomers-sales%252Fsales";
+        assert_eq!(
+            launch_path("co-acme", sales_launch),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers-sales%2Fsales"
+        );
+        assert_eq!(
+            launch_path(
+                "co-other",
+                "/holdings/acme/branches/main/launch?companyId=co-other&next=%2Fholdings%2Facme%2Fknowledge%2Flearning%2Frecords%2Flearning_course%2Fc1"
+            ),
+            "/launch?companyId=co-other&next=%2Fholdings%2Facme%2Fknowledge%2Flearning%2Frecords%2Flearning_course%2Fc1"
+        );
+    }
+
+    #[test]
+    fn wrappers_fail_closed_without_bound_validated_inner() {
+        let root = "/launch?companyId=co-acme&next=%2F";
+        let home = "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome";
+        for wrapped in [
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%25252Fholdings%25252Facme%25252Fservices%25252Fassets%25252Fregister%25252Fast-1",
+            "/launch?next=%2Fholdings%2Facme%2Fhome",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&next=%2Fholdings%2Facme%2Fhome",
+            "/launch?companyId=co-acme&companyId=co-acme&next=%2Fholdings%2Facme%2Fhome",
+            "/launch?companyId=co-acme&next=https%3A%2F%2Fevil.example%2Fhome",
+            "/launch?companyId=co-acme&next=%2F%2Fevil.example%2Fhome",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome%3Ftoken%3Dsecret",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Flaunch",
+        ] {
+            assert_eq!(launch_path("co-acme", wrapped), root, "{wrapped}");
+        }
+        assert_eq!(
+            launch_path(
+                "co-acme",
+                "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fchoose-work-role%3FcompanyId%3Dco-acme%26next%3D%252Fholdings%252Facme%252Fservices%252Fassets%252Fregister%252Fast-1"
+            ),
+            root
+        );
+        assert_eq!(
+            launch_path(
+                "co-acme",
+                "/holdings/acme/branches/main%2Fevil/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
+            ),
+            home
+        );
     }
 }

@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use crate::role_choice::{
     CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go, is_current,
-    launch_path, pick_still_valid, roles_revoked, visible_options,
+    landing_path, pick_still_valid, roles_revoked, visible_options,
 };
 use crate::select::{Gate, gate};
 use crate::workspace_choice::{
-    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, PreviewRole, direct_open_for, go_to, live_scope,
-    open_path, recovery_choices, visible_choices,
+    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, PreviewRole, choice_ui_key, direct_open_for,
+    go_to, live_scope, open_path, recovery_choices, visible_choices,
 };
 use dioxus::prelude::*;
 use erpx_apps_product_ui::screens::error_line;
@@ -253,6 +253,7 @@ fn clean_id(text: &str) -> Option<String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
+    Posts,
     Post(String),
     PostActions(String),
     PostComments(String),
@@ -339,6 +340,29 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let holding_parts: Vec<&str> = path.split('/').collect();
+    if holding_parts.get(1) == Some(&"holdings") && holding_parts.get(3) == Some(&"posts") {
+        if !erpx_ui::valid_return_path(&raw) || !erpx_ui::safe_nav_href(&raw) {
+            return Entry::Unavailable;
+        }
+        if authority_param_present(&raw) {
+            return Entry::Unavailable;
+        }
+        if holding_parts[2].is_empty() || holding_parts[2] != slug {
+            return Entry::Unavailable;
+        }
+        if holding_parts.len() == 4 || (holding_parts.len() == 5 && holding_parts[4].is_empty()) {
+            return Entry::Link(Link::Posts);
+        }
+        if holding_parts.len() != 5 {
+            return Entry::Unavailable;
+        }
+        let id = holding_parts[4];
+        if id.trim() != id || !id_ok(id) {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Post(id.to_owned()));
+    }
     if !path.starts_with("/apps/") {
         return Entry::Nav;
     }
@@ -390,6 +414,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
 
 fn link_screen(link: &Link) -> Screen {
     match link {
+        Link::Posts => Screen::Posts,
         Link::Post(_) => Screen::Post,
         Link::PostActions(_) => Screen::PostActions,
         Link::PostComments(_) => Screen::PostComments,
@@ -767,6 +792,41 @@ fn preview_role_key(role: &PreviewRole) -> String {
     format!("{}\u{1f}{}", role.id, role.version)
 }
 
+fn role_scope_key(context: &erpx_client::Context) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        context.company(),
+        context.assignment(),
+        context.revision(),
+        context.assignment_version(),
+        context.branch().unwrap_or_default(),
+        context.department().unwrap_or_default(),
+        context.module().unwrap_or_default(),
+        context.destination().unwrap_or_default(),
+    )
+}
+
+fn pick_current(
+    pick: &Option<RoleOption>,
+    picked: &RoleOption,
+    revision: i64,
+    stamped: i64,
+) -> bool {
+    revision == stamped && pick.as_ref() == Some(picked)
+}
+
+fn live_done(
+    done: &Option<(String, RoleOption, RoleWrap, String, String, String)>,
+    company: &str,
+    pick: Option<&RoleOption>,
+    port: &RoleWrap,
+    next: &str,
+) -> Option<(String, String)> {
+    let (done_company, done_pick, done_port, done_next, path, href) = done.as_ref()?;
+    (done_company == company && pick == Some(done_pick) && done_port == port && done_next == next)
+        .then(|| (path.clone(), href.clone()))
+}
+
 #[component]
 fn RoleChoiceView(
     port: RoleWrap,
@@ -871,8 +931,9 @@ fn RoleConfirmView(
     mut screen: Signal<Screen>,
 ) -> Element {
     let mut failure = use_signal(String::new);
-    let mut done = use_signal(|| None::<(String, String)>);
+    let mut done = use_signal(|| None::<(String, RoleOption, RoleWrap, String, String, String)>);
     let chosen = pick.read().clone();
+    let done_now = live_done(&done.read().clone(), &company, chosen.as_ref(), &port, &next);
     rsx! {
         div { class: "app-root",
             section { class: "app-card", aria_label: "Confirm role",
@@ -892,7 +953,7 @@ fn RoleConfirmView(
                         p { class: "app-muted",
                             "Assignment {option.id} · version {option.version} · revision {revision.read()}"
                         }
-                        if let Some((path, href)) = done.read().clone() {
+                        if let Some((path, href)) = done_now.clone() {
                             p { class: "app-muted", "Role selected." }
                             div { class: "app-scope-row",
                                 a { class: "app-btn", href: "{path}", "Open dashboard" }
@@ -914,20 +975,53 @@ fn RoleConfirmView(
                                             None => return,
                                         };
                                         failure.set(String::new());
-                                        match port.0.select(&picked.id, picked.version, *revision.read()) {
+                                        let stamped = *revision.read();
+                                        match port.0.select(&picked.id, picked.version, stamped) {
                                             Ok(selected) => {
-                                                let path = launch_path(&company, &next);
+                                                if !pick_current(
+                                                    &pick.read().clone(),
+                                                    &picked,
+                                                    *revision.read(),
+                                                    stamped,
+                                                ) {
+                                                    return;
+                                                }
+                                                let path = landing_path(&company, &next, &selected.href);
                                                 go(&path);
-                                                done.set(Some((path, selected.href)));
+                                                done.set(Some((
+                                                    company.clone(),
+                                                    picked.clone(),
+                                                    port.clone(),
+                                                    next.clone(),
+                                                    path,
+                                                    selected.href,
+                                                )));
                                             },
                                             Err(RoleError::Conflict(_)) => {
+                                                if !pick_current(
+                                                    &pick.read().clone(),
+                                                    &picked,
+                                                    *revision.read(),
+                                                    stamped,
+                                                ) {
+                                                    return;
+                                                }
                                                 notice.set(true);
                                                 let next = epoch.read().wrapping_add(1);
                                                 epoch.set(next);
                                                 pick.set(None);
                                                 screen.set(Screen::RoleChoice);
                                             },
-                                            Err(_) => failure.set(FAIL.to_owned()),
+                                            Err(_) => {
+                                                if pick_current(
+                                                    &pick.read().clone(),
+                                                    &picked,
+                                                    *revision.read(),
+                                                    stamped,
+                                                ) {
+                                                    failure.set(FAIL.to_owned());
+                                                }
+                                            },
                                         }
                                     },
                                     "Use this role"
@@ -954,16 +1048,18 @@ fn WorkspaceChoiceRow(
     mut shown: Signal<Option<(String, Result<crate::workspace_choice::Preview, String>)>>,
 ) -> Element {
     let preview_key = choice.key.clone();
+    let ui_key = choice_ui_key(&choice);
+    let click_key = ui_key.clone();
     let preview_port = port.0.clone();
     let opener = choice.clone();
     let branch = choice.branch.clone();
     let mine = shown
         .read()
         .as_ref()
-        .is_some_and(|(key, _)| key == &choice.key);
+        .is_some_and(|(key, _)| key == &ui_key);
     let preview_now = shown.read().clone();
     rsx! {
-        div { key: "{choice.key}", class: "app-scope-row",
+        div { key: "{ui_key}", class: "app-scope-row",
             strong { "{choice.label}" }
             span { class: "app-muted", "{choice.holding} · {choice.company} · {choice.workspace}" }
             if let Some(branch) = &branch {
@@ -976,9 +1072,10 @@ fn WorkspaceChoiceRow(
                 aria_label: "Preview {choice.label}",
                 onclick: move |_| {
                     let key = preview_key.clone();
+                    let shown_key = click_key.clone();
                     match preview_port.preview(&key) {
-                        Ok(preview) => shown.set(Some((key, Ok(preview)))),
-                        Err(error) => shown.set(Some((key, Err(error.to_string())))),
+                        Ok(preview) => shown.set(Some((shown_key, Ok(preview)))),
+                        Err(error) => shown.set(Some((shown_key, Err(error.to_string())))),
                     }
                 },
                 "Preview"
@@ -994,7 +1091,7 @@ fn WorkspaceChoiceRow(
             }
         }
         if mine {
-            div { key: "preview-{choice.key}", class: "app-card",
+            div { key: "preview-{ui_key}", class: "app-card",
                 match preview_now {
                     Some((_, Ok(preview))) => rsx! {
                         p { class: "app-muted", "Preview only — nothing is selected." }
@@ -1060,6 +1157,10 @@ fn WorkspaceChoiceView(
         (Some(Ok(choices)), None) => recovery_choices(choices),
         _ => Vec::new(),
     };
+    let shown_rows: Vec<(String, crate::workspace_choice::WorkspaceChoice)> = shown_choices
+        .iter()
+        .map(|choice| (choice_ui_key(choice), choice.clone()))
+        .collect();
     rsx! {
         div { class: "app-root",
             section { class: "app-card", aria_label: "Choose a workspace",
@@ -1086,8 +1187,8 @@ fn WorkspaceChoiceView(
                         p { class: "app-muted", role: "alert", "No workspace is currently available for this account." }
                     },
                     Some(Ok(_)) => rsx! {
-                        for choice in shown_choices.clone() {
-                            WorkspaceChoiceRow { key: "{choice.key}", choice: choice, port: port.clone(), shown: shown }
+                        for (ui_key, choice) in shown_rows {
+                            WorkspaceChoiceRow { key: "{ui_key}", choice: choice, port: port.clone(), shown: shown }
                         }
                     },
                 }
@@ -1184,17 +1285,210 @@ fn return_to() -> Option<String> {
     }
 }
 
+fn login_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/login")
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn pct_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push(high * 16 + low);
+                    index += 3;
+                }
+                _ => {
+                    out.push(bytes[index]);
+                    index += 1;
+                }
+            }
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_key(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push(high * 16 + low);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(raw: &str, key: &str) -> Option<String> {
+    let query = raw.split('#').next()?.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if decode_key(name) == key {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pct_decode(value));
+        }
+    }
+    found
+}
+
+fn login_next(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return Some(raw.to_owned());
+    }
+    query_param(raw, "next").filter(|value| !value.is_empty())
+}
+
+fn login_expired(raw: Option<&str>) -> Option<bool> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return None;
+    }
+    (query_param(raw, "reason").as_deref() == Some("sign_in")).then_some(true)
+}
+
+fn pct_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn has_credential_param(value: &str) -> bool {
+    let query = match value
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+    {
+        Some((_, query)) => query,
+        None => return false,
+    };
+    query.split('&').any(|pair| {
+        let name = decode_key(pair.split('=').next().unwrap_or(pair));
+        let name = name.trim();
+        ["code", "state", "token", "session_token", "error", "_rsc"]
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
+    })
+}
+
+fn account_login_href(next: Option<String>) -> String {
+    let origin = crate::select::ACCOUNT_ORIGIN;
+    match next.filter(|value| {
+        if !erpx_ui::valid_return_path(value) || has_credential_param(value) {
+            return false;
+        }
+        let decoded = pct_decode(value);
+        let decoded_path = decoded.split(['?', '#']).next().unwrap_or_default();
+        decoded_path != "/login"
+            && !matches!(
+                decoded_path.split('/').nth(1),
+                Some("sso" | "api" | "login" | "product-entry")
+            )
+    }) {
+        Some(next) => format!("{origin}/login?next={}", pct_encode(&next)),
+        None => format!("{origin}/login"),
+    }
+}
+
+fn sign_in_required() -> Element {
+    let front =
+        crate::select::account_origin().and_then(|origin| erpx_ui::live_front_access(&origin));
+    let raw = return_to();
+    let next = login_next(raw.as_deref()).filter(|value| !has_credential_param(value));
+    let expired = login_expired(raw.as_deref());
+    match front {
+        Some(port) => rsx! {
+            div { class: "app-root",
+                erpx_ui::Login {
+                    port: port,
+                    next: next,
+                    forgot_href: None,
+                    verify_href: None,
+                    session_expired: expired,
+                }
+            }
+        },
+        None => {
+            let href = account_login_href(next);
+            rsx! {
+                div { class: "app-root",
+                    section { class: "app-card", aria_label: "Apps sign in required",
+                        h2 { class: "app-h2", "Sign in required" }
+                        p { class: "app-muted", "Sign in and choose a company workspace to open Apps." }
+                        a { class: "app-btn", href: "{href}", "Sign in to Account" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn AppsStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let _seen_route = route_tick;
     let stand = crate::select::stand("APPS");
     let fallback = crate::select::context("APPS");
-    let held = use_signal(|| {
-        crate::select::live_window_context(&stand.base, &stand.slug, &stand.headers)
+    let (held_context, _bound_user, denied) = crate::select::use_bound_context(&stand);
+    let work_memo = use_signal({
+        let base = stand.base.clone();
+        let slug = stand.slug.clone();
+        let headers = stand.headers.clone();
+        move || crate::select::live_window_context(&base, &slug, &headers).1
     });
-    let (held_context, work, denied) = held.read().clone();
-    let work = if denied || held_context.is_none() { None } else { work };
+    let work = if denied || held_context.is_none() {
+        None
+    } else {
+        work_memo.read().clone()
+    };
     let held_user = work.as_ref().and_then(|work| work.user_id().map(str::to_owned));
     let canonical = held_context.clone();
     let fallback = if work.is_some() { fallback } else { None };
@@ -1253,36 +1547,20 @@ pub fn AppsStandalone() -> Element {
         ports_memo.set((Some(scope.clone()), built.0, built.1, built.2));
     }
     let (_, memo_apps, memo_role, memo_choice) = ports_memo.read().clone();
-    let Gate::Open(context) = gate(held_context) else {
-        let front =
-            crate::select::account_origin().and_then(|origin| erpx_ui::live_front_access(&origin));
-        return match front {
-            Some(port) => rsx! {
-                div { class: "app-root",
-                    erpx_ui::Login {
-                        port: port,
-                        next: return_to(),
-                        forgot_href: None,
-                        verify_href: None,
-                        session_expired: None,
-                    }
-                }
-            },
-            None => rsx! {
-                div { class: "app-root",
-                    section { class: "app-card", aria_label: "Apps sign in required",
-                        h2 { class: "app-h2", "Sign in required" }
-                        p { class: "app-muted", "Sign in and choose a company workspace to open Apps." }
-                    }
-                }
-            },
-        };
+    let raw = return_to();
+    let opened = gate(held_context);
+    if login_path(raw.as_deref()) || matches!(opened, Gate::SignInRequired) {
+        return sign_in_required();
+    }
+    let Gate::Open(context) = opened else {
+        return sign_in_required();
     };
     let role_company = context.company().to_owned();
+    let role_scope = role_scope_key(&context);
     let chrome_branch = context.branch().map(str::to_owned);
     let chrome_department = context.department().map(str::to_owned);
     let role_next = return_to()
-        .filter(|next| !authority_param_present(next))
+        .filter(|next| !authority_param_present(next) && !has_credential_param(next))
         .unwrap_or_else(|| "/".to_owned());
     let role_port: Arc<dyn RolePort> = memo_role.expect("memoized role port");
     let choice_port: Arc<dyn ChoicePort> = memo_choice.expect("memoized choice port");
@@ -1304,6 +1582,7 @@ pub fn AppsStandalone() -> Element {
     };
     let slug = stand.slug;
     let linked_screen = match &entry {
+        Entry::Link(Link::Posts) => Screen::Posts,
         Entry::Link(Link::Post(_)) => Screen::Post,
         Entry::Link(Link::PostActions(_)) => Screen::PostActions,
         Entry::Link(Link::PostComments(_)) => Screen::PostComments,
@@ -1386,10 +1665,29 @@ pub fn AppsStandalone() -> Element {
     let role_revision = use_signal(|| 0i64);
     let role_epoch = use_signal(|| 0u64);
     let role_notice = use_signal(|| false);
+    let mut seen_role_scope = use_signal(|| role_scope.clone());
+    let mut clear_pick = role_pick;
+    let mut clear_revision = role_revision;
+    let mut clear_notice = role_notice;
+    let mut bump_epoch = role_epoch;
+    let effect_scope = role_scope.clone();
+    let mut role_scope_effect = use_effect(move || {
+        if *seen_role_scope.read() != effect_scope {
+            seen_role_scope.set(effect_scope.clone());
+            clear_pick.set(None);
+            clear_revision.set(0);
+            clear_notice.set(false);
+            let next = bump_epoch.read().wrapping_add(1);
+            bump_epoch.set(next);
+        }
+    });
+    if seen_role_scope.read().clone() != role_scope {
+        role_scope_effect.mark_dirty();
+    }
     let choice_epoch = use_signal(|| 0u64);
     let mut seen_entry = use_signal(|| entry.clone());
     let effect_entry = entry.clone();
-    use_effect(move || {
+    let mut nav_effect = use_effect(move || {
         let prev = seen_entry.read().clone();
         if prev != effect_entry {
             seen_entry.set(effect_entry.clone());
@@ -1433,11 +1731,15 @@ pub fn AppsStandalone() -> Element {
                         plan_text.set(id.clone());
                         plan_date.set(Some(id));
                     }
+                    Some(Link::Posts) => {}
                     None => {}
                 }
             }
         }
     });
+    if seen_entry.read().clone() != entry {
+        nav_effect.mark_dirty();
+    }
     let shown_tabs = shown_screens(&nav_scope, &nav_grant, &slug, now_ms);
     let active_raw = *screen.read();
     let active = if shown_tabs.contains(&active_raw) {
@@ -1695,12 +1997,12 @@ pub fn AppsStandalone() -> Element {
             }
         },
         Screen::RoleChoice => rsx! {
-            div { key: "{Screen::RoleChoice.key()}",
+            div { key: "{Screen::RoleChoice.key()}-{role_scope}",
                 RoleChoiceView { port: RoleWrap(role_port.clone()), company: role_company.clone(), epoch: role_epoch, notice: role_notice, pick: role_pick, revision: role_revision, screen: screen }
             }
         },
         Screen::RoleConfirm => rsx! {
-            div { key: "{Screen::RoleConfirm.key()}",
+            div { key: "{Screen::RoleConfirm.key()}-{role_scope}",
                 RoleConfirmView { port: RoleWrap(role_port.clone()), company: role_company.clone(), next: role_next.clone(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
             }
         },
@@ -1747,8 +2049,10 @@ pub fn AppsStandalone() -> Element {
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        Entry, Gate, Link, Screen, authority_param_present, clean_id, entry_for, follow, gate, id_ok,
-        live_nav, live_nav_proven, port_scope, preview_role_key, role_key, shown_screens,
+        Entry, Gate, Link, Screen, account_login_href, authority_param_present, clean_id,
+        entry_for, follow, gate, id_ok, link_screen, live_done, live_nav, live_nav_proven,
+        login_expired, login_next, login_path, pick_current, port_scope, preview_role_key,
+        role_key, role_scope_key, shown_screens,
     };
 
     #[test]
@@ -1886,12 +2190,284 @@ mod screen_tests {
         assert!(mount.contains("if work.is_some() { fallback } else { None }"));
         assert!(mount.contains("live_nav_proven(work.as_ref(), nav_context, branch_proven, now_ms)"));
         assert!(!mount.contains("live_nav(None"));
-        assert!(mount.contains("Sign in required"));
-        let login = mount.find("erpx_ui::Login").expect("login");
-        assert!(gate_at < login);
-        assert!(mount.contains("live_front_access"));
-        assert!(mount.contains("account_origin()"));
-        assert!(mount.contains("next: return_to()"));
+        assert!(source.contains("Sign in required"));
+        let login_at = mount.find("login_path(raw.as_deref())").expect("login alias");
+        assert!(login_at < gate_at);
+        assert!(mount.contains("sign_in_required()"));
+        assert!(source.contains("erpx_ui::Login"));
+        assert!(source.contains("live_front_access"));
+        assert!(source.contains("account_origin()"));
+        assert!(source.contains("next: next,"));
+        assert!(source.contains("session_expired: expired,"));
+        assert!(source.contains("login_next(raw.as_deref())"));
+        assert!(source.contains(
+            "login_next(raw.as_deref()).filter(|value| !has_credential_param(value))"
+        ));
+        assert!(source.contains("account_login_href(next)"));
+    }
+
+    #[test]
+    fn login_alias_unwraps_holdings_next_and_marks_session_expired() {
+        assert!(login_path(Some("/login")));
+        assert!(login_path(Some("/login?reason=sign_in")));
+        assert!(login_path(Some("/login?next=%2Fholdings%2Facme%2Fhome#top")));
+        for route in ["/login/", "/loginx", "/LOGIN", "/apps/acme/login", "", "/"] {
+            assert!(!login_path(Some(route)), "{route}");
+        }
+        assert!(!login_path(None));
+        let signed_in = "/login?reason=sign_in&next=%2Fholdings%2Facme%2Fhome";
+        assert_eq!(
+            login_next(Some(signed_in)).as_deref(),
+            Some("/holdings/acme/home")
+        );
+        assert_eq!(login_expired(Some(signed_in)), Some(true));
+        assert_eq!(
+            login_next(Some("/login?next=%2Fapps%2Facme%2Fpost%2Fp1")).as_deref(),
+            Some("/apps/acme/post/p1")
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Fholdings%2Facme%2Fhome%3Ftab%3Dpay")).as_deref(),
+            Some("/holdings/acme/home?tab=pay")
+        );
+        assert_eq!(
+            login_next(Some("/holdings/acme/home")).as_deref(),
+            Some("/holdings/acme/home")
+        );
+        assert_eq!(login_expired(Some("/holdings/acme/home?reason=sign_in")), None);
+        assert_eq!(login_next(Some("/login")), None);
+        assert_eq!(login_next(Some("/login?reason=sign_in")), None);
+        assert_eq!(login_next(Some("/login?next=")), None);
+        assert_eq!(login_next(Some("/login#next=%2Fholdings%2Facme")), None);
+        assert_eq!(
+            login_next(Some("/login?next=%2Fholdings%2Facme&next=%2Flogin")),
+            None
+        );
+        assert_eq!(login_next(None), None);
+        assert_eq!(login_expired(None), None);
+        let evil = login_next(Some("/login?next=https%3A%2F%2Fevil.example%2Flogin"))
+            .expect("decoded next");
+        assert_eq!(evil, "https://evil.example/login");
+        assert!(!erpx_ui::valid_return_path(&evil));
+        let blocked =
+            login_next(Some("/login?next=%2Flogin%3Fnext%3D%252Fholdings%252Facme"))
+                .expect("decoded next");
+        assert_eq!(blocked, "/login?next=%2Fholdings%2Facme");
+        assert_eq!(
+            account_login_href(Some(blocked)),
+            format!("{}/login", crate::select::ACCOUNT_ORIGIN)
+        );
+    }
+
+    #[test]
+    fn account_login_href_carries_only_validated_apps_returns() {
+        let origin = crate::select::ACCOUNT_ORIGIN;
+        assert_eq!(
+            account_login_href(Some("/holdings/acme/home".to_owned())),
+            format!("{origin}/login?next=/holdings/acme/home")
+        );
+        assert_eq!(
+            account_login_href(Some("/apps/acme/post/p1?tab=pay".to_owned())),
+            format!("{origin}/login?next=/apps/acme/post/p1%3Ftab%3Dpay")
+        );
+        assert_eq!(
+            account_login_href(login_next(Some(
+                "/login?next=%2Fholdings%2Facme%2Fhome"
+            ))),
+            format!("{origin}/login?next=/holdings/acme/home")
+        );
+        for rejected in [
+            None,
+            Some(String::new()),
+            Some("https://evil.example/login".to_owned()),
+            Some("//evil.example/login".to_owned()),
+            Some("/login".to_owned()),
+            Some("/login?next=%2Fholdings%2Facme".to_owned()),
+            Some("/login%3Fnext%3D%2Fholdings%2Facme".to_owned()),
+            Some("/sso/authorize".to_owned()),
+            Some("/api/auth/sign-in".to_owned()),
+            Some("/product-entry".to_owned()),
+            Some("/%6cogin".to_owned()),
+            Some("/holdings/acme/home?token=secret".to_owned()),
+            Some("/holdings/acme/home?code=secret".to_owned()),
+            Some("/holdings/acme/home?state=secret".to_owned()),
+            Some("/holdings/acme/home?session_token=secret".to_owned()),
+            Some("/holdings/acme/home?error=secret".to_owned()),
+            Some("/holdings/acme/home?%74oken=secret".to_owned()),
+            Some("/holdings/acme/home?Token=secret".to_owned()),
+            Some("/has space".to_owned()),
+            Some("relative/path".to_owned()),
+        ] {
+            assert_eq!(
+                account_login_href(rejected.clone()),
+                format!("{origin}/login"),
+                "{rejected:?}"
+            );
+        }
+        assert_eq!(
+            account_login_href(Some("/".to_owned())),
+            format!("{origin}/login?next=/")
+        );
+    }
+
+    #[test]
+    fn scope_switch_closes_bound_context_and_revokes_held_work() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let bound = mount
+            .find("crate::select::use_bound_context(&stand)")
+            .expect("bound context");
+        let work_boot = mount
+            .find("crate::select::live_window_context(&base, &slug, &headers).1")
+            .expect("work bootstrap");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        assert_eq!(mount.matches("crate::select::use_bound_context(&stand)").count(), 1);
+        assert!(bound < work_boot && work_boot < gate_at);
+        assert!(!mount.contains("let held = use_signal"));
+        assert!(mount.contains("if denied || held_context.is_none()"));
+        assert!(mount.contains("work_memo.read().clone()"));
+        assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
+                .expect("context");
+        let denied_resolved =
+            crate::select::resolve_context(Some(context.clone()), Some(context), true)
+                .ok()
+                .flatten();
+        assert_eq!(gate(denied_resolved), Gate::SignInRequired);
+    }
+
+    struct UnusedRolePort;
+
+    impl crate::role_choice::RolePort for UnusedRolePort {
+        fn list(&self) -> Result<crate::role_choice::RoleList, crate::role_choice::RoleError> {
+            Err(crate::role_choice::RoleError::Malformed("unused".to_owned()))
+        }
+
+        fn select(
+            &self,
+            _id: &str,
+            _version: i64,
+            _revision: i64,
+        ) -> Result<crate::role_choice::Selected, crate::role_choice::RoleError> {
+            Err(crate::role_choice::RoleError::Malformed("unused".to_owned()))
+        }
+    }
+
+    #[test]
+    fn scope_switch_invalidates_earlier_assignment_completion() {
+        let port = crate::role_choice::RoleWrap(std::sync::Arc::new(UnusedRolePort));
+        let rebuilt = crate::role_choice::RoleWrap(std::sync::Arc::new(UnusedRolePort));
+        let pick = crate::role_choice::RoleOption {
+            id: "as-7".to_owned(),
+            version: 2,
+            label: "Manager".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        let done = Some((
+            "co-acme".to_owned(),
+            pick.clone(),
+            port.clone(),
+            "/".to_owned(),
+            "/launch?companyId=co-acme&next=%2F".to_owned(),
+            pick.href.clone(),
+        ));
+        assert_eq!(
+            live_done(&done, "co-acme", Some(&pick), &port, "/"),
+            Some((
+                "/launch?companyId=co-acme&next=%2F".to_owned(),
+                "/holdings/acme/home".to_owned()
+            ))
+        );
+        assert_eq!(live_done(&done, "co-other", Some(&pick), &port, "/"), None);
+        assert_eq!(live_done(&done, "co-acme", Some(&pick), &port, "/apps/acme"), None);
+        assert_eq!(live_done(&done, "co-acme", Some(&pick), &rebuilt, "/"), None);
+        assert_eq!(live_done(&done, "co-acme", None, &port, "/"), None);
+        let newer = crate::role_choice::RoleOption {
+            version: 3,
+            ..pick.clone()
+        };
+        assert_eq!(live_done(&done, "co-acme", Some(&newer), &port, "/"), None);
+        let source = include_str!("apps.rs");
+        let confirm_at = source.find("fn RoleConfirmView").expect("confirm");
+        let row_at = source.find("fn WorkspaceChoiceRow").expect("row");
+        let confirm = &source[confirm_at..row_at];
+        assert!(
+            confirm.contains("live_done(&done.read().clone(), &company, chosen.as_ref(), &port, &next)")
+        );
+        assert!(!confirm.contains("if let Some((path, href)) = done.read().clone()"));
+    }
+
+    #[test]
+    fn role_scope_switch_remounts_views_and_stale_cas_completion_is_dropped() {
+        let base =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
+                .expect("context");
+        assert_eq!(role_scope_key(&base), role_scope_key(&base));
+        for changed in [
+            erpx_client::Context::new("co-other", "as-7", 4, 2, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-9", 4, 2, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 5, 2, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 3, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("north".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+        ] {
+            assert_ne!(role_scope_key(&base), role_scope_key(&changed));
+        }
+        let picked = crate::role_choice::RoleOption {
+            id: "as-7".to_owned(),
+            version: 2,
+            label: "Manager".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        assert!(pick_current(&Some(picked.clone()), &picked, 7, 7));
+        assert!(!pick_current(&None, &picked, 7, 7));
+        assert!(!pick_current(&Some(picked.clone()), &picked, 8, 7));
+        let newer = crate::role_choice::RoleOption {
+            version: 3,
+            ..picked.clone()
+        };
+        assert!(!pick_current(&Some(newer), &picked, 7, 7));
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let role_scope = role_scope_key(&context);"));
+        assert!(mount.contains("{Screen::RoleChoice.key()}-{role_scope}"));
+        assert!(mount.contains("{Screen::RoleConfirm.key()}-{role_scope}"));
+        let reset_at = mount.find("seen_role_scope").expect("scope reset");
+        let reset_end = mount.find("let choice_epoch").expect("choice epoch");
+        let reset = &mount[reset_at..reset_end];
+        assert!(reset.contains("clear_pick.set(None)"));
+        assert!(reset.contains("clear_revision.set(0)"));
+        assert!(reset.contains("bump_epoch.set(next)"));
+        assert!(reset.contains("role_scope_effect.mark_dirty()"));
+        let confirm_at = source.find("fn RoleConfirmView").expect("confirm");
+        let row_at = source.find("fn WorkspaceChoiceRow").expect("row");
+        let confirm = &source[confirm_at..row_at];
+        assert_eq!(confirm.matches("pick_current(").count(), 3);
+        let guard_at = confirm.find("pick_current(").expect("guard");
+        let landing_at = confirm
+            .find("landing_path(&company, &next, &selected.href)")
+            .expect("landing");
+        assert!(guard_at < landing_at);
     }
 
     #[test]
@@ -2170,7 +2746,7 @@ mod screen_tests {
         let confirm = &source[confirm_at..];
         assert!(confirm.contains(".select(&picked.id, picked.version"));
         assert!(confirm.contains("RoleError::Conflict"));
-        assert!(confirm.contains("launch_path(&company, &next)"));
+        assert!(confirm.contains("landing_path(&company, &next, &selected.href)"));
     }
 
     #[test]
@@ -2247,6 +2823,51 @@ mod screen_tests {
         let row = &source[row_at..view_at];
         assert!(row.contains("preview_role_key(&role)"));
         assert!(!row.contains("key: \"{role.id}\""));
+    }
+
+    #[test]
+    fn workspace_rows_key_by_ui_key_not_raw_choice_key() {
+        let base = crate::workspace_choice::WorkspaceChoice {
+            key: "wk-shared".to_owned(),
+            label: "Finance".to_owned(),
+            kind: "app".to_owned(),
+            holding: "acme".to_owned(),
+            company: "Acme".to_owned(),
+            workspace: "Finance".to_owned(),
+            branch: None,
+            product: "finance".to_owned(),
+            company_id: "co-acme".to_owned(),
+            target: "/holdings/acme/home".to_owned(),
+            scope: "holding:acme::finance".to_owned(),
+        };
+        let branch = crate::workspace_choice::WorkspaceChoice {
+            branch: Some("bangkok".to_owned()),
+            scope: "holding:acme:bangkok:finance".to_owned(),
+            ..base.clone()
+        };
+        assert_ne!(
+            crate::workspace_choice::choice_ui_key(&base),
+            crate::workspace_choice::choice_ui_key(&branch)
+        );
+        let shown = Some((crate::workspace_choice::choice_ui_key(&base), ()));
+        assert!(shown
+            .as_ref()
+            .is_some_and(|(key, _)| key == &crate::workspace_choice::choice_ui_key(&base)));
+        assert!(!shown
+            .as_ref()
+            .is_some_and(|(key, _)| key == &crate::workspace_choice::choice_ui_key(&branch)));
+        let source = include_str!("apps.rs");
+        let row_at = source.find("fn WorkspaceChoiceRow").expect("choice row");
+        let view_at = source.find("fn WorkspaceChoiceView").expect("choice view");
+        let row = &source[row_at..view_at];
+        assert!(row.contains("choice_ui_key(&choice)"));
+        assert!(row.contains(".preview(&key)"));
+        assert!(!row.contains("key == &choice.key"));
+        assert!(!row.contains("{choice.key}"));
+        let live_at = source.find("fn live_nav(").expect("live nav");
+        let view = &source[view_at..live_at];
+        assert!(view.contains("choice_ui_key(choice)"));
+        assert!(!view.contains("{choice.key}"));
     }
 
     #[test]
@@ -2384,6 +3005,21 @@ mod screen_tests {
         assert_eq!(
             entry_for("acme", Some("/apps/acme/post/post.v1".to_owned())),
             Entry::Link(Link::Post("post.v1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/posts/p1".to_owned())),
+            Entry::Link(Link::Post("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/posts/p1?tab=comments".to_owned())
+            ),
+            Entry::Link(Link::Post("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/home".to_owned())),
+            Entry::Nav
         );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(entry_for("acme", Some("/apps/acme".to_owned())), Entry::Nav);
@@ -2524,6 +3160,87 @@ mod screen_tests {
             entry_for("acme", Some("/apps/acme/post\\p1".to_owned())),
             Entry::Unavailable
         );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/other/posts/p1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/posts".to_owned())),
+            Entry::Link(Link::Posts)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/posts/".to_owned())),
+            Entry::Link(Link::Posts)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/posts/p1/extra".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/posts/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/posts/p%2f1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/posts/..".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/posts/p1?token=secret".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/posts/p1?companyId=co-other".to_owned())
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn bare_holdings_posts_index_opens_post_list() {
+        for raw in [
+            "/holdings/acme/posts",
+            "/holdings/acme/posts/",
+            "/holdings/acme/posts?tab=newest",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Posts),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/posts",
+            "/holdings/other/posts/",
+            "/holdings/acme/posts?companyId=co-other",
+            "/holdings/acme/posts?token=secret",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(link_screen(&Link::Posts), Screen::Posts);
+        assert_eq!(
+            follow(&Entry::Nav, &Entry::Link(Link::Posts)),
+            Some((Screen::Posts, Some(Link::Posts)))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Posts),
+                &Entry::Link(Link::Post("p1".to_owned()))
+            ),
+            Some((Screen::Post, Some(Link::Post("p1".to_owned()))))
+        );
     }
 
     #[test]
@@ -2597,7 +3314,9 @@ mod screen_tests {
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
-        assert!(mount.contains(".filter(|next| !authority_param_present(next))"));
+        assert!(mount.contains(
+            ".filter(|next| !authority_param_present(next) && !has_credential_param(next))"
+        ));
     }
 
     #[test]
@@ -2884,6 +3603,23 @@ mod screen_tests {
         assert_eq!(
             follow(
                 &Entry::Link(Link::Post("p1".to_owned())),
+                &Entry::Link(Link::Post("p2".to_owned()))
+            ),
+            Some((Screen::Post, Some(Link::Post("p2".to_owned()))))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Executive("e1".to_owned(), "overview")),
+                &Entry::Link(Link::Executive("e2".to_owned(), "overview"))
+            ),
+            Some((
+                Screen::ExecutiveRecord,
+                Some(Link::Executive("e2".to_owned(), "overview"))
+            ))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Post("p1".to_owned())),
                 &Entry::Link(Link::Notice("n1".to_owned()))
             ),
             Some((Screen::Notice, Some(Link::Notice("n1".to_owned()))))
@@ -2921,6 +3657,9 @@ mod screen_tests {
         let gate_at = mount.find("Gate::Open").expect("gate");
         assert!(hook < gate_at);
         assert!(!mount.contains("watch_popstate"));
+        assert!(mount.contains("let mut nav_effect = use_effect"));
+        assert!(mount.contains("seen_entry.read().clone() != entry"));
+        assert!(mount.contains("nav_effect.mark_dirty()"));
     }
 
     #[test]
