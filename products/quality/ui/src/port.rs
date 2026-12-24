@@ -16,6 +16,7 @@ pub enum QualityError {
     Conflict(String),
     RateLimited(String),
     Unavailable(String),
+    Unknown(String),
 }
 
 impl QualityError {
@@ -37,7 +38,8 @@ impl QualityError {
             | QualityError::Denied(message)
             | QualityError::Conflict(message)
             | QualityError::RateLimited(message)
-            | QualityError::Unavailable(message) => message,
+            | QualityError::Unavailable(message)
+            | QualityError::Unknown(message) => message,
         }
     }
 }
@@ -704,6 +706,119 @@ impl<T: Transport> HttpQualityPort<T> {
         }
         out
     }
+
+    fn detail_at(&self, config: &Config, hold_id: &str) -> Result<Detail, QualityError> {
+        config.checked(false)?;
+        if !valid_id(hold_id) {
+            return Err(QualityError::Invalid(
+                "Use a current quality hold.".into(),
+            ));
+        }
+        let reply = self
+            .transport
+            .get(
+                &self.url(config, &format!("/{hold_id}")),
+                &self.send_headers(config, false, None),
+            )
+            .map_err(|_| unavailable("Quality service is unavailable."))?;
+        if !(200..300).contains(&reply.status) {
+            return Err(map_status(reply.status, &reply.body));
+        }
+        let detail = parse_detail(&reply.body, self.company_id())?;
+        if detail.hold.id != hold_id {
+            return Err(bad());
+        }
+        Ok(detail)
+    }
+
+    fn inspect_readback(
+        &self,
+        config: &Config,
+        hold_id: &str,
+        input: &InspectionInput,
+        key: &str,
+    ) -> Result<InspectionReceipt, QualityError> {
+        let detail = match self.detail_at(config, hold_id) {
+            Ok(detail) => detail,
+            Err(_) => return Err(unknown()),
+        };
+        let inspection_id = format!("inspection-{key}");
+        let Some(inspection) = detail
+            .inspections
+            .iter()
+            .find(|row| row.id == inspection_id)
+        else {
+            if detail.hold.version == input.expected_version {
+                return Err(unavailable("Quality service is unavailable."));
+            }
+            return Err(unknown());
+        };
+        let want_status = match inspection.result.as_str() {
+            "pass" => "awaiting_release",
+            "fail" => "held",
+            _ => return Err(unknown()),
+        };
+        if input.expected_version.checked_add(1) != Some(detail.hold.version)
+            || inspection.hold_id != hold_id
+            || inspection.reviewed_version != input.expected_version
+            || inspection.evidence != input.evidence
+            || detail.hold.status != want_status
+            || detail.hold.last_result.as_deref() != Some(inspection.result.as_str())
+        {
+            return Err(unknown());
+        }
+        match &input.result {
+            Some(want) if want != &inspection.result => return Err(unknown()),
+            Some(_) => {}
+            None => {
+                let measurements: Vec<MeasurementInput> = detail
+                    .measurements
+                    .iter()
+                    .filter(|row| row.inspection_id == inspection_id)
+                    .map(|row| MeasurementInput {
+                        metric_id: row.metric_id.clone(),
+                        value: row.measured_value.clone(),
+                    })
+                    .collect();
+                if !derived_result(&detail.spec_metrics, &measurements)
+                    .is_some_and(|want| want == inspection.result)
+                {
+                    return Err(unknown());
+                }
+            }
+        }
+        Ok(InspectionReceipt {
+            id: detail.hold.id,
+            status: detail.hold.status,
+            result: inspection.result.clone(),
+            version: detail.hold.version,
+        })
+    }
+
+    fn release_readback(
+        &self,
+        config: &Config,
+        hold_id: &str,
+        input: &ReleaseInput,
+    ) -> Result<ReleaseReceipt, QualityError> {
+        let detail = match self.detail_at(config, hold_id) {
+            Ok(detail) => detail,
+            Err(_) => return Err(unknown()),
+        };
+        if input.expected_version.checked_add(1) == Some(detail.hold.version)
+            && detail.hold.status == "released"
+        {
+            return Ok(ReleaseReceipt {
+                id: detail.hold.id,
+                status: detail.hold.status,
+                version: detail.hold.version,
+            });
+        }
+        if detail.hold.version == input.expected_version && detail.hold.status != "released" {
+            return Err(unavailable("Quality service is unavailable."));
+        }
+        Err(unknown())
+    }
 }
 
 fn unavailable(message: &str) -> QualityError {
@@ -729,6 +844,12 @@ fn data_of(body: &str) -> Result<Value, QualityError> {
 
 fn bad() -> QualityError {
     unavailable("invalid quality response")
+}
+
+fn unknown() -> QualityError {
+    QualityError::Unknown(
+        "The quality change may have been recorded. Reload the hold before trying again.".into(),
+    )
 }
 
 fn req_text(row: &Value, key: &str, max: usize) -> Result<String, QualityError> {
@@ -1003,20 +1124,52 @@ fn parse_workspace(body: &str, company: Option<&str>) -> Result<Workspace, Quali
 fn parse_detail(body: &str, company: Option<&str>) -> Result<Detail, QualityError> {
     let data = data_of(body)?;
     let hold_row = data.get("hold").ok_or_else(bad)?;
+    let hold = parse_hold(hold_row, company)?;
+    let inspections: Vec<Inspection> = rows(&data, "inspections")?
+        .iter()
+        .map(parse_inspection)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut inspection_ids = BTreeSet::new();
+    if inspections.iter().any(|row| {
+        row.hold_id != hold.id || !inspection_ids.insert(row.id.as_str())
+    }) {
+        return Err(bad());
+    }
+    let spec_metrics: Vec<Metric> = rows(&data, "specMetrics")?
+        .iter()
+        .map(parse_metric)
+        .collect::<Result<Vec<_>, _>>()?;
+    let spec_ok = match hold.spec_id.as_deref() {
+        Some(spec_id) => spec_metrics
+            .iter()
+            .all(|metric| metric.spec_id.as_deref() == Some(spec_id)),
+        None => spec_metrics.is_empty(),
+    };
+    let mut metric_ids = BTreeSet::new();
+    if !spec_ok
+        || spec_metrics
+            .iter()
+            .any(|metric| !metric_ids.insert(metric.id.as_str()))
+    {
+        return Err(bad());
+    }
+    let measurements: Vec<Measurement> = rows(&data, "measurements")?
+        .iter()
+        .map(parse_measurement)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut measurement_ids = BTreeSet::new();
+    if measurements.iter().any(|row| {
+        !inspection_ids.contains(row.inspection_id.as_str())
+            || !metric_ids.contains(row.metric_id.as_str())
+            || !measurement_ids.insert(row.id.as_str())
+    }) {
+        return Err(bad());
+    }
     Ok(Detail {
-        hold: parse_hold(hold_row, company)?,
-        inspections: rows(&data, "inspections")?
-            .iter()
-            .map(parse_inspection)
-            .collect::<Result<Vec<_>, _>>()?,
-        measurements: rows(&data, "measurements")?
-            .iter()
-            .map(parse_measurement)
-            .collect::<Result<Vec<_>, _>>()?,
-        spec_metrics: rows(&data, "specMetrics")?
-            .iter()
-            .map(parse_metric)
-            .collect::<Result<Vec<_>, _>>()?,
+        hold,
+        inspections,
+        measurements,
+        spec_metrics,
     })
 }
 
@@ -1094,27 +1247,7 @@ impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
     }
 
     fn detail(&self, config: &Config, hold_id: &str) -> Result<Detail, QualityError> {
-        config.checked(false)?;
-        if !valid_id(hold_id) {
-            return Err(QualityError::Invalid(
-                "Use a current quality hold.".into(),
-            ));
-        }
-        let reply = self
-            .transport
-            .get(
-                &self.url(config, &format!("/{hold_id}")),
-                &self.send_headers(config, false, None),
-            )
-            .map_err(|_| unavailable("Quality service is unavailable."))?;
-        if !(200..300).contains(&reply.status) {
-            return Err(map_status(reply.status, &reply.body));
-        }
-        let detail = parse_detail(&reply.body, self.company_id())?;
-        if detail.hold.id != hold_id {
-            return Err(bad());
-        }
-        Ok(detail)
+        self.detail_at(config, hold_id)
     }
 
     fn inspect(
@@ -1162,12 +1295,15 @@ impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
-        parse_inspection_receipt(
+        match parse_inspection_receipt(
             &reply.body,
             hold_id,
             input.expected_version,
             input.result.as_deref(),
-        )
+        ) {
+            Ok(receipt) => Ok(receipt),
+            Err(_) => self.inspect_readback(config, hold_id, &input, key),
+        }
     }
 
     fn release(
@@ -1204,7 +1340,10 @@ impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
-        parse_release_receipt(&reply.body, hold_id, input.expected_version)
+        match parse_release_receipt(&reply.body, hold_id, input.expected_version) {
+            Ok(receipt) => Ok(receipt),
+            Err(_) => self.release_readback(config, hold_id, &input),
+        }
     }
 }
 
@@ -1577,6 +1716,35 @@ mod tests {
     }
 
     #[test]
+    fn detail_rejects_records_bound_to_another_hold_or_spec() {
+        let mut alien_inspection: Value = serde_json::from_str(&detail_body()).unwrap();
+        alien_inspection["data"]["inspections"][0]["holdId"] = json!("hold-2");
+        let mut alien_metric: Value = serde_json::from_str(&detail_body()).unwrap();
+        alien_metric["data"]["specMetrics"][0]["specId"] = json!("spec-2");
+        let mut orphan_metric: Value = serde_json::from_str(&detail_body()).unwrap();
+        orphan_metric["data"]["hold"]["specId"] = Value::Null;
+        orphan_metric["data"]["hold"]["specVersion"] = Value::Null;
+        let mut alien_measurement: Value = serde_json::from_str(&detail_body()).unwrap();
+        alien_measurement["data"]["measurements"][0]["inspectionId"] = json!("insp-9");
+        let mut alien_measurement_metric: Value =
+            serde_json::from_str(&detail_body()).unwrap();
+        alien_measurement_metric["data"]["measurements"][0]["metricId"] = json!("metric-9");
+        for body in [
+            alien_inspection,
+            alien_metric,
+            orphan_metric,
+            alien_measurement,
+            alien_measurement_metric,
+        ] {
+            let rec = Rec::new(vec![Ok((200, body.to_string()))]);
+            let error = HttpQualityPort::new(rec)
+                .detail(&config(), "hold-1")
+                .unwrap_err();
+            assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+        }
+    }
+
+    #[test]
     fn hold_from_other_company_is_rejected_after_switch() {
         fn context(company: &str) -> erpx_client::Context {
             erpx_client::Context::new(company, "asg-1", 7, 3, Some("bkk".to_owned()), None)
@@ -1790,7 +1958,7 @@ mod tests {
     }
 
     #[test]
-    fn inspect_receipt_mismatch_is_unavailable_not_recorded() {
+    fn inspect_receipt_mismatch_is_unknown_not_recorded() {
         let explicit = InspectionInput {
             expected_version: 3,
             evidence: "Visual inspection evidence".into(),
@@ -1818,25 +1986,57 @@ mod tests {
                 json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 4}}),
                 explicit,
             ),
+            (
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "version": 4}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"id": "hold-1", "result": "pass", "version": 4}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass"}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"status": "awaiting_release", "result": "pass", "version": 4}}),
+                inspection_input(),
+            ),
+            (json!({"data": null}), inspection_input()),
+            (
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 4.0}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": "4"}}),
+                inspection_input(),
+            ),
         ];
         for (body, input) in cases {
             let rec = Rec::new(vec![Ok((200, body.to_string()))]);
             let error = HttpQualityPort::new(rec.clone())
                 .inspect(&config(), "hold-1", &input, "quality-inspect-key-1")
                 .unwrap_err();
-            assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
-            assert!(error.retryable(), "{error:?}");
+            assert!(matches!(error, QualityError::Unknown(_)), "{error:?}");
+            assert!(!error.retryable(), "{error:?}");
+            assert!(!error.load_retryable(), "{error:?}");
             let calls = rec.calls();
-            assert_eq!(calls.len(), 1);
+            assert_eq!(calls.len(), 2);
             assert_eq!(
                 header(&calls[0], "idempotency-key"),
                 Some("quality-inspect-key-1")
             );
+            assert_eq!(calls[1].method, "GET");
+            assert_eq!(
+                calls[1].url,
+                "https://acme.example.test/api/v1/holdings/acme/quality/hold-1"
+            );
+            assert_eq!(header(&calls[1], "idempotency-key"), None);
         }
     }
 
     #[test]
-    fn release_receipt_mismatch_is_unavailable_not_recorded() {
+    fn release_receipt_mismatch_is_unknown_not_recorded() {
         let input = ReleaseInput {
             expected_version: 4,
             reason: "Passed inspection, release approved".into(),
@@ -1846,21 +2046,228 @@ mod tests {
             json!({"data": {"id": "hold-1", "status": "held", "version": 5}}),
             json!({"data": {"id": "hold-1", "status": "released", "version": 4}}),
             json!({"data": {"id": "hold-1", "status": "released", "version": 6}}),
+            json!({"data": {"id": "hold-1", "status": "released"}}),
+            json!({"data": {"id": "hold-1", "version": 5}}),
+            json!({"data": {"status": "released", "version": 5}}),
+            json!({"data": null}),
+            json!({"data": {"id": "hold-1", "status": "released", "version": "5"}}),
         ];
         for body in cases {
             let rec = Rec::new(vec![Ok((200, body.to_string()))]);
             let error = HttpQualityPort::new(rec.clone())
                 .release(&config(), "hold-1", &input, "quality-release-key-1")
                 .unwrap_err();
-            assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
-            assert!(error.retryable(), "{error:?}");
+            assert!(matches!(error, QualityError::Unknown(_)), "{error:?}");
+            assert!(!error.retryable(), "{error:?}");
+            assert!(!error.load_retryable(), "{error:?}");
             let calls = rec.calls();
-            assert_eq!(calls.len(), 1);
+            assert_eq!(calls.len(), 2);
             assert_eq!(
                 header(&calls[0], "idempotency-key"),
                 Some("quality-release-key-1")
             );
+            assert_eq!(calls[1].method, "GET");
+            assert_eq!(
+                calls[1].url,
+                "https://acme.example.test/api/v1/holdings/acme/quality/hold-1"
+            );
+            assert_eq!(header(&calls[1], "idempotency-key"), None);
         }
+    }
+
+    fn landed_inspect_detail() -> String {
+        let mut body: Value = serde_json::from_str(&detail_body()).unwrap();
+        let hold = &mut body["data"]["hold"];
+        hold["version"] = json!(4);
+        hold["status"] = json!("awaiting_release");
+        hold["lastResult"] = json!("pass");
+        body["data"]["inspections"] = json!([{
+            "id": "inspection-quality-inspect-key-1",
+            "holdId": "hold-1",
+            "reviewedVersion": 3,
+            "result": "pass",
+            "evidence": "Temperature recorded at intake",
+            "inspectedBy": "user-2",
+            "createdAt": 110,
+            "specId": "spec-1",
+            "specVersion": 2
+        }]);
+        body["data"]["measurements"] = json!([{
+            "id": "meas-1",
+            "inspectionId": "inspection-quality-inspect-key-1",
+            "metricId": "metric-1",
+            "code": "temp",
+            "label": "Temperature",
+            "unit": "C",
+            "minimum": "2.5",
+            "maximum": "8",
+            "measuredValue": "5.0",
+            "passed": true,
+            "ordinal": 1
+        }]);
+        body.to_string()
+    }
+
+    #[test]
+    fn inspect_ack_bad_receipt_readback_confirms_landed_write() {
+        let rec = Rec::new(vec![
+            Ok((
+                200,
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 99}})
+                    .to_string(),
+            )),
+            Ok((200, landed_inspect_detail())),
+        ]);
+        let receipt = HttpQualityPort::new(rec.clone())
+            .inspect(&config(), "hold-1", &inspection_input(), "quality-inspect-key-1")
+            .unwrap();
+        assert_eq!(receipt.id, "hold-1");
+        assert_eq!(receipt.status, "awaiting_release");
+        assert_eq!(receipt.result, "pass");
+        assert_eq!(receipt.version, 4);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+        assert_eq!(calls[1].method, "GET");
+        assert_eq!(
+            calls[1].url,
+            "https://acme.example.test/api/v1/holdings/acme/quality/hold-1"
+        );
+        assert_eq!(header(&calls[1], "idempotency-key"), None);
+    }
+
+    #[test]
+    fn inspect_ack_readback_foreign_inspection_is_unknown() {
+        let mut body: Value = serde_json::from_str(&landed_inspect_detail()).unwrap();
+        body["data"]["inspections"][0]["id"] = json!("inspection-other-key");
+        body["data"]["measurements"][0]["inspectionId"] = json!("inspection-other-key");
+        let rec = Rec::new(vec![
+            Ok((
+                200,
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 99}})
+                    .to_string(),
+            )),
+            Ok((200, body.to_string())),
+        ]);
+        let error = HttpQualityPort::new(rec.clone())
+            .inspect(&config(), "hold-1", &inspection_input(), "quality-inspect-key-1")
+            .unwrap_err();
+        assert!(matches!(error, QualityError::Unknown(_)), "{error:?}");
+        assert!(!error.retryable(), "{error:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+    }
+
+    #[test]
+    fn inspect_ack_readback_not_landed_is_retryable() {
+        let rec = Rec::new(vec![
+            Ok((
+                200,
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 99}})
+                    .to_string(),
+            )),
+            Ok((200, detail_body())),
+        ]);
+        let error = HttpQualityPort::new(rec.clone())
+            .inspect(&config(), "hold-1", &inspection_input(), "quality-inspect-key-1")
+            .unwrap_err();
+        assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+        assert!(error.retryable(), "{error:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+    }
+
+    fn landed_release_detail() -> String {
+        let mut body: Value = serde_json::from_str(&detail_body()).unwrap();
+        body["data"]["hold"]["version"] = json!(5);
+        body["data"]["hold"]["status"] = json!("released");
+        body.to_string()
+    }
+
+    #[test]
+    fn release_ack_bad_receipt_readback_confirms_landed_write() {
+        let rec = Rec::new(vec![
+            Ok((
+                200,
+                json!({"data": {"id": "hold-1", "status": "released", "version": 99}}).to_string(),
+            )),
+            Ok((200, landed_release_detail())),
+        ]);
+        let receipt = HttpQualityPort::new(rec.clone())
+            .release(
+                &config(),
+                "hold-1",
+                &ReleaseInput {
+                    expected_version: 4,
+                    reason: "Passed inspection, release approved".into(),
+                },
+                "quality-release-key-1",
+            )
+            .unwrap();
+        assert_eq!(receipt.id, "hold-1");
+        assert_eq!(receipt.status, "released");
+        assert_eq!(receipt.version, 5);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+        assert_eq!(calls[1].method, "GET");
+        assert_eq!(header(&calls[1], "idempotency-key"), None);
+    }
+
+    #[test]
+    fn release_ack_readback_not_landed_is_retryable() {
+        let mut body: Value = serde_json::from_str(&detail_body()).unwrap();
+        body["data"]["hold"]["version"] = json!(4);
+        body["data"]["hold"]["status"] = json!("awaiting_release");
+        let rec = Rec::new(vec![
+            Ok((
+                200,
+                json!({"data": {"id": "hold-1", "status": "released", "version": 99}}).to_string(),
+            )),
+            Ok((200, body.to_string())),
+        ]);
+        let error = HttpQualityPort::new(rec.clone())
+            .release(
+                &config(),
+                "hold-1",
+                &ReleaseInput {
+                    expected_version: 4,
+                    reason: "Passed inspection, release approved".into(),
+                },
+                "quality-release-key-1",
+            )
+            .unwrap_err();
+        assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+        assert!(error.retryable(), "{error:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+    }
+
+    #[test]
+    fn inspect_ack_readback_other_company_is_unknown() {
+        let context = erpx_client::Context::new("co-2", "asg-1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        let rec = Rec::new(vec![
+            Ok((
+                200,
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 99}})
+                    .to_string(),
+            )),
+            Ok((200, landed_inspect_detail())),
+        ]);
+        let error = HttpQualityPort::new(rec.clone())
+            .with_context(context)
+            .inspect(&config(), "hold-1", &inspection_input(), "quality-inspect-key-1")
+            .unwrap_err();
+        assert!(matches!(error, QualityError::Unknown(_)), "{error:?}");
+        assert!(!error.retryable(), "{error:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+        assert_eq!(header(&calls[1], "x-erpx-context-company"), Some("co-2"));
     }
 
     #[test]

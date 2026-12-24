@@ -47,6 +47,10 @@ pub enum View {
     Recorded(InspectionReceipt, bool),
 }
 
+pub fn is_uncertain(error: &QualityError) -> bool {
+    error.retryable() || matches!(error, QualityError::Unknown(_))
+}
+
 pub fn view_for(
     attempt: Option<&Attempt>,
     result: Option<&Result<Option<InspectionReceipt>, QualityError>>,
@@ -58,7 +62,7 @@ pub fn view_for(
     match result {
         None | Some(Ok(None)) => View::Sending,
         Some(Ok(Some(receipt))) => View::Recorded(receipt.clone(), edits == attempt.edits),
-        Some(Err(error)) if error.retryable() => View::Uncertain(error.clone()),
+        Some(Err(error)) if is_uncertain(error) => View::Uncertain(error.clone()),
         Some(Err(error)) => View::Failed(error.clone()),
     }
 }
@@ -74,16 +78,14 @@ pub fn attempt_plan(view: &View, same: bool) -> AttemptPlan {
     match view {
         View::Uncertain(_) if same => AttemptPlan::Replay,
         View::Uncertain(_) => AttemptPlan::Blocked,
+        View::Recorded(_, _) if same => AttemptPlan::Replay,
         View::Sending => AttemptPlan::Blocked,
         _ => AttemptPlan::Mint,
     }
 }
 
 pub fn same_inspection(left: &Attempt, right: &Attempt) -> bool {
-    left.config.holding_slug == right.config.holding_slug
-        && left.config.base_url == right.config.base_url
-        && left.hold_id == right.hold_id
-        && left.input == right.input
+    left.config == right.config && left.hold_id == right.hold_id && left.input == right.input
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +117,7 @@ pub fn release_view_for(
     match result {
         None | Some(Ok(None)) => ReleaseView::Sending,
         Some(Ok(Some(receipt))) => ReleaseView::Recorded(receipt.clone(), edits == attempt.edits),
-        Some(Err(error)) if error.retryable() => ReleaseView::Uncertain(error.clone()),
+        Some(Err(error)) if is_uncertain(error) => ReleaseView::Uncertain(error.clone()),
         Some(Err(error)) => ReleaseView::Failed(error.clone()),
     }
 }
@@ -124,6 +126,7 @@ pub fn release_plan(view: &ReleaseView, same: bool) -> AttemptPlan {
     match view {
         ReleaseView::Uncertain(_) if same => AttemptPlan::Replay,
         ReleaseView::Uncertain(_) => AttemptPlan::Blocked,
+        ReleaseView::Recorded(_, _) if same => AttemptPlan::Replay,
         ReleaseView::Sending => AttemptPlan::Blocked,
         _ => AttemptPlan::Mint,
     }
@@ -137,11 +140,15 @@ pub fn settle_ready(pending: bool, inspect: &View, release: &ReleaseView) -> boo
     pending && !matches!(inspect, View::Sending) && !matches!(release, ReleaseView::Sending)
 }
 
+pub fn failed_can_reload(error: &QualityError) -> bool {
+    matches!(
+        error,
+        QualityError::Denied(_) | QualityError::Conflict(_) | QualityError::NotFound(_)
+    )
+}
+
 pub fn same_release(left: &ReleaseAttempt, right: &ReleaseAttempt) -> bool {
-    left.config.holding_slug == right.config.holding_slug
-        && left.config.base_url == right.config.base_url
-        && left.hold_id == right.hold_id
-        && left.input == right.input
+    left.config == right.config && left.hold_id == right.hold_id && left.input == right.input
 }
 
 pub fn build_inspection(
@@ -768,6 +775,14 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
                 match &ws_snapshot {
                     None => rsx! {
                         p { class: "q-muted", role: "status", "Loading quality holds…" }
+                        if selected_now.is_some() {
+                            button {
+                                class: "q-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_back.call(()),
+                                "All holds"
+                            }
+                        }
                     },
                     Some(Err(error)) => rsx! {
                         div { class: "q-load-error", role: "alert",
@@ -781,6 +796,18 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
                                         r.restart();
                                     },
                                     "Retry"
+                                }
+                            }
+                            if selected_now.is_some() {
+                                button {
+                                    class: "q-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        on_back.call(());
+                                        let mut w = ws_res;
+                                        w.restart();
+                                    },
+                                    "All holds"
                                 }
                             }
                         }
@@ -817,6 +844,12 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
                             match &detail_snapshot {
                                 None => rsx! {
                                     p { class: "q-muted", role: "status", "Loading quality hold…" }
+                                    button {
+                                        class: "q-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| on_back.call(()),
+                                        "All holds"
+                                    }
                                 },
                                 Some(Err(error)) => rsx! {
                                     div { class: "q-load-error", role: "alert",
@@ -842,6 +875,12 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
                                 },
                                 Some(Ok(None)) => rsx! {
                                     p { class: "q-muted", "Select a hold to continue." }
+                                    button {
+                                        class: "q-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| on_back.call(()),
+                                        "All holds"
+                                    }
                                 },
                                 Some(Ok(Some(detail))) => rsx! {
                                     {
@@ -1042,6 +1081,14 @@ fn detail_element(
                         },
                         View::Failed(error) => rsx! {
                             p { class: "q-error", role: "alert", "{error.message()}" }
+                            if failed_can_reload(error) {
+                                button {
+                                    class: "q-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| on_reload.call(()),
+                                    "Reload hold"
+                                }
+                            }
                         },
                         View::Recorded(receipt, settled) => rsx! {
                             div { role: "status",
@@ -1102,6 +1149,14 @@ fn detail_element(
                         },
                         ReleaseView::Failed(error) => rsx! {
                             p { class: "q-error", role: "alert", "{error.message()}" }
+                            if failed_can_reload(error) {
+                                button {
+                                    class: "q-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| on_reload.call(()),
+                                    "Reload hold"
+                                }
+                            }
                         },
                         ReleaseView::Recorded(receipt, settled) => rsx! {
                             div { role: "status",
@@ -1215,7 +1270,9 @@ mod tests {
     use super::{
         Attempt, AttemptPlan, Field, LOCAL_ERROR_ID, ReleaseAttempt, ReleaseView, ScreenPort, View,
         attempt_plan, bound_hint, build_inspection, build_release, context_scope, derived_preview,
-        field_error, flight_stamp, guard, guard_none, mint_key, passed_label, quantity_text,
+        failed_can_reload, field_error, flight_stamp, guard, guard_none, is_uncertain, mint_key,
+        passed_label,
+        quantity_text,
         release_plan, release_view_for, result_label, retry_ready, route_config, route_stamp,
         same_inspection,
         same_release, settle_ready, stamp_guard, status_label, view_for,
@@ -1450,6 +1507,51 @@ mod tests {
             attempt_plan(&View::Recorded(receipt(), true), false),
             AttemptPlan::Mint
         );
+        assert_eq!(
+            attempt_plan(&View::Recorded(receipt(), true), true),
+            AttemptPlan::Replay
+        );
+        assert_eq!(
+            attempt_plan(&View::Recorded(receipt(), false), true),
+            AttemptPlan::Replay
+        );
+    }
+
+    #[test]
+    fn unknown_ack_is_uncertain_and_origin_change_breaks_sameness() {
+        let unknown = QualityError::Unknown("may have been recorded".into());
+        assert!(is_uncertain(&unknown));
+        assert!(!is_uncertain(&QualityError::Conflict("changed".into())));
+        assert!(!is_uncertain(&QualityError::Invalid("bad".into())));
+        let want = attempt(sample_input());
+        let unknown_view = view_for(Some(&want), Some(&Err(unknown.clone())), 2);
+        assert_eq!(unknown_view, View::Uncertain(unknown.clone()));
+        assert_eq!(attempt_plan(&unknown_view, true), AttemptPlan::Replay);
+        assert_eq!(attempt_plan(&unknown_view, false), AttemptPlan::Blocked);
+        let mut other_origin = attempt(sample_input());
+        other_origin.config.origin = Some("https://other.example.test".into());
+        assert!(!same_inspection(&want, &other_origin));
+        let release_want = ReleaseAttempt {
+            config: Config::new("https://acme.example.test", "acme")
+                .with_origin("https://acme.example.test"),
+            hold_id: "hold-1".into(),
+            input: ReleaseInput {
+                expected_version: 4,
+                reason: "Passed inspection, release".into(),
+            },
+            key: "quality-release-key-1".into(),
+            edits: 1,
+        };
+        let release_unknown =
+            release_view_for(Some(&release_want), Some(&Err(unknown.clone())), 1);
+        assert_eq!(release_unknown, ReleaseView::Uncertain(unknown));
+        assert_eq!(
+            release_plan(&release_unknown, false),
+            AttemptPlan::Blocked
+        );
+        let mut release_other_origin = release_want.clone();
+        release_other_origin.config.origin = Some("https://other.example.test".into());
+        assert!(!same_release(&release_want, &release_other_origin));
     }
 
     #[test]
@@ -1508,6 +1610,34 @@ mod tests {
         assert_eq!(release_plan(&uncertain, true), AttemptPlan::Replay);
         assert_eq!(release_plan(&uncertain, false), AttemptPlan::Blocked);
         assert_eq!(release_plan(&super::ReleaseView::Sending, true), AttemptPlan::Blocked);
+        assert_eq!(
+            release_plan(
+                &super::ReleaseView::Recorded(
+                    ReleaseReceipt {
+                        id: "hold-1".into(),
+                        status: "released".into(),
+                        version: 5,
+                    },
+                    true
+                ),
+                true
+            ),
+            AttemptPlan::Replay
+        );
+        assert_eq!(
+            release_plan(
+                &super::ReleaseView::Recorded(
+                    ReleaseReceipt {
+                        id: "hold-1".into(),
+                        status: "released".into(),
+                        version: 5,
+                    },
+                    true
+                ),
+                false
+            ),
+            AttemptPlan::Mint
+        );
         let same = ReleaseAttempt {
             key: "quality-release-key-9".into(),
             ..want.clone()
@@ -1619,6 +1749,17 @@ mod tests {
         assert!(!retry_ready(true, true));
         assert!(!retry_ready(false, false));
         assert!(!retry_ready(true, false));
+    }
+
+    #[test]
+    fn failed_can_reload_covers_stale_and_denied_only() {
+        assert!(failed_can_reload(&QualityError::Denied("denied".into())));
+        assert!(failed_can_reload(&QualityError::Conflict("changed".into())));
+        assert!(failed_can_reload(&QualityError::NotFound("missing".into())));
+        assert!(!failed_can_reload(&QualityError::Invalid("bad".into())));
+        assert!(!failed_can_reload(&QualityError::RateLimited("slow".into())));
+        assert!(!failed_can_reload(&QualityError::Unavailable("down".into())));
+        assert!(!failed_can_reload(&QualityError::Unknown("maybe".into())));
     }
 
     #[test]
