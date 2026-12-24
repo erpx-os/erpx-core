@@ -40296,7 +40296,7 @@ mod tests {
             } else {
                 return Err("transport down".into());
             };
-            let body = r#"{"data":{"row":{"id":"__ID__","title":"__TITLE__","issue":"Broken widget","status":"open","source_kind":"customer","version":1,"owner_id":"owner-1","owner_name":"Owner One","customer_name":"Customer One","order_number":"SO-1","due_date":"2026-01-02","resolution":""},"managedInFieldService":false,"canWork":false,"canManage":false,"canReport":false,"canConfirm":false,"canReopen":false}}"#
+            let body = r#"{"data":{"row":{"id":"__ID__","title":"__TITLE__","issue":"Broken widget","status":"open","source_kind":"general","version":1,"owner_id":"owner-1","owner_name":"Owner One","customer_name":"Customer One","order_number":"SO-1","due_date":"2026-01-02","resolution":""},"managedInFieldService":false,"canWork":false,"canManage":false,"canReport":false,"canConfirm":false,"canReopen":false}}"#
                 .replace("__ID__", id)
                 .replace("__TITLE__", title);
             Ok(erpx_client::TransportResponse {
