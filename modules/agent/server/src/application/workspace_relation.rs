@@ -184,6 +184,7 @@ fn scope_check(
     target: &MenuDefinition,
     company_id: &str,
     approved_fields: &BTreeSet<String>,
+    strict: bool,
 ) -> Result<ApprovedFields, BusinessError> {
     if !bounded(company_id, 180) {
         return Err(invalid(
@@ -213,7 +214,13 @@ fn scope_check(
     {
         return Err(not_published());
     }
-    Ok(ApprovedFields::new(approved_fields.iter().cloned()))
+    let approved = ApprovedFields::new(approved_fields.iter().cloned());
+    if strict && approved.len() != approved_fields.len() {
+        return Err(invalid(
+            "Provide only approved extension fields for the collection relation.",
+        ));
+    }
+    Ok(approved)
 }
 
 fn write_precheck(
@@ -250,6 +257,7 @@ fn write_precheck(
         &target,
         &input.company_id,
         &input.approved_extension_fields,
+        true,
     )?;
     Ok((source, target, approved))
 }
@@ -466,6 +474,7 @@ pub fn resolve_relation_for_read(
         &target,
         &input.company_id,
         &input.approved_extension_fields,
+        false,
     )?;
     let mut resolved = resolve_relation(
         relation,
@@ -521,6 +530,7 @@ pub fn resolve_relations_for_read(
         &target,
         &input.company_id,
         &input.approved_extension_fields,
+        false,
     )?;
     fanout_bounded(sources, targets)?;
     let mut resolved = Vec::with_capacity(sources.len());
@@ -589,6 +599,7 @@ pub fn plan_relation_delete_for_command(
         &target,
         &input.company_id,
         &input.approved_extension_fields,
+        true,
     )?;
     plan_relation_delete(relation, &source, &target, &approved, target_record, sources)
 }
@@ -1388,6 +1399,81 @@ mod tests {
         .unwrap_err();
         assert_eq!(unpublished.code, "WORKSPACE_RELATION_MENU_NOT_PUBLISHED");
         assert_eq!(unpublished.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn write_guard_rejects_forged_approved_extension_fields() {
+        let targets = vec![target_record("crew-1")];
+        for forged in ["core.users", "BAD FIELD"] {
+            let mut forged_input = write_input(&["managers"]);
+            forged_input
+                .approved_extension_fields
+                .insert(forged.to_owned());
+            let denied = check_relation_before_write(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &forged_input,
+                &source_record(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err();
+            assert_eq!(denied.code, "WORKSPACE_RELATION_INVALID");
+            assert_eq!(denied.kind, FailureKind::InvalidInput);
+            let denied_submission = check_relation_submission(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &forged_input,
+                &validated(Some("crew-1")),
+                &targets,
+            )
+            .unwrap_err();
+            assert_eq!(denied_submission.code, "WORKSPACE_RELATION_INVALID");
+            let denied_set = check_relation_set_before_write(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &forged_input,
+                &[source_record(Some("crew-1"))],
+                &targets,
+            )
+            .unwrap_err();
+            assert_eq!(denied_set.code, "WORKSPACE_RELATION_INVALID");
+            let mut forged_delete = delete_input(&["managers"], "editor-1");
+            forged_delete
+                .approved_extension_fields
+                .insert(forged.to_owned());
+            let denied_delete = plan_relation_delete_for_command(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &forged_delete,
+                &target_record("crew-3"),
+                &[source_record("crew-1")],
+            )
+            .unwrap_err();
+            assert_eq!(denied_delete.code, "WORKSPACE_RELATION_INVALID");
+        }
+    }
+
+    #[test]
+    fn read_guard_still_filters_forged_approved_extension_fields() {
+        let targets = vec![target_record("crew-1")];
+        let mut forged_input = read_input(&["managers"]);
+        forged_input
+            .approved_extension_fields
+            .insert("core.users".to_owned());
+        let resolved = resolve_relation_for_read(
+            &relation(),
+            &source_menu(),
+            &target_menu(),
+            &forged_input,
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap();
+        assert_eq!(resolved.target, Some(target_record("crew-1")));
     }
 
     #[test]
