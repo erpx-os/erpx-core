@@ -8,8 +8,12 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind}
 use erpx_workflow_server::public::graph::{EdgeKind, GraphDocument, NodeKind};
 use erpx_workflow_server::public::graph_join::{GraphJoin, GraphJoinScope, PgGraphJoinStore};
 use erpx_workflow_server::public::graph_revision::{GraphRevision, PgGraphRevisionStore};
+use erpx_workflow_server::public::default_workflow::{
+    Catalogue, PgDefaultWorkflowSelectionStore, Plan as SelectionPlan, Selection,
+    SelectionStore, plan as selection_plan,
+};
 use erpx_workflow_server::public::graph_run::{
-    GraphRun, GraphRunScope, PgGraphRunStore, RunCompleteStepArgs,
+    CheckpointStatus, GraphRun, GraphRunScope, PgGraphRunStore, RunCompleteStepArgs,
 };
 use erpx_workflow_server::public::graph_subflow::{
     GraphSubflowScope, InputBinding, OutputBinding, PgGraphSubflowStore, SubflowContract,
@@ -186,6 +190,123 @@ fn lease_fresh(run: &GraphRun, config: &ResumeConfig, now: i64) -> bool {
             .lease_token
             .as_ref()
             .is_some_and(|token| token == &config.owner_token)
+}
+
+fn leased(mut run: GraphRun, config: &ResumeConfig) -> GraphRun {
+    if run.lease_token.is_none() && run.lease_until.is_some() {
+        run.lease_token = Some(config.owner_token.clone());
+    }
+    run
+}
+
+fn token_digest(token: &str) -> String {
+    let mut key = String::with_capacity(64);
+    for byte in Sha256::digest(token.as_bytes()).iter() {
+        key.push_str(&format!("{byte:02x}"));
+    }
+    key
+}
+
+fn owned_live_lease(run: &GraphRun, config: &ResumeConfig, now: i64) -> bool {
+    let digest = token_digest(&config.owner_token);
+    now > 0
+        && run.checkpoint.status() == CheckpointStatus::Running
+        && run.lease_until.is_some_and(|until| until > now)
+        && run
+            .lease_token
+            .as_deref()
+            .is_some_and(|token| token == digest.as_str() || token == config.owner_token)
+}
+
+fn renewed(
+    run: &GraphRun,
+    stored_token: Option<&str>,
+    config: &ResumeConfig,
+    now: i64,
+    lease_until: i64,
+) -> Option<GraphRun> {
+    let mut candidate = run.clone();
+    candidate.lease_token = stored_token.map(str::to_owned);
+    if !owned_live_lease(&candidate, config, now) {
+        return None;
+    }
+    candidate.lease_token = Some(config.owner_token.clone());
+    candidate.lease_until = Some(lease_until);
+    candidate.updated_at = now;
+    Some(candidate)
+}
+
+fn snapshot_current(run: &GraphRun, stored: &GraphRun) -> bool {
+    stored.status == "running"
+        && run.company == stored.company
+        && run.product == stored.product
+        && run.workflow == stored.workflow
+        && run.run_key == stored.run_key
+        && run.version == stored.version
+        && run.lease_fence == stored.lease_fence
+        && run.checkpoint == stored.checkpoint
+}
+
+fn pinned(run: &GraphRun, revision: &GraphRevision) -> bool {
+    revision.company == run.company
+        && revision.product == run.product
+        && revision.workflow == run.workflow
+        && revision.version == run.version
+        && run.checkpoint.scope().tenant_id() == run.company.as_str()
+        && run.checkpoint.scope().run_id() == run.run_key
+        && run.checkpoint.pin().graph_id() == run.workflow
+        && u64::try_from(run.version).ok() == Some(run.checkpoint.pin().graph_revision())
+}
+
+async fn snapshot_unchanged(
+    pool: &PgPool,
+    runs: &PgGraphRunStore,
+    scope: &GraphRunScope,
+    run: &GraphRun,
+) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    let stored = runs.load(&mut *tx, scope).await?;
+    let now = db_now_conn(&mut *tx).await?;
+    tx.rollback().await?;
+    Ok(stored.is_some_and(|stored| {
+        snapshot_current(run, &stored) && stored.lease_until.is_some_and(|until| until > now)
+    }))
+}
+
+fn installation_current(
+    run: &GraphRun,
+    selection: Option<&Selection>,
+    catalogue: &Catalogue,
+) -> bool {
+    let Some(selection) = selection else {
+        return false;
+    };
+    if selection.validate().is_err()
+        || selection.product != run.product
+        || selection.workflow != run.workflow
+        || selection.version != run.version
+    {
+        return false;
+    }
+    matches!(
+        selection_plan(&run.product, catalogue, Some(selection)),
+        Ok(SelectionPlan::Keep(_)) | Ok(SelectionPlan::Current(_))
+    )
+}
+
+async fn installation_unchanged(
+    pool: &PgPool,
+    scope: &GraphRunScope,
+    run: &GraphRun,
+    catalogue: &Catalogue,
+) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    let mut store = PgDefaultWorkflowSelectionStore::new();
+    let selection = store
+        .current(&mut *tx, &scope.company, &scope.product)
+        .await?;
+    tx.rollback().await?;
+    Ok(installation_current(run, selection.as_ref(), catalogue))
 }
 
 fn digest(parts: &[&str]) -> String {
