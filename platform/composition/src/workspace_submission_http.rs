@@ -202,6 +202,32 @@ fn unavailable() -> BusinessError {
     )
 }
 
+fn outcome_unknown() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "WORKSPACE_SUBMISSION_OUTCOME_UNKNOWN",
+        "The workspace form submission outcome is unknown. Retry with the same Idempotency-Key to resolve it.",
+    )
+}
+
+fn resolve_outcome(error: Error) -> Error {
+    match error {
+        PgTransactionError::Persistence(persistence)
+            if persistence.code == "TRANSACTION_COMMIT_AMBIGUOUS" =>
+        {
+            PgTransactionError::Business(outcome_unknown())
+        }
+        other => other,
+    }
+}
+
+fn submission_error(error: WorkspaceFormError) -> Error {
+    match resolve_outcome(error) {
+        PgTransactionError::Business(business) => PgTransactionError::Business(business),
+        PgTransactionError::Persistence(_) => PgTransactionError::Business(unavailable()),
+    }
+}
+
 fn scope_required() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -601,16 +627,9 @@ impl WorkspaceSubmissionHttpService {
                             {
                                 port = port.with_approved_fields(&approval_company, approval_fields);
                             }
-                            let validated = gated_submit(&mut port, &prepared.request).await.map_err(
-                                |error| match error {
-                                    PgTransactionError::Business(error) => {
-                                        PgTransactionError::Business(error)
-                                    }
-                                    PgTransactionError::Persistence(_) => {
-                                        PgTransactionError::Business(unavailable())
-                                    }
-                                },
-                            )?;
+                            let validated = gated_submit(&mut port, &prepared.request)
+                                .await
+                                .map_err(submission_error)?;
                             let actor_id = match version {
                                 ReceiptVersion::V2 => {
                                     Some(prepared.request.form.actor_id.clone())
@@ -781,13 +800,18 @@ async fn submit_form(
 }
 
 fn respond(result: Result<WorkspaceSubmissionReceiptDto, Error>) -> Response {
+    let result = result.map_err(resolve_outcome);
     let mut response = match result {
         Ok(data) => {
             let mut response = Json(serde_json::json!({ "data": data })).into_response();
             *response.status_mut() = StatusCode::CREATED;
             response
         }
-        Err(PgTransactionError::Business(error)) => {
+        Err(error) => {
+            let error = match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            };
             let status = match error.kind {
                 FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
                 FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
@@ -804,7 +828,6 @@ fn respond(result: Result<WorkspaceSubmissionReceiptDto, Error>) -> Response {
             *response.status_mut() = status;
             response
         }
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
@@ -1769,6 +1792,71 @@ mod tests {
         assert_eq!(fake.fields_calls, 1);
     }
 
+    #[test]
+    fn submission_error_types_ambiguous_commit_as_unknown_and_other_persistence_as_unavailable() {
+        use erpx_platform_runtime_server::public::postgres::PersistenceError;
+        let ambiguous = submission_error(PgTransactionError::Persistence(PersistenceError::new(
+            "TRANSACTION_COMMIT_AMBIGUOUS",
+        )));
+        let PgTransactionError::Business(error) = ambiguous else {
+            panic!("ambiguous commit must resolve to a business error");
+        };
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "WORKSPACE_SUBMISSION_OUTCOME_UNKNOWN");
+        assert!(!error.message.contains("TRANSACTION_COMMIT_AMBIGUOUS"));
+        let other = submission_error(PgTransactionError::Persistence(PersistenceError::new(
+            "POSTGRES_OPERATION_FAILED",
+        )));
+        let PgTransactionError::Business(error) = other else {
+            panic!("other persistence must resolve to a business error");
+        };
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "WORKSPACE_SUBMISSION_UNAVAILABLE");
+        assert!(!error.message.contains("POSTGRES_OPERATION_FAILED"));
+        let business = submission_error(PgTransactionError::Business(BusinessError::new(
+            FailureKind::Forbidden,
+            "WORKSPACE_FORM_FIELD_NOT_PERMITTED",
+            "Denied.",
+        )));
+        let PgTransactionError::Business(error) = business else {
+            panic!("business error must pass through");
+        };
+        assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+    }
+
+    #[tokio::test]
+    async fn ambiguous_commit_response_is_typed_unknown_without_sensitive_data() {
+        use erpx_platform_runtime_server::public::postgres::PersistenceError;
+        let response = respond(Err(PgTransactionError::Persistence(PersistenceError::new(
+            "TRANSACTION_COMMIT_AMBIGUOUS",
+        ))));
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!text.contains("TRANSACTION_COMMIT_AMBIGUOUS"), "{text}");
+        let root: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(root["error"]["code"], "WORKSPACE_SUBMISSION_OUTCOME_UNKNOWN");
+        assert_eq!(
+            root["error"]["message"],
+            "The workspace form submission outcome is unknown. Retry with the same Idempotency-Key to resolve it."
+        );
+        assert!(root.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn other_persistence_response_is_typed_unavailable_without_sensitive_data() {
+        use erpx_platform_runtime_server::public::postgres::PersistenceError;
+        let response = respond(Err(PgTransactionError::Persistence(PersistenceError::new(
+            "POSTGRES_OPERATION_FAILED",
+        ))));
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!text.contains("POSTGRES_OPERATION_FAILED"), "{text}");
+        let root: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(root["error"]["code"], "WORKSPACE_SUBMISSION_UNAVAILABLE");
+        assert!(root.get("data").is_none());
+    }
 }
 
 
