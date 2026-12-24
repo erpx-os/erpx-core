@@ -15332,7 +15332,8 @@ fn live_it_port(held: Option<erpx_client::Context>) -> ItPort {
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
-    let mut http = erpx_it_product_ui::HttpItPort::new(base, slug, headers, transport);
+    let mut http = erpx_it_product_ui::HttpItPort::new(base, slug, headers, transport)
+        .with_origin(anchor.clone());
     if let Some(context) = context {
         http = http.with_context(context);
     }
@@ -30536,6 +30537,17 @@ mod tests {
         let shell_end = shell_rest.find("fn frame<").expect("frame");
         let shell_body = &shell_rest[..shell_end];
         assert!(shell_body.contains(".with_origin(config.anchor.clone())"));
+    }
+
+    #[test]
+    fn foundation_live_it_port_passes_config_anchor_origin() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn live_it_port").expect("it port");
+        let rest = &source[start..];
+        let end = rest.find("enum ItScreen").expect("it screen");
+        let body = &rest[..end];
+        assert!(body.contains("HttpItPort::new"));
+        assert!(body.contains(".with_origin(anchor.clone())"));
     }
 
     #[test]
