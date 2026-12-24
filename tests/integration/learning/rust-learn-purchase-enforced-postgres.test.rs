@@ -323,13 +323,34 @@ async fn assignment_status(p: &review::Prepared, id: &str) -> String {
 
 async fn remove_grant(p: &review::Prepared) {
     let pool = p.system.holdings[0].raw();
-    sqlx::raw_sql(
-        "DELETE FROM company_package_grant_events WHERE id='learn-enforced-purchase'; \
-         DELETE FROM company_package_grants WHERE company_id='company' AND package_id='learn'",
+    let now = p.system.scenario.clock.now().get();
+    let mut tx = pool.begin().await.unwrap();
+    let before: serde_json::Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence) \
+         FROM company_package_grants WHERE company_id='company' AND package_id='learn'",
     )
-    .execute(pool)
+    .fetch_one(&mut *tx)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE company_package_grants SET state='inactive',version=version+1,updated_at=$1 WHERE company_id='company' AND package_id='learn'",
+    )
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+         SELECT 'learn-enforced-remove-purchase',company_id,package_id,'fixture-a','synthetic-remove-request',$1, \
+         jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),$2 \
+         FROM company_package_grants WHERE company_id='company' AND package_id='learn'",
+    )
+    .bind(before)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 async fn create_published_course(
