@@ -1,11 +1,16 @@
+use crate::agent_supplementary_menu::ApprovedByScope;
+use crate::graph_approval::grant_approved_vip_reward;
 use crate::graph_subflow::{
     CompleteSubflowCommand, CompleteSubflowResult, InvokeSubflowCommand, PgGraphSubflowCommands,
     SubflowLease,
 };
+use crate::pos_events::SettledSaleEvent;
+use erpx_crm_server::public::vip_reward::RewardError;
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use erpx_workflow_server::public::graph::{EdgeKind, GraphDocument, NodeKind};
+use erpx_workflow_server::public::graph_approval::ApprovalState;
 use erpx_workflow_server::public::graph_join::{GraphJoin, GraphJoinScope, PgGraphJoinStore};
 use erpx_workflow_server::public::graph_revision::{GraphRevision, PgGraphRevisionStore};
 use erpx_workflow_server::public::default_workflow::{
@@ -1022,6 +1027,340 @@ pub struct DenySubflowExecutor;
 impl SubflowExecutor for DenySubflowExecutor {
     fn invoke<'a>(&'a mut self, _step: &'a SubflowStep) -> SubflowFuture<'a> {
         Box::pin(async move { Err(subflow_denied()) })
+    }
+}
+
+pub const APPROVED_VIP_ACTION: &str = "apply_vip_reward";
+
+fn vip_action_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "GRAPH_RESUME_VIP_ACTION_UNSUPPORTED",
+        "Only the approved VIP reward action is supported.",
+    )
+}
+
+fn vip_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "GRAPH_RESUME_VIP_DENIED",
+        "The approved VIP reward scope does not match this step.",
+    )
+}
+
+fn vip_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "GRAPH_RESUME_VIP_UNAVAILABLE",
+        "The approved VIP reward could not be applied.",
+    )
+}
+
+fn vip_action_supported(action: &str) -> bool {
+    action == APPROVED_VIP_ACTION
+}
+
+fn vip_reward_error(error: RewardError) -> BusinessError {
+    match error {
+        RewardError::Unavailable => vip_unavailable(),
+        RewardError::Invalid | RewardError::Denied | RewardError::Conflict => vip_denied(),
+    }
+}
+
+fn vip_step_matches(step: &NodeStep, approval: &ApprovalState) -> bool {
+    let scope = approval.scope();
+    if step.scope.company.as_str() != scope.tenant_id()
+        || step.scope.run_key != scope.run_id()
+        || step.node_id != scope.node_id()
+    {
+        return false;
+    }
+    match &step.branch {
+        None => step.step_key == step_key(&step.scope, &step.node_id, step.prior_outputs.len()),
+        Some(branch) => {
+            step.step_key
+                == branch_step_key(
+                    &step.scope,
+                    &branch.join_id,
+                    branch.iteration,
+                    &branch.branch_id,
+                    branch.seq,
+                    &step.node_id,
+                )
+        }
+    }
+}
+
+fn vip_successor(
+    document: &GraphDocument,
+    node_id: &str,
+) -> Result<Option<String>, BusinessError> {
+    if document.node(node_id).is_none() {
+        return Err(vip_denied());
+    }
+    let targets = next_targets(document, node_id);
+    match targets.len() {
+        0 => Ok(None),
+        1 => {
+            let target = targets.into_iter().next().unwrap();
+            if document.node(&target).is_none() {
+                Err(vip_denied())
+            } else {
+                Ok(Some(target))
+            }
+        }
+        _ => Err(vip_denied()),
+    }
+}
+
+pub struct ApprovedVipNodeExecutor {
+    current: AuthorizedWorkContext,
+    pool: DatabasePool,
+    holding_slug: String,
+    menu_id: String,
+    workspace_id: String,
+    approved: ApprovedByScope,
+    rule_branch_id: Option<String>,
+    rule_id: String,
+    rule_revision: i64,
+    min_total_minor: i64,
+    settled: SettledSaleEvent,
+    approval: ApprovalState,
+    action: String,
+    next_node: Option<String>,
+}
+
+impl ApprovedVipNodeExecutor {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        current: AuthorizedWorkContext,
+        pool: DatabasePool,
+        holding_slug: String,
+        menu_id: String,
+        workspace_id: String,
+        approved: ApprovedByScope,
+        rule_branch_id: Option<String>,
+        rule_id: String,
+        rule_revision: i64,
+        min_total_minor: i64,
+        settled: SettledSaleEvent,
+        approval: ApprovalState,
+        action: String,
+        document: &GraphDocument,
+    ) -> Result<Self, BusinessError> {
+        if !vip_action_supported(&action) {
+            return Err(vip_action_denied());
+        }
+        if approval.scope().tenant_id() != settled.company_id {
+            return Err(vip_denied());
+        }
+        let next_node = vip_successor(document, approval.scope().node_id())?;
+        Ok(Self {
+            current,
+            pool,
+            holding_slug,
+            menu_id,
+            workspace_id,
+            approved,
+            rule_branch_id,
+            rule_id,
+            rule_revision,
+            min_total_minor,
+            settled,
+            approval,
+            action,
+            next_node,
+        })
+    }
+}
+
+fn vip_grant_matches_scope(scope: &GraphRunScope, approval: &ApprovalState) -> bool {
+    let grant = approval.scope();
+    grant.tenant_id() == scope.company.as_str() && grant.run_id() == scope.run_key
+}
+
+fn vip_terminal(run: &GraphRun) -> bool {
+    run.checkpoint.is_finished()
+        || matches!(run.status.as_str(), "completed" | "failed" | "cancelled")
+}
+
+fn vip_document_mismatch(
+    scope: &GraphRunScope,
+    loaded: Option<&GraphRun>,
+    revision: Option<&GraphRevision>,
+    document: &GraphDocument,
+) -> bool {
+    let Some(run) = loaded else {
+        return false;
+    };
+    if !same_scope(run, scope) || vip_terminal(run) {
+        return false;
+    }
+    let Some(revision) = revision else {
+        return true;
+    };
+    revision.validate().is_err()
+        || !pinned(run, revision)
+        || run.checkpoint.verify_document(&revision.document).is_err()
+        || &revision.document != document
+}
+
+async fn vip_document_is_mismatched(
+    pool: &PgPool,
+    runs: &PgGraphRunStore,
+    revisions: &PgGraphRevisionStore,
+    scope: &GraphRunScope,
+    document: &GraphDocument,
+) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    let loaded = runs.load(&mut *tx, scope).await?;
+    let live = loaded
+        .as_ref()
+        .filter(|run| same_scope(run, scope) && !vip_terminal(run));
+    let revision = match live {
+        Some(run) => revisions
+            .revision(
+                &mut *tx,
+                &scope.company,
+                &scope.product,
+                &scope.workflow,
+                run.version,
+            )
+            .await?,
+        None => None,
+    };
+    tx.rollback().await?;
+    Ok(vip_document_mismatch(
+        scope,
+        loaded.as_ref(),
+        revision.as_ref(),
+        document,
+    ))
+}
+
+fn vip_pinned_successor(
+    run: &GraphRun,
+    revision: Option<&GraphRevision>,
+    node_id: &str,
+) -> Result<Option<String>, BusinessError> {
+    let Some(revision) = revision else {
+        return Err(vip_denied());
+    };
+    if revision.validate().is_err()
+        || !pinned(run, revision)
+        || run.checkpoint.verify_document(&revision.document).is_err()
+    {
+        return Err(vip_denied());
+    }
+    vip_successor(&revision.document, node_id)
+}
+
+async fn vip_pinned_next(
+    pool: &PgPool,
+    step: &NodeStep,
+) -> Result<Option<String>, BusinessError> {
+    let mut tx = pool.begin().await.map_err(|_| vip_unavailable())?;
+    let runs = PgGraphRunStore::new();
+    let loaded = runs.load(&mut *tx, &step.scope).await.map_err(biz)?;
+    let Some(run) = loaded else {
+        let _ = tx.rollback().await;
+        return Err(vip_denied());
+    };
+    let revisions = PgGraphRevisionStore::new();
+    let revision = revisions
+        .revision(
+            &mut *tx,
+            &step.scope.company,
+            &step.scope.product,
+            &step.scope.workflow,
+            run.version,
+        )
+        .await
+        .map_err(biz)?;
+    let _ = tx.rollback().await;
+    if !same_scope(&run, &step.scope) {
+        return Err(vip_denied());
+    }
+    vip_pinned_successor(&run, revision.as_ref(), &step.node_id)
+}
+
+impl NodeExecutor for ApprovedVipNodeExecutor {
+    fn execute<'a>(&'a mut self, step: &'a NodeStep) -> StepFuture<'a> {
+        Box::pin(async move {
+            if !vip_action_supported(&self.action) || !vip_step_matches(step, &self.approval) {
+                return Err(vip_denied());
+            }
+            if vip_pinned_next(self.pool.raw(), step).await? != self.next_node {
+                return Err(vip_denied());
+            }
+            let now = db_now(self.pool.raw()).await.map_err(biz)?;
+            let mut connection = self
+                .pool
+                .raw()
+                .acquire()
+                .await
+                .map_err(|_| vip_unavailable())?;
+            let granted = grant_approved_vip_reward(
+                &mut connection,
+                &self.current,
+                self.pool.clone(),
+                self.holding_slug.clone(),
+                self.menu_id.clone(),
+                self.workspace_id.clone(),
+                self.approved.clone(),
+                self.rule_branch_id.clone(),
+                &self.rule_id,
+                self.rule_revision,
+                self.min_total_minor,
+                self.settled.clone(),
+                &self.approval,
+                now,
+            )
+            .await
+            .map_err(vip_reward_error)?;
+            Ok(StepEffect::Done {
+                output: format!("approved_vip_reward:{granted}"),
+                next_node: self.next_node.clone(),
+            })
+        })
+    }
+}
+
+fn vip_routes(step: &NodeStep, approval: &ApprovalState) -> bool {
+    let scope = approval.scope();
+    step.scope.company.as_str() == scope.tenant_id()
+        && step.scope.run_key == scope.run_id()
+        && step.node_id == scope.node_id()
+}
+
+impl<E: NodeExecutor + ?Sized> NodeExecutor for &mut E {
+    fn execute<'a>(&'a mut self, step: &'a NodeStep) -> StepFuture<'a> {
+        (**self).execute(step)
+    }
+}
+
+pub struct DispatchNodeExecutor<E: NodeExecutor> {
+    delegated: E,
+    vip: Option<ApprovedVipNodeExecutor>,
+}
+
+impl<E: NodeExecutor> DispatchNodeExecutor<E> {
+    pub fn new(delegated: E, vip: Option<ApprovedVipNodeExecutor>) -> Self {
+        Self { delegated, vip }
+    }
+}
+
+impl<E: NodeExecutor> NodeExecutor for DispatchNodeExecutor<E> {
+    fn execute<'a>(&'a mut self, step: &'a NodeStep) -> StepFuture<'a> {
+        if let Some(vip) = &mut self.vip {
+            if vip_routes(step, &vip.approval) {
+                return vip.execute(step);
+            }
+            if step.node_id == vip.approval.scope().node_id() {
+                return Box::pin(async move { Err(vip_denied()) });
+            }
+        }
+        self.delegated.execute(step)
     }
 }
 
@@ -3322,6 +3661,109 @@ pub async fn resume_runs_pg_subflow<E: NodeExecutor>(
     Ok(reports)
 }
 
+pub struct VipGrant {
+    pub current: AuthorizedWorkContext,
+    pub pool: DatabasePool,
+    pub holding_slug: String,
+    pub menu_id: String,
+    pub workspace_id: String,
+    pub approved: ApprovedByScope,
+    pub rule_branch_id: Option<String>,
+    pub rule_id: String,
+    pub rule_revision: i64,
+    pub min_total_minor: i64,
+    pub settled: SettledSaleEvent,
+    pub approval: ApprovalState,
+}
+
+impl VipGrant {
+    pub fn into_executor(
+        self,
+        action: String,
+        document: &GraphDocument,
+    ) -> Result<ApprovedVipNodeExecutor, BusinessError> {
+        ApprovedVipNodeExecutor::new(
+            self.current,
+            self.pool,
+            self.holding_slug,
+            self.menu_id,
+            self.workspace_id,
+            self.approved,
+            self.rule_branch_id,
+            self.rule_id,
+            self.rule_revision,
+            self.min_total_minor,
+            self.settled,
+            self.approval,
+            action,
+            document,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn resume_run_approved_vip<E: NodeExecutor>(
+    pool: &PgPool,
+    runs: &PgGraphRunStore,
+    revisions: &PgGraphRevisionStore,
+    catalogue: &Catalogue,
+    authority: &ExecutionAuthority,
+    scope: &GraphRunScope,
+    config: &ResumeConfig,
+    delegated: &mut E,
+    grant: VipGrant,
+    action: String,
+    document: &GraphDocument,
+) -> Result<ResumeReport, Error> {
+    if !vip_grant_matches_scope(scope, &grant.approval) {
+        return Err(vip_denied().into());
+    }
+    if vip_document_is_mismatched(pool, runs, revisions, scope, document).await? {
+        return Err(vip_denied().into());
+    }
+    let vip = grant.into_executor(action, document)?;
+    let mut dispatch = DispatchNodeExecutor::new(delegated, Some(vip));
+    resume_run(pool, runs, revisions, catalogue, authority, scope, config, &mut dispatch).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn resume_runs_approved_vip<E: NodeExecutor>(
+    pool: &PgPool,
+    runs: &PgGraphRunStore,
+    revisions: &PgGraphRevisionStore,
+    catalogue: &Catalogue,
+    authority: &ExecutionAuthority,
+    scopes: &[GraphRunScope],
+    config: &ResumeConfig,
+    delegated: &mut E,
+    mut grant: impl FnMut(usize, &GraphRunScope) -> VipGrant,
+    action: &str,
+    mut documents: impl FnMut(usize, &GraphRunScope) -> GraphDocument,
+) -> Result<Vec<ResumeReport>, Error> {
+    config.validate()?;
+    let mut reports = Vec::new();
+    for (index, scope) in scopes.iter().take(config.limit).enumerate() {
+        let document = documents(index, scope);
+        reports.push(
+            resume_run_approved_vip(
+                pool,
+                runs,
+                revisions,
+                catalogue,
+                authority,
+                scope,
+                config,
+                delegated,
+                grant(index, scope),
+                action.to_owned(),
+                &document,
+            )
+            .await?,
+        );
+    }
+    Ok(reports)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3446,6 +3888,237 @@ mod tests {
 
     fn code<T: std::fmt::Debug>(result: Result<T, BusinessError>) -> &'static str {
         result.unwrap_err().code
+    }
+
+    #[test]
+    fn approved_vip_executor_rejects_unsupported_actions_and_foreign_steps() {
+        use erpx_workflow_server::public::graph_approval::ApprovalScope;
+        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
+
+        assert!(vip_action_supported(APPROVED_VIP_ACTION));
+        assert!(!vip_action_supported("none"));
+        assert!(!vip_action_supported(""));
+        assert_eq!(vip_action_denied().code, "GRAPH_RESUME_VIP_ACTION_UNSUPPORTED");
+
+        let checkpoint = crashed();
+        let approval = suspend(EnterArgs {
+            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        let run = run_of(crashed());
+        let step = node_step(&run, &scope(), "t");
+        assert!(vip_step_matches(&step, &approval));
+
+        let mut foreign_node = step.clone();
+        foreign_node.node_id = "e".to_owned();
+        assert!(!vip_step_matches(&foreign_node, &approval));
+
+        let mut foreign_run = step.clone();
+        foreign_run.scope.run_key = "run-2".to_owned();
+        assert!(!vip_step_matches(&foreign_run, &approval));
+
+        let mut foreign_tenant = step.clone();
+        foreign_tenant.scope.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_step_matches(&foreign_tenant, &approval));
+
+        let mut foreign_key = step;
+        foreign_key.step_key = "grs:forged".to_owned();
+        assert!(!vip_step_matches(&foreign_key, &approval));
+
+        let branch = branch_resume_step(
+            &run,
+            &scope(),
+            "j",
+            0,
+            "a",
+            1,
+            "t",
+            &[("a".to_owned(), "out-a".to_owned())],
+        );
+        assert_eq!(branch.branch.as_ref().unwrap().seq, 2);
+        assert!(vip_step_matches(&branch, &approval));
+
+        let mut foreign_branch = branch.clone();
+        foreign_branch.branch.as_mut().unwrap().seq = 1;
+        assert!(!vip_step_matches(&foreign_branch, &approval));
+
+        let mut foreign_join = branch.clone();
+        foreign_join.branch.as_mut().unwrap().join_id = "k".to_owned();
+        assert!(!vip_step_matches(&foreign_join, &approval));
+
+        let mut foreign_branch_tenant = branch;
+        foreign_branch_tenant.scope.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_step_matches(&foreign_branch_tenant, &approval));
+
+        assert_eq!(vip_successor(&document(), "t").unwrap(), Some("e".to_owned()));
+        assert_eq!(vip_successor(&document(), "e").unwrap(), None);
+        assert!(vip_successor(&document(), "missing").is_err());
+        assert!(vip_successor(&split_document(), "sp").is_err());
+
+        assert!(executor_denied(&vip_denied()));
+        assert!(!executor_denied(&vip_unavailable()));
+    }
+
+    #[test]
+    fn dispatch_routes_only_the_approved_vip_node() {
+        use erpx_workflow_server::public::graph_approval::ApprovalScope;
+        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
+
+        let checkpoint = crashed();
+        let approval = suspend(EnterArgs {
+            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        let run = run_of(crashed());
+        let step = node_step(&run, &scope(), "t");
+        assert!(vip_routes(&step, &approval));
+
+        let mut forged_key = step.clone();
+        forged_key.step_key = "grs:forged".to_owned();
+        assert!(vip_routes(&forged_key, &approval));
+
+        let mut foreign_node = step.clone();
+        foreign_node.node_id = "e".to_owned();
+        assert!(!vip_routes(&foreign_node, &approval));
+
+        let mut foreign_run = step.clone();
+        foreign_run.scope.run_key = "run-2".to_owned();
+        assert!(!vip_routes(&foreign_run, &approval));
+
+        let mut foreign_tenant = step;
+        foreign_tenant.scope.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_routes(&foreign_tenant, &approval));
+    }
+
+    #[test]
+    fn approved_vip_grant_must_match_the_resume_scope() {
+        use erpx_workflow_server::public::graph_approval::ApprovalScope;
+        use erpx_workflow_server::public::graph_inbox::{EnterArgs, suspend};
+
+        let checkpoint = crashed();
+        let approval = suspend(EnterArgs {
+            scope: ApprovalScope::new("company-1", "run-1", "t", 0).unwrap(),
+            checkpoint: &checkpoint,
+            approver_user_id: "approver-1",
+            approver_pool: &[],
+            requester_user_id: "requester-1",
+            assignee_user_id: None,
+            phase: "start",
+            suspended_at: 100,
+            expires_at: 200,
+        })
+        .unwrap();
+        assert!(vip_grant_matches_scope(&scope(), &approval));
+        let mut foreign_tenant = scope();
+        foreign_tenant.company = CompanyId::new("company-2").unwrap();
+        assert!(!vip_grant_matches_scope(&foreign_tenant, &approval));
+        let mut foreign_run = scope();
+        foreign_run.run_key = "run-2".into();
+        assert!(!vip_grant_matches_scope(&foreign_run, &approval));
+    }
+
+    #[test]
+    fn approved_vip_document_must_equal_the_pinned_revision() {
+        use erpx_platform_shared_server::public::UserId;
+
+        let run = run_of(crashed());
+        let pinned_doc = document();
+        let revision = GraphRevision {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            version: 1,
+            document: pinned_doc.clone(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 1,
+        };
+        assert!(!vip_document_mismatch(
+            &scope(),
+            Some(&run),
+            Some(&revision),
+            &pinned_doc
+        ));
+
+        let mut caller = document();
+        caller
+            .edges
+            .iter_mut()
+            .find(|entry| entry.id == "e2")
+            .unwrap()
+            .to = "s".into();
+        assert_eq!(vip_successor(&caller, "t").unwrap(), Some("s".to_owned()));
+        assert!(vip_document_mismatch(
+            &scope(),
+            Some(&run),
+            Some(&revision),
+            &caller
+        ));
+        assert_eq!(
+            vip_pinned_successor(&run, Some(&revision), "t").unwrap(),
+            Some("e".to_owned())
+        );
+        assert!(vip_pinned_successor(&run, None, "t").is_err());
+
+        assert!(vip_document_mismatch(
+            &scope(),
+            Some(&run),
+            None,
+            &pinned_doc
+        ));
+        assert!(!vip_document_mismatch(
+            &scope(),
+            None,
+            None,
+            &pinned_doc
+        ));
+        let mut terminal = run.clone();
+        terminal.status = "completed".into();
+        assert!(!vip_document_mismatch(
+            &scope(),
+            Some(&terminal),
+            None,
+            &pinned_doc
+        ));
+    }
+
+    #[tokio::test]
+    async fn dispatch_without_grant_delegates_to_inner_executor() {
+        let run = run_of(crashed());
+        let scripted = ScriptedExecutor {
+            effects: VecDeque::from(vec![Ok(StepEffect::Done {
+                output: "out-t".into(),
+                next_node: Some("e".into()),
+            })]),
+            seen: Vec::new(),
+        };
+        let mut dispatch = DispatchNodeExecutor::new(scripted, None);
+        let step = node_step(&run, &scope(), "t");
+        let effect = dispatch.execute(&step).await.unwrap();
+        assert_eq!(
+            effect,
+            StepEffect::Done {
+                output: "out-t".to_owned(),
+                next_node: Some("e".to_owned()),
+            }
+        );
+        assert_eq!(dispatch.delegated.seen.len(), 1);
+        assert_eq!(dispatch.delegated.seen[0].node_id, "t");
     }
 
     #[test]
