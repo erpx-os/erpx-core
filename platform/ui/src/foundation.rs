@@ -10030,6 +10030,7 @@ fn mfg_short_record(path: &str, slug: &str, href: &str) -> Option<ManufacturingR
         _ => None,
     }
 }
+
 fn manufacturing_record(row: &Row, slug: &str) -> Option<ManufacturingRecord> {
     if slug.is_empty() {
         return None;
@@ -12634,6 +12635,54 @@ fn CusPublicRouteView(
     erpx_customer_product_ui::CustomerPublicRoute(port.0, ports, slug, route)
 }
 
+fn customer_strip_base(raw: &str) -> &str {
+    for base in ["/dom", "/blitz"] {
+        if let Some(rest) = raw.strip_prefix(base) {
+            if rest.is_empty() {
+                return "/";
+            }
+            if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+                return rest;
+            }
+        }
+    }
+    raw
+}
+
+fn customer_ticket_binding(fragment: &str) -> Option<String> {
+    let candidate = fragment.strip_prefix("support-ticket-")?;
+    if candidate.is_empty()
+        || candidate.trim() != candidate
+        || candidate.chars().count() > 200
+        || candidate
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    Some(pct_decode(candidate).unwrap_or_else(|| candidate.to_owned()))
+}
+
+fn customer_public_route(text: &str, slug: &str) -> Option<erpx_customer_product_ui::PublicRoute> {
+    let stripped = customer_strip_base(text.trim());
+    let cleaned = match stripped.split_once('#') {
+        Some((before, fragment))
+            if !before.contains('?')
+                && customer_ticket_binding(fragment).is_some() =>
+        {
+            format!(
+                "{before}?ticket={}",
+                erpx_client::wire::escape(&customer_ticket_binding(fragment)?)
+            )
+        }
+        _ => stripped.to_owned(),
+    };
+    match erpx_customer_product_ui::PublicRoute::parse(&cleaned) {
+        Ok(route) if route.scoped_to(slug) => Some(route),
+        _ => None,
+    }
+}
+
 #[component]
 fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
     let port = port.0.clone();
@@ -13239,8 +13288,8 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                             oninput: move |evt| route_text.set(evt.value()),
                         }
                     }
-                    match erpx_customer_product_ui::PublicRoute::parse(route_value.trim()) {
-                        Ok(route) if route.scoped_to(&slug) => rsx! {
+                    match customer_public_route(&route_value, &slug) {
+                        Some(route) => rsx! {
                             div { key: "customer-public-route-{route_value}",
                                 CusPublicRouteView { port: CustomerPort(port.clone()), slug: slug.clone(), route }
                             }
@@ -33513,6 +33562,48 @@ mod tests {
 
         assert!(crm_active(Some("crm"), &[], &tiles));
         assert!(!crm_active(Some("crm"), &[], &[]));
+    }
+
+    #[test]
+    fn customer_public_route_converts_ticket_fragment_and_strips_base() {
+        let ticket = erpx_customer_product_ui::PublicRoute::TicketList {
+            holding_slug: "acme".to_owned(),
+            binding_id: Some("bind-1".to_owned()),
+        };
+        for raw in [
+            "/customer-portal/acme/tickets#support-ticket-bind-1",
+            "/dom/customer-portal/acme/tickets#support-ticket-bind-1",
+            "/blitz/customer-portal/acme/tickets?ticket=bind-1",
+            "/customer-portal/acme/tickets?ticket=bind-1",
+        ] {
+            assert_eq!(
+                customer_public_route(raw, "acme"),
+                Some(ticket.clone()),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            customer_public_route("/customer-portal/acme/tickets#support-ticket-bind%2D1", "acme"),
+            Some(erpx_customer_product_ui::PublicRoute::TicketList {
+                holding_slug: "acme".to_owned(),
+                binding_id: Some("bind-1".to_owned()),
+            })
+        );
+        assert!(matches!(
+            customer_public_route("/customer-portal/enroll#token=tok-1", "acme"),
+            Some(erpx_customer_product_ui::PublicRoute::PortalEnroll { .. })
+        ));
+        for (raw, slug) in [
+            ("/customer-portal/other/tickets#support-ticket-bind-1", "acme"),
+            ("/customer-portal/acme/tickets#support-ticket-", "acme"),
+            (
+                "/customer-portal/acme/tickets?ticket=bind-1#support-ticket-other",
+                "acme",
+            ),
+            ("/dom/customer-portal/other/tickets", "acme"),
+        ] {
+            assert_eq!(customer_public_route(raw, slug), None, "{raw}");
+        }
     }
 
     #[test]
