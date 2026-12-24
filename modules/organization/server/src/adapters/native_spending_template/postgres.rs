@@ -406,28 +406,28 @@ mod tests {
     fn replay_requires_persisted_actor_company_operation_and_digest() {
         assert!(RECEIPT_READ_SQL.contains("operation,actor_id,record_id,request_hash,result_json"));
         assert!(RECEIPT_READ_SQL.contains("FOR UPDATE"));
-        let (query, digest) = (query(), fingerprint(&query(), &input()));
+        let (given, digest) = (query(), fingerprint(&query(), &input()));
         assert!(receipt_bound(
             OPERATION,
-            &query.user,
-            &query.company,
+            &given.user,
+            &given.company,
             &digest,
-            &query.user,
-            &query.company,
+            &given.user,
+            &given.company,
             &digest,
         ));
         for (operation, actor, record, hash) in [
-            (OPERATION, "user-2", query.company.as_str(), digest.as_str()),
-            (OPERATION, query.user.as_str(), "other-co", digest.as_str()),
-            ("other.operation", query.user.as_str(), query.company.as_str(), digest.as_str()),
+            (OPERATION, "user-2", given.company.as_str(), digest.as_str()),
+            (OPERATION, given.user.as_str(), "other-co", digest.as_str()),
+            ("other.operation", given.user.as_str(), given.company.as_str(), digest.as_str()),
         ] {
             assert!(!receipt_bound(
                 operation,
                 actor,
                 record,
                 hash,
-                &query.user,
-                &query.company,
+                &given.user,
+                &given.company,
                 &digest,
             ));
         }
@@ -435,8 +435,8 @@ mod tests {
         other.user = "user-2".into();
         assert!(!receipt_bound(
             OPERATION,
-            &query.user,
-            &query.company,
+            &given.user,
+            &given.company,
             &digest,
             &other.user,
             &other.company,
@@ -444,11 +444,11 @@ mod tests {
         ));
         assert!(!receipt_bound(
             OPERATION,
-            &query.user,
-            &query.company,
+            &given.user,
+            &given.company,
             &"0".repeat(64),
-            &query.user,
-            &query.company,
+            &given.user,
+            &given.company,
             &digest,
         ));
     }
