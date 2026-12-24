@@ -452,6 +452,10 @@ struct InventoryGate {
 
 impl InventoryGate {
     fn enforced(&self) -> bool {
+        self.mode == PackageEnforcementMode::Enforced
+    }
+
+    fn enabled(&self) -> bool {
         self.mode != PackageEnforcementMode::Disabled
     }
 }
@@ -464,9 +468,9 @@ async fn resolve_assignment(
     user_id: &str,
     assignment_id: Option<&str>,
     now: i64,
-) -> Result<Option<(String, String)>, BusinessError> {
+) -> Result<Option<(String, String, String, Option<String>)>, BusinessError> {
     sqlx::query_as(
-        "SELECT g.id,g.role FROM assignments g \
+        "SELECT g.id,g.role,g.scope_kind,g.scope_node_id FROM assignments g \
           WHERE g.company_id=$1 AND g.user_id=$2 AND ($3::text IS NULL OR g.id=$3) \
           AND g.revoked_at IS NULL \
           AND g.valid_from<=$4 AND g.valid_until>$4 \
@@ -579,7 +583,7 @@ async fn history_allowed(
         )
         .await
         .map_err(pivot)?;
-    Ok(check.decision().is_some_and(|decision| decision.allowed))
+    Ok(check.allowed_by_mode())
 }
 
 /// Retained landed-cost proof: readable role, no department frame, current
@@ -600,7 +604,7 @@ async fn landed_cost_target(
     )
     .await?
     {
-        Some((id, role)) => (id, role),
+        Some((id, role, _, _)) => (id, role),
         None => return Err(permission_required()),
     };
     if !role_allows(c, gate.company.as_str(), &assignment_id, "finance.read").await? {
@@ -626,7 +630,7 @@ async fn landed_cost_target(
     {
         return Err(landed_cost_access_changed());
     }
-    if gate.enforced() {
+    if gate.enabled() {
         let image: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM inventory_landed_costs c \
               WHERE c.id=$1 AND c.company_id=$2 \
@@ -653,6 +657,8 @@ async fn landed_cost_target(
         if image.is_none() {
             return Err(landed_cost_image_not_found());
         }
+    }
+    if gate.enforced() {
         for capability in [
             "supply.advanced-inventory",
             "supply.receiving",
@@ -806,14 +812,16 @@ async fn initial_count_destination(
     )
     .await?;
     let readable = match &assignment {
-        Some((id, _)) => role_allows(c, gate.company.as_str(), id, "inventory.read").await?,
+        Some((id, _, _, _)) => {
+            role_allows(c, gate.company.as_str(), id, "inventory.read").await?
+        }
         None => false,
     };
     if !readable {
         return Ok(None);
     }
     let (assignment_id, role) = match assignment {
-        Some((id, role)) => (id, role),
+        Some((id, role, _, _)) => (id, role),
         None => return Ok(None),
     };
     if !scope_authority(
@@ -904,14 +912,16 @@ async fn count_target(
     )
     .await?;
     let readable = match &assignment {
-        Some((id, _)) => role_allows(c, gate.company.as_str(), id, "inventory.read").await?,
+        Some((id, _, _, _)) => {
+            role_allows(c, gate.company.as_str(), id, "inventory.read").await?
+        }
         None => false,
     };
     if !readable {
         return Err(inventory_scope_required());
     }
     let (assignment_id, role) = match assignment {
-        Some((id, role)) => (id, role),
+        Some((id, role, _, _)) => (id, role),
         None => return Err(count_access_changed()),
     };
     if !scope_authority(
@@ -935,6 +945,8 @@ async fn count_target(
         if !history_allowed(c, &gate.company, "supply.counts", gate.mode, gate.now).await? {
             return Err(count_package_required());
         }
+    }
+    if gate.enabled() {
         let image: Option<String> = sqlx::query_scalar(
             "SELECT id FROM inventory_counts \
               WHERE id=$1 AND company_id=$2 \
@@ -1003,7 +1015,9 @@ async fn transit_target(
     )
     .await?;
     let readable = match &assignment {
-        Some((id, _)) => role_allows(c, gate.company.as_str(), id, "inventory.read").await?,
+        Some((id, _, _, _)) => {
+            role_allows(c, gate.company.as_str(), id, "inventory.read").await?
+        }
         None => false,
     };
     if !readable {
@@ -1012,13 +1026,14 @@ async fn transit_target(
         ));
     }
     let (assignment_id, role) = match assignment {
-        Some((id, role)) => (id, role),
+        Some((id, role, _, _)) => (id, role),
         None => {
             return Err(transfer_access_changed(
                 "The original warehouse assignment is no longer current.",
             ));
         }
     };
+    let branch_id = gate.branch_id.clone();
     if !scope_authority(
         c,
         ScopeAuthority {
@@ -1027,7 +1042,7 @@ async fn transit_target(
             assignment_id: &assignment_id,
             role: &role,
             permission: "inventory.read",
-            scope_branch_id: gate.branch_id.as_deref(),
+            scope_branch_id: branch_id.as_deref(),
             scope_department_id: None,
             now: gate.now,
         },
@@ -1042,6 +1057,8 @@ async fn transit_target(
         if !history_allowed(c, &gate.company, "supply.transfers", gate.mode, gate.now).await? {
             return Err(transit_package_required());
         }
+    }
+    if gate.enabled() {
         let image: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM inventory_transit d \
               JOIN inventory_transfers t ON t.id=d.transfer_id AND t.company_id=d.company_id \
@@ -1055,7 +1072,7 @@ async fn transit_target(
         )
         .bind(source_id)
         .bind(gate.company.as_str())
-        .bind(gate.branch_id.as_deref())
+        .bind(branch_id.as_deref())
         .fetch_optional(&mut *c)
         .await
         .map_err(|_| storage())?;
@@ -1073,7 +1090,7 @@ async fn transit_target(
     )
     .bind(source_id)
     .bind(gate.company.as_str())
-    .bind(gate.branch_id.as_deref())
+    .bind(branch_id.as_deref())
     .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())?;
@@ -1094,7 +1111,7 @@ async fn followup_target(
     gate: &InventoryGate,
     source_id: &str,
 ) -> Result<Option<InboxTarget>, BusinessError> {
-    let image: Option<(Option<String>, Option<String>, String)> = if gate.enforced() {
+    let image: Option<(Option<String>, Option<String>, String)> = if gate.enabled() {
         sqlx::query_as(
             "SELECT o.branch_id,o.department_id,o.kind FROM customer_followups f \
               JOIN commerce_orders o ON o.id=f.order_id AND o.company_id=f.company_id \
@@ -1115,7 +1132,7 @@ async fn followup_target(
     } else {
         None
     };
-    if gate.enforced() && image.is_none() {
+    if gate.enabled() && image.is_none() {
         return Err(followup_source_not_found());
     }
     let (scope_branch, scope_department, order_kind) = match &image {
@@ -1135,7 +1152,9 @@ async fn followup_target(
     )
     .await?;
     let readable = match &assignment {
-        Some((id, _)) => role_allows(c, gate.company.as_str(), id, "commerce.read").await?,
+        Some((id, _, _, _)) => {
+            role_allows(c, gate.company.as_str(), id, "commerce.read").await?
+        }
         None => false,
     };
     if !readable {
@@ -1144,7 +1163,7 @@ async fn followup_target(
         ));
     }
     let (assignment_id, role) = match assignment {
-        Some((id, role)) => (id, role),
+        Some((id, role, _, _)) => (id, role),
         None => {
             return Err(followup_access_changed(
                 "The original customer follow-up assignment is no longer current.",
@@ -1483,5 +1502,26 @@ mod tests {
             missing.message,
             "Customer follow-up not found in this scope."
         );
+    }
+
+    #[test]
+    fn shadow_runs_images_but_skips_the_enforced_package_layer() {
+        for (mode, enforced, enabled) in [
+            (PackageEnforcementMode::Enforced, true, true),
+            (PackageEnforcementMode::Shadow, false, true),
+            (PackageEnforcementMode::Disabled, false, false),
+        ] {
+            let gate = InventoryGate {
+                company: CompanyId::new("company").unwrap(),
+                user_id: "user".to_owned(),
+                assignment_id: None,
+                branch_id: None,
+                department_id: None,
+                mode,
+                now: 0,
+            };
+            assert_eq!(gate.enforced(), enforced, "{mode:?}");
+            assert_eq!(gate.enabled(), enabled, "{mode:?}");
+        }
     }
 }

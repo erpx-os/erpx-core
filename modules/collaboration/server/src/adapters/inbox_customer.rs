@@ -50,10 +50,6 @@
 //! - Presentation joins and facts (customer names, histories, eligibility,
 //!   purchase controls, threads, reads) are not visibility: rows passing
 //!   the identity proof resolve without them.
-//! - The duplicate party joins bind by id only, exactly like
-//!   `customer_authority_rd_duplicate_review_rows`; only the review row is
-//!   company-scoped. The identity join keeps its company equality, also
-//!   exactly like its oracle SQL.
 use crate::adapters::inbox_pg::{InboxTarget, InboxTargetFuture, InboxTargetPort};
 use crate::adapters::inbox_targets::{encode_uri_component, retained_inbox_destination};
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
@@ -169,6 +165,17 @@ fn storage() -> BusinessError {
     )
 }
 
+fn deferral(source_type: &str, source_id: &str) -> Option<BusinessError> {
+    if is_customer_inbox_target(source_type) {
+        return None;
+    }
+    if retained_inbox_destination(source_type, source_id).is_some() {
+        Some(owner_unavailable())
+    } else {
+        Some(unsupported())
+    }
+}
+
 fn pivot(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -233,6 +240,15 @@ fn enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
     enforcement_mode_for(&mode, environment.as_deref())
 }
 
+fn resolve_mode(
+    pinned: Option<PackageEnforcementMode>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    match pinned {
+        Some(mode) => Ok(mode),
+        None => enforcement_mode(),
+    }
+}
+
 fn enforcement_mode_for(
     mode: &str,
     environment: Option<&str>,
@@ -267,14 +283,8 @@ struct CustomerGate {
     assignment_id: Option<String>,
     branch_id: Option<String>,
     department_id: Option<String>,
-    mode: PackageEnforcementMode,
+    enforcement: Option<PackageEnforcementMode>,
     now: i64,
-}
-
-impl CustomerGate {
-    fn enforced(&self) -> bool {
-        self.mode != PackageEnforcementMode::Disabled
-    }
 }
 
 /// Resolve the reader's assignment: the bound selection, else the highest
@@ -304,6 +314,8 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+const ROLE_SQL: &str = "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)";
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -311,9 +323,7 @@ async fn role_allows(
     assignment_id: &str,
     permission: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1), $2, $3)",
-    )
+    sqlx::query_scalar(ROLE_SQL)
     .bind(assignment_id)
     .bind(company_id)
     .bind(permission)
@@ -430,12 +440,9 @@ async fn identity_target(
 }
 
 /// Retained duplicate review read, mirroring
-/// `customer_authority_rd_duplicate_review_rows`: the party joins bind by
-/// id only (no company equality, exactly like the oracle SQL); the review
-/// row itself is company-scoped.
 const DUPLICATE_TARGET_SQL: &str = "SELECT 1 FROM customer_duplicate_reviews r \
-     JOIN finance_parties l ON l.id=r.left_customer_id \
-     JOIN finance_parties q ON q.id=r.right_customer_id \
+     JOIN finance_parties l ON l.id=r.left_customer_id AND l.company_id=r.company_id \
+     JOIN finance_parties q ON q.id=r.right_customer_id AND q.company_id=r.company_id \
      WHERE r.id=$1 AND r.company_id=$2";
 
 /// Retained duplicate proof: the commerce roles, then the company review
@@ -471,7 +478,8 @@ async fn access_target(
     source_id: &str,
 ) -> Result<Option<InboxTarget>, BusinessError> {
     permissions_require(c, gate, "customer_access").await?;
-    if gate.enforced() {
+    let mode = resolve_mode(gate.enforcement)?;
+    if mode != PackageEnforcementMode::Disabled {
         // Queued authority, stood in for by the assignment currency proof.
         if !assignment_current(c, gate).await? {
             return Err(permission_required());
@@ -496,7 +504,7 @@ async fn access_target(
         if sourced.is_none() {
             return Err(access_not_found());
         }
-        purchase_require(c, &gate.company, "sales.portal", gate.mode, gate.now).await?;
+        purchase_require(c, &gate.company, "sales.portal", mode, gate.now).await?;
     }
     // Application binding read: the scoped binding/order row. The oracle's
     // `binding(id)` carries no kind filter, mirrored exactly.
@@ -534,11 +542,10 @@ impl InboxTargetPort for CustomerInboxTargets {
         _source_version: i64,
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
+            if let Some(error) = deferral(source_type, source_id) {
+                return Err(error);
+            }
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
-            let mode = match self.enforcement {
-                Some(mode) => mode,
-                None => enforcement_mode()?,
-            };
             let now: i64 = sqlx::query_scalar(
                 "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
             )
@@ -551,16 +558,13 @@ impl InboxTargetPort for CustomerInboxTargets {
                 assignment_id: self.assignment_id.clone(),
                 branch_id: self.branch_id.clone(),
                 department_id: self.department_id.clone(),
-                mode,
+                enforcement: self.enforcement,
                 now,
             };
             match source_type {
                 "customer_identity" => identity_target(connection, &gate, source_id).await,
                 "customer_duplicate" => duplicate_target(connection, &gate, source_id).await,
                 "customer_access" => access_target(connection, &gate, source_id).await,
-                _ if retained_inbox_destination(source_type, source_id).is_some() => {
-                    Err(owner_unavailable())
-                }
                 _ => Err(unsupported()),
             }
         })
@@ -735,11 +739,17 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_read_joins_parties_by_id_only_like_the_oracle_sql() {
-        assert!(DUPLICATE_TARGET_SQL.contains("l.id=r.left_customer_id"));
-        assert!(DUPLICATE_TARGET_SQL.contains("q.id=r.right_customer_id"));
-        assert!(!DUPLICATE_TARGET_SQL.contains("l.company_id=r.company_id"));
-        assert!(!DUPLICATE_TARGET_SQL.contains("q.company_id=r.company_id"));
+    fn role_proof_stays_company_scoped() {
+        assert_eq!(
+            ROLE_SQL,
+            "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)"
+        );
+    }
+
+    #[test]
+    fn duplicate_read_enforces_party_organization_identity() {
+        assert!(DUPLICATE_TARGET_SQL.contains("l.id=r.left_customer_id AND l.company_id=r.company_id"));
+        assert!(DUPLICATE_TARGET_SQL.contains("q.id=r.right_customer_id AND q.company_id=r.company_id"));
         assert!(DUPLICATE_TARGET_SQL.contains("WHERE r.id=$1 AND r.company_id=$2"));
     }
 
@@ -763,5 +773,59 @@ mod tests {
         assert_eq!(denied.kind, FailureKind::Unavailable);
         assert_eq!(denied.code, "INBOX_TARGET_QUERY_FAILED");
         assert_eq!(denied.message, "The Inbox destination is unavailable.");
+    }
+
+    #[test]
+    fn deferral_decides_non_customer_sources_before_any_gate() {
+        for source_type in [
+            "customer_identity",
+            "customer_duplicate",
+            "customer_access",
+        ] {
+            assert!(deferral(source_type, "x-1").is_none(), "{source_type}");
+        }
+        let owned = deferral("support_ticket", "t-1").expect("retained owner source must defer");
+        assert_eq!(owned.code, "INBOX_TARGET_PORT_UNAVAILABLE");
+        let unknown = deferral("future_source", "x").expect("unknown source must defer");
+        assert_eq!(unknown.code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
+    }
+
+    #[test]
+    fn resolve_mode_keeps_the_pinned_enforcement_seam() {
+        assert_eq!(
+            resolve_mode(Some(PackageEnforcementMode::Disabled)),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        assert_eq!(
+            resolve_mode(Some(PackageEnforcementMode::Shadow)),
+            Ok(PackageEnforcementMode::Shadow)
+        );
+        assert_eq!(
+            resolve_mode(Some(PackageEnforcementMode::Enforced)),
+            Ok(PackageEnforcementMode::Enforced)
+        );
+    }
+
+    #[test]
+    fn purchase_gate_permits_shadow_denial_and_protects_enforced_denial() {
+        use erpx_commercial_server::public::purchases::{
+            PackageDecision, PackageDecisionCode,
+        };
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        assert!(PackageEnforcementMode::Enforced.permits(granted));
+        assert_ne!(
+            PackageEnforcementMode::Shadow,
+            PackageEnforcementMode::Disabled
+        );
     }
 }

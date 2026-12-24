@@ -34,12 +34,10 @@ const SQL_ACTOR_CURRENT: &str = "SELECT EXISTS(SELECT 1 FROM assignments a WHERE
 const SQL_ASSIGNEE_CURRENT: &str = "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3))";
 const SQL_ASSIGNEE_ID: &str = "SELECT a.id FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3) LIMIT 2";
 const SQL_INSERT_CASE: &str = "INSERT INTO pair_outcome_inbox_cases(command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (command_id) DO NOTHING";
-const SQL_SELECT_CASE: &str = "SELECT command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id,status,receipt_outcome,receipt_reason,receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1";
-const SQL_SELECT_CASE_FOR_UPDATE: &str = "SELECT command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id,status,receipt_outcome,receipt_reason,receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1 FOR UPDATE";
 const SQL_SELECT_CASE_TENANT: &str = "SELECT command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id,status,receipt_outcome,receipt_reason,receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1 AND company_id=$2";
 const SQL_SELECT_CASE_TENANT_FOR_UPDATE: &str = "SELECT command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id,status,receipt_outcome,receipt_reason,receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1 AND company_id=$2 FOR UPDATE";
-const SQL_TOUCH_QUERY: &str = "UPDATE pair_outcome_inbox_cases SET latest_query_at=GREATEST(latest_query_at,$2) WHERE command_id=$1";
-const SQL_RECORD_RECEIPT: &str = "UPDATE pair_outcome_inbox_cases SET receipt_outcome=$2,receipt_reason=$3,receipt_at=$4,latest_query_at=GREATEST(latest_query_at,$4) WHERE command_id=$1";
+const SQL_TOUCH_QUERY: &str = "UPDATE pair_outcome_inbox_cases SET latest_query_at=GREATEST(latest_query_at,$2) WHERE command_id=$1 AND company_id=$3";
+const SQL_RECORD_RECEIPT: &str = "UPDATE pair_outcome_inbox_cases SET receipt_outcome=$2,receipt_reason=$3,receipt_at=$4,latest_query_at=GREATEST(latest_query_at,$4) WHERE command_id=$1 AND company_id=$5 AND receipt_outcome IS NULL";
 const SQL_LIST_CASES: &str = "SELECT command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id,status,receipt_outcome,receipt_reason,receipt_at FROM pair_outcome_inbox_cases WHERE company_id=$1 AND ($2::text IS NULL OR assignee_user_id=$2) ORDER BY sent_at,command_id LIMIT 100";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -293,10 +291,14 @@ pub async fn open_case(
         .execute(&mut *c)
         .await?
         .rows_affected();
-    let row = sqlx::query(SQL_SELECT_CASE_FOR_UPDATE)
+    let row = sqlx::query(SQL_SELECT_CASE_TENANT_FOR_UPDATE)
         .bind(&input.command_id)
-        .fetch_one(&mut *c)
+        .bind(actor.company.as_str())
+        .fetch_optional(&mut *c)
         .await?;
+    let Some(row) = row else {
+        return Err(case_conflict());
+    };
     let stored = case(&row)?;
     if conflicts(&stored, actor.company.as_str(), input) {
         return Err(case_conflict());
@@ -305,10 +307,12 @@ pub async fn open_case(
         sqlx::query(SQL_TOUCH_QUERY)
             .bind(&input.command_id)
             .bind(input.queried_at)
+            .bind(actor.company.as_str())
             .execute(&mut *c)
             .await?;
-        let row = sqlx::query(SQL_SELECT_CASE)
+        let row = sqlx::query(SQL_SELECT_CASE_TENANT)
             .bind(&input.command_id)
+            .bind(actor.company.as_str())
             .fetch_one(&mut *c)
             .await?;
         return case(&row);
@@ -356,10 +360,12 @@ pub async fn record_receipt(
             .bind(outcome)
             .bind(reason)
             .bind(at)
+            .bind(actor.company.as_str())
             .execute(&mut *c)
             .await?;
-        let row = sqlx::query(SQL_SELECT_CASE)
+        let row = sqlx::query(SQL_SELECT_CASE_TENANT)
             .bind(command_id)
+            .bind(actor.company.as_str())
             .fetch_one(&mut *c)
             .await?;
         return case(&row);
@@ -565,5 +571,32 @@ mod tests {
         assert!(SCHEMA_SQL.contains("command_id TEXT PRIMARY KEY"));
         assert!(SCHEMA_SQL.contains("status = 'open'"));
         assert!(SCHEMA_SQL.contains("latest_query_at >= sent_at"));
+    }
+
+    #[test]
+    fn tenant_scoped_updates_do_not_reopen_resolved_case() {
+        assert!(SQL_TOUCH_QUERY.contains("WHERE command_id=$1 AND company_id=$3"));
+        assert!(SQL_RECORD_RECEIPT.contains("WHERE command_id=$1 AND company_id=$5"));
+        assert!(SQL_TOUCH_QUERY.contains("GREATEST(latest_query_at,$2)"));
+        assert!(!SQL_TOUCH_QUERY.contains("receipt_outcome="));
+        assert!(!SQL_TOUCH_QUERY.contains("receipt_at="));
+        assert!(!SQL_TOUCH_QUERY.contains("status="));
+        assert!(!SQL_RECORD_RECEIPT.contains("status="));
+        assert!(SQL_SELECT_CASE_TENANT.contains("company_id=$2"));
+    }
+
+    #[test]
+    fn upsert_never_drops_conflicted_receipt_or_reopens_completed_case() {
+        assert!(SQL_RECORD_RECEIPT.contains("receipt_outcome IS NULL"));
+        assert!(SQL_SELECT_CASE_TENANT_FOR_UPDATE.contains("company_id=$2"));
+        assert!(SQL_SELECT_CASE_TENANT_FOR_UPDATE.contains("FOR UPDATE"));
+        assert!(SQL_TOUCH_QUERY.contains("GREATEST(latest_query_at,$2)"));
+        assert!(!SQL_TOUCH_QUERY.contains("receipt_outcome="));
+        assert!(!SQL_TOUCH_QUERY.contains("status="));
+        let mut completed = stored();
+        completed.receipt_outcome = Some("conflicted".into());
+        completed.receipt_reason = Some("peer conflict".into());
+        completed.receipt_at = Some(400);
+        assert!(!conflicts(&completed, "company-1", &open()));
     }
 }

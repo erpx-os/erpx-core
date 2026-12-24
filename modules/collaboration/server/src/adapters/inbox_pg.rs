@@ -333,13 +333,7 @@ impl<'c> PgInboxUnit<'c> {
             .into());
         };
         let version: i64 = row.try_get(0)?;
-        if self.scope.assignment_version > 0 && version != self.scope.assignment_version {
-            return Err(source_changed(
-                "INBOX_SOURCE_CHANGED",
-                "Your selected assignment changed. Refresh and retry.",
-            ));
-        }
-        Ok(())
+        require_assignment_version(self.scope.assignment_version, version)
     }
 
     pub async fn summary(&mut self) -> Result<InboxSummaryData, Error> {
@@ -352,6 +346,7 @@ impl<'c> PgInboxUnit<'c> {
         let mut batch_at: Option<i64> = None;
         let mut batch_id: Option<String> = None;
         loop {
+            self.verify().await?;
             let rows = sqlx::query(
                 "SELECT d.id,d.event_id,d.delivered_at,e.source_type,e.source_id,\
                         e.source_version,e.category,d.read_at,d.archived_at,e.preview, \
@@ -432,6 +427,7 @@ impl<'c> PgInboxUnit<'c> {
         let mut batch_id = cursor.as_ref().map(|cursor| cursor.id.clone());
         let mut has_more = false;
         'batches: loop {
+            self.verify().await?;
             let rows = sqlx::query(
                 "SELECT d.id,d.event_id,d.delivered_at,d.read_at,d.archived_at,\
                         e.source_type,e.source_id,e.source_version,e.category,e.preview, \
@@ -441,7 +437,7 @@ impl<'c> PgInboxUnit<'c> {
                  WHERE d.company_id=$1 AND d.user_id=$2 AND d.archived_at IS NULL \
                  AND ($3 OR d.read_at IS NULL) \
                  AND ($4::text IS NULL OR e.category=$4) \
-                 AND ($5='' OR e.preview ILIKE '%'||$5||'%') \
+                 AND ($5='' OR e.preview ILIKE '%'||$5||'%' ESCAPE '\\') \
                  AND ($6::bigint IS NULL OR (d.delivered_at,d.id)<($6,$7)) \
                  ORDER BY d.delivered_at DESC,d.id DESC LIMIT 100",
             )
@@ -449,7 +445,7 @@ impl<'c> PgInboxUnit<'c> {
             .bind(self.scope.user_id.as_str())
             .bind(all)
             .bind(category.as_deref())
-            .bind(&query.search)
+            .bind(escape_like(&query.search))
             .bind(batch_at)
             .bind(batch_id.as_deref())
             .fetch_all(&mut *self.connection)
@@ -526,6 +522,7 @@ impl<'c> PgInboxUnit<'c> {
         row: &sqlx::postgres::PgRow,
         facts: &mut CandidateFacts,
     ) -> Result<Option<ResolveProofs>, Error> {
+        self.verify().await?;
         if row.try_get::<bool, _>("field_owned")? {
             let Some(field) = self.field.as_deref_mut() else {
                 return Err(BusinessError::new(
@@ -684,12 +681,12 @@ impl<'c> PgInboxUnit<'c> {
              AND EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=p.company_id AND a.user_id=p.user_id \
                AND a.revoked_at IS NULL AND a.valid_from<=$2 AND a.valid_until>$2 \
                AND iam_assignment_active(a.id,$2) AND iam_principal_active(a.user_id,a.company_id,$2)) \
-             AND ($3='' OR COALESCE(NULLIF(p.preferred_name,''),p.legal_name) ILIKE '%'||$3||'%' OR p.email ILIKE '%'||$3||'%') \
+             AND ($3='' OR COALESCE(NULLIF(p.preferred_name,''),p.legal_name) ILIKE '%'||$3||'%' ESCAPE '\\' OR p.email ILIKE '%'||$3||'%' ESCAPE '\\') \
              ORDER BY COALESCE(NULLIF(p.preferred_name,''),p.legal_name),p.user_id LIMIT 100",
         )
         .bind(self.scope.company_id.as_str())
         .bind(self.scope.now)
-        .bind(query)
+        .bind(escape_like(query))
         .fetch_all(&mut *self.connection)
         .await?;
         rows.into_iter()
@@ -824,6 +821,27 @@ fn verdict_item(verdict: CandidateVerdict) -> Result<InboxItemData, Error> {
     }
 }
 
+fn require_assignment_version(expected: i64, actual: i64) -> Result<(), Error> {
+    if expected > 0 && actual != expected {
+        return Err(source_changed(
+            "INBOX_SOURCE_CHANGED",
+            "Your selected assignment changed. Refresh and retry.",
+        ));
+    }
+    Ok(())
+}
+
+fn escape_like(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn count_category(counts: &mut InboxCategoryCounts, category: &str, count: i64) {
     match category {
         "work" => counts.work += count,
@@ -883,6 +901,33 @@ mod tests {
         assert_eq!(counts.mention, 2);
         assert_eq!(counts.work, 1);
         assert_eq!(counts.system, 3);
+    }
+
+    #[test]
+    fn assignment_version_mismatch_fails_closed() {
+        use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+        assert!(require_assignment_version(3, 3).is_ok());
+        assert!(require_assignment_version(0, 0).is_ok());
+        assert!(require_assignment_version(0, 1).is_ok());
+        for (expected, actual) in [(3, 4), (1, 0)] {
+            let PgTransactionError::Business(error) =
+                require_assignment_version(expected, actual).unwrap_err()
+            else {
+                panic!("expected business error");
+            };
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "INBOX_SOURCE_CHANGED");
+        }
+    }
+
+    #[test]
+    fn escape_like_escapes_wildcards_and_escape_character() {
+        assert_eq!(escape_like(""), "");
+        assert_eq!(escape_like("alice"), "alice");
+        assert_eq!(escape_like("a%b_c\\d"), "a\\%b\\_c\\\\d");
+        assert_eq!(escape_like("%"), "\\%");
+        assert_eq!(escape_like("_"), "\\_");
+        assert_eq!(escape_like("\\"), "\\\\");
     }
 
     #[test]

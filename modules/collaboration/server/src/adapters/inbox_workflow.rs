@@ -439,30 +439,51 @@ impl Default for WorkflowInboxTargets {
 
 /// Retained environment-driven enforcement mode, mirrored from the
 /// TypeScript oracles: disabled opens the read, a non-local environment
-/// fails with the configuration code, and an unknown value fails closed
 /// with the configuration code.
 fn enforcement_mode(key: &str) -> Result<PackageEnforcementMode, BusinessError> {
-    match std::env::var(key)
-        .unwrap_or_else(|_| "disabled".to_owned())
-        .as_str()
-    {
-        "disabled" => Ok(PackageEnforcementMode::Disabled),
-        "shadow" => Ok(PackageEnforcementMode::Shadow),
-        "enforced" => {
-            if std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local") {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "PACKAGE_ENFORCEMENT_CONFIGURATION",
-                    "Package enforcement is unavailable.",
-                ));
-            }
-            Ok(PackageEnforcementMode::Enforced)
+    enforcement_mode_for(
+        std::env::var(key).ok().as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+    )
+}
+
+fn enforcement_mode_for(
+    value: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match value.unwrap_or("disabled") {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
         }
-        _ => Err(BusinessError::new(
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
             FailureKind::Unavailable,
-            "PACKAGE_ENFORCEMENT_CONFIGURATION",
-            "Package enforcement is unavailable.",
-        )),
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
+}
+
+fn enforced(mode: PackageEnforcementMode) -> bool {
+    mode != PackageEnforcementMode::Disabled
+}
+
+fn resolve_mode(
+    pin: Option<PackageEnforcementMode>,
+    key: &str,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    match pin {
+        Some(mode) => Ok(mode),
+        None => enforcement_mode(key),
     }
 }
 
@@ -472,30 +493,10 @@ struct WorkflowGate {
     assignment_id: Option<String>,
     branch_id: Option<String>,
     department_id: Option<String>,
-    apps_mode: PackageEnforcementMode,
-    projects_mode: PackageEnforcementMode,
-    assets_mode: PackageEnforcementMode,
-    finance_mode: PackageEnforcementMode,
     now: i64,
 }
 
 impl WorkflowGate {
-    fn projects_enforced(&self) -> bool {
-        self.projects_mode != PackageEnforcementMode::Disabled
-    }
-
-    fn assets_enforced(&self) -> bool {
-        self.assets_mode != PackageEnforcementMode::Disabled
-    }
-
-    fn finance_enforced(&self) -> bool {
-        self.finance_mode != PackageEnforcementMode::Disabled
-    }
-
-    fn apps_enforced(&self) -> bool {
-        self.apps_mode != PackageEnforcementMode::Disabled
-    }
-
     fn holding_frame(&self) -> bool {
         self.branch_id.is_none() && self.department_id.is_none()
     }
@@ -528,6 +529,16 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+fn stale_pin(
+    pin: Option<&str>,
+    assignment: &Option<(String, String)>,
+    enforced: bool,
+) -> bool {
+    !enforced && pin.is_some() && assignment.is_none()
+}
+
+const ROLE_SQL: &str = "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)";
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -535,9 +546,7 @@ async fn role_allows(
     assignment_id: &str,
     permission: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1), $2, $3)",
-    )
+    sqlx::query_scalar(ROLE_SQL)
     .bind(assignment_id)
     .bind(company_id)
     .bind(permission)
@@ -546,17 +555,19 @@ async fn role_allows(
     .map_err(|_| storage())
 }
 
+const MODULE_SQL: &str = "SELECT modules_json::jsonb @> jsonb_build_array($3::text) FROM assignments WHERE id=$1 AND company_id=$2";
+
 /// Database-current half of the retained JWT-static module checks: the
 /// resolved assignment selects the module.
 async fn module_allows(
     c: &mut PgConnection,
+    company_id: &str,
     assignment_id: &str,
     module: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT modules_json::jsonb @> jsonb_build_array($2::text) FROM assignments WHERE id=$1",
-    )
+    sqlx::query_scalar(MODULE_SQL)
     .bind(assignment_id)
+    .bind(company_id)
     .bind(module)
     .fetch_optional(&mut *c)
     .await
@@ -722,6 +733,8 @@ async fn history_allowed(
 async fn task_alert_target(
     c: &mut PgConnection,
     gate: &WorkflowGate,
+    apps_mode: PackageEnforcementMode,
+    projects_mode: PackageEnforcementMode,
     source_id: &str,
     posts: Option<&dyn InboxPostPolicy>,
 ) -> Result<Option<InboxTarget>, BusinessError> {
@@ -731,8 +744,8 @@ async fn task_alert_target(
         assignment_id: gate.assignment_id.clone(),
         branch_id: gate.branch_id.clone(),
         department_id: gate.department_id.clone(),
-        apps_mode: gate.apps_mode,
-        projects_mode: gate.projects_mode,
+        apps_mode,
+        projects_mode,
         now: gate.now,
     };
     task_target(c, &operations, source_id, posts).await
@@ -744,6 +757,7 @@ async fn task_alert_target(
 async fn project_handoff_target(
     c: &mut PgConnection,
     gate: &WorkflowGate,
+    projects_mode: PackageEnforcementMode,
     source_id: &str,
 ) -> Result<Option<InboxTarget>, BusinessError> {
     let assignment = resolve_assignment(
@@ -754,7 +768,7 @@ async fn project_handoff_target(
         gate.now,
     )
     .await?;
-    if gate.projects_enforced() {
+    if enforced(projects_mode) {
         let (assignment_id, role) = match &assignment {
             Some((id, role)) => (id.clone(), role.clone()),
             None => return Err(project_access_changed()),
@@ -776,7 +790,7 @@ async fn project_handoff_target(
         {
             return Err(project_access_changed());
         }
-        purchase_require(c, &gate.company, "projects.handover", gate.projects_mode, gate.now)
+        purchase_require(c, &gate.company, "projects.handover", projects_mode, gate.now)
             .await
             .map_err(|error| {
                 if error.code == "PACKAGE_REQUIRED" {
@@ -797,6 +811,9 @@ async fn project_handoff_target(
     let Some(project_id) = project_id else {
         return Err(project_handoff_not_found());
     };
+    if stale_pin(gate.assignment_id.as_deref(), &assignment, enforced(projects_mode)) {
+        return Err(project_not_found());
+    }
     // Application `project()` proof: the records role, the projects
     // module, the assignment currency and the project row. Missing
     // currency or a missing row collapses to the retained 404 exactly
@@ -809,7 +826,7 @@ async fn project_handoff_target(
         return Err(permission_required());
     }
     let module = match &assignment {
-        Some((id, _)) => module_allows(c, id, "projects").await?,
+        Some((id, _)) => module_allows(c, gate.company.as_str(), id, "projects").await?,
         None => false,
     };
     if !module {
@@ -859,6 +876,7 @@ async fn project_handoff_target(
 async fn maintenance_target(
     c: &mut PgConnection,
     gate: &WorkflowGate,
+    assets_mode: PackageEnforcementMode,
     source_id: &str,
     capability: &str,
     table: &str,
@@ -872,8 +890,8 @@ async fn maintenance_target(
         gate.now,
     )
     .await?;
-    if gate.assets_enforced() {
-        purchase_require(c, &gate.company, capability, gate.assets_mode, gate.now).await?;
+    if enforced(assets_mode) {
+        purchase_require(c, &gate.company, capability, assets_mode, gate.now).await?;
         let current = match &assignment {
             Some((id, role)) => {
                 scope_authority(
@@ -897,6 +915,9 @@ async fn maintenance_target(
             return Err(assets_access_changed());
         }
     }
+    if stale_pin(gate.assignment_id.as_deref(), &assignment, enforced(assets_mode)) {
+        return Err(missing());
+    }
     let readable = match &assignment {
         Some((id, _)) => role_allows(c, gate.company.as_str(), id, "records.read").await?,
         None => false,
@@ -905,7 +926,7 @@ async fn maintenance_target(
         return Err(permission_required());
     }
     let module = match &assignment {
-        Some((id, _)) => module_allows(c, id, "maintenance").await?,
+        Some((id, _)) => module_allows(c, gate.company.as_str(), id, "maintenance").await?,
         None => false,
     };
     if !module {
@@ -949,9 +970,10 @@ async fn maintenance_target(
 async fn supplier_batch_target(
     c: &mut PgConnection,
     gate: &WorkflowGate,
+    finance_mode: PackageEnforcementMode,
     source_id: &str,
 ) -> Result<Option<InboxTarget>, BusinessError> {
-    if gate.finance_enforced() {
+    if enforced(finance_mode) {
         // Finance authority, literal mirror of
         // `requireFinanceCurrentAuthority`: the exact selected assignment
         // is current over the reader's branch.
@@ -987,7 +1009,7 @@ async fn supplier_batch_target(
         if !current {
             return Err(finance_access_changed());
         }
-        if history_allowed(c, &gate.company, "finance.banking", gate.finance_mode, gate.now).await? {
+        if history_allowed(c, &gate.company, "finance.banking", finance_mode, gate.now).await? {
             // Banking history settles the read; the oracle skips the
             // per-invoice gating on this path too.
         } else {
@@ -995,7 +1017,7 @@ async fn supplier_batch_target(
                 c,
                 &gate.company,
                 "finance.inventory-valuation",
-                gate.finance_mode,
+                finance_mode,
                 gate.now,
             )
             .await?;
@@ -1015,6 +1037,9 @@ async fn supplier_batch_target(
         gate.now,
     )
     .await?;
+    if stale_pin(gate.assignment_id.as_deref(), &assignment, enforced(finance_mode)) {
+        return Err(supplier_batch_not_found());
+    }
     let readable = match &assignment {
         Some((id, _)) => role_allows(c, gate.company.as_str(), id, "finance.read").await?,
         None => false,
@@ -1051,24 +1076,27 @@ struct HandbookRow {
 async fn handbook_target(
     c: &mut PgConnection,
     gate: &WorkflowGate,
+    apps_mode: PackageEnforcementMode,
     source_id: &str,
     selected_access: Option<(bool, bool)>,
 ) -> Result<Option<InboxTarget>, BusinessError> {
     if matches!(selected_access, Some((false, _))) {
         return Err(permission_required());
     }
-    if gate.apps_enforced() {
-        purchase_require(c, &gate.company, "work.handbook", gate.apps_mode, gate.now).await?;
+    if enforced(apps_mode) {
+        purchase_require(c, &gate.company, "work.handbook", apps_mode, gate.now).await?;
     }
     // Company membership: any current assignment for the company and user.
     let member: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 \
+          AND ($4::text IS NULL OR a.id=$4) \
           AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 \
           AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3))",
     )
     .bind(gate.company.as_str())
     .bind(gate.user_id.as_str())
     .bind(gate.now)
+    .bind(gate.assignment_id.as_deref())
     .fetch_one(&mut *c)
     .await
     .map_err(|_| storage())?;
@@ -1202,24 +1230,6 @@ impl InboxTargetPort for WorkflowInboxTargets {
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
-            let apps_mode = match self.apps_enforcement {
-                Some(mode) => mode,
-                None => enforcement_mode("ERPX_APPS_PACKAGE_ENFORCEMENT")?,
-            };
-            let projects_mode = match self.projects_enforcement {
-                Some(mode) => mode,
-                None => enforcement_mode("ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?,
-            };
-            let assets_mode = match self.assets_enforcement {
-                Some(mode) => mode,
-                None => enforcement_mode("ERPX_ASSETS_PACKAGE_ENFORCEMENT")?,
-            };
-            let finance_mode = match self.finance_enforcement {
-                Some(mode) => mode,
-                None => enforcement_mode("ERPX_FINANCE_PACKAGE_ENFORCEMENT")?,
-            };
-            // The operations task proof reads the same apps/projects keys
-            // with the same logic, so the shared modes stay byte-identical.
             let now: i64 = if let Some(now) = self.selected_at {
                 now
             } else {
@@ -1236,19 +1246,36 @@ impl InboxTargetPort for WorkflowInboxTargets {
                 assignment_id: self.assignment_id.clone(),
                 branch_id: self.branch_id.clone(),
                 department_id: self.department_id.clone(),
-                apps_mode,
-                projects_mode,
-                assets_mode,
-                finance_mode,
                 now,
             };
             match source_type {
-                "staff_task_alert" => task_alert_target(connection, &gate, source_id, self.posts.as_deref()).await,
-                "project_handoff" => project_handoff_target(connection, &gate, source_id).await,
+                "staff_task_alert" => {
+                    let apps_mode =
+                        resolve_mode(self.apps_enforcement, "ERPX_APPS_PACKAGE_ENFORCEMENT")?;
+                    let projects_mode =
+                        resolve_mode(self.projects_enforcement, "ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?;
+                    task_alert_target(
+                        connection,
+                        &gate,
+                        apps_mode,
+                        projects_mode,
+                        source_id,
+                        self.posts.as_deref(),
+                    )
+                    .await
+                }
+                "project_handoff" => {
+                    let projects_mode =
+                        resolve_mode(self.projects_enforcement, "ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?;
+                    project_handoff_target(connection, &gate, projects_mode, source_id).await
+                }
                 "maintenance_work" => {
+                    let assets_mode =
+                        resolve_mode(self.assets_enforcement, "ERPX_ASSETS_PACKAGE_ENFORCEMENT")?;
                     maintenance_target(
                         connection,
                         &gate,
+                        assets_mode,
                         source_id,
                         "assets.maintenance",
                         "maintenance_work_orders",
@@ -1257,9 +1284,12 @@ impl InboxTargetPort for WorkflowInboxTargets {
                     .await
                 }
                 "maintenance_plan" => {
+                    let assets_mode =
+                        resolve_mode(self.assets_enforcement, "ERPX_ASSETS_PACKAGE_ENFORCEMENT")?;
                     maintenance_target(
                         connection,
                         &gate,
+                        assets_mode,
                         source_id,
                         "assets.preventive",
                         "maintenance_preventive_plans",
@@ -1267,9 +1297,16 @@ impl InboxTargetPort for WorkflowInboxTargets {
                     )
                     .await
                 }
-                "supplier_batch" => supplier_batch_target(connection, &gate, source_id).await,
+                "supplier_batch" => {
+                    let finance_mode =
+                        resolve_mode(self.finance_enforcement, "ERPX_FINANCE_PACKAGE_ENFORCEMENT")?;
+                    supplier_batch_target(connection, &gate, finance_mode, source_id).await
+                }
                 "handbook" | "handbook_article" => {
-                    handbook_target(connection, &gate, source_id, self.handbook_access).await
+                    let apps_mode =
+                        resolve_mode(self.apps_enforcement, "ERPX_APPS_PACKAGE_ENFORCEMENT")?;
+                    handbook_target(connection, &gate, apps_mode, source_id, self.handbook_access)
+                        .await
                 }
                 _ if retained_inbox_destination(source_type, source_id).is_some() => {
                     Err(owner_unavailable())
@@ -1448,5 +1485,81 @@ mod tests {
         let missing = article_revision_not_found();
         assert_eq!(missing.kind, FailureKind::NotFound);
         assert_eq!(missing.code, "ARTICLE_NOT_FOUND");
+    }
+
+    #[test]
+    fn stale_pin_masks_only_disabled_pinned_unresolved() {
+        let resolved = Some(("grant-1".to_owned(), "wf_reader".to_owned()));
+        assert!(stale_pin(Some("grant-1"), &None, false));
+        assert!(!stale_pin(Some("grant-1"), &resolved, false));
+        assert!(!stale_pin(None, &None, false));
+        assert!(!stale_pin(Some("grant-1"), &None, true));
+    }
+
+    #[test]
+    fn enforcement_mode_table_matches_the_retained_oracle() {
+        for environment in [None, Some("local"), Some("production"), Some("staging"), Some("")] {
+            assert_eq!(
+                enforcement_mode_for(None, environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+            assert_eq!(
+                enforcement_mode_for(Some("disabled"), environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+        }
+        for (value, mode) in [
+            ("shadow", PackageEnforcementMode::Shadow),
+            ("enforced", PackageEnforcementMode::Enforced),
+        ] {
+            assert_eq!(
+                enforcement_mode_for(Some(value), Some("local")).ok(),
+                Some(mode)
+            );
+            for environment in [None, Some("production"), Some("staging"), Some("")] {
+                let error = enforcement_mode_for(Some(value), environment).unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unavailable, "{value}");
+                assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT", "{value}");
+                assert_eq!(
+                    error.message,
+                    "Package enforcement is unavailable in this environment.",
+                    "{value}"
+                );
+            }
+        }
+        for value in ["", "bogus", "ENFORCED"] {
+            for environment in [Some("local"), Some("production"), None] {
+                let error = enforcement_mode_for(Some(value), environment).unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unavailable, "{value:?}");
+                assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION", "{value:?}");
+                assert_eq!(error.message, "Package enforcement is unavailable.", "{value:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pinned_mode_skips_environment_resolution() {
+        for mode in [
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow,
+            PackageEnforcementMode::Enforced,
+        ] {
+            assert_eq!(
+                resolve_mode(Some(mode), "ERPX_FINANCE_PACKAGE_ENFORCEMENT").ok(),
+                Some(mode)
+            );
+        }
+    }
+
+    #[test]
+    fn cross_company_proofs_stay_scoped() {
+        assert_eq!(
+            ROLE_SQL,
+            "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)"
+        );
+        assert_eq!(
+            MODULE_SQL,
+            "SELECT modules_json::jsonb @> jsonb_build_array($3::text) FROM assignments WHERE id=$1 AND company_id=$2"
+        );
     }
 }

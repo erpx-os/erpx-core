@@ -26,10 +26,6 @@
 //!   enforced-mode lifecycle history proof; href is the task's clearance
 //!   path, no source override.
 //!
-//! The retained per-row catch swallows 403/404 for every branch here, so no
-//! denial codes exist for these source types: every negative path is
-//! invisible (`Ok(None)`). The only error beyond storage and fail-closed is
-//! the retained 422 week validation on the coverage branch.
 //!
 //! Nothing here opens a pool, commits, or retries. It runs serializable-safe
 //! SELECTs on the caller's connection.
@@ -270,6 +266,22 @@ fn storage() -> BusinessError {
     )
 }
 
+fn people_access_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PEOPLE_ACCESS_CHANGED",
+        "Choose a current authorized People work role.",
+    )
+}
+
+fn expense_access_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "EXPENSE_ACCESS_CHANGED",
+        "The original Expense assignment or session is no longer current.",
+    )
+}
+
 fn pivot(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -324,31 +336,39 @@ impl Default for PeopleInboxTargets {
 
 /// Retained `peoplePackageEnforcementMode`, mirrored from the TypeScript
 /// oracle: disabled opens the read, a non-local environment fails with the
-/// environment code, and an unknown value fails closed with the
-/// configuration code.
 fn enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
-    match std::env::var("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")
-        .unwrap_or_else(|_| "disabled".to_owned())
-        .as_str()
-    {
-        "disabled" => Ok(PackageEnforcementMode::Disabled),
-        "shadow" => Ok(PackageEnforcementMode::Shadow),
-        "enforced" => {
-            if std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local") {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "PACKAGE_ENFORCEMENT_ENVIRONMENT",
-                    "Package enforcement is unavailable in this environment.",
-                ));
-            }
-            Ok(PackageEnforcementMode::Enforced)
+    enforcement_mode_for(
+        std::env::var("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")
+            .ok()
+            .as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+    )
+}
+
+fn enforcement_mode_for(
+    value: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match value.unwrap_or("disabled") {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
         }
-        _ => Err(BusinessError::new(
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
             FailureKind::Unavailable,
-            "PACKAGE_ENFORCEMENT_CONFIGURATION",
-            "Package enforcement is unavailable.",
-        )),
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
     }
+    Ok(mode)
 }
 
 /// Retained approval-participant predicate, literal mirror including the
@@ -544,7 +564,6 @@ fn sql_quote(value: &str) -> String {
 /// Retained purchase-history decision: granted means visible, denied means
 /// invisible. Layer 1 never throws, so the check (not require) is the exact
 /// mirror — enforced denials read as invisible, exactly like the retained
-/// predicate filtering the row out.
 async fn people_history(
     c: &mut PgConnection,
     company_id: &CompanyId,
@@ -566,7 +585,28 @@ async fn people_history(
         )
         .await
         .map_err(pivot)?;
-    Ok(check.decision().is_some_and(|decision| decision.allowed))
+    Ok(check.allowed_by_mode())
+}
+
+async fn purchase_require(
+    c: &mut PgConnection,
+    company_id: &CompanyId,
+    capability: &str,
+    mode: PackageEnforcementMode,
+    now: i64,
+) -> Result<(), BusinessError> {
+    let catalogue = current_package_catalogue()?;
+    let mut reader = PgCapabilityDecisionReader::new(company_id.clone(), c, &catalogue);
+    reader
+        .require(
+            capability,
+            CapabilityPurpose::History,
+            mode,
+            TimestampMillis::new(now),
+        )
+        .await
+        .map_err(pivot)?;
+    Ok(())
 }
 
 /// Active staff person for department access, mirroring the retained
@@ -576,6 +616,7 @@ async fn active_staff(
     c: &mut PgConnection,
     company_id: &str,
     user_id: &str,
+    assignment_id: Option<&str>,
     now: i64,
 ) -> Result<Option<(String, Option<String>)>, BusinessError> {
     let rows = sqlx::query(
@@ -586,13 +627,14 @@ async fn active_staff(
           AND e.start_date<=to_char((to_timestamp($3/1000.0) AT TIME ZONE 'UTC'),'YYYY-MM-DD') \
           AND (e.end_date IS NULL OR e.end_date>=to_char((to_timestamp($3/1000.0) AT TIME ZONE 'UTC'),'YYYY-MM-DD')) \
           AND EXISTS(SELECT 1 FROM assignments a \
-            WHERE a.user_id=p.user_id AND a.company_id=p.company_id AND a.revoked_at IS NULL \
+            WHERE a.user_id=p.user_id AND a.company_id=p.company_id AND ($4::text IS NULL OR a.id=$4) AND a.revoked_at IS NULL \
             AND a.valid_from<=$3 AND a.valid_until>$3 \
             AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3))",
     )
     .bind(company_id)
     .bind(user_id)
     .bind(now)
+    .bind(assignment_id)
     .fetch_all(&mut *c)
     .await
     .map_err(|_| storage())?;
@@ -851,6 +893,12 @@ struct PeopleGate {
     now: i64,
 }
 
+impl PeopleGate {
+    fn enforced(&self) -> bool {
+        self.mode != PackageEnforcementMode::Disabled
+    }
+}
+
 /// Shared enforced gate for roster/overtime/leave reads: history decision,
 /// then current roster assignment. Both denials read as invisible, exactly
 /// like the retained per-row catch.
@@ -895,6 +943,32 @@ async fn workforce_gate(
     .await
 }
 
+async fn workforce_require_gate(
+    c: &mut PgConnection,
+    gate: &PeopleGate,
+    capability: &str,
+    denied: BusinessError,
+) -> Result<(), BusinessError> {
+    if !gate.enforced() {
+        return Ok(());
+    }
+    purchase_require(c, &gate.company, capability, gate.mode, gate.now).await?;
+    if !workforce_assignment_current(
+        c,
+        gate.company.as_str(),
+        &gate.user_id,
+        gate.assignment_id.as_deref(),
+        gate.branch_id.as_deref(),
+        gate.department_id.as_deref(),
+        gate.now,
+    )
+    .await?
+    {
+        return Err(denied);
+    }
+    Ok(())
+}
+
 async fn roster_week_target(
     c: &mut PgConnection,
     gate: &PeopleGate,
@@ -921,7 +995,14 @@ async fn roster_week_target(
     if !manager && week.state != "published" {
         return Ok(None);
     }
-    let staff = active_staff(c, gate.company.as_str(), &gate.user_id, gate.now).await?;
+    let staff = active_staff(
+        c,
+        gate.company.as_str(),
+        &gate.user_id,
+        gate.assignment_id.as_deref(),
+        gate.now,
+    )
+    .await?;
     if !department_visible(
         c,
         gate.company.as_str(),
@@ -987,7 +1068,14 @@ async fn roster_request_target(
     let Some(week) = read_week(c, gate.company.as_str(), &shift.week_id).await? else {
         return Ok(None);
     };
-    let staff = active_staff(c, gate.company.as_str(), &gate.user_id, gate.now).await?;
+    let staff = active_staff(
+        c,
+        gate.company.as_str(),
+        &gate.user_id,
+        gate.assignment_id.as_deref(),
+        gate.now,
+    )
+    .await?;
     if !department_visible(
         c,
         gate.company.as_str(),
@@ -1041,7 +1129,14 @@ async fn roster_coverage_target(
         Some((id, _)) => role_allows(c, gate.company.as_str(), id, "roster.manage").await?,
         None => false,
     };
-    let staff = active_staff(c, gate.company.as_str(), &gate.user_id, gate.now).await?;
+    let staff = active_staff(
+        c,
+        gate.company.as_str(),
+        &gate.user_id,
+        gate.assignment_id.as_deref(),
+        gate.now,
+    )
+    .await?;
     if !department_visible(
         c,
         gate.company.as_str(),
@@ -1126,9 +1221,7 @@ async fn leave_target(
     gate: &PeopleGate,
     source_id: &str,
 ) -> Result<Option<InboxTarget>, BusinessError> {
-    if uses_enforced_layer(gate.mode) && !workforce_gate(c, gate, "people.workforce").await? {
-        return Ok(None);
-    }
+    workforce_require_gate(c, gate, "people.workforce", people_access_changed()).await?;
     let assignment_key = resolve_assignment(
         c,
         gate.company.as_str(),
@@ -1184,9 +1277,7 @@ async fn expense_target(
     gate: &PeopleGate,
     source_id: &str,
 ) -> Result<Option<InboxTarget>, BusinessError> {
-    if uses_enforced_layer(gate.mode) && !workforce_gate(c, gate, "people.expenses").await? {
-        return Ok(None);
-    }
+    workforce_require_gate(c, gate, "people.expenses", expense_access_changed()).await?;
     let assignment_key = resolve_assignment(
         c,
         gate.company.as_str(),
@@ -1259,7 +1350,7 @@ async fn expense_target(
         SelectedAssignment {
             company_id: gate.company.as_str(),
             user_id: &gate.user_id,
-            assignment_id: assignment_key.as_deref(),
+            assignment_id: gate.assignment_id.as_deref(),
             permission: Some("expense.audit.read"),
             scope_branch_id: branch_id.as_deref(),
             scope_department_id: department_id.as_deref(),
@@ -1355,6 +1446,15 @@ async fn clearance_task(
     .transpose()
 }
 
+fn retirement_policy(
+    is_assignee: bool,
+    kind_access: bool,
+    hr_access: bool,
+    kind_permission: Option<&str>,
+) -> bool {
+    (is_assignee && kind_access) || hr_access || (kind_permission.is_some() && kind_access)
+}
+
 async fn retirement_target(
     c: &mut PgConnection,
     gate: &PeopleGate,
@@ -1415,9 +1515,20 @@ async fn retirement_target(
             )
             .await?
         };
-        let policy = (is_assignee && kind_access)
-            || hr
-            || (kind_permission.is_some() && kind_access);
+        let hr_access = selected_assignment(
+            c,
+            SelectedAssignment {
+                company_id: gate.company.as_str(),
+                user_id: &gate.user_id,
+                assignment_id: gate.assignment_id.as_deref(),
+                permission: Some("people.manage"),
+                scope_branch_id: task.branch_id.as_deref(),
+                scope_department_id: task.department_id.as_deref(),
+                now: gate.now,
+            },
+        )
+        .await?;
+        let policy = retirement_policy(is_assignee, kind_access, hr_access, kind_permission);
         if !policy {
             return Ok(None);
         }
@@ -1614,6 +1725,120 @@ mod tests {
         assert!(uses_enforced_layer(PackageEnforcementMode::Enforced));
         assert!(!uses_enforced_layer(PackageEnforcementMode::Disabled));
         assert!(!uses_enforced_layer(PackageEnforcementMode::Shadow));
+    }
+
+    #[test]
+    fn enforcement_mode_requires_local_for_shadow_and_enforced() {
+        for environment in [None, Some("production"), Some("staging")] {
+            assert_eq!(
+                enforcement_mode_for(None, environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+            assert_eq!(
+                enforcement_mode_for(Some("disabled"), environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+            for value in ["shadow", "enforced"] {
+                let error = enforcement_mode_for(Some(value), environment).unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unavailable, "{value:?}");
+                assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT", "{value:?}");
+                assert_eq!(
+                    error.message,
+                    "Package enforcement is unavailable in this environment.",
+                    "{value:?}"
+                );
+            }
+        }
+        assert_eq!(
+            enforcement_mode_for(Some("shadow"), Some("local")).ok(),
+            Some(PackageEnforcementMode::Shadow)
+        );
+        assert_eq!(
+            enforcement_mode_for(Some("enforced"), Some("local")).ok(),
+            Some(PackageEnforcementMode::Enforced)
+        );
+        for value in ["", "bogus", "ENFORCED", "Shadow", " shadow"] {
+            let error = enforcement_mode_for(Some(value), Some("local")).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable, "{value:?}");
+            assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION", "{value:?}");
+        }
+    }
+
+    #[test]
+    fn shadow_permits_denied_history_while_enforced_denies_it() {
+        use erpx_commercial_server::public::purchases::{
+            PackageDecision, PackageDecisionCode,
+        };
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        assert!(PackageEnforcementMode::Enforced.permits(granted));
+        assert!(uses_enforced_layer(PackageEnforcementMode::Enforced));
+        assert!(!uses_enforced_layer(PackageEnforcementMode::Shadow));
+    }
+
+    #[test]
+    fn enforced_retirement_policy_requires_scoped_access() {
+        assert!(retirement_policy(true, true, false, None));
+        assert!(retirement_policy(false, false, true, None));
+        assert!(retirement_policy(false, true, false, Some("payroll.prepare")));
+        assert!(!retirement_policy(true, false, false, Some("payroll.prepare")));
+        assert!(!retirement_policy(false, true, false, None));
+        assert!(!retirement_policy(false, false, false, Some("people.manage")));
+    }
+
+    #[test]
+    fn shadow_permits_package_denial_but_keeps_authority_gate() {
+        use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        for (mode, gated) in [
+            (PackageEnforcementMode::Disabled, false),
+            (PackageEnforcementMode::Shadow, true),
+            (PackageEnforcementMode::Enforced, true),
+        ] {
+            let gate = PeopleGate {
+                company: CompanyId::new("company-1").unwrap(),
+                user_id: "user-1".to_owned(),
+                assignment_id: None,
+                branch_id: None,
+                department_id: None,
+                mode,
+                now: 0,
+            };
+            assert_eq!(gate.enforced(), gated, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn oracle_denials_keep_their_exact_codes_kinds_and_messages() {
+        let authority = people_access_changed();
+        assert_eq!(authority.kind, FailureKind::Forbidden);
+        assert_eq!(authority.code, "PEOPLE_ACCESS_CHANGED");
+        assert_eq!(
+            authority.message,
+            "Choose a current authorized People work role."
+        );
+        let authority = expense_access_changed();
+        assert_eq!(authority.kind, FailureKind::Forbidden);
+        assert_eq!(authority.code, "EXPENSE_ACCESS_CHANGED");
+        assert_eq!(
+            authority.message,
+            "The original Expense assignment or session is no longer current."
+        );
     }
 
     #[test]

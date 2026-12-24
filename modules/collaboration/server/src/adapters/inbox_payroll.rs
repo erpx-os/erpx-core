@@ -19,9 +19,6 @@
 //!   resolves for its person or any current holding `payroll.read`
 //!   assignment. Misses yield null, never an error.
 //!
-//! The retained oracle defines no denial codes for these two source types:
-//! every negative path is invisible (`Ok(None)`), and the per-row 403/404
-//! catch never fires for them. Hrefs are byte-identical to the TypeScript
 //! projection, including both encoded segments and the `#correction-` /
 //! `#payroll-advance-` fragments. Neither branch sets a source override, so
 //! the composition final map applies the retained defaults (`{kind, id,
@@ -103,6 +100,14 @@ fn storage() -> BusinessError {
         FailureKind::Unavailable,
         "INBOX_TARGET_QUERY_FAILED",
         "The Inbox destination is unavailable.",
+    )
+}
+
+fn access_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PAYROLL_ACCESS_CHANGED",
+        "Choose a current payroll assignment.",
     )
 }
 
@@ -296,6 +301,10 @@ fn sql_quote(value: &str) -> String {
     format!("'{value}'")
 }
 
+fn history_visible(mode: PackageEnforcementMode, allowed: Option<bool>) -> bool {
+    mode != PackageEnforcementMode::Enforced || allowed.unwrap_or(false)
+}
+
 /// Retained purchase predicate: the `people.payroll` history decision. A
 /// denied decision reads as invisible, exactly like the retained predicate
 /// filtering the row out — layer 1 never throws.
@@ -319,7 +328,10 @@ async fn payroll_history(
         )
         .await
         .map_err(pivot)?;
-    Ok(check.decision().is_some_and(|decision| decision.allowed))
+    Ok(history_visible(
+        mode,
+        check.decision().map(|decision| decision.allowed),
+    ))
 }
 
 /// Layer-1 correction proof: the correction row joins its run, the frame is
@@ -486,30 +498,45 @@ async fn layer1_advance(
 /// Layer-2 correction fallback, literal mirror: any current holding
 /// `payroll.read` assignment resolves the run. No principal check, exactly
 /// like the retained query.
+const LAYER2_CORRECTION_SQL: &str = "SELECT c.run_id FROM hr_payroll_corrections c \
+          JOIN assignments a ON a.company_id=c.company_id AND a.user_id=$1 \
+          WHERE c.id=$2 AND c.company_id=$3 \
+          AND ($5::text IS NULL OR a.id=$5) \
+          AND a.scope_kind='holding' AND a.revoked_at IS NULL \
+          AND iam_assignment_active(a.id,$4) \
+          AND iam_role_allows(a.role,a.company_id,'payroll.read') \
+          LIMIT 1";
+
 async fn layer2_correction(
     c: &mut PgConnection,
     company_id: &str,
     user_id: &str,
+    assignment_id: Option<&str>,
     now: i64,
     source_id: &str,
 ) -> Result<Option<String>, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT c.run_id FROM hr_payroll_corrections c \
-          JOIN assignments a ON a.company_id=c.company_id AND a.user_id=$1 \
-          WHERE c.id=$2 AND c.company_id=$3 \
-          AND a.scope_kind='holding' AND a.revoked_at IS NULL \
-          AND iam_assignment_active(a.id,$4) \
-          AND iam_role_allows(a.role,a.company_id,'payroll.read') \
-          LIMIT 1",
-    )
+    sqlx::query_scalar(LAYER2_CORRECTION_SQL)
     .bind(user_id)
     .bind(source_id)
     .bind(company_id)
     .bind(now)
+    .bind(assignment_id)
     .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())
 }
+
+const LAYER2_ADVANCE_SQL: &str = "SELECT a.id FROM hr_payroll_advances a \
+          JOIN hr_people p ON p.id=a.person_id AND p.company_id=a.company_id \
+          WHERE a.id=$1 AND a.company_id=$2 \
+          AND (p.user_id=$3 OR EXISTS( \
+            SELECT 1 FROM assignments x \
+            WHERE x.company_id=a.company_id AND x.user_id=$4 \
+            AND ($6::text IS NULL OR x.id=$6) \
+            AND x.scope_kind='holding' AND x.revoked_at IS NULL \
+            AND iam_assignment_active(x.id,$5) \
+            AND iam_role_allows(x.role,x.company_id,'payroll.read'))) \
+          LIMIT 1";
 
 /// Layer-2 advance fallback, literal mirror: the advance's person or any
 /// current holding `payroll.read` assignment resolves the advance.
@@ -517,29 +544,89 @@ async fn layer2_advance(
     c: &mut PgConnection,
     company_id: &str,
     user_id: &str,
+    assignment_id: Option<&str>,
     now: i64,
     source_id: &str,
 ) -> Result<Option<String>, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT a.id FROM hr_payroll_advances a \
-          JOIN hr_people p ON p.id=a.person_id \
-          WHERE a.id=$1 AND a.company_id=$2 \
-          AND (p.user_id=$3 OR EXISTS( \
-            SELECT 1 FROM assignments x \
-            WHERE x.company_id=a.company_id AND x.user_id=$4 \
-            AND x.scope_kind='holding' AND x.revoked_at IS NULL \
-            AND iam_assignment_active(x.id,$5) \
-            AND iam_role_allows(x.role,x.company_id,'payroll.read'))) \
-          LIMIT 1",
-    )
+    sqlx::query_scalar(LAYER2_ADVANCE_SQL)
     .bind(source_id)
     .bind(company_id)
     .bind(user_id)
     .bind(user_id)
     .bind(now)
+    .bind(assignment_id)
     .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())
+}
+
+const PINNED_CURRENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments a \
+     WHERE a.company_id=$1 AND a.user_id=$2 AND a.id=$3 \
+     AND a.revoked_at IS NULL \
+     AND a.valid_from<=$4 AND a.valid_until>$4 \
+     AND iam_assignment_active(a.id,$4) \
+     AND iam_principal_active(a.user_id,a.company_id,$4))";
+
+async fn pinned_current(
+    c: &mut PgConnection,
+    company_id: &str,
+    user_id: &str,
+    assignment_id: Option<&str>,
+    now: i64,
+) -> Result<bool, BusinessError> {
+    let Some(assignment_id) = assignment_id else {
+        return Ok(true);
+    };
+    sqlx::query_scalar(PINNED_CURRENT_SQL)
+        .bind(company_id)
+        .bind(user_id)
+        .bind(assignment_id)
+        .bind(now)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(|_| storage())
+}
+
+const CORRECTION_EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM hr_payroll_corrections s \
+          JOIN hr_payroll_runs r ON r.id=s.run_id AND r.company_id=s.company_id \
+          WHERE s.id=$1 AND s.company_id=$2)";
+
+const ADVANCE_EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM hr_payroll_advances s \
+          JOIN hr_engagements payroll_engagement \
+            ON payroll_engagement.id=s.engagement_id \
+            AND payroll_engagement.company_id=s.company_id \
+          JOIN hr_people p ON p.id=s.person_id AND p.id=payroll_engagement.person_id \
+            AND p.company_id=s.company_id \
+          WHERE s.id=$1 AND s.company_id=$2)";
+
+async fn recognized(
+    c: &mut PgConnection,
+    company_id: &str,
+    source_type: &str,
+    source_id: &str,
+) -> Result<bool, BusinessError> {
+    let sql = match source_type {
+        "payroll_correction" => CORRECTION_EXISTS_SQL,
+        "payroll_advance" => ADVANCE_EXISTS_SQL,
+        _ => return Ok(false),
+    };
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(source_id)
+        .bind(company_id)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(|_| storage())
+}
+
+fn deferral(source_type: &str, source_id: &str) -> Option<BusinessError> {
+    if is_payroll_inbox_target(source_type) {
+        return None;
+    }
+    if retained_inbox_destination(source_type, source_id).is_some() {
+        Some(owner_unavailable())
+    } else {
+        Some(unsupported())
+    }
 }
 
 impl InboxTargetPort for PayrollInboxTargets {
@@ -553,6 +640,9 @@ impl InboxTargetPort for PayrollInboxTargets {
         _source_version: i64,
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
+            if let Some(error) = deferral(source_type, source_id) {
+                return Err(error);
+            }
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
             let mode = match self.enforcement {
                 Some(mode) => mode,
@@ -569,6 +659,19 @@ impl InboxTargetPort for PayrollInboxTargets {
             let assignment_id = self.assignment_id.as_deref();
             match source_type {
                 "payroll_correction" => {
+                    if assignment_id.is_some()
+                        && recognized(connection, company.as_str(), source_type, source_id).await?
+                        && !pinned_current(
+                            connection,
+                            company.as_str(),
+                            user_id,
+                            assignment_id,
+                            now,
+                        )
+                        .await?
+                    {
+                        return Err(access_changed());
+                    }
                     let run_id = if uses_enforced_layer(mode) {
                         layer1_correction(
                             connection,
@@ -584,7 +687,14 @@ impl InboxTargetPort for PayrollInboxTargets {
                         )
                         .await?
                     } else {
-                        layer2_correction(connection, company.as_str(), user_id, now, source_id)
+                        layer2_correction(
+                            connection,
+                            company.as_str(),
+                            user_id,
+                            assignment_id,
+                            now,
+                            source_id,
+                        )
                             .await?
                     };
                     let Some(run_id) = run_id else {
@@ -598,6 +708,19 @@ impl InboxTargetPort for PayrollInboxTargets {
                     }))
                 }
                 "payroll_advance" => {
+                    if assignment_id.is_some()
+                        && recognized(connection, company.as_str(), source_type, source_id).await?
+                        && !pinned_current(
+                            connection,
+                            company.as_str(),
+                            user_id,
+                            assignment_id,
+                            now,
+                        )
+                        .await?
+                    {
+                        return Err(access_changed());
+                    }
                     let advance_id = if uses_enforced_layer(mode) {
                         layer1_advance(
                             connection,
@@ -614,7 +737,14 @@ impl InboxTargetPort for PayrollInboxTargets {
                         )
                         .await?
                     } else {
-                        layer2_advance(connection, company.as_str(), user_id, now, source_id)
+                        layer2_advance(
+                            connection,
+                            company.as_str(),
+                            user_id,
+                            assignment_id,
+                            now,
+                            source_id,
+                        )
                             .await?
                     };
                     let Some(advance_id) = advance_id else {
@@ -661,6 +791,16 @@ mod tests {
         ] {
             assert!(!is_payroll_inbox_target(other), "{other}");
         }
+    }
+
+    #[test]
+    fn deferral_decides_non_payroll_sources_before_any_gate() {
+        assert!(deferral("payroll_correction", "cor-1").is_none());
+        assert!(deferral("payroll_advance", "adv-1").is_none());
+        let owned = deferral("support_ticket", "t-1").expect("retained owner source must defer");
+        assert_eq!(owned.code, "INBOX_TARGET_PORT_UNAVAILABLE");
+        let unknown = deferral("future_source", "x").expect("unknown source must defer");
+        assert_eq!(unknown.code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
     }
 
     #[test]
@@ -835,5 +975,67 @@ mod tests {
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, "INBOX_TARGET_QUERY_FAILED");
         assert_eq!(error.message, "The Inbox destination is unavailable.");
+    }
+
+    #[test]
+    fn history_denial_is_invisible_and_never_selects_the_fallback() {
+        assert!(!history_visible(PackageEnforcementMode::Enforced, None));
+        assert!(!history_visible(
+            PackageEnforcementMode::Enforced,
+            Some(false)
+        ));
+        assert!(history_visible(
+            PackageEnforcementMode::Enforced,
+            Some(true)
+        ));
+        assert!(uses_enforced_layer(PackageEnforcementMode::Enforced));
+    }
+
+    #[test]
+    fn shadow_history_denial_never_blocks() {
+        for mode in [
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow,
+        ] {
+            assert!(history_visible(mode, None), "{mode:?}");
+            assert!(history_visible(mode, Some(false)), "{mode:?}");
+            assert!(history_visible(mode, Some(true)), "{mode:?}");
+            assert!(!uses_enforced_layer(mode), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn layer2_advance_rejects_a_foreign_company_person() {
+        assert!(LAYER2_ADVANCE_SQL.contains("p.company_id=a.company_id"));
+        assert!(LAYER2_ADVANCE_SQL.contains("a.company_id=$2"));
+        assert!(LAYER2_ADVANCE_SQL.contains("x.company_id=a.company_id"));
+    }
+
+    #[test]
+    fn layer2_arms_pin_selected_assignment() {
+        assert!(LAYER2_CORRECTION_SQL.contains("($5::text IS NULL OR a.id=$5)"));
+        assert!(LAYER2_ADVANCE_SQL.contains("($6::text IS NULL OR x.id=$6)"));
+        assert!(LAYER2_ADVANCE_SQL.contains("p.user_id=$3 OR EXISTS("));
+    }
+
+    #[test]
+    fn revoked_pin_denial_is_the_retained_payroll_error() {
+        let denied = access_changed();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "PAYROLL_ACCESS_CHANGED");
+        assert_eq!(denied.message, "Choose a current payroll assignment.");
+        assert!(PINNED_CURRENT_SQL.contains("a.company_id=$1 AND a.user_id=$2 AND a.id=$3"));
+        assert!(PINNED_CURRENT_SQL.contains("a.revoked_at IS NULL"));
+        assert!(PINNED_CURRENT_SQL.contains("iam_assignment_active(a.id,$4)"));
+        assert!(PINNED_CURRENT_SQL.contains("iam_principal_active(a.user_id,a.company_id,$4)"));
+    }
+
+    #[test]
+    fn recognized_rows_keep_their_company_joins() {
+        assert!(CORRECTION_EXISTS_SQL.contains("r.company_id=s.company_id"));
+        assert!(CORRECTION_EXISTS_SQL.contains("s.company_id=$2"));
+        assert!(ADVANCE_EXISTS_SQL.contains("payroll_engagement.company_id=s.company_id"));
+        assert!(ADVANCE_EXISTS_SQL.contains("p.company_id=s.company_id"));
+        assert!(ADVANCE_EXISTS_SQL.contains("s.company_id=$2"));
     }
 }

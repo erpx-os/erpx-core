@@ -357,7 +357,7 @@ struct ProcurementGate {
 }
 
 impl ProcurementGate {
-    fn enforced(&self) -> bool {
+    fn image_required(&self) -> bool {
         self.mode != PackageEnforcementMode::Disabled
     }
 }
@@ -430,7 +430,7 @@ async fn bill_target(
         },
     )
     .await?;
-    if gate.enforced() {
+    if gate.image_required() {
         bill_image(c, gate, source_id).await?;
     }
     let visible: Option<String> = sqlx::query_scalar(
@@ -556,6 +556,17 @@ async fn promise_target(
     }))
 }
 
+fn deferral(source_type: &str, source_id: &str) -> Option<BusinessError> {
+    if is_procurement_inbox_target(source_type) {
+        return None;
+    }
+    if retained_inbox_destination(source_type, source_id).is_some() {
+        Some(owner_unavailable())
+    } else {
+        Some(unsupported())
+    }
+}
+
 impl InboxTargetPort for ProcurementInboxTargets {
     fn target<'a>(
         &'a mut self,
@@ -567,6 +578,9 @@ impl InboxTargetPort for ProcurementInboxTargets {
         _source_version: i64,
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
+            if let Some(error) = deferral(source_type, source_id) {
+                return Err(error);
+            }
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
             let mode = match self.enforcement {
                 Some(mode) => mode,
@@ -746,5 +760,50 @@ mod tests {
         assert_eq!(missing.kind, FailureKind::NotFound);
         assert_eq!(missing.code, "PURCHASE_ORDER_NOT_FOUND");
         assert_eq!(missing.message, "Purchase order not found in this scope.");
+    }
+
+    #[test]
+    fn deferral_decides_non_procurement_sources_before_any_gate() {
+        for source_type in ["supplier_bill", "procurement_rfq", "supplier_promise"] {
+            assert!(deferral(source_type, "x-1").is_none(), "{source_type}");
+        }
+        let owned = deferral("support_ticket", "t-1").expect("retained owner source must defer");
+        assert_eq!(owned.code, "INBOX_TARGET_PORT_UNAVAILABLE");
+        let unknown = deferral("future_source", "x").expect("unknown source must defer");
+        assert_eq!(unknown.code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
+    }
+
+    #[test]
+    fn shadow_permits_package_denial_but_keeps_bill_image_proof() {
+        use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        for mode in [
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow,
+        ] {
+            assert!(mode.permits(denied), "{mode:?}");
+            assert!(mode.permits(granted), "{mode:?}");
+        }
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        assert!(PackageEnforcementMode::Enforced.permits(granted));
+        let gate = |mode: PackageEnforcementMode| ProcurementGate {
+            company: CompanyId::new("co").expect("company id"),
+            user_id: "user-1".to_owned(),
+            assignment_id: None,
+            branch_id: None,
+            department_id: None,
+            mode,
+            now: 0,
+        };
+        assert!(!gate(PackageEnforcementMode::Disabled).image_required());
+        assert!(gate(PackageEnforcementMode::Shadow).image_required());
+        assert!(gate(PackageEnforcementMode::Enforced).image_required());
     }
 }

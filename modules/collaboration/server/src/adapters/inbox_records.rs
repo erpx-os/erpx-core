@@ -300,6 +300,14 @@ fn resolve_enforcement_mode(
     Ok(mode)
 }
 
+fn stale_pin(
+    pin: Option<&str>,
+    assignment: &Option<(String, String)>,
+    enforced: bool,
+) -> bool {
+    !enforced && pin.is_some() && assignment.is_none()
+}
+
 struct RecordsGate {
     company: CompanyId,
     user_id: String,
@@ -343,6 +351,8 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+const ROLE_SQL: &str = "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)";
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -350,9 +360,7 @@ async fn role_allows(
     assignment_id: &str,
     permission: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1), $2, $3)",
-    )
+    sqlx::query_scalar(ROLE_SQL)
     .bind(assignment_id)
     .bind(company_id)
     .bind(permission)
@@ -501,6 +509,9 @@ async fn leave_target(
             return Err(people_access_changed());
         }
     }
+    if stale_pin(gate.assignment_id.as_deref(), &assignment, gate.enforced()) {
+        return Err(leave_not_found());
+    }
     let assignment_key = assignment.as_ref().map(|(id, _)| id.as_str());
     let evidence_reader = match &assignment {
         Some((id, _)) => role_allows(c, gate.company.as_str(), id, "leave.evidence.read").await?,
@@ -536,6 +547,9 @@ async fn leave_target(
         source: Some(versioned_source("leave", &id, version, &href)),
     }))
 }
+
+const PERSON_JOIN: &str =
+    "LEFT JOIN hr_people p ON p.id=x.employee_id AND p.company_id=x.company_id";
 
 /// Retained expense proof: expenses history, Expense authority, then the
 /// scoped expense read with the audit/participant proof. The
@@ -578,6 +592,9 @@ async fn expense_target(
             return Err(expense_access_changed());
         }
     }
+    if stale_pin(gate.assignment_id.as_deref(), &assignment, gate.enforced()) {
+        return Err(expense_not_found());
+    }
     let assignment_key = assignment.as_ref().map(|(id, _)| id.as_str());
     let can_account = match &assignment {
         Some((id, _)) => role_allows(c, gate.company.as_str(), id, "expense.read").await?,
@@ -588,7 +605,7 @@ async fn expense_target(
     // reviewer arms only. See the module gaps.
     let row: Option<(String, i64, Option<String>, Option<String>)> = sqlx::query_as(
         sqlx::AssertSqlSafe(format!(
-            "SELECT x.id,x.version,x.branch_id,x.department_id FROM finance_expenses x LEFT JOIN hr_people p ON p.id=x.employee_id \
+            "SELECT x.id,x.version,x.branch_id,x.department_id FROM finance_expenses x {} \
               WHERE x.id=$1 AND x.company_id=$2 \
               AND (iam_same_person(COALESCE(x.claimant_user_id,p.user_id),$3,x.company_id) \
                 OR iam_same_person(x.created_by,$4,x.company_id) \
@@ -601,6 +618,7 @@ async fn expense_target(
                   AND iam_assignment_active(access.id,$12) AND iam_principal_active(access.user_id,access.company_id,$12) \
                   AND access.valid_from<=$12 AND access.valid_until>$12 \
                   AND (access.scope_kind='holding' OR (access.scope_kind='branch' AND access.scope_node_id=x.branch_id) OR (access.scope_kind='department' AND access.scope_node_id=x.department_id)))))",
+            PERSON_JOIN,
             participant_sql("expense", 6, 7),
         )),
     )
@@ -667,13 +685,14 @@ async fn expense_target(
         //
         // Note: rows passing only via `canDecide` fail closed here
         // (documented gap).
-        let direct: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM finance_expenses x LEFT JOIN hr_people p ON p.id=x.employee_id \
+        let direct: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS(SELECT 1 FROM finance_expenses x {} \
               WHERE x.id=$1 AND x.company_id=$2 \
               AND (iam_same_person(COALESCE(x.claimant_user_id,p.user_id),$3,x.company_id) \
                 OR iam_same_person(x.created_by,$4,x.company_id) \
                 OR iam_same_person(x.approved_by,$5,x.company_id)))",
-        )
+            PERSON_JOIN,
+        )))
         .bind(source_id)
         .bind(gate.company.as_str())
         .bind(&gate.user_id)
@@ -1167,5 +1186,54 @@ mod tests {
         );
         let misconfigured = resolve_enforcement_mode(Some(""), Some("local")).unwrap_err();
         assert_eq!(misconfigured.code, "PACKAGE_ENFORCEMENT_CONFIGURATION");
+    }
+
+    #[test]
+    fn cross_company_proofs_stay_scoped() {
+        assert_eq!(
+            ROLE_SQL,
+            "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)"
+        );
+        assert_eq!(
+            PERSON_JOIN,
+            "LEFT JOIN hr_people p ON p.id=x.employee_id AND p.company_id=x.company_id"
+        );
+    }
+
+    #[test]
+    fn stale_pin_masks_only_disabled_pinned_unresolved() {
+        let resolved = Some(("grant-1".to_owned(), "records_reader".to_owned()));
+        assert!(stale_pin(Some("grant-1"), &None, false));
+        assert!(!stale_pin(Some("grant-1"), &resolved, false));
+        assert!(!stale_pin(None, &None, false));
+        assert!(!stale_pin(Some("grant-1"), &None, true));
+    }
+
+    #[test]
+    fn shadow_permits_package_denial_but_keeps_authority_gate() {
+        use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        for (mode, gated) in [
+            (PackageEnforcementMode::Disabled, false),
+            (PackageEnforcementMode::Shadow, true),
+            (PackageEnforcementMode::Enforced, true),
+        ] {
+            let gate = RecordsGate {
+                company: CompanyId::new("company-1").unwrap(),
+                user_id: "user-1".to_owned(),
+                assignment_id: None,
+                branch_id: None,
+                department_id: None,
+                mode,
+                now: 0,
+            };
+            assert_eq!(gate.enforced(), gated, "{mode:?}");
+        }
     }
 }

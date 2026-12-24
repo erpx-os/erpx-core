@@ -43,8 +43,6 @@
 //!   There is no native equivalent to prove here, so field-service rows
 //!   fail closed with the fallback 404 instead of inventing the link.
 //! - Linked exception sources are re-proven per kind before the row
-//!   resolves: `staff_task` through the task proof above (when the post
-//!   policy is bound), and every other exception source kind
 //!   (`commerce_order`, `support_ticket`, `pos_sale`, `pms_record`,
 //!   `asset`) through the bound `ExceptionSourcePolicy`, which applies
 //!   the owning workspace's native `visibleSourceRecord` semantics on
@@ -74,7 +72,9 @@
 //!   visibility: rows passing the identity proof resolve without them.
 use crate::adapters::inbox_pg::{InboxTarget, InboxTargetFuture, InboxTargetPort};
 use crate::adapters::inbox_targets::{encode_uri_component, retained_inbox_destination};
-use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::capability_decision::{
+    CapabilityCheck, PgCapabilityDecisionReader,
+};
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
@@ -302,6 +302,10 @@ pub trait ExceptionSourcePolicy: Send + Sync {
 /// workspace. The database constrains `operations_exceptions.source_kind`
 /// to these five plus `staff_task` (proven by this delegate) and
 /// `field_service_order` (already excluded by the candidate read).
+pub(crate) fn is_task_exception_source_kind(source_kind: &str) -> bool {
+    source_kind == "staff_task"
+}
+
 pub fn is_exception_owner_source_kind(source_kind: &str) -> bool {
     matches!(
         source_kind,
@@ -469,6 +473,13 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+fn selected_assignment_missing(
+    gate: &OperationsGate,
+    resolved: &Option<(String, String)>,
+) -> bool {
+    gate.assignment_id.is_some() && resolved.is_none()
+}
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -560,6 +571,10 @@ async fn scope_authority(
     Ok(hit.is_some())
 }
 
+fn history_permits(check: &CapabilityCheck) -> bool {
+    check.allowed_by_mode()
+}
+
 /// Retained history fact for one capability. Callers map a missing history
 /// to the exact oracle code.
 async fn history_allowed(
@@ -580,7 +595,22 @@ async fn history_allowed(
         )
         .await
         .map_err(pivot)?;
-    Ok(check.decision().is_some_and(|decision| decision.allowed))
+    Ok(history_permits(&check))
+}
+
+fn task_visible(
+    result: Result<Option<InboxTarget>, BusinessError>,
+) -> Result<bool, BusinessError> {
+    match result {
+        Ok(Some(_)) => Ok(true),
+        Ok(None) => Ok(false),
+        Err(error)
+            if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Retained exception proof: the readable check, then the scoped candidate
@@ -633,12 +663,12 @@ async fn exception_target(
     let Some((source_kind, linked_id)) = source else {
         return Err(operations_exception_not_found());
     };
-    if posts.is_some() && source_kind == "staff_task"
-        && task_target(c, gate, &linked_id, posts).await?.is_none()
+    if is_task_exception_source_kind(&source_kind)
+        && !task_visible(task_target(c, gate, &linked_id, posts).await)?
     {
         return Err(operations_exception_not_found());
     }
-    if source_kind != "staff_task" {
+    if !is_task_exception_source_kind(&source_kind) {
         // The oracle skips candidates whose linked source is invisible,
         // so the detail 404s. Owner 403/404 denials collapse to that same
         // 404; other errors (stale or unavailable owners) propagate.
@@ -895,6 +925,13 @@ pub(crate) async fn task_target(
             }
         }
     }
+    if selected_assignment_missing(gate, &assignment) {
+        return Err(if is_project {
+            project_access_changed()
+        } else {
+            work_task_authority_changed()
+        });
+    }
     let Some(source_post_id) = row else {
         return Err(task_not_found());
     };
@@ -981,6 +1018,21 @@ async fn post_target(
     source_id: &str,
     posts: Option<&dyn InboxPostPolicy>,
 ) -> Result<Option<InboxTarget>, BusinessError> {
+    let assignment = if gate.assignment_id.is_some() || (gate.apps_enforced() && posts.is_none()) {
+        resolve_assignment(
+            c,
+            gate.company.as_str(),
+            &gate.user_id,
+            gate.assignment_id.as_deref(),
+            gate.now,
+        )
+        .await?
+    } else {
+        None
+    };
+    if selected_assignment_missing(gate, &assignment) {
+        return Err(post_not_found());
+    }
     if let Some(policy) = posts {
         if !policy.visible(c, source_id).await? {
             return Err(post_not_found());
@@ -988,14 +1040,6 @@ async fn post_target(
         return Ok(Some(InboxTarget { href: Some(post_href(source_id)), source: None }));
     }
     if gate.apps_enforced() {
-        let assignment = resolve_assignment(
-            c,
-            gate.company.as_str(),
-            &gate.user_id,
-            gate.assignment_id.as_deref(),
-            gate.now,
-        )
-        .await?;
         let current = match &assignment {
             Some((id, role)) => {
                 assignment_current(
@@ -1190,6 +1234,25 @@ mod tests {
     }
 
     #[test]
+    fn staff_task_exception_kind_alone_selects_the_task_reproof() {
+        assert!(is_task_exception_source_kind("staff_task"));
+        for other in [
+            "task",
+            "commerce_order",
+            "support_ticket",
+            "pos_sale",
+            "pms_record",
+            "asset",
+            "field_service_order",
+            "operational_exception",
+            "post",
+            "",
+        ] {
+            assert!(!is_task_exception_source_kind(other), "{other}");
+        }
+    }
+
+    #[test]
     fn oracle_denials_keep_their_exact_codes_kinds_and_messages() {
         let permission = permission_required();
         assert_eq!(permission.kind, FailureKind::Forbidden);
@@ -1274,5 +1337,118 @@ mod tests {
         assert_eq!(storage.kind, FailureKind::Unavailable);
         assert_eq!(storage.code, "INBOX_TARGET_QUERY_FAILED");
         assert_eq!(storage.message, "The Inbox destination is unavailable.");
+    }
+
+    #[test]
+    fn selected_assignment_pin_gates_only_when_bound() {
+        let gate = |assignment_id: Option<&str>| OperationsGate {
+            company: CompanyId::new("co").ok().expect("valid company"),
+            user_id: "user-1".to_owned(),
+            assignment_id: assignment_id.map(str::to_owned),
+            branch_id: None,
+            department_id: None,
+            apps_mode: PackageEnforcementMode::Disabled,
+            projects_mode: PackageEnforcementMode::Disabled,
+            now: 1,
+        };
+        let resolved = || Some(("grant-1b".to_owned(), "ops_reader".to_owned()));
+        assert!(selected_assignment_missing(&gate(Some("grant-1")), &None));
+        assert!(!selected_assignment_missing(
+            &gate(Some("grant-1")),
+            &resolved()
+        ));
+        assert!(!selected_assignment_missing(&gate(None), &None));
+        assert!(!selected_assignment_missing(&gate(None), &resolved()));
+        assert_eq!(project_access_changed().code, "PROJECT_ACCESS_CHANGED");
+        assert_eq!(work_task_authority_changed().code, "WORK_TASK_AUTHORITY_CHANGED");
+        assert_eq!(post_not_found().code, "POST_NOT_FOUND");
+    }
+
+    #[test]
+    fn shadow_history_observes_without_blocking_and_enforced_denies() {
+        use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        for (mode, permits) in [
+            (PackageEnforcementMode::Disabled, true),
+            (PackageEnforcementMode::Shadow, true),
+            (PackageEnforcementMode::Enforced, false),
+        ] {
+            let check = CapabilityCheck {
+                mode,
+                decision: Some(denied),
+                allowed_by_mode: mode.permits(denied),
+                revision: None,
+            };
+            assert_eq!(history_permits(&check), permits, "{mode:?}");
+        }
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        let check = CapabilityCheck {
+            mode: PackageEnforcementMode::Enforced,
+            decision: Some(granted),
+            allowed_by_mode: PackageEnforcementMode::Enforced.permits(granted),
+            revision: None,
+        };
+        assert!(history_permits(&check));
+        let disabled = CapabilityCheck {
+            mode: PackageEnforcementMode::Disabled,
+            decision: None,
+            allowed_by_mode: true,
+            revision: None,
+        };
+        assert!(history_permits(&disabled));
+    }
+
+    #[test]
+    fn shadow_keeps_the_iam_layers_active() {
+        for mode in [
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow,
+            PackageEnforcementMode::Enforced,
+        ] {
+            let gate = OperationsGate {
+                company: CompanyId::new("co").ok().expect("valid company"),
+                user_id: "user-1".to_owned(),
+                assignment_id: None,
+                branch_id: None,
+                department_id: None,
+                apps_mode: mode,
+                projects_mode: mode,
+                now: 1,
+            };
+            let active = mode != PackageEnforcementMode::Disabled;
+            assert_eq!(gate.apps_enforced(), active, "{mode:?}");
+            assert_eq!(gate.projects_enforced(), active, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn staff_task_denials_collapse_to_retained_404() {
+        for error in [
+            task_not_found(),
+            post_not_found(),
+            project_not_found(),
+            project_access_changed(),
+            project_package_required(),
+            work_task_authority_changed(),
+            work_task_source_unavailable(),
+            work_task_package_required(),
+        ] {
+            assert_eq!(task_visible(Err(error)), Ok(false));
+        }
+        assert_eq!(task_visible(Ok(Some(InboxTarget::default()))), Ok(true));
+        assert_eq!(task_visible(Ok(None)), Ok(false));
+        let conflict = BusinessError::new(
+            FailureKind::Conflict,
+            "SOURCE_RECORD_CHANGED",
+            "Source record changed.",
+        );
+        assert_eq!(task_visible(Err(conflict)), Err(conflict));
+        assert_eq!(task_visible(Err(storage())), Err(storage()));
     }
 }

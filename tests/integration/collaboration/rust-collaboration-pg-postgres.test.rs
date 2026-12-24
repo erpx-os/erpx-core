@@ -318,7 +318,8 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             .unwrap()
             .branch(Some("branch"))
             .unwrap()
-            .share_company(true);
+            .share_company(true)
+            .assignment_version(1);
         let change = Change::PublishPost {
             body: "Hello #pg".into(),
             audience: Audience::Branch,
@@ -447,8 +448,9 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
         ));
 
         let room_key = CommandKey::new("messaging-pg-0001").unwrap();
-        let messaging_scope =
-            MessagingScope::new("company", "author", "grant-author", "Author", now).unwrap();
+        let messaging_scope = MessagingScope::new("company", "author", "grant-author", "Author", now)
+            .unwrap()
+            .assignment_version(1);
         let room = {
             let pool = pool.clone();
             let key = room_key.clone();
@@ -598,8 +600,9 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             PgUnitOfWork::new(pool)
                 .run(TransactionOptions::default(), move |connection| {
                     Box::pin(async move {
-                        let scope =
-                            InboxScope::new("company", "author", "grant-author", now).unwrap();
+                        let scope = InboxScope::new("company", "author", "grant-author", now)
+                            .unwrap()
+                            .assignment_version(1);
                         let mut targets = UnavailableInboxTargets;
                         let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                         let summary = unit.summary().await?;
@@ -651,8 +654,9 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             PgUnitOfWork::new(pool)
                 .run(TransactionOptions::default(), move |connection| {
                     Box::pin(async move {
-                        let scope =
-                            InboxScope::new("company", "author", "grant-author", now).unwrap();
+                        let scope = InboxScope::new("company", "author", "grant-author", now)
+                            .unwrap()
+                            .assignment_version(1);
                         let mut targets = UnavailableInboxTargets;
                         let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                         unit.notifications(InboxNotificationQuery {
@@ -672,6 +676,40 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             Err(PgTransactionError::Business(error))
                 if error.code == "INBOX_TARGET_PORT_UNAVAILABLE"
         ));
+
+        let denied_versions = {
+            let pool = pool.clone();
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |connection| {
+                    Box::pin(async move {
+                        let mut codes = Vec::new();
+                        for (company, version) in [
+                            ("company", Some(99)),
+                            ("different", Some(1)),
+                        ] {
+                            let scope = InboxScope::new(company, "author", "grant-author", now)?;
+                            let scope = match version {
+                                Some(version) => scope.assignment_version(version),
+                                None => scope,
+                            };
+                            let mut targets = UnavailableInboxTargets;
+                            let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
+                            match unit.summary().await {
+                                Err(PgTransactionError::Business(error)) => codes.push(error.code),
+                                Ok(_) => panic!("inbox scope must fail closed"),
+                                Err(error) => panic!("inbox scope must fail closed: {error:?}"),
+                            }
+                        }
+                        Ok::<_, Error>(codes)
+                    })
+                })
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            denied_versions,
+            vec!["INBOX_SOURCE_CHANGED", "MEMBERSHIP_REQUIRED"]
+        );
     })
     .await;
 }

@@ -196,10 +196,12 @@ pub fn qualify_candidate(
         return Ok(CandidateVerdict::Drop);
     }
     Ok(match &proofs.visible {
-        Some((href, source)) => {
-            CandidateVerdict::Item(Box::new(item(facts, href.clone(), source.clone())))
-        }
-        None => CandidateVerdict::Drop,
+        Some((Some(href), source)) => CandidateVerdict::Item(Box::new(item(
+            facts,
+            Some(href.clone()),
+            source.clone(),
+        ))),
+        _ => CandidateVerdict::Drop,
     })
 }
 
@@ -496,6 +498,33 @@ mod tests {
         assert_eq!(item.href.as_deref(), Some("/staff-tasks/source-1"));
         assert_eq!(item.source_type, "task");
         assert_drop(qualify_candidate(&row, &ResolveProofs::default()).unwrap());
+    }
+
+    #[test]
+    fn learning_assignment_without_owner_visible_proof_drops() {
+        let row = facts("learning_assignment");
+        assert_drop(qualify_candidate(&row, &ResolveProofs::default()).unwrap());
+        let proofs = ResolveProofs {
+            visible: Some((Some("/learning/source-1".into()), None)),
+            ..ResolveProofs::default()
+        };
+        let CandidateVerdict::Item(item) = qualify_candidate(&row, &proofs).unwrap() else {
+            panic!("owner-verdict learning row must show")
+        };
+        assert_eq!(item.href.as_deref(), Some("/learning/source-1"));
+        assert_drop(
+            qualify_candidate(&facts("learning_certificate"), &proofs).unwrap(),
+        );
+    }
+
+    #[test]
+    fn staff_row_without_a_destination_href_drops() {
+        let bare = ResolveProofs {
+            visible: Some((None, None)),
+            ..ResolveProofs::default()
+        };
+        assert_drop(qualify_candidate(&facts("leave"), &bare).unwrap());
+        assert_drop(qualify_candidate(&facts("task"), &bare).unwrap());
     }
 
     #[test]
