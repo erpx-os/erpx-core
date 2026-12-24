@@ -236,6 +236,13 @@ async function acquire(id: string, startupAttempt = 0): Promise<RunningApp> {
           holdings: [{ origin: `https://${firstHolding.hostname}`, holdingSlug: firstHolding.holdingSlug, holdingId: firstHolding.holdingId }],
         });
       }
+      if (!environment.ERPX_NATIVE_TALENT_READ_CONFIG && firstHolding) {
+        childEnvironment.ERPX_NATIVE_TALENT_READ_CONFIG = JSON.stringify({
+          privateBaseUrl: base.origin,
+          timeoutMs: 10000,
+          holdings: [{ origin: `https://${firstHolding.hostname}`, holdingSlug: firstHolding.holdingSlug, holdingId: firstHolding.holdingId }],
+        });
+      }
     }
   }
   const contributor=environment.NODE_ENV==='development'&&environment.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE==='container-localhost';

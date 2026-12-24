@@ -77,6 +77,8 @@ try {
       process.env.ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
     if (!process.env.ERPX_NATIVE_HOME_METRICS_CONFIG && portalHoldings.length)
       process.env.ERPX_NATIVE_HOME_METRICS_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_TALENT_READ_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_TALENT_READ_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
   }
   const styles=await import('../assets/workspace-styles');
   styleWatcher=(await import('./workspace-style-watcher')).watchWorkspaceStyleSources(root,styles.refreshWorkspaceStyles().files);
