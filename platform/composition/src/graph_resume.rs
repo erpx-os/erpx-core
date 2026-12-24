@@ -5486,6 +5486,163 @@ mod tests {
         }));
     }
 
+    fn approval_document() -> GraphDocument {
+        GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                GraphEdge {
+                    id: "e1".into(),
+                    from: "s".into(),
+                    to: "a".into(),
+                    kind: EdgeKind::Next,
+                    label: None,
+                    config: None,
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    from: "a".into(),
+                    to: "e".into(),
+                    kind: EdgeKind::Next,
+                    label: None,
+                    config: None,
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    fn approval_checkpoint() -> CheckpointState {
+        let document = approval_document();
+        let cscope = CheckpointScope::new("company-1", "run-1").unwrap();
+        let running = CheckpointState::for_document(cscope.clone(), "approve", 1, &document, "s")
+            .unwrap()
+            .acquire_lease(0, &cscope)
+            .unwrap();
+        let key = step_key(&scope(), "s", 0);
+        let completed = running
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &cscope,
+                lease_generation: 1,
+                node_id: "s",
+                key: &key,
+                output: "out-s",
+                next_node: Some("a"),
+            })
+            .unwrap();
+        completed
+            .release_lease(
+                completed.revision(),
+                &cscope,
+                completed.lease_generation(),
+            )
+            .unwrap()
+            .resume()
+            .unwrap()
+    }
+
+    fn suspension() -> ApprovalSuspension {
+        ApprovalSuspension {
+            approver_user_id: "approver-1".into(),
+            approver_pool: vec!["pool-1".into()],
+            requester_user_id: "requester-1".into(),
+            assignee_user_id: None,
+            phase: "start".into(),
+            expires_at: 2_000,
+        }
+    }
+
+    #[test]
+    fn approval_candidate_anchors_the_exact_pinned_checkpoint() {
+        let checkpoint = approval_checkpoint();
+        assert_eq!(checkpoint.current_node(), Some("a"));
+        let run = run_of(checkpoint.clone());
+        let candidate = approval_candidate(&run, "a", 0, &suspension(), 1_000).unwrap();
+        assert_eq!(candidate.scope().tenant_id(), "company-1");
+        assert_eq!(candidate.scope().run_id(), "run-1");
+        assert_eq!(candidate.scope().node_id(), "a");
+        assert_eq!(candidate.scope().iteration(), 0);
+        assert_eq!(candidate.pin(), checkpoint.pin());
+        assert_eq!(candidate.suspended_at(), 1_000);
+        assert_eq!(candidate.expires_at(), 2_000);
+        assert!(candidate.is_pending());
+        assert_eq!(candidate.approver_user_id(), "approver-1");
+        assert_eq!(candidate.approver_pool(), ["pool-1"]);
+        assert_eq!(candidate.requester_user_id(), "requester-1");
+        assert!(candidate.verify_checkpoint(&checkpoint).is_ok());
+    }
+
+    #[test]
+    fn approval_candidate_rejects_wrong_anchor_and_routing() {
+        let run = run_of(approval_checkpoint());
+        assert!(approval_candidate(&run, "e", 0, &suspension(), 1_000).is_err());
+        let mut expired = suspension();
+        expired.expires_at = 1_000;
+        assert!(approval_candidate(&run, "a", 0, &expired, 1_000).is_err());
+        let mut phase = suspension();
+        phase.phase = "bogus".into();
+        assert!(approval_candidate(&run, "a", 0, &phase, 1_000).is_err());
+        let mut pool = suspension();
+        pool.approver_pool = vec!["pool-1".into(), "pool-1".into()];
+        assert!(approval_candidate(&run, "a", 0, &pool, 1_000).is_err());
+        let mut approver = suspension();
+        approver.approver_user_id = String::new();
+        assert!(approval_candidate(&run, "a", 0, &approver, 1_000).is_err());
+    }
+
+    #[test]
+    fn approval_replay_matches_same_routing_and_rejects_decided_or_foreign() {
+        use erpx_workflow_server::public::graph_approval::{
+            ApprovalDecideArgs, ApprovalDecision, named_authority,
+        };
+
+        let checkpoint = approval_checkpoint();
+        let run = run_of(checkpoint.clone());
+        let stored = approval_candidate(&run, "a", 0, &suspension(), 1_000).unwrap();
+        let retry = approval_candidate(&run, "a", 0, &suspension(), 1_500).unwrap();
+        assert_ne!(stored.suspended_at(), retry.suspended_at());
+        assert!(approval_replay(&stored, &retry, &checkpoint));
+        let mut foreign = suspension();
+        foreign.approver_user_id = "approver-2".into();
+        let foreign = approval_candidate(&run, "a", 0, &foreign, 1_500).unwrap();
+        assert!(!approval_replay(&stored, &foreign, &checkpoint));
+        let authority = named_authority(
+            "approver-1",
+            stored.approver_user_id(),
+            stored.approver_pool(),
+            stored.requester_user_id(),
+            stored.assignee_user_id(),
+            stored.phase(),
+        );
+        let decided = stored
+            .decide(ApprovalDecideArgs {
+                expected_revision: stored.revision(),
+                scope: stored.scope(),
+                decider_user_id: "approver-1",
+                authority: &authority,
+                action: ApprovalDecision::Approve,
+                note: "",
+                key: "decision-1",
+                now: 1_500,
+            })
+            .unwrap();
+        assert!(decided.is_decided());
+        assert!(!approval_replay(&decided, &retry, &checkpoint));
+    }
+
+    #[test]
+    fn approval_gate_matches_only_approval_nodes() {
+        let document = approval_document();
+        assert!(approval_node(&document, "a"));
+        assert!(!approval_node(&document, "s"));
+        assert!(!approval_node(&document, "e"));
+        assert!(!approval_node(&document, "missing"));
+    }
+
     #[test]
     fn isolated_malformed_codes_never_claim_systemic_or_resumed() {
         assert!(isolated_code("GRAPH_RUN_SOURCE_INVALID"));
