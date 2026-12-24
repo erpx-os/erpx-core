@@ -375,3 +375,330 @@ pub fn pms_owner_write_company_router(
             company_targets,
         })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::body::Body;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Probe {
+        seen: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl PmsOwnerWriteBackend for Probe {
+        fn execute<'a>(
+            &'a self,
+            request: PmsOwnerWriteRequest<'a>,
+        ) -> PmsOwnerWriteFuture<'a, Value> {
+            self.seen.lock().unwrap().push((
+                request.user_id.to_owned(),
+                request.assignment_id.to_owned(),
+                request.authority_json.to_owned(),
+            ));
+            Box::pin(async { Ok(json!({"id": "entry-1"})) })
+        }
+    }
+
+    fn write_body() -> String {
+        json!({"kind": "pms_w001", "values": ["company-1"], "now": 1}).to_string()
+    }
+
+    fn company_state(probe: Arc<Probe>) -> Arc<AppState> {
+        Arc::new(AppState {
+            targets: BTreeMap::new(),
+            company_targets: [(
+                "company-1".to_owned(),
+                probe as Arc<dyn PmsOwnerWriteBackend>,
+            )]
+            .into_iter()
+            .collect(),
+        })
+    }
+
+    fn browser_state(probe: Arc<Probe>) -> Arc<AppState> {
+        Arc::new(AppState {
+            targets: [(
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                PmsOwnerWriteTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                    origin: "https://acme.example.test".into(),
+                    backend: probe as Arc<dyn PmsOwnerWriteBackend>,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            company_targets: BTreeMap::new(),
+        })
+    }
+
+    fn company_request(headers: &[(&str, &str)]) -> Request {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/v1/companies/company-1/pms/owner-write")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", "pms-owner-write-0001");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(Body::from(write_body())).unwrap()
+    }
+
+    fn browser_request(headers: &[(&str, &str)]) -> Request {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/pms/owner-write")
+            .header(header::HOST, "acme.example.test")
+            .header(header::ORIGIN, "https://acme.example.test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", "pms-owner-write-0001")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-actor-user", "user-1")
+            .header("x-erpx-context-assignment", "assignment-1");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(Body::from(write_body())).unwrap()
+    }
+
+    async fn body_text(response: Response) -> String {
+        String::from_utf8(
+            to_bytes(response.into_body(), BODY_LIMIT)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    const INVALID_BODY: &str = "{\"error\":{\"code\":\"PMS_OWNER_WRITE_INVALID\",\"message\":\"Review the hotel write request.\"}}";
+    const VALID_AUTHORITY: &str = "{\"revision\":3,\"assignmentVersion\":2}";
+
+    fn valid_company_headers() -> [(&'static str, &'static str); 3] {
+        [
+            ("x-erpx-actor-user", "worker-7"),
+            ("x-erpx-context-assignment", "assignment-7"),
+            ("x-erpx-authority-json", VALID_AUTHORITY),
+        ]
+    }
+
+    #[tokio::test]
+    async fn company_valid_headers_reach_backend_with_real_identity() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&valid_company_headers()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_text(response).await,
+            "{\"data\":{\"id\":\"entry-1\"},\"context\":{\"companyId\":\"company-1\",\"userId\":\"worker-7\",\"assignmentId\":\"assignment-7\"}}"
+        );
+        assert_eq!(
+            *probe.seen.lock().unwrap(),
+            vec![(
+                "worker-7".to_owned(),
+                "assignment-7".to_owned(),
+                VALID_AUTHORITY.to_owned()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn company_missing_user_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-context-assignment", "assignment-7"),
+                ("x-erpx-authority-json", VALID_AUTHORITY),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_duplicate_user_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-actor-user", "worker-7"),
+                ("x-erpx-actor-user", "worker-8"),
+                ("x-erpx-context-assignment", "assignment-7"),
+                ("x-erpx-authority-json", VALID_AUTHORITY),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_empty_user_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-actor-user", ""),
+                ("x-erpx-context-assignment", "assignment-7"),
+                ("x-erpx-authority-json", VALID_AUTHORITY),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_missing_assignment_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-actor-user", "worker-7"),
+                ("x-erpx-authority-json", VALID_AUTHORITY),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_missing_authority_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-actor-user", "worker-7"),
+                ("x-erpx-context-assignment", "assignment-7"),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_empty_object_authority_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-actor-user", "worker-7"),
+                ("x-erpx-context-assignment", "assignment-7"),
+                ("x-erpx-authority-json", "{}"),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_non_object_authority_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-actor-user", "worker-7"),
+                ("x-erpx-context-assignment", "assignment-7"),
+                ("x-erpx-authority-json", "[\"revision\"]"),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_malformed_authority_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = company_write(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            company_request(&[
+                ("x-erpx-actor-user", "worker-7"),
+                ("x-erpx-context-assignment", "assignment-7"),
+                ("x-erpx-authority-json", "not-json"),
+            ]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_revision_only_authority_accepted() {
+        let probe = Arc::new(Probe::default());
+        let response = write(
+            State(browser_state(probe.clone())),
+            Path("acme".into()),
+            browser_request(&[(
+                "x-erpx-authority-json",
+                "{\"revision\":1,\"assignmentVersion\":0}",
+            )]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            *probe.seen.lock().unwrap(),
+            vec![(
+                "user-1".to_owned(),
+                "assignment-1".to_owned(),
+                "{\"revision\":1,\"assignmentVersion\":0}".to_owned()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_missing_authority_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = write(
+            State(browser_state(probe.clone())),
+            Path("acme".into()),
+            browser_request(&[]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_empty_object_authority_rejected_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let response = write(
+            State(browser_state(probe.clone())),
+            Path("acme".into()),
+            browser_request(&[("x-erpx-authority-json", "{}")]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(response).await, INVALID_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+}
