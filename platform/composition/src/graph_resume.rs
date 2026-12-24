@@ -3188,6 +3188,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                         );
                         let effect = match executor.execute(&step).await {
                             Ok(effect) => effect,
+                            Err(error) if executor_denied(&error) => {
+                                release(pool, runs, scope, config).await?;
+                                return Ok(report(
+                                    scope,
+                                    ResumeKind::Denied,
+                                    Some(current.clone()),
+                                    Some(&run),
+                                    executed,
+                                ));
+                            }
                             Err(_) => StepEffect::Unknown,
                         };
                         match effect {
@@ -4105,6 +4115,16 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                 let step = node_step(&run, scope, &node_id);
                 let effect = match executor.execute(&step).await {
                     Ok(effect) => effect,
+                    Err(error) if executor_denied(&error) => {
+                        release(pool, runs, scope, config).await?;
+                        return Ok(report(
+                            scope,
+                            ResumeKind::Denied,
+                            Some(node_id),
+                            Some(&run),
+                            executed,
+                        ));
+                    }
                     Err(_) => StepEffect::Unknown,
                 };
                 match effect {
