@@ -303,6 +303,38 @@ fn DeniedRoot() -> Element {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryAction {
+    Keep,
+    Reseat,
+    Reload,
+}
+
+fn history_action(current: Entry, traversed: bool) -> HistoryAction {
+    if !traversed {
+        return HistoryAction::Keep;
+    }
+    match current {
+        Entry::Workspace => HistoryAction::Reseat,
+        _ => HistoryAction::Reload,
+    }
+}
+
+fn current_entry() -> Entry {
+    let (path, host) = entry_path_host();
+    entry(&path, host.as_deref(), select::selection())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reload_now() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().reload();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_now() {}
+
 #[cfg(target_arch = "wasm32")]
 fn document_cookies(document: &web_sys::Document) -> String {
     web_sys::js_sys::Reflect::get(document.as_ref(), &"cookie".into())
@@ -313,6 +345,31 @@ fn document_cookies(document: &web_sys::Document) -> String {
 
 #[component]
 fn ShellRoot() -> Element {
+    let tick = select::use_route_tick();
+    let mut seen_tick = use_signal(|| tick);
+    let mut epoch = use_signal(|| 0u64);
+    let traversed = *seen_tick.read() != tick;
+    if traversed {
+        seen_tick.set(tick);
+        match history_action(current_entry(), traversed) {
+            HistoryAction::Keep => {}
+            HistoryAction::Reseat => {
+                let next = epoch.read().wrapping_add(1);
+                epoch.set(next);
+            }
+            HistoryAction::Reload => reload_now(),
+        }
+    }
+    let epoch_now = *epoch.read();
+    rsx! {
+        div { key: "{epoch_now}",
+            { ShellBody() }
+        }
+    }
+}
+
+#[component]
+fn ShellBody() -> Element {
     let _selector = erpx_ui::provide_company_selector();
     rsx! {
         { erpx_ui::FoundationScreen() }
@@ -363,8 +420,31 @@ fn authorized_host(host: &str) -> bool {
     erpx_client::slug_for_host(host).is_some()
 }
 
+fn path_holding(path: &str) -> Option<&str> {
+    let scoped = match path
+        .strip_prefix("/dom")
+        .or_else(|| path.strip_prefix("/blitz"))
+    {
+        Some(rest) if rest.starts_with('/') => rest,
+        _ => path,
+    };
+    scoped
+        .strip_prefix("/holdings/")
+        .map(|rest| rest.split('/').next().unwrap_or_default())
+}
+
+fn holding_denied(path: &str, host: Option<&str>) -> bool {
+    let Some(slug) = host.and_then(erpx_client::slug_for_host) else {
+        return false;
+    };
+    slug != "local" && path_holding(path).is_some_and(|holding| holding != slug)
+}
+
 fn entry(path: &str, host: Option<&str>, selection: select::Selection) -> Entry {
     if host.is_some_and(|host| !authorized_host(host)) {
+        return Entry::Denied;
+    }
+    if holding_denied(path, host) {
         return Entry::Denied;
     }
     match selection {
@@ -381,6 +461,14 @@ fn entry(path: &str, host: Option<&str>, selection: select::Selection) -> Entry 
     }
 }
 
+fn department_ok(
+    choice: &workspace_choice::WorkspaceChoice,
+    work: &erpx_client::WorkContext,
+) -> bool {
+    let department = choice.scope.split(':').nth(3).unwrap_or_default().trim();
+    department.is_empty() || work.department_slug() == Some(department)
+}
+
 fn restored_workspace(
     product: select::Product,
     choices: &[workspace_choice::WorkspaceChoice],
@@ -390,6 +478,9 @@ fn restored_workspace(
     let Some(work) = work else {
         return false;
     };
+    if work.lease_expired(None) {
+        return false;
+    }
     let Some(scope) = workspace_choice::window_scope(work) else {
         return false;
     };
@@ -397,6 +488,7 @@ fn restored_workspace(
         return false;
     };
     restored.product == product.slug()
+        && department_ok(restored, work)
         && workspace_choice::kept_path(choices, &token, &scope).is_some()
 }
 
@@ -489,9 +581,6 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
         let _ = RECOVERY.set(page);
         return Some(RecoveryRoot);
     }
-    if example::requested() {
-        return Some(example::ExampleRoot);
-    }
     let (path, host) = entry_path_host();
     if foreign_pos_front(&path, host.as_deref()) {
         return Some(PosSignInRoot);
@@ -505,6 +594,7 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
             );
             None
         }
+        _ if example::requested() => Some(example::ExampleRoot),
         Entry::Workspace => None,
         Entry::Invalid(source) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -978,6 +1068,134 @@ mod tests {
     }
 
     #[test]
+    fn entry_dispatches_customer_and_forms_only_from_validated_selection() {
+        let authorized = Some("acme.jesadakorn.com");
+        let foreign = ["evil.example", "account-dev-erpx.jesadakorn.com"];
+        let customer_paths: &[&str] = &[
+            "/customer-portal/acme",
+            "/customer-portal/acme/tickets",
+            "/customer-portal/enroll",
+            "/legal-portal/acme",
+            "/legal-portal/enroll",
+            "/legal-portal/continue",
+            "/public/launch",
+            "/dom/customer-portal/acme",
+            "/blitz/public/launch",
+        ];
+        let forms_paths: &[&str] = &[
+            "/forms/contact",
+            "/forms/acme/contact",
+            "/dom/forms/acme/contact",
+            "/blitz/forms/acme/contact",
+        ];
+        let cold_links = [
+            (select::Product::Customer, customer_paths),
+            (select::Product::Forms, forms_paths),
+        ];
+        for (product, paths) in cold_links {
+            for &path in paths {
+                assert_eq!(
+                    super::entry(path, authorized, select::Selection::Product(product)),
+                    super::Entry::Standalone(product),
+                    "{path}"
+                );
+                assert_eq!(
+                    super::entry(path, authorized, select::Selection::Saved(product)),
+                    super::Entry::Standalone(product),
+                    "{path}"
+                );
+                assert_eq!(
+                    super::entry(path, authorized, select::Selection::None),
+                    super::Entry::Workspace,
+                    "{path}"
+                );
+                assert_eq!(
+                    super::entry(
+                        path,
+                        authorized,
+                        select::Selection::Invalid("?product=")
+                    ),
+                    super::Entry::Invalid("?product="),
+                    "{path}"
+                );
+                for host in foreign {
+                    for selection in [
+                        select::Selection::Product(product),
+                        select::Selection::Saved(product),
+                        select::Selection::None,
+                        select::Selection::Invalid("?product="),
+                    ] {
+                        assert_eq!(
+                            super::entry(path, Some(host), selection),
+                            super::Entry::Denied,
+                            "{path} on {host}"
+                        );
+                    }
+                }
+            }
+            for path in ["/", "/product-entry"] {
+                assert_eq!(
+                    super::entry(path, authorized, select::Selection::Product(product)),
+                    super::Entry::Standalone(product),
+                    "{path}"
+                );
+                assert_eq!(
+                    super::entry(path, authorized, select::Selection::Saved(product)),
+                    super::Entry::Workspace,
+                    "{path}"
+                );
+                assert_eq!(
+                    super::entry(path, authorized, select::Selection::None),
+                    super::Entry::Workspace,
+                    "{path}"
+                );
+            }
+        }
+        assert_eq!(
+            super::entry(
+                "/forms/contact",
+                Some("localhost"),
+                select::Selection::Product(select::Product::Forms)
+            ),
+            super::Entry::Standalone(select::Product::Forms)
+        );
+    }
+
+    #[test]
+    fn customer_and_forms_roots_dispatch_to_owning_standalone() {
+        let customer: fn() -> dioxus::prelude::Element = super::customer::CustomerStandalone;
+        let forms: fn() -> dioxus::prelude::Element = super::forms::FormsStandalone;
+        assert_eq!(super::root(select::Product::Customer), customer);
+        assert_eq!(super::root(select::Product::Forms), forms);
+        assert_ne!(
+            super::root(select::Product::Customer),
+            super::root(select::Product::Forms)
+        );
+    }
+
+    #[test]
+    fn cold_entry_uses_validated_selection_without_path_reconstruction() {
+        let source = include_str!("main.rs");
+        let start = part(source, "fn start()", "fn main()");
+        let selection = start
+            .find("let selection = select::selection();")
+            .expect("validated selection");
+        let dispatch = start.find("entry(&path").expect("entry dispatch");
+        assert!(selection < dispatch);
+        let current = part(source, "fn current_entry()", "fn reload_now");
+        assert!(current.contains("select::selection()"));
+        let production = source.split("#[cfg(test)]").next().expect("production");
+        for reconstruct in [
+            "customer_entry_path",
+            "ticket_entry_path",
+            "launch_entry_path",
+            "forms_entry_path",
+        ] {
+            assert!(!production.contains(reconstruct), "{reconstruct}");
+        }
+    }
+
+    #[test]
     fn entry_does_not_claim_generic_holding_root_for_booking() {
         for path in ["/", "/product-entry"] {
             assert_eq!(
@@ -1021,6 +1239,79 @@ mod tests {
                     super::Entry::Denied
                 );
             }
+        }
+    }
+
+    #[test]
+    fn entry_calendar_paths_keep_reachable_selections_and_denied_precedence() {
+        for path in [
+            "/holdings/acme/calendar",
+            "/holdings/acme/calendar/mine",
+            "/holdings/acme/calendar/team",
+            "/holdings/acme/calendar/coverage",
+        ] {
+            assert_eq!(
+                super::entry(path, Some("acme.jesadakorn.com"), select::Selection::None),
+                super::Entry::Workspace,
+                "{path}"
+            );
+            assert_eq!(
+                super::entry(
+                    path,
+                    Some("acme.jesadakorn.com"),
+                    select::Selection::Product(select::Product::Apps)
+                ),
+                super::Entry::Standalone(select::Product::Apps),
+                "{path}"
+            );
+            assert_eq!(
+                super::entry(
+                    path,
+                    Some("acme.jesadakorn.com"),
+                    select::Selection::Invalid("?product=")
+                ),
+                super::Entry::Invalid("?product="),
+                "{path}"
+            );
+            for host in ["evil.example", "account-dev-erpx.jesadakorn.com"] {
+                for selection in [
+                    select::Selection::None,
+                    select::Selection::Product(select::Product::Apps),
+                    select::Selection::Saved(select::Product::Apps),
+                    select::Selection::Invalid("?product="),
+                ] {
+                    assert_eq!(
+                        super::entry(path, Some(host), selection),
+                        super::Entry::Denied,
+                        "{path}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn entry_saved_selection_stays_standalone_off_shared_paths() {
+        for path in [
+            "/holdings/acme/calendar/bogus",
+            "/holdings/acme/calendar/mine/extra",
+            "/holdings/acme/calendar/",
+            "/holdings/acme/calendars",
+            "/holdings/acme/people/calendar",
+            "/calendar",
+            "/holdings/acme/calendar?mode=mine",
+            "/holdings/acme/calendar",
+            "/holdings/acme/calendar/mine",
+        ] {
+            assert_eq!(
+                super::entry(
+                    path,
+                    Some("acme.jesadakorn.com"),
+                    select::Selection::Saved(select::Product::Apps)
+                ),
+                super::Entry::Standalone(select::Product::Apps),
+                "{path}"
+            );
         }
     }
 
@@ -1155,6 +1446,75 @@ mod tests {
     }
 
     #[test]
+    fn restored_workspace_rejects_expired_lease_and_other_department() {
+        fn scoped_work(
+            department: Option<&str>,
+            expires_at: Option<i64>,
+        ) -> erpx_client::WorkContext {
+            erpx_client::WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some("manager".to_owned()),
+                Some("bangkok".to_owned()),
+                department.map(str::to_owned),
+                expires_at,
+            )
+            .with_user_id(Some("u-1".to_owned()))
+            .with_company(Some("co-acme".to_owned()), None, None)
+        }
+        let row = restored_choice(
+            "sales",
+            "co-acme",
+            "branch:acme:bangkok:ops",
+            "/holdings/acme/sales",
+        );
+        let choices = vec![row.clone()];
+        assert!(super::restored_workspace(
+            select::Product::Sales,
+            &choices,
+            &row,
+            Some(&scoped_work(Some("ops"), None))
+        ));
+        assert!(!super::restored_workspace(
+            select::Product::Sales,
+            &choices,
+            &row,
+            Some(&scoped_work(Some("finance"), None))
+        ));
+        assert!(!super::restored_workspace(
+            select::Product::Sales,
+            &choices,
+            &row,
+            Some(&scoped_work(None, None))
+        ));
+        assert!(!super::restored_workspace(
+            select::Product::Sales,
+            &choices,
+            &row,
+            Some(&scoped_work(Some("ops"), Some(1)))
+        ));
+        let open_row = restored_choice(
+            "sales",
+            "co-acme",
+            "branch:acme:bangkok:",
+            "/holdings/acme/sales",
+        );
+        assert!(super::restored_workspace(
+            select::Product::Sales,
+            &[open_row.clone()],
+            &open_row,
+            Some(&scoped_work(Some("finance"), None))
+        ));
+        assert!(!super::restored_workspace(
+            select::Product::Sales,
+            &[open_row.clone()],
+            &open_row,
+            Some(&scoped_work(Some("finance"), Some(1)))
+        ));
+    }
+
+    #[test]
     fn start_gates_saved_restore_before_catalog_open() {
         let source = include_str!("main.rs");
         let start = part(source, "fn start()", "fn main()");
@@ -1165,5 +1525,167 @@ mod tests {
         let catalog = start.find("catalog::open").expect("catalog open");
         assert!(gate < live && live < catalog);
         assert!(start.contains("let selection = select::selection();"));
+    }
+
+    #[test]
+    fn shell_history_reseats_workspace_task_links_and_reloads_dispatch_changes() {
+        let entries = [
+            super::entry("/", Some("acme.jesadakorn.com"), select::Selection::None),
+            super::entry(
+                "/finance/documents",
+                Some("acme.jesadakorn.com"),
+                select::Selection::Product(select::Product::Finance),
+            ),
+            super::entry(
+                "/",
+                Some("acme.jesadakorn.com"),
+                select::Selection::Invalid("?product="),
+            ),
+            super::entry(
+                "/",
+                Some("evil.example"),
+                select::Selection::Product(select::Product::Finance),
+            ),
+        ];
+        for current in entries {
+            assert_eq!(
+                super::history_action(current, false),
+                super::HistoryAction::Keep,
+                "{current:?}"
+            );
+        }
+        assert_eq!(
+            super::history_action(entries[0], true),
+            super::HistoryAction::Reseat
+        );
+        for current in &entries[1..] {
+            assert_eq!(
+                super::history_action(*current, true),
+                super::HistoryAction::Reload,
+                "{current:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_root_follows_history_traversal_without_touching_standalone_root() {
+        let source = include_str!("main.rs");
+        let shell = part(source, "fn ShellRoot", "fn root(");
+        assert!(shell.contains("select::use_route_tick()"));
+        assert!(shell.contains("history_action(current_entry(), traversed)"));
+        assert!(shell.contains("key: \"{epoch_now}\""));
+        let product = part(source, "fn ProductRoot", "fn DeniedRoot");
+        assert!(!product.contains("use_route_tick"));
+        assert!(!product.contains("reload_now"));
+    }
+
+    #[test]
+    fn entry_denies_mismatched_holding_on_named_hosts() {
+        let selections = [
+            select::Selection::None,
+            select::Selection::Product(select::Product::Finance),
+            select::Selection::Saved(select::Product::Finance),
+            select::Selection::Invalid("?product="),
+        ];
+        for (host, slug) in [
+            ("acme.jesadakorn.com", "acme"),
+            ("northstar.jesadakorn.com", "northstar"),
+            ("ezze-dev.jesadakorn.com", "ezze"),
+            ("admin.jesadakorn.com", "erpx"),
+        ] {
+            for selection in selections {
+                for path in [
+                    "/holdings/northstar/calendar",
+                    "/holdings//calendar",
+                    "/holdings/Acme/calendar",
+                    "/holdings/%61cme/calendar",
+                    "/holdings/bogus/calendar",
+                ] {
+                    if path.split('/').nth(2) == Some(slug) {
+                        continue;
+                    }
+                    assert_eq!(
+                        super::entry(path, Some(host), selection),
+                        super::Entry::Denied,
+                        "{path} on {host} ({selection:?})"
+                    );
+                }
+            }
+            assert_eq!(
+                super::entry(
+                    &format!("/holdings/{slug}/calendar"),
+                    Some(host),
+                    select::Selection::None
+                ),
+                super::Entry::Workspace,
+                "{host} matching holding"
+            );
+            assert_eq!(
+                super::entry("/holdings", Some(host), select::Selection::None),
+                super::Entry::Workspace,
+                "{host} bare holdings path"
+            );
+        }
+        for path in ["/holdings/northstar/calendar", "/holdings/acme/calendar"] {
+            assert_eq!(
+                super::entry(path, Some("localhost"), select::Selection::None),
+                super::Entry::Workspace,
+                "{path} on loopback"
+            );
+            assert_eq!(
+                super::entry(
+                    path,
+                    Some("localhost"),
+                    select::Selection::Product(select::Product::Finance)
+                ),
+                super::Entry::Standalone(select::Product::Finance),
+                "{path} on loopback"
+            );
+            assert_eq!(
+                super::entry(path, None, select::Selection::None),
+                super::Entry::Workspace,
+                "{path} native"
+            );
+        }
+        for path in [
+            "/dom/holdings/northstar/calendar",
+            "/blitz/holdings/northstar/calendar",
+        ] {
+            assert_eq!(
+                super::entry(path, Some("acme.jesadakorn.com"), select::Selection::None),
+                super::Entry::Denied,
+                "{path} prefixed mismatch"
+            );
+        }
+        for path in [
+            "/dom/holdings/acme/calendar",
+            "/blitz/holdings/acme/calendar",
+        ] {
+            assert_eq!(
+                super::entry(path, Some("acme.jesadakorn.com"), select::Selection::None),
+                super::Entry::Workspace,
+                "{path} prefixed matching"
+            );
+        }
+    }
+
+    #[test]
+    fn start_denies_before_example_and_shell_reseat_remounts_selector() {
+        let source = include_str!("main.rs");
+        let start = part(source, "fn start()", "fn main()");
+        let denied = start.find("Entry::Denied").expect("denied arm");
+        let example = start.find("example::requested()").expect("example guard");
+        assert!(denied < example);
+        assert!(start[denied..example].contains("DENIED.set"));
+        let shell = part(source, "fn ShellRoot", "fn root(");
+        let root_only = part(shell, "fn ShellRoot", "fn ShellBody");
+        assert!(!root_only.contains("provide_company_selector"));
+        let key = root_only.find("key: \"{epoch_now}\"").expect("reseat key");
+        let body_call = root_only.find("{ ShellBody() }").expect("shell body");
+        assert!(key < body_call);
+        let body = part(shell, "fn ShellBody", "fn root(");
+        let provider = body.find("provide_company_selector").expect("selector");
+        let screen = body.find("FoundationScreen").expect("screen");
+        assert!(provider < screen);
     }
 }

@@ -458,11 +458,15 @@ fn product_ok(product: &str) -> bool {
 
 pub fn scoped_key(choice: &WorkspaceChoice, scope: &erpx_ui::NavScope) -> Option<String> {
     choice_item(choice)?;
+    let user = scope.user();
     let role = scope.role();
     if choice.company_id != scope.company()
         || !branch_ok(choice, scope.branch())
         || choice.scope.chars().any(|c| c.is_control())
         || !product_ok(&choice.product)
+        || user.trim().is_empty()
+        || user.trim() != user
+        || user.chars().any(|c| c.is_control())
         || role.trim().is_empty()
         || role.trim() != role
         || role.chars().any(|c| c.is_control())
@@ -470,8 +474,9 @@ pub fn scoped_key(choice: &WorkspaceChoice, scope: &erpx_ui::NavScope) -> Option
         return None;
     }
     Some(format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         choice.key,
+        user,
         choice.company_id,
         scope.branch().unwrap_or_default(),
         role,
@@ -1618,6 +1623,7 @@ mod tests {
             parts,
             vec![
                 bangkok_row.key.as_str(),
+                "u-1",
                 "co-acme",
                 "bangkok",
                 "manager",
@@ -1704,6 +1710,104 @@ mod tests {
         sep_company.company_id = "co\u{1f}acme".to_owned();
         assert_eq!(scoped_key(&sep_company, &manager_bangkok), None);
         assert_eq!(recovery_choices(&[sep_company]), Vec::new());
+    }
+
+    #[test]
+    fn scoped_selection_is_rejected_across_windows_with_other_user() {
+        let win = |user: &str| {
+            erpx_ui::NavScope::new(user, "co-acme", Some("bangkok".to_owned()), "manager")
+                .expect("scope")
+        };
+        let row = choice(
+            "sales",
+            "co-acme",
+            "branch:acme:bangkok:",
+            "/holdings/acme/sales",
+        );
+        let first = win("u-1");
+        let second = win("u-2");
+        let token = scoped_key(&row, &first).expect("token");
+        assert_eq!(kept_choice(&[row.clone()], &token, &first), Some(&row));
+        assert_eq!(kept_choice(&[row.clone()], &token, &second), None);
+        assert_eq!(kept_path(&[row.clone()], &token, &second), None);
+        assert_ne!(scoped_key(&row, &second).expect("other token"), token);
+        let forged = format!(
+            "{}\u{1f}co-acme\u{1f}bangkok\u{1f}manager\u{1f}{}\u{1f}{}",
+            row.key, row.product, row.scope
+        );
+        assert_eq!(kept_choice(&[row.clone()], &forged, &first), None);
+        let spaced = erpx_ui::NavScope::new(
+            " u-1",
+            "co-acme",
+            Some("bangkok".to_owned()),
+            "manager",
+        )
+        .expect("scope");
+        assert_eq!(scoped_key(&row, &spaced), None);
+    }
+
+    #[test]
+    fn removed_active_branch_never_falls_back_to_another_context() {
+        let bangkok_row = choice(
+            "apps",
+            "co-acme",
+            "branch:acme:bangkok:",
+            "/holdings/acme/branch-home",
+        );
+        let win_bangkok = scope();
+        let token = scoped_key(&bangkok_row, &win_bangkok).expect("token");
+        let clerk_bangkok = erpx_ui::NavScope::new(
+            "u-1",
+            "co-acme",
+            Some("bangkok".to_owned()),
+            "clerk",
+        )
+        .expect("clerk scope");
+        let clerk_token = scoped_key(&bangkok_row, &clerk_bangkok).expect("clerk token");
+        assert_eq!(
+            kept_choice(&[bangkok_row.clone()], &clerk_token, &clerk_bangkok),
+            Some(&bangkok_row)
+        );
+        assert_eq!(
+            kept_path(&[bangkok_row.clone()], &clerk_token, &clerk_bangkok).as_deref(),
+            Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranch-home")
+        );
+        assert_eq!(
+            kept_choice(&[bangkok_row.clone()], &token, &clerk_bangkok),
+            None
+        );
+        let mut north_row = choice(
+            "apps",
+            "co-acme",
+            "branch:acme:north:",
+            "/holdings/acme/north-home",
+        );
+        north_row.key = "key-apps-co-acme-north".to_owned();
+        let holding_sales = choice(
+            "sales",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/sales",
+        );
+        let removed = vec![north_row, holding_sales.clone()];
+        assert_eq!(kept_choice(&removed, &token, &win_bangkok), None);
+        assert_eq!(kept_path(&removed, &token, &win_bangkok), None);
+        assert!(!choice_still_valid(&removed, &bangkok_row));
+        assert_eq!(
+            visible_choices(&removed, &win_bangkok, &grant(), NOW),
+            vec![holding_sales]
+        );
+        assert_eq!(
+            direct_open_for(&removed, false, &win_bangkok, &grant(), NOW),
+            None
+        );
+        let win_north =
+            window_scope(&work(Some("manager"), Some("north"))).expect("north scope");
+        assert_eq!(scoped_key(&bangkok_row, &win_north), None);
+        assert_eq!(
+            kept_choice(&[bangkok_row.clone()], &token, &win_north),
+            None
+        );
     }
 
     fn provider(selected: &str) -> ProviderCtx {

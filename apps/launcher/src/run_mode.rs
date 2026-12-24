@@ -253,12 +253,33 @@ pub fn resolve_for(
     }
 }
 
+fn resolve_switch(
+    selection: crate::select::Selection,
+    args: &[String],
+    mode_env: Option<&str>,
+    origin_env: Option<&str>,
+    base_env: Option<&str>,
+) -> Result<Mode, String> {
+    match resolve_for(selection, args, mode_env, origin_env, base_env) {
+        Ok(mode) => Ok(mode),
+        Err(error) => {
+            if explicit_local(args, mode_env)
+                && picked(args, "--server-origin").is_ok_and(|value| value.is_none())
+            {
+                resolve_for(selection, args, mode_env, None, None)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 pub fn select() -> Result<Mode, String> {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    resolve_for(
+    resolve_switch(
         crate::select::selection(),
         &args,
         crate::select::setting(MODE_ENV).as_deref(),
@@ -1141,6 +1162,77 @@ mod tests {
                 Some("https://192.168.1.20:8443")
             ),
             Ok(Mode::Server("https://192.168.1.20:8443".to_owned()))
+        );
+    }
+
+    #[test]
+    fn explicit_local_switch_drops_stale_env_endpoint() {
+        let lan = "https://192.168.1.20:8443";
+        let local_arg = vec!["--mode=local".to_owned()];
+        for selection in [
+            crate::select::Selection::Product(crate::select::Product::Finance),
+            crate::select::Selection::None,
+        ] {
+            assert_eq!(
+                resolve_switch(selection, &local_arg, None, Some(lan), None),
+                Ok(Mode::Local(LOCAL.to_owned())),
+                "{selection:?}"
+            );
+            assert_eq!(
+                resolve_switch(selection, &[], Some("local"), None, Some(lan)),
+                Ok(Mode::Local(LOCAL.to_owned())),
+                "{selection:?}"
+            );
+            assert_eq!(
+                resolve_switch(selection, &[], Some("local"), Some(lan), Some(LOCAL)),
+                Ok(Mode::Local(LOCAL.to_owned())),
+                "{selection:?}"
+            );
+            assert_eq!(
+                resolve_switch(
+                    selection,
+                    &[],
+                    Some("local"),
+                    None,
+                    Some("http://localhost:3100/")
+                ),
+                Ok(Mode::Local("http://localhost:3100".to_owned())),
+                "{selection:?}"
+            );
+            assert!(
+                resolve_switch(selection, &[], None, Some(lan), None).is_err(),
+                "{selection:?}"
+            );
+            assert!(
+                resolve_switch(selection, &[], Some("server"), Some(lan), Some(LOCAL)).is_err(),
+                "{selection:?}"
+            );
+        }
+        let args = vec!["--mode=local".to_owned(), format!("--server-origin={lan}")];
+        assert!(
+            resolve_switch(crate::select::Selection::None, &args, None, None, None).is_err()
+        );
+        assert!(resolve_switch(
+            crate::select::Selection::Invalid("--product"),
+            &local_arg,
+            None,
+            Some(lan),
+            None
+        )
+        .is_err());
+        let setting = |name: &str| match name {
+            ORIGIN_ENV => Some(lan.to_owned()),
+            _ => None,
+        };
+        let vars = inherited_env(crate::select::Selection::None, LOCAL, &setting);
+        assert_eq!(vars, vec![ORIGIN_ENV.to_owned()]);
+        assert_eq!(
+            restart_envs(LOCAL, "local", &vars, false, None),
+            Some(vec![
+                (BASE_ENV.to_owned(), Some(LOCAL.to_owned())),
+                (MODE_ENV.to_owned(), Some("local".to_owned())),
+                (ORIGIN_ENV.to_owned(), None),
+            ])
         );
     }
 

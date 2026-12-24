@@ -18,6 +18,7 @@ pub struct Bundle {
     publisher: String,
     version: String,
     entrypoint: String,
+    companies: Vec<String>,
 }
 
 fn safe_route(route: &str) -> bool {
@@ -256,10 +257,17 @@ fn bundle_from(manifest: &str, package: &str, slug: &str) -> Option<Bundle> {
     if !clean(text(field(fields, "signature"))?) {
         return None;
     }
+    let positive_major = |key: &str| {
+        matches!(field(fields, key), Some(V::N(raw)) if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) && raw.parse::<u32>().is_ok_and(|major| major > 0))
+    };
+    if !positive_major("provides_api_major") || !positive_major("requires_api_major_min") {
+        return None;
+    }
     let entrypoint = text(field(fields, "entrypoint"))?;
     let routes = list(field(fields, "routes"))?;
     if routes.is_empty()
         || !routes.iter().all(|route| safe_route(route))
+        || !routes.iter().all(|route| accepted_route(route, slug))
         || !routes.iter().any(|route| route == entrypoint)
     {
         return None;
@@ -273,14 +281,41 @@ fn bundle_from(manifest: &str, package: &str, slug: &str) -> Option<Bundle> {
         || duplicate
         || !surfaces
             .iter()
-            .any(|surface| matches!(surface.as_str(), "standalone" | "shell"))
+            .all(|surface| matches!(surface.as_str(), "standalone" | "shell" | "window"))
+        || !surfaces.iter().any(|surface| surface == "standalone")
     {
         return None;
     }
-    for key in ["permissions", "companies"] {
-        if field(fields, key).is_some_and(|v| list(Some(v)).is_none()) {
-            return None;
-        }
+    let Some(permissions) = field(fields, "permissions").and_then(|v| list(Some(v))) else {
+        return None;
+    };
+    let valid_permission = |permission: &str| {
+        !permission.is_empty()
+            && permission.len() <= 128
+            && permission
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    if !permissions.iter().all(|permission| valid_permission(permission)) {
+        return None;
+    }
+    let duplicate_permission = permissions
+        .iter()
+        .enumerate()
+        .any(|(index, permission)| permissions[..index].contains(permission));
+    if duplicate_permission {
+        return None;
+    }
+    let companies = match field(fields, "companies") {
+        Some(value) => list(Some(value))?,
+        None => Vec::new(),
+    };
+    let duplicate_company = companies
+        .iter()
+        .enumerate()
+        .any(|(index, company)| companies[..index].contains(company));
+    if duplicate_company || !companies.iter().all(|company| clean(company)) {
+        return None;
     }
     Some(Bundle {
         manifest: manifest.to_owned(),
@@ -289,6 +324,7 @@ fn bundle_from(manifest: &str, package: &str, slug: &str) -> Option<Bundle> {
         publisher: publisher.to_owned(),
         version: format!("{major}.{minor}.{patch}"),
         entrypoint: entrypoint.to_owned(),
+        companies,
     })
 }
 
@@ -480,7 +516,8 @@ fn verify_headers(
     with_requested_company(
         &mut headers,
         requested_selector(
-            requested.or(scoped.flatten()),
+            scoped,
+            requested,
             crate::select::setting(&format!("ERPX_{}_COMPANY", product.prefix())),
         ),
     );
@@ -489,10 +526,14 @@ fn verify_headers(
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn requested_selector(
+    scoped: Option<Option<String>>,
     context_company: Option<String>,
     env_company: Option<String>,
 ) -> Option<String> {
-    context_company.or(env_company)
+    match scoped {
+        Some(company) => company,
+        None => context_company.or(env_company),
+    }
 }
 
 fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<String>) {
@@ -507,6 +548,69 @@ fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<
         return;
     }
     headers.push(("x-erpx-requested-company".to_owned(), selector));
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn effective_company(headers: &[(String, String)]) -> Option<String> {
+    let mut cookies: Vec<(String, String)> = Vec::new();
+    let mut requested: Option<String> = None;
+    let mut context: Option<String> = None;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("cookie") {
+            for pair in value.split(';') {
+                let Some(rest) = pair.trim().strip_prefix("erpx_company_") else {
+                    continue;
+                };
+                let Some((holding, company)) = rest.split_once('=') else {
+                    continue;
+                };
+                let company = company.trim();
+                if company.is_empty() {
+                    continue;
+                }
+                if cookies.iter().any(|(seen, seen_value)| {
+                    seen.as_str() == holding && seen_value.as_str() != company
+                }) {
+                    return None;
+                }
+                if !cookies.iter().any(|(seen, seen_value)| {
+                    seen.as_str() == holding && seen_value.as_str() == company
+                }) {
+                    cookies.push((holding.to_owned(), company.to_owned()));
+                }
+            }
+        } else if name.eq_ignore_ascii_case("x-erpx-requested-company") && !value.is_empty() {
+            if requested.as_deref().is_some_and(|seen| seen != value.as_str()) {
+                return None;
+            }
+            requested = Some(value.clone());
+        } else if name.eq_ignore_ascii_case("x-erpx-context-company") && !value.is_empty() {
+            if context.as_deref().is_some_and(|seen| seen != value.as_str()) {
+                return None;
+            }
+            context = Some(value.clone());
+        }
+    }
+    cookies
+        .into_iter()
+        .next()
+        .map(|(_, value)| value)
+        .or(requested)
+        .or(context)
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn company_authorized(companies: &[String], company: Option<&str>) -> Result<(), String> {
+    if companies.is_empty() {
+        return Ok(());
+    }
+    match company {
+        Some(company) if companies.iter().any(|scoped| scoped == company) => Ok(()),
+        Some(_) => Err(
+            "external catalog bundle is not authorized for the selected company".to_owned(),
+        ),
+        None => Err(CONTEXT_REQUIRED.to_owned()),
+    }
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -1346,6 +1450,9 @@ fn open_with(
         .ok_or_else(|| deny("external catalog bundle is invalid".to_owned()))?;
     let stand = crate::select::stand(prefix);
     let headers = verify_headers(&stand, product, scoped);
+    #[cfg(not(target_arch = "wasm32"))]
+    company_authorized(&bundle.companies, effective_company(&headers).as_deref())
+        .map_err(|reason| deny(reason))?;
     #[cfg(target_arch = "wasm32")]
     verify(&erpx_client::Browser, &stand.base, &headers, &bundle).map_err(|reason| deny(reason))?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -1368,9 +1475,9 @@ mod tests {
     use erpx_client::{Transport, TransportResponse};
 
     use super::{
-        Bundle, Kind, accepted_route, bound_pin, bundle_from, context_required, launch_kind,
-        origin_of, parse_global_pin, requested_selector, safe_route, verify, verify_headers,
-        with_requested_company,
+        Bundle, Kind, accepted_route, bound_pin, bundle_from, company_authorized,
+        context_required, effective_company, launch_kind, origin_of, parse_global_pin,
+        requested_selector, safe_route, verify, verify_headers, with_requested_company,
     };
 
     struct Stub {
@@ -1451,6 +1558,19 @@ mod tests {
     }
 
     #[test]
+    fn valid_n_minus_1_manifest_opens() {
+        let candidate =
+            manifest().replace("\"provides_api_major\":1", "\"provides_api_major\":2");
+        let bundle = bundle_from(&candidate, "QUJD", "finance").expect("valid N-1 bundle");
+        let stub = Stub {
+            status: 200,
+            body: r#"{"verdict":"valid","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#.to_owned(),
+            seen: RefCell::new(Vec::new()),
+        };
+        assert!(verify(&stub, "", &[], &bundle).is_ok());
+    }
+
+    #[test]
     fn deny_verdicts_and_statuses_never_open() {
         for (status, body) in [
             (
@@ -1458,6 +1578,26 @@ mod tests {
                 r#"{"verdict":"revoked","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#,
             ),
             (200, r#"{"verdict":"bad_signature"}"#),
+            (
+                200,
+                r#"{"verdict":"unknown_signer","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#,
+            ),
+            (
+                200,
+                r#"{"verdict":"expired","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#,
+            ),
+            (
+                200,
+                r#"{"verdict":"digest_mismatch","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#,
+            ),
+            (
+                200,
+                r#"{"verdict":"invalid_manifest","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#,
+            ),
+            (
+                200,
+                r#"{"verdict":"unapproved_module","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#,
+            ),
             (
                 503,
                 r#"{"verdict":"valid","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#,
@@ -1532,6 +1672,32 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn refreshed_catalog_must_declare_standalone_surface_for_independent_launch() {
+        for surfaces in [
+            "\"surfaces\":[\"shell\"]",
+            "\"surfaces\":[\"shell\",\"window\"]",
+            "\"surfaces\":[\"window\"]",
+            "\"surfaces\":[\"standalone\",\"portal\"]",
+            "\"surfaces\":[\"Standalone\"]",
+        ] {
+            let stale = manifest().replace("\"surfaces\":[\"shell\",\"standalone\"]", surfaces);
+            assert!(bundle_from(&stale, "QUJD", "finance").is_none(), "{stale}");
+        }
+        for surfaces in [
+            "\"surfaces\":[\"standalone\"]",
+            "\"surfaces\":[\"shell\",\"standalone\"]",
+            "\"surfaces\":[\"window\",\"standalone\",\"shell\"]",
+        ] {
+            let refreshed =
+                manifest().replace("\"surfaces\":[\"shell\",\"standalone\"]", surfaces);
+            assert!(
+                bundle_from(&refreshed, "QUJD", "finance").is_some(),
+                "{refreshed}"
+            );
+        }
     }
 
     #[test]
@@ -1724,16 +1890,32 @@ mod tests {
     }
 
     #[test]
-    fn requested_selector_prefers_context_then_env_company() {
+    fn requested_selector_prefers_scoped_then_context_then_env() {
         assert_eq!(
-            requested_selector(Some("acme".to_owned()), Some("northstar".to_owned())),
+            requested_selector(
+                Some(Some("scoped-co".to_owned())),
+                Some("acme".to_owned()),
+                Some("northstar".to_owned())
+            ),
+            Some("scoped-co".to_owned())
+        );
+        assert_eq!(
+            requested_selector(
+                Some(None),
+                Some("acme".to_owned()),
+                Some("northstar".to_owned())
+            ),
+            None
+        );
+        assert_eq!(
+            requested_selector(None, Some("acme".to_owned()), Some("northstar".to_owned())),
             Some("acme".to_owned())
         );
         assert_eq!(
-            requested_selector(None, Some("northstar".to_owned())),
+            requested_selector(None, None, Some("northstar".to_owned())),
             Some("northstar".to_owned())
         );
-        assert_eq!(requested_selector(None, None), None);
+        assert_eq!(requested_selector(None, None, None), None);
     }
 
     #[test]
@@ -1829,9 +2011,34 @@ mod tests {
             "\"routes\":[\"/finance\"],\"entrypoint\":\"/finance\"",
             "\"routes\":[\"/sales\"],\"entrypoint\":\"/sales\"",
         );
-        let stale_bundle = bundle_from(&stale, "QUJD", "finance").expect("safe stale bundle");
-        assert!(!accepted_route(&stale_bundle.entrypoint, "finance"));
+        assert!(bundle_from(&stale, "QUJD", "finance").is_none());
         assert!(accepted_route(&bundle().entrypoint, "finance"));
+    }
+
+    #[test]
+    fn supplementary_routes_bind_to_selected_product_without_host_or_token_escape() {
+        let deep = manifest().replace(
+            "\"routes\":[\"/finance\"],\"entrypoint\":\"/finance\"",
+            "\"routes\":[\"/finance\",\"/finance/orders\"],\"entrypoint\":\"/finance/orders\"",
+        );
+        let deep_bundle = bundle_from(&deep, "QUJD", "finance").expect("valid deep bundle");
+        assert_eq!(deep_bundle.entrypoint, "/finance/orders");
+        assert!(accepted_route(&deep_bundle.entrypoint, "finance"));
+        for route in [
+            "/sales/orders",
+            "/holdings/acme/finance",
+            "/finance/orders?token=secret",
+            "/finance/orders#token=secret",
+            "https://evil.example/finance",
+            "//evil.example/finance",
+            "/finance/%2fevil.example",
+        ] {
+            let stale = manifest().replace(
+                "\"routes\":[\"/finance\"],\"entrypoint\":\"/finance\"",
+                &format!("\"routes\":[\"/finance\",\"{route}\"],\"entrypoint\":\"/finance\""),
+            );
+            assert!(bundle_from(&stale, "QUJD", "finance").is_none(), "{route}");
+        }
     }
 
     fn booking_manifest() -> String {
@@ -1920,5 +2127,188 @@ mod tests {
         assert_eq!(kind("?product=booking"), Ok(Kind::Builtin));
         assert!(kind("?product=booking&catalog_external=0").is_err());
         assert!(kind("?product=booking&catalog_external=").is_err());
+    }
+
+    #[test]
+    fn company_scope_binds_bundle_to_selected_company() {
+        assert_eq!(bundle().companies, vec!["acme".to_owned()]);
+        let unscoped = manifest().replace("\"companies\":[\"acme\"]", "\"companies\":[]");
+        assert!(
+            bundle_from(&unscoped, "QUJD", "finance")
+                .expect("valid bundle")
+                .companies
+                .is_empty()
+        );
+        let absent = manifest().replace(",\"companies\":[\"acme\"]", "");
+        assert!(
+            bundle_from(&absent, "QUJD", "finance")
+                .expect("valid bundle")
+                .companies
+                .is_empty()
+        );
+        for bad in [
+            manifest().replace("\"companies\":[\"acme\"]", "\"companies\":[\"acme\",\"acme\"]"),
+            manifest().replace("\"companies\":[\"acme\"]", "\"companies\":[\"\"]"),
+            manifest().replace("\"companies\":[\"acme\"]", "\"companies\":[1]"),
+            manifest().replace("\"companies\":[\"acme\"]", "\"companies\":\"acme\""),
+        ] {
+            assert!(bundle_from(&bad, "QUJD", "finance").is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn company_authorized_requires_listed_scope_only_when_declared() {
+        assert!(company_authorized(&[], None).is_ok());
+        assert!(company_authorized(&[], Some("any-co")).is_ok());
+        assert!(company_authorized(&["acme".to_owned()], Some("acme")).is_ok());
+        let unlisted =
+            company_authorized(&["acme".to_owned()], Some("northstar")).expect_err("deny");
+        assert!(unlisted.contains("not authorized"), "{unlisted}");
+        assert!(!context_required(&unlisted), "{unlisted}");
+        let missing = company_authorized(&["acme".to_owned()], None).expect_err("deny");
+        assert!(context_required(&missing), "{missing}");
+    }
+
+    #[test]
+    fn declared_permissions_must_match_owning_contract_shape() {
+        assert!(
+            bundle_from(
+                &manifest().replace("\"permissions\":[\"finance.read\"],", ""),
+                "QUJD",
+                "finance"
+            )
+            .is_none()
+        );
+        assert!(
+            bundle_from(
+                &manifest().replace(
+                    "\"permissions\":[\"finance.read\"]",
+                    "\"permissions\":[\"finance.read\",\"finance.read\"]"
+                ),
+                "QUJD",
+                "finance"
+            )
+            .is_none()
+        );
+        for bad in ["", "finance read", "finance/read", "finance?read"] {
+            let stale = manifest().replace(
+                "\"permissions\":[\"finance.read\"]",
+                &format!("\"permissions\":[\"{bad}\"]"),
+            );
+            assert!(bundle_from(&stale, "QUJD", "finance").is_none(), "{bad}");
+        }
+        let long = "p".repeat(129);
+        let stale = manifest().replace(
+            "\"permissions\":[\"finance.read\"]",
+            &format!("\"permissions\":[\"{long}\"]"),
+        );
+        assert!(bundle_from(&stale, "QUJD", "finance").is_none());
+        let unscoped = manifest().replace("\"permissions\":[\"finance.read\"]", "\"permissions\":[]");
+        assert!(bundle_from(&unscoped, "QUJD", "finance").is_some());
+        let multi = manifest().replace(
+            "\"permissions\":[\"finance.read\"]",
+            "\"permissions\":[\"finance.read\",\"finance.write\"]",
+        );
+        assert!(bundle_from(&multi, "QUJD", "finance").is_some());
+    }
+
+    #[test]
+    fn api_majors_must_be_present_and_positive() {
+        for stale in [
+            manifest().replace("\"provides_api_major\":1,", ""),
+            manifest().replace("\"requires_api_major_min\":1,", ""),
+            manifest().replace("\"provides_api_major\":1", "\"provides_api_major\":0"),
+            manifest().replace("\"requires_api_major_min\":1", "\"requires_api_major_min\":0"),
+            manifest().replace("\"provides_api_major\":1", "\"provides_api_major\":-1"),
+            manifest().replace("\"provides_api_major\":1", "\"provides_api_major\":1.5"),
+            manifest().replace("\"provides_api_major\":1", "\"provides_api_major\":\"2\""),
+        ] {
+            assert!(bundle_from(&stale, "QUJD", "finance").is_none(), "{stale}");
+        }
+        let n_minus_1 = manifest()
+            .replace("\"provides_api_major\":1", "\"provides_api_major\":2")
+            .replace("\"requires_api_major_min\":1", "\"requires_api_major_min\":2");
+        assert!(bundle_from(&n_minus_1, "QUJD", "finance").is_some());
+    }
+
+    #[test]
+    fn effective_company_mirrors_server_precedence() {
+        let headers = vec![
+            ("x-erpx-context-company".to_owned(), "context-co".to_owned()),
+            (
+                "x-erpx-requested-company".to_owned(),
+                "requested-co".to_owned(),
+            ),
+            (
+                "cookie".to_owned(),
+                "session=abc; erpx_company_h-1=cookie-co; theme=dark".to_owned(),
+            ),
+        ];
+        assert_eq!(effective_company(&headers).as_deref(), Some("cookie-co"));
+        let headers = vec![
+            ("cookie".to_owned(), "session=abc".to_owned()),
+            ("x-erpx-context-company".to_owned(), "context-co".to_owned()),
+            (
+                "x-erpx-requested-company".to_owned(),
+                "requested-co".to_owned(),
+            ),
+        ];
+        assert_eq!(effective_company(&headers).as_deref(), Some("requested-co"));
+        let headers = vec![("x-erpx-context-company".to_owned(), "context-co".to_owned())];
+        assert_eq!(effective_company(&headers).as_deref(), Some("context-co"));
+        assert_eq!(effective_company(&[]), None);
+    }
+
+    #[test]
+    fn effective_company_rejects_contradictory_duplicates_regardless_of_casing() {
+        for headers in [
+            vec![
+                ("x-erpx-requested-company".to_owned(), "co-a".to_owned()),
+                ("X-ERPX-REQUESTED-COMPANY".to_owned(), "co-b".to_owned()),
+            ],
+            vec![
+                ("X-Erpx-Context-Company".to_owned(), "co-a".to_owned()),
+                ("x-erpx-context-company".to_owned(), "co-b".to_owned()),
+            ],
+            vec![
+                ("cookie".to_owned(), "erpx_company_h-1=co-a".to_owned()),
+                ("Cookie".to_owned(), "erpx_company_h-1=co-b".to_owned()),
+            ],
+            vec![(
+                "COOKIE".to_owned(),
+                "erpx_company_h-1=co-a; erpx_company_h-1=co-b".to_owned(),
+            )],
+        ] {
+            assert_eq!(effective_company(&headers), None, "{headers:?}");
+        }
+        let headers = vec![
+            ("x-erpx-requested-company".to_owned(), "co-a".to_owned()),
+            ("X-ERPX-REQUESTED-COMPANY".to_owned(), "co-a".to_owned()),
+            ("x-erpx-requested-company".to_owned(), String::new()),
+        ];
+        assert_eq!(effective_company(&headers).as_deref(), Some("co-a"));
+    }
+
+    #[test]
+    fn scoped_company_header_gates_signed_launch_scope() {
+        let stand = crate::select::Stand {
+            slug: "acme".to_owned(),
+            base: "http://127.0.0.1:3100".to_owned(),
+            headers: vec![("cookie".to_owned(), "session=abc".to_owned())],
+        };
+        for (scoped, authorized) in [("acme", true), ("northstar", false)] {
+            let headers = verify_headers(
+                &stand,
+                crate::select::Product::Finance,
+                Some(Some(scoped.to_owned())),
+            );
+            let effective = effective_company(&headers);
+            assert_eq!(effective.as_deref(), Some(scoped), "{scoped}");
+            assert_eq!(
+                company_authorized(&bundle().companies, effective.as_deref()).is_ok(),
+                authorized,
+                "{scoped}"
+            );
+        }
     }
 }
