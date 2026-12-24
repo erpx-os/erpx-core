@@ -442,10 +442,13 @@ fn landing(
     preference: Option<&erpx_client::Preference>,
 ) -> Option<String> {
     let choice = preference.and_then(|saved| saved.section_id())?;
-    ordered_sections(work, preference)
+    let kept = ordered_sections(work, preference)
         .iter()
-        .find(|section| section.id() == choice)
-        .map(|section| section.id().to_owned())
+        .any(|section| section.id() == choice)
+        || area_tiles(work)
+            .iter()
+            .any(|tile| area_term(tile) == choice);
+    kept.then(|| choice.to_owned())
 }
 fn visible_area(
     area: Option<&str>,
@@ -469,7 +472,10 @@ fn visible_draft(
     let draft = draft?;
     let kept = ordered_sections(work, preference)
         .iter()
-        .any(|section| section.id() == draft);
+        .any(|section| section.id() == draft)
+        || area_tiles(work)
+            .iter()
+            .any(|tile| area_term(tile) == draft);
     kept.then(|| draft.to_owned())
         .or_else(|| landing(work, preference))
 }
@@ -786,6 +792,16 @@ fn catalog_active(
             || tiles.iter().any(|tile| area_term(tile) == "catalogue"))
 }
 
+fn insights_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("insights")
+        && (sections.iter().any(|section| section.id() == "insights")
+            || tiles.iter().any(|tile| area_term(tile) == "insights"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -1028,6 +1044,9 @@ fn area_tiles(work: Option<&erpx_client::WorkContext>) -> Vec<AreaTile> {
     };
     let mut tiles: Vec<AreaTile> = Vec::new();
     for permission in work.permissions() {
+        if permission.starts_with("module.") {
+            continue;
+        }
         let label = area_label(permission);
         if let Some(tile) = tiles.iter_mut().find(|tile| tile.label == label) {
             tile.permissions.push(permission.clone());
@@ -1047,6 +1066,26 @@ fn area_tiles(work: Option<&erpx_client::WorkContext>) -> Vec<AreaTile> {
         tiles.push(AreaTile {
             label: "Legal Portal".to_owned(),
             permissions: vec!["legal_portal.read".to_owned()],
+        });
+    }
+    let insights_entitled = work
+        .permissions()
+        .iter()
+        .any(|permission| permission == "executive.access");
+    if insights_entitled && !tiles.iter().any(|tile| area_term(tile) == "insights") {
+        tiles.push(AreaTile {
+            label: "Insights".to_owned(),
+            permissions: vec!["insights.read".to_owned()],
+        });
+    }
+    let sales_entitled = work
+        .permissions()
+        .iter()
+        .any(|permission| permission == "commerce.sales");
+    if sales_entitled && !tiles.iter().any(|tile| area_term(tile) == "sales") {
+        tiles.push(AreaTile {
+            label: "Sales".to_owned(),
+            permissions: vec!["sales.read".to_owned()],
         });
     }
     tiles
@@ -30780,11 +30819,20 @@ mod tests {
         let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
         let denied = erpx_client::Preference::new(Some("admin".to_owned()), 3);
         let absent = erpx_client::Preference::new(None, 3);
+        let tile_work = work_context(true, &["commerce.sales"]);
+        let tile_saved = erpx_client::Preference::new(Some("sales".to_owned()), 3);
+        let invalid_tile_work = work_context(false, &["commerce.sales"]);
 
         assert_eq!(
             landing(Some(&work), Some(&saved)),
             Some("finance".to_owned())
         );
+        assert_eq!(
+            landing(Some(&tile_work), Some(&tile_saved)),
+            Some("sales".to_owned())
+        );
+        assert_eq!(landing(Some(&work), Some(&tile_saved)), None);
+        assert_eq!(landing(Some(&invalid_tile_work), Some(&tile_saved)), None);
         assert_eq!(landing(Some(&work), Some(&denied)), None);
         assert_eq!(landing(Some(&work), Some(&absent)), None);
         assert_eq!(landing(Some(&work), None), None);
@@ -31000,10 +31048,25 @@ mod tests {
         let work = sections_work();
         let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
         let denied = erpx_client::Preference::new(Some("admin".to_owned()), 3);
+        let tile_work = work_context(true, &["commerce.sales"]);
+        let tile_saved = erpx_client::Preference::new(Some("sales".to_owned()), 3);
+        let invalid_tile_work = work_context(false, &["commerce.sales"]);
 
         assert_eq!(
             visible_draft(Some("payroll"), Some(&work), Some(&saved)),
             Some("payroll".to_owned())
+        );
+        assert_eq!(
+            visible_draft(Some("sales"), Some(&tile_work), Some(&tile_saved)),
+            Some("sales".to_owned())
+        );
+        assert_eq!(
+            visible_draft(Some("sales"), Some(&work), Some(&saved)),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_draft(Some("sales"), Some(&invalid_tile_work), Some(&tile_saved)),
+            None
         );
         assert_eq!(
             visible_draft(Some("admin"), Some(&work), Some(&saved)),
@@ -32888,6 +32951,114 @@ mod tests {
             1
         );
         assert!(legal_portal_active(Some("legal_portal"), &[], &tiles));
+    }
+
+    #[test]
+    fn insights_tile_is_offered_for_executive_access_without_a_server_section() {
+        let work = work_context(true, &["executive.access"]);
+        let tiles = area_tiles(Some(&work));
+        let sections = ordered_sections(Some(&work), None);
+
+        assert!(tiles.iter().any(|tile| {
+            area_term(tile) == "insights" && tile.label == "Insights"
+        }));
+        assert!(insights_active(Some("insights"), &sections, &tiles));
+        assert!(!insights_active(Some("executive"), &sections, &tiles));
+        assert!(!insights_active(None, &sections, &tiles));
+        let items = nav_items(Some(&work), None);
+        assert!(items.iter().any(|item| {
+            item.term == "insights" && item.label == "Insights"
+        }));
+        assert_eq!(
+            visible_area(Some("insights"), Some(&work), None).as_deref(),
+            Some("insights")
+        );
+        assert_eq!(denied_area(Some("insights"), Some(&work), None), None);
+    }
+
+    #[test]
+    fn insights_tile_is_absent_without_executive_access() {
+        let work = work_context(true, &["finance.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(!tiles.iter().any(|tile| area_term(tile) == "insights"));
+        assert!(!insights_active(Some("insights"), &[], &tiles));
+        assert!(!insights_active(Some("insights"), &[], &[]));
+        let items = nav_items(Some(&work), None);
+        assert!(!items.iter().any(|item| item.term == "insights"));
+        assert_eq!(
+            denied_area(Some("insights"), Some(&work), None),
+            Some("insights".to_owned())
+        );
+    }
+
+    #[test]
+    fn insights_tile_is_not_duplicated_for_an_insights_permission() {
+        let work = work_context(true, &["executive.access", "insights.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert_eq!(
+            tiles
+                .iter()
+                .filter(|tile| area_term(tile) == "insights")
+                .count(),
+            1
+        );
+        assert!(insights_active(Some("insights"), &[], &tiles));
+    }
+
+    #[test]
+    fn sales_tile_is_offered_for_commerce_sales_without_a_sales_permission() {
+        let work = work_context(true, &["commerce.sales"]);
+        let tiles = area_tiles(Some(&work));
+        let sections = ordered_sections(Some(&work), None);
+
+        assert!(tiles.iter().any(|tile| {
+            area_term(tile) == "sales" && tile.label == "Sales"
+        }));
+        assert!(sales_active(Some("sales"), &sections, &tiles));
+        assert!(!sales_active(Some("commerce"), &sections, &tiles));
+        assert!(!sales_active(None, &sections, &tiles));
+        let items = nav_items(Some(&work), None);
+        assert!(items.iter().any(|item| {
+            item.term == "sales" && item.label == "Sales"
+        }));
+        assert_eq!(
+            visible_area(Some("sales"), Some(&work), None).as_deref(),
+            Some("sales")
+        );
+        assert_eq!(denied_area(Some("sales"), Some(&work), None), None);
+    }
+
+    #[test]
+    fn sales_tile_is_absent_without_commerce_sales() {
+        let work = work_context(true, &["commerce.purchase"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(!tiles.iter().any(|tile| area_term(tile) == "sales"));
+        assert!(!sales_active(Some("sales"), &[], &tiles));
+        assert!(!sales_active(Some("sales"), &[], &[]));
+        let items = nav_items(Some(&work), None);
+        assert!(!items.iter().any(|item| item.term == "sales"));
+        assert_eq!(
+            denied_area(Some("sales"), Some(&work), None),
+            Some("sales".to_owned())
+        );
+    }
+
+    #[test]
+    fn sales_tile_is_not_duplicated_for_a_sales_permission() {
+        let work = work_context(true, &["commerce.sales", "sales.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert_eq!(
+            tiles
+                .iter()
+                .filter(|tile| area_term(tile) == "sales")
+                .count(),
+            1
+        );
+        assert!(sales_active(Some("sales"), &[], &tiles));
     }
 
     #[test]
