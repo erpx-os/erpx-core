@@ -1012,6 +1012,10 @@ fn is_subflow_denied(error: &BusinessError) -> bool {
     error.code == SUBFLOW_DENIED_CODE
 }
 
+fn executor_denied(error: &BusinessError) -> bool {
+    error.kind == FailureKind::Forbidden
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DenySubflowExecutor;
 
