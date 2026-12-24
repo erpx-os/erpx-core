@@ -1476,6 +1476,14 @@ fn commit_composed(query: &str, pending: Option<&str>) -> String {
     }
 }
 
+fn finish_on_blur(query: &str, composing: bool, pending: Option<&str>) -> Option<String> {
+    if composing {
+        Some(commit_composed(query, pending))
+    } else {
+        None
+    }
+}
+
 fn meta_line(open: usize, done: usize, loaded: usize, partial: bool) -> String {
     if partial {
         format!("{open} open · {done} read · {loaded} loaded, more available")
@@ -28566,7 +28574,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let mut context_stamp = use_signal(|| stamp_of(state.read().0.work_context()));
     let mut rows_stamp = use_signal(|| stamp_of(state.read().0.work_context()));
     let mut filter = use_signal(|| initial_filter);
+    let live_init = initial_q.clone();
     let mut query = use_signal(|| initial_q);
+    let mut live = use_signal(|| live_init);
     let mut composing = use_signal(|| false);
     let mut pending = use_signal(|| None::<String>);
     let mut drawer_open = use_signal(|| false);
@@ -28881,6 +28891,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 filter.set(Filter::All);
                 query.set(String::new());
                 pending.set(None);
+                live.set(String::new());
+                composing.set(false);
                 area.set(None);
                 gone.set(None);
                 cancel_link(want, link_pages, link_stamp);
@@ -28889,6 +28901,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 filter.set(Filter::All);
                 query.set(String::new());
                 pending.set(None);
+                live.set(String::new());
+                composing.set(false);
                 area.set(None);
                 if denied_now.is_some() {
                     selected.set(None);
@@ -28972,6 +28986,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             filter.set(Filter::All);
                             query.set(String::new());
                             pending.set(None);
+                            live.set(String::new());
+                            composing.set(false);
                             area.set(None);
                             gone.set(None);
                             cancel_link(want, link_pages, link_stamp);
@@ -28981,6 +28997,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             filter.set(Filter::All);
                             query.set(String::new());
                             pending.set(None);
+                            live.set(String::new());
+                            composing.set(false);
                             area.set(None);
                             if denied_next.is_some() {
                                 selected.set(None);
@@ -29464,7 +29482,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .map(|i| format!("fx-tile-area-{i}"))
         .collect();
     let sec_ids: Vec<String> = (0..secs.len()).map(|i| format!("fx-tile-sec-{i}")).collect();
-    let query_text = query.read().clone();
+    let query_text = live.read().clone();
     let detail_error = preserved_error(error.read().clone().as_deref());
     let load_retry = preserved_error(load_error.as_deref())
         .filter(|message| Some(message.as_str()) != conflict_message.as_deref());
@@ -29486,6 +29504,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             filter.set(Filter::All);
             query.set(String::new());
             pending.set(None);
+            live.set(String::new());
+            composing.set(false);
             area.set(None);
             gone.set(None);
         })
@@ -30028,6 +30048,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                     filter.set(Filter::All);
                                     query.set(String::new());
                                     pending.set(None);
+                                    live.set(String::new());
+                                    composing.set(false);
                                     area.set(None);
                                     gone.set(None);
                                 }),
@@ -30047,6 +30069,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             oninput: move |evt| {
                                 cancel_link(want, link_pages, link_stamp);
                                 let value = evt.value();
+                                live.set(value.clone());
                                 pending.set(Some(value.clone()));
                                 let current = query.read().clone();
                                 query.set(commit_input(&current, *composing.read(), &value));
@@ -30057,7 +30080,22 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 let current = query.read().clone();
                                 let saved = pending.read().clone();
                                 pending.set(None);
-                                query.set(commit_composed(&current, saved.as_deref()));
+                                let committed = commit_composed(&current, saved.as_deref());
+                                live.set(committed.clone());
+                                query.set(committed);
+                            },
+                            onblur: move |_| {
+                                let current = query.read().clone();
+                                let saved = pending.read().clone();
+                                let is_composing = *composing.read();
+                                if let Some(committed) =
+                                    finish_on_blur(&current, is_composing, saved.as_deref())
+                                {
+                                    composing.set(false);
+                                    pending.set(None);
+                                    live.set(committed.clone());
+                                    query.set(committed);
+                                }
                             },
                         }
                     }
@@ -37100,6 +37138,30 @@ mod tests {
         assert_eq!(commit_composed("old", Some("สวัสดี")), "สวัสดี");
         assert_eq!(commit_composed("old", Some("")), "");
         assert_eq!(commit_composed("old", None), "old");
+    }
+
+    #[test]
+    fn finish_on_blur_commits_pending_only_while_composing() {
+        assert_eq!(
+            finish_on_blur("old", true, Some("สวัสดี")).as_deref(),
+            Some("สวัสดี")
+        );
+        assert_eq!(finish_on_blur("old", true, Some("")).as_deref(), Some(""));
+        assert_eq!(finish_on_blur("old", true, None).as_deref(), Some("old"));
+        assert_eq!(finish_on_blur("old", false, Some("new")), None);
+    }
+
+    #[test]
+    fn composing_inputs_stay_uncommitted_until_blur_commits_the_latest_text() {
+        let mut query = "old".to_owned();
+        let mut pending = None;
+        for value in ["ส", "สว", "สวัสดี"] {
+            pending = Some(value.to_owned());
+            query = commit_input(&query, true, value);
+            assert_eq!(query, "old");
+        }
+        let committed = finish_on_blur(&query, true, pending.as_deref()).unwrap();
+        assert_eq!(committed, "สวัสดี");
     }
 
     #[test]
