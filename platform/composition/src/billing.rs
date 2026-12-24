@@ -20,11 +20,13 @@ use erpx_billing_server::public::billing_http::{
     BillingCommandHttpRequest, BillingHttpBackend, BillingHttpFuture, BillingHttpResponse,
     BillingWorkspaceHttpRequest,
 };
-use erpx_billing_server::public::billing_owner_write::{BillingOwnerWriteInput, build_owner_write};
+use erpx_billing_server::public::billing_owner_write::{
+    BillingOwnerWriteInput, build_owner_write,
+};
 use erpx_billing_server::public::owner_write_execute::PgBillingOwnerWriteExecutor;
 use erpx_billing_server::public::cost::PgBillingCostCommand;
 use erpx_billing_server::public::cost::{
-    BillingCostCommand, CommandReceipt, RecordCost, execute_cost_command,
+    BillingCostCommand, CommandReceipt, execute_cost_command,
 };
 use erpx_billing_server::public::enroll::{Enroll, execute_enroll_with_stripe_ports};
 use erpx_billing_server::public::enroll_http::{
@@ -183,6 +185,19 @@ pub(crate) fn forecast_company_authority(manage_erpx: bool) -> Result<(), Busine
     }
 }
 
+fn forecast_target(
+    configuration: &HoldingId,
+    platform_customer: &Option<HoldingId>,
+) -> Result<HoldingId, BusinessError> {
+    match platform_customer {
+        Some(customer) if configuration.as_str() == "h003" && customer.as_str() != "h003" => {
+            Ok(customer.clone())
+        }
+        Some(_) => Err(scope()),
+        None => Ok(configuration.clone()),
+    }
+}
+
 fn scope() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -231,7 +246,66 @@ fn read_options() -> TransactionOptions {
 }
 
 fn owner_write_system(headers: &HeaderMap) -> bool {
-    headers.get("x-erpx-owner-write-system").is_some()
+    let mut values = headers.get_all("x-erpx-owner-write-system").iter();
+    let shown = values.next().and_then(|value| value.to_str().ok());
+    if values.next().is_some() {
+        return false;
+    }
+    owner_write_proof(
+        shown,
+        std::env::var("ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn owner_write_proof(shown: Option<&str>, secret: Option<&str>) -> bool {
+    let (Some(shown), Some(secret)) = (shown, secret) else {
+        return false;
+    };
+    if secret.is_empty() || shown.len() != secret.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (left, right) in shown.bytes().zip(secret.bytes()) {
+        diff |= left ^ right;
+    }
+    diff == 0
+}
+
+fn owner_write_write(sql: &str) -> bool {
+    let head = sql.trim_start();
+    !head
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
+        && !head
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("with"))
+}
+
+fn owner_write_entitled(
+    actor: &BillingActor,
+    holding: &HoldingId,
+    now: TimestampMillis,
+    write: bool,
+) -> Result<(), BusinessError> {
+    if actor.expires_at.is_some_and(|expires| now.get() >= expires) {
+        return Err(scope());
+    }
+    if actor.platform {
+        return if actor.role == "platform_admin" || (!write && actor.role == "platform_auditor") {
+            Ok(())
+        } else {
+            Err(scope())
+        };
+    }
+    if holding.as_str() == "h003"
+        || actor.role != "holding_owner"
+        || actor.holding_id.as_ref() != Some(holding)
+    {
+        return Err(scope());
+    }
+    Ok(())
 }
 
 fn owner_write_context(holding: &HoldingId, system: bool) -> Value {
@@ -239,6 +313,11 @@ fn owner_write_context(holding: &HoldingId, system: bool) -> Value {
         "holdingId": holding.as_str(),
         "system": system,
     })
+}
+
+fn owner_write_target(slug: &str, configured: &HoldingId) -> Result<HoldingId, BusinessError> {
+    HoldingId::new(slug).map_err(|_| unavailable())?;
+    Ok(configured.clone())
 }
 
 /// The trusted Beta storage cap is deployment configuration, never request
@@ -1180,7 +1259,7 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
         host: &str,
         proof: DeviceProof,
         selection: HoldingWorkspaceRequest,
-        platform: bool,
+        platform_customer: Option<HoldingId>,
     ) -> Result<erpx_billing_server::public::forecast_http::BillingForecastHttpResponse, Error>
     {
         let holding = self.configuration.holding.clone();
@@ -1194,11 +1273,12 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                 self.input(move || Ok(selection)),
                 Self::access(),
                 BillingSources,
-                move |_connection, current| {
+                move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
                     let control = control.clone();
+                    let platform_customer = platform_customer.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -1206,7 +1286,13 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
-                        if !platform {
+                        let now = clock.now();
+                        let target = forecast_target(&holding, &platform_customer)?;
+                        let context = if platform_customer.is_some() {
+                            let actor = billing_actor(current, connection, now).await?;
+                            actor.require_read(&target, now)?;
+                            actor_context(&actor, &target)?
+                        } else {
                             let selected = current.selection();
                             let workspace = selected.workspace();
                             let assignment = selected.assignment();
@@ -1219,9 +1305,13 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                             forecast_company_authority(
                                 current.has_permission("manage_erpx.access"),
                             )?;
-                        }
-                        let now = clock.now();
-                        let run_holding = holding.clone();
+                            serde_json::json!({
+                                "userId": current.user_id().as_str(),
+                                "holdingId": holding.as_str(),
+                                "companyId": company.as_str(),
+                            })
+                        };
+                        let run_holding = target.clone();
                         let baseline = PgUnitOfWork::new(control)
                             .run(read_options(), move |connection| {
                                 let holding = run_holding.clone();
@@ -1239,13 +1329,69 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         Ok(
                             erpx_billing_server::public::forecast_http::BillingForecastHttpResponse {
                                 data,
-                                context: serde_json::json!({
-                                    "userId": current.user_id().as_str(),
-                                    "holdingId": holding.as_str(),
-                                    "companyId": company.as_str(),
-                                }),
+                                context,
                             },
                         )
+                    })
+                },
+            )
+            .await
+    }
+
+    async fn owner_write_run(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        target: HoldingId,
+        command: BillingOwnerWriteInput,
+        execute: bool,
+    ) -> Result<BillingOwnerWriteHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let control = self.control.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(move || Ok(selection)),
+                Self::access(),
+                BillingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let control = control.clone();
+                    let target = target.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let actor = billing_actor(current, connection, now).await?;
+                        let statement = build_owner_write(&target, &command)?;
+                        owner_write_entitled(
+                            &actor,
+                            &holding,
+                            now,
+                            owner_write_write(&statement.sql),
+                        )?;
+                        let data = if execute {
+                            PgBillingOwnerWriteExecutor::new(control)
+                                .execute(&target, &command)
+                                .await?
+                        } else {
+                            serde_json::to_value(&statement).map_err(|_| unavailable())?
+                        };
+                        Ok(BillingOwnerWriteHttpResponse {
+                            data,
+                            context: owner_write_context(&target, false),
+                        })
                     })
                 },
             )
@@ -1559,25 +1705,35 @@ impl<C: Clock + Send + Sync + 'static> BillingAccessEventHttpBackend for Billing
         })
     }
 
-    /// One owner-wide write. Browser calls carry the current session; worker
-    /// and job calls carry `x-erpx-owner-write-system` and are bound by the
-    /// exact registered Holding target and bounded Idempotency-Key instead.
+    /// One owner-wide write. Browser calls run the Holding authorizer and
+    /// bind the session actor to this backend's Holding; system calls carry
+    /// the configured secret proof header instead.
     fn owner_write<'a>(
         &'a self,
         request: BillingOwnerWriteHttpRequest<'a>,
     ) -> BillingAccessEventHttpFuture<'a, BillingOwnerWriteHttpResponse> {
         Box::pin(async move {
-            let system = owner_write_system(request.headers);
-            if !system {
-                let _ = self.context(request.headers)?;
+            let holding = owner_write_target(request.holding_slug, self.service.holding())?;
+            if owner_write_system(request.headers) {
+                let statement = build_owner_write(&holding, request.command)?;
+                let data = serde_json::to_value(&statement).map_err(|_| unavailable())?;
+                return Ok(BillingOwnerWriteHttpResponse {
+                    data,
+                    context: owner_write_context(&holding, true),
+                });
             }
-            let holding = HoldingId::new(request.holding_slug).map_err(|_| unavailable())?;
-            let statement = build_owner_write(&holding, request.command)?;
-            let data = serde_json::to_value(&statement).map_err(|_| unavailable())?;
-            Ok(BillingOwnerWriteHttpResponse {
-                data,
-                context: owner_write_context(&holding, system),
-            })
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .owner_write_run(
+                    request.host,
+                    proof,
+                    selection,
+                    holding,
+                    request.command.clone(),
+                    false,
+                )
+                .await
+                .map_err(business)
         })
     }
 
@@ -1586,18 +1742,29 @@ impl<C: Clock + Send + Sync + 'static> BillingAccessEventHttpBackend for Billing
         request: BillingOwnerWriteHttpRequest<'a>,
     ) -> BillingAccessEventHttpFuture<'a, Option<BillingOwnerWriteHttpResponse>> {
         Box::pin(async move {
-            let system = owner_write_system(request.headers);
-            if !system {
-                let _ = self.context(request.headers)?;
+            let holding = owner_write_target(request.holding_slug, self.service.holding())?;
+            if owner_write_system(request.headers) {
+                let _ = build_owner_write(&holding, request.command)?;
+                let executor = PgBillingOwnerWriteExecutor::new(self.service.control.clone());
+                let data = executor.execute(&holding, request.command).await?;
+                return Ok(Some(BillingOwnerWriteHttpResponse {
+                    data,
+                    context: owner_write_context(&holding, true),
+                }));
             }
-            let holding = HoldingId::new(request.holding_slug).map_err(|_| unavailable())?;
-            let _ = build_owner_write(&holding, request.command)?;
-            let executor = PgBillingOwnerWriteExecutor::new(self.service.control.clone());
-            let data = executor.execute(&holding, request.command).await?;
-            Ok(Some(BillingOwnerWriteHttpResponse {
-                data,
-                context: owner_write_context(&holding, system),
-            }))
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .owner_write_run(
+                    request.host,
+                    proof,
+                    selection,
+                    holding,
+                    request.command.clone(),
+                    true,
+                )
+                .await
+                .map(Some)
+                .map_err(business)
         })
     }
 }
@@ -1699,7 +1866,7 @@ impl<C: Clock + Send + Sync + 'static>
                     request.host,
                     proof,
                     selection,
-                    request.platform_customer.is_some(),
+                    request.platform_customer.clone(),
                 )
                 .await
                 .map_err(business)
@@ -1994,6 +2161,8 @@ impl<C: Clock + Send + Sync + 'static> BillingHoldingTargetHttpBackend for Billi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_billing_server::public::billing_owner_write::BillingOwnerWriteInput;
+    use erpx_billing_server::public::cost::RecordCost;
 
     #[test]
     fn trusted_storage_limit_defaults_and_rejects_invalid_deployment_values() {
@@ -2010,11 +2179,65 @@ mod tests {
     }
 
     #[test]
-    fn owner_write_system_proof_requires_the_exact_header() {
-        let mut headers = HeaderMap::new();
-        assert!(!owner_write_system(&headers));
-        headers.insert("x-erpx-owner-write-system", "1".parse().unwrap());
-        assert!(owner_write_system(&headers));
+    fn owner_write_proof_requires_the_exact_configured_secret() {
+        assert!(owner_write_proof(Some("s3cr3t-value"), Some("s3cr3t-value")));
+        assert!(!owner_write_proof(Some("1"), Some("s3cr3t-value")));
+        assert!(!owner_write_proof(
+            Some("s3cr3t-value"),
+            Some("s3cr3t-value!")
+        ));
+        assert!(!owner_write_proof(Some("s3cr3t-value"), None));
+        assert!(!owner_write_proof(Some(""), Some("")));
+        assert!(!owner_write_proof(None, Some("s3cr3t-value")));
+    }
+
+    #[test]
+    fn forecast_target_binds_platform_read_to_the_customer_holding() {
+        let configuration = HoldingId::new("h003").unwrap();
+        let customer = HoldingId::new("h001").unwrap();
+        assert_eq!(
+            forecast_target(&configuration, &Some(customer.clone())).unwrap(),
+            customer
+        );
+        assert_eq!(forecast_target(&customer, &None).unwrap(), customer);
+        assert!(
+            forecast_target(&HoldingId::new("h001").unwrap(), &Some(customer.clone())).is_err()
+        );
+        assert!(
+            forecast_target(&configuration, &Some(HoldingId::new("h003").unwrap())).is_err()
+        );
+    }
+
+    #[test]
+    fn owner_write_entitled_binds_actor_to_the_configured_holding() {
+        let now = TimestampMillis::new(100);
+        let actor = |platform: bool, role: &str, holding_id: Option<&str>, expires_at: Option<i64>| {
+            BillingActor {
+                user_id: erpx_platform_shared_server::public::UserId::new("u001").unwrap(),
+                assignment_id: AssignmentId::new("a001").unwrap(),
+                holding_id: holding_id.map(|value| HoldingId::new(value).unwrap()),
+                platform,
+                role: role.to_owned(),
+                expires_at,
+            }
+        };
+        let customer = HoldingId::new("h001").unwrap();
+        let erpx = HoldingId::new("h003").unwrap();
+        assert!(owner_write_entitled(&actor(true, "platform_admin", None, None), &erpx, now, true).is_ok());
+        assert!(owner_write_entitled(&actor(true, "platform_auditor", None, None), &erpx, now, false).is_ok());
+        assert!(owner_write_entitled(&actor(true, "platform_auditor", None, None), &erpx, now, true).is_err());
+        assert!(owner_write_entitled(&actor(false, "holding_owner", Some("h001"), None), &customer, now, true).is_ok());
+        assert!(owner_write_entitled(&actor(false, "holding_owner", Some("h002"), None), &customer, now, false).is_err());
+        assert!(owner_write_entitled(&actor(false, "holding_owner", Some("h001"), None), &erpx, now, false).is_err());
+        assert!(owner_write_entitled(&actor(true, "platform_admin", None, Some(100)), &erpx, now, false).is_err());
+    }
+
+    #[test]
+    fn owner_write_write_classifies_only_select_and_with_as_reads() {
+        assert!(!owner_write_write("SELECT * FROM billing_accounts"));
+        assert!(!owner_write_write("  with x AS (SELECT 1) SELECT * FROM x"));
+        assert!(owner_write_write("UPDATE billing_accounts SET version=version+1"));
+        assert!(owner_write_write("INSERT INTO billing_jobs VALUES($1)"));
     }
 
     #[test]
@@ -2062,6 +2285,32 @@ mod tests {
         let statement = build_owner_write(&holding, &command).unwrap();
         assert!(statement.sql.starts_with("UPDATE billing_accounts"));
         assert_eq!(statement.values.len(), 2);
+    }
+
+    #[test]
+    fn owner_write_target_uses_the_configured_holding_not_the_url_slug() {
+        let configured = HoldingId::new("h001").unwrap();
+        let target = owner_write_target("acme", &configured).unwrap();
+        assert_eq!(target.as_str(), "h001");
+        let command = BillingOwnerWriteInput {
+            kind: "retain_customer".to_owned(),
+            values: vec![serde_json::json!("h001"), serde_json::json!("cust-1")],
+            now: 1,
+        };
+        assert!(build_owner_write(&target, &command).is_ok());
+        let slug = HoldingId::new("acme").unwrap();
+        assert_eq!(
+            build_owner_write(&slug, &command).unwrap_err().code,
+            "BILLING_OWNER_WRITE_INVALID"
+        );
+        let erpx = HoldingId::new("h003").unwrap();
+        let target = owner_write_target("erpx", &erpx).unwrap();
+        assert_eq!(target.as_str(), "h003");
+        assert_eq!(
+            build_owner_write(&target, &command).unwrap_err().code,
+            "ERPX_NOT_CUSTOMER"
+        );
+        assert!(owner_write_target("", &configured).is_err());
     }
 
     #[test]
