@@ -62,6 +62,8 @@ pub struct Access {
     pub directory_manage: bool,
     pub iam_roles_manage: bool,
     pub iam_review: bool,
+    pub iam_self: bool,
+    pub manage_erpx_access: bool,
     pub automation_cross_company_manage: bool,
     pub modules: Vec<String>,
     pub scope_kind: Option<String>,
@@ -261,11 +263,241 @@ pub struct IamRole {
 pub struct IamWorkspace {
     pub assignments: Vec<IamAssignment>,
     pub roles: Vec<IamRole>,
+    pub groups: Vec<IamGroup>,
     pub evaluated_at: i64,
     pub current_assignment_id: String,
     pub current_user_id: String,
     pub scope_kind: String,
     pub scope_node_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IamRoute {
+    Connections,
+    Groups,
+    Matrix,
+    MyAccess,
+    Overview,
+    Reviews,
+    Roles,
+    Users,
+}
+
+impl IamRoute {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "connections" => Some(Self::Connections),
+            "groups" => Some(Self::Groups),
+            "matrix" => Some(Self::Matrix),
+            "my-access" => Some(Self::MyAccess),
+            "overview" => Some(Self::Overview),
+            "reviews" => Some(Self::Reviews),
+            "roles" => Some(Self::Roles),
+            "users" => Some(Self::Users),
+            _ => None,
+        }
+    }
+
+    pub fn route(section: Option<&str>) -> Option<Self> {
+        match section {
+            None => Some(Self::Overview),
+            Some(value) => Self::parse(value),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connections => "connections",
+            Self::Groups => "groups",
+            Self::Matrix => "matrix",
+            Self::MyAccess => "my-access",
+            Self::Overview => "overview",
+            Self::Reviews => "reviews",
+            Self::Roles => "roles",
+            Self::Users => "users",
+        }
+    }
+
+    pub fn permitted(self, access: &Access) -> bool {
+        access.manage_erpx_access
+            && if self == Self::MyAccess {
+                access.iam_self
+            } else {
+                access.iam_read
+            }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamRecord {
+    pub section: IamRoute,
+    pub company_id: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+    pub current_assignment_id: String,
+    pub current_user_id: String,
+    pub assignment_ids: Vec<String>,
+    pub role_ids: Vec<String>,
+    pub group_ids: Vec<String>,
+}
+
+pub fn iam_record(
+    workspace: &IamWorkspace,
+    access: &Access,
+    section: Option<&str>,
+) -> Result<IamRecord, AdminError> {
+    let section = IamRoute::route(section).ok_or(AdminError::NotFound)?;
+    if !section.permitted(access) {
+        return Err(AdminError::Forbidden);
+    }
+    company_check(
+        None,
+        workspace.assignments.iter().map(|row| row.company_id.as_str()),
+        "company mismatch in iam assignment workspace",
+    )?;
+    let company_id = workspace
+        .assignments
+        .first()
+        .map(|row| row.company_id.clone())
+        .filter(|company_id| !company_id.is_empty())
+        .ok_or_else(|| {
+            AdminError::Unavailable("company mismatch in iam assignment workspace".into())
+        })?;
+    company_check(
+        Some(&company_id),
+        workspace.groups.iter().map(|row| row.company_id.as_str()),
+        "company mismatch in iam group workspace",
+    )?;
+    let mut seen = std::collections::HashSet::new();
+    if workspace
+        .groups
+        .iter()
+        .any(|row| row.id.is_empty() || !seen.insert(row.id.as_str()))
+    {
+        return Err(AdminError::Unavailable(
+            "malformed iam group workspace".into(),
+        ));
+    }
+    let assignment_ids = workspace
+        .assignments
+        .iter()
+        .filter(|row| section != IamRoute::MyAccess || row.user_id == workspace.current_user_id)
+        .map(|row| row.id.clone())
+        .collect::<Vec<String>>();
+    Ok(IamRecord {
+        section,
+        company_id,
+        scope_kind: workspace.scope_kind.clone(),
+        scope_node_id: workspace.scope_node_id.clone(),
+        current_assignment_id: workspace.current_assignment_id.clone(),
+        current_user_id: workspace.current_user_id.clone(),
+        assignment_ids,
+        role_ids: workspace.roles.iter().map(|row| row.id.clone()).collect(),
+        group_ids: workspace.groups.iter().map(|row| row.id.clone()).collect(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamAssignmentRecord {
+    pub assignment: IamAssignment,
+    pub company_id: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+}
+
+pub fn iam_assignment_record(
+    workspace: &IamWorkspace,
+    access: &Access,
+    id: &str,
+    section: &str,
+) -> Result<IamAssignmentRecord, AdminError> {
+    if section != "overview" {
+        return Err(AdminError::NotFound);
+    }
+    if !access.iam_read {
+        return Err(AdminError::Forbidden);
+    }
+    if id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    company_check(
+        None,
+        workspace.assignments.iter().map(|row| row.company_id.as_str()),
+        "company mismatch in iam assignment workspace",
+    )?;
+    let row = workspace
+        .assignments
+        .iter()
+        .find(|row| row.id == id)
+        .ok_or(AdminError::NotFound)?;
+    if row.company_id.is_empty() {
+        return Err(AdminError::Unavailable(
+            "company mismatch in iam assignment workspace".into(),
+        ));
+    }
+    Ok(IamAssignmentRecord {
+        assignment: row.clone(),
+        company_id: row.company_id.clone(),
+        scope_kind: workspace.scope_kind.clone(),
+        scope_node_id: workspace.scope_node_id.clone(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamGroup {
+    pub id: String,
+    pub connection_id: String,
+    pub external_id: String,
+    pub name: String,
+    pub company_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamGroupRecord {
+    pub group: IamGroup,
+    pub company_id: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+}
+
+pub fn iam_group_record(
+    groups: &[IamGroup],
+    access: &Access,
+    scope_kind: &str,
+    scope_node_id: Option<&str>,
+    id: &str,
+    section: &str,
+) -> Result<IamGroupRecord, AdminError> {
+    if section != "overview" {
+        return Err(AdminError::NotFound);
+    }
+    let directory_scope = !matches!(scope_kind, "branch" | "department");
+    if !(access.can_iam_manage() || (access.directory_manage && directory_scope)) {
+        return Err(AdminError::Forbidden);
+    }
+    if id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    company_check(
+        None,
+        groups.iter().map(|row| row.company_id.as_str()),
+        "company mismatch in iam group workspace",
+    )?;
+    let row = groups
+        .iter()
+        .find(|row| row.id == id)
+        .ok_or(AdminError::NotFound)?;
+    if row.company_id.is_empty() {
+        return Err(AdminError::Unavailable(
+            "company mismatch in iam group workspace".into(),
+        ));
+    }
+    Ok(IamGroupRecord {
+        group: row.clone(),
+        company_id: row.company_id.clone(),
+        scope_kind: scope_kind.to_owned(),
+        scope_node_id: scope_node_id.map(str::to_owned),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,6 +508,7 @@ pub struct IamChange {
 }
 
 pub const IAM_LIMIT: usize = 1000;
+pub const IAM_GROUP_LIMIT: usize = 10_000;
 pub const IAM_REASON_LIMIT: usize = 1000;
 pub const IAM_VERSION_LIMIT: i64 = 1_000_000_000;
 pub const IAM_USER_SESSIONS_LIMIT: i64 = 4096;
@@ -529,6 +762,217 @@ pub struct TechnologyWorkspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryWorkStep {
+    pub index: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryWorkJob {
+    pub id: String,
+    pub connection_id: String,
+    pub status: String,
+    pub version: i64,
+    pub action_kind: String,
+    pub reason: String,
+    pub last_error: Option<String>,
+    pub review_id: Option<String>,
+    pub approval_mode: Option<String>,
+    pub created_at: i64,
+    pub steps: Vec<DirectoryWorkStep>,
+}
+
+impl DirectoryWorkJob {
+    pub fn resumable(&self, can_apply: bool) -> bool {
+        can_apply
+            && self.approval_mode.as_deref() == Some("direct")
+            && (self.status == "retry"
+                || (self.status == "blocked"
+                    && self.last_error.as_deref() == Some("FRESH_MFA_REQUIRED")))
+    }
+
+    pub fn cancellable(&self, can_manage: bool) -> bool {
+        can_manage && matches!(self.status.as_str(), "pending_review" | "queued" | "blocked")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryWork {
+    pub jobs: Vec<DirectoryWorkJob>,
+    pub can_apply: bool,
+    pub can_manage: bool,
+    pub can_review: bool,
+}
+
+pub const ADMIN_ENTRY_LIMIT: usize = 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminEntryChoice {
+    pub key: String,
+    pub label: String,
+    pub holding: String,
+    pub company: String,
+    pub workspace: String,
+    pub holding_slug: String,
+    pub branch_slug: Option<String>,
+    pub department_slug: Option<String>,
+    pub company_id: String,
+    pub management: bool,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+    pub role: String,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub selected_version: Option<i64>,
+    pub valid: bool,
+    pub options: Vec<WorkRoleOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleSelected {
+    pub assignment_id: String,
+    pub revision: i64,
+    pub href: String,
+    pub company_id: String,
+}
+
+fn work_role_id_ok(value: &str) -> bool {
+    text(value, 128)
+}
+
+fn work_role_href_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.starts_with('/')
+        && !value.starts_with("//")
+        && value.chars().all(|ch| ch != ' ' && !ch.is_control())
+}
+
+fn work_role_pct_decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let part = segment.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(part, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn work_role_admin_href_ok(href: &str) -> bool {
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let lower = path.to_ascii_lowercase();
+    if path.is_empty()
+        || path.contains('\\')
+        || path.chars().any(|ch| (ch as u32) <= 0x20 || ch == '\u{7f}')
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || (0..32).any(|byte| lower.contains(&format!("%{byte:02x}")))
+    {
+        return false;
+    }
+    let mut segments = Vec::new();
+    for raw in path.split('/').filter(|part| !part.is_empty()) {
+        let Some(decoded) = work_role_pct_decode(raw) else {
+            return false;
+        };
+        if decoded == "."
+            || decoded == ".."
+            || decoded
+                .chars()
+                .any(|ch| matches!(ch, '/' | '\\') || (ch as u32) <= 0x1f || ch == '\u{7f}')
+        {
+            return false;
+        }
+        segments.push(decoded);
+    }
+    if segments.first().map(String::as_str) != Some("holdings") {
+        return false;
+    }
+    let slug = segments.get(1).map(String::as_str).unwrap_or_default();
+    let rest = segments.get(2..).unwrap_or(&[]);
+    let (dest, scoped) = if rest.first().map(String::as_str) == Some("branches")
+        && rest.get(1).is_some()
+    {
+        if rest.get(2).map(String::as_str) == Some("departments") && rest.get(3).is_some() {
+            (&rest[4..], true)
+        } else {
+            (&rest[2..], true)
+        }
+    } else if rest.first().map(String::as_str) == Some("departments") && rest.get(1).is_some() {
+        (&rest[2..], true)
+    } else {
+        (rest, false)
+    };
+    match dest.first().map(String::as_str) {
+        Some("administration") => true,
+        Some("erpx-management") => !scoped && slug == "erpx",
+        _ => false,
+    }
+}
+
+pub fn work_role_visible(choices: &WorkRoleChoices, company_id: &str) -> Vec<WorkRoleOption> {
+    if !work_role_id_ok(company_id) || choices.company_id != company_id || choices.revision < 0 {
+        return Vec::new();
+    }
+    choices
+        .options
+        .iter()
+        .filter(|option| {
+            work_role_id_ok(&option.assignment_id)
+                && (1..=9_007_199_254_740_991).contains(&option.assignment_version)
+                && !option.label.trim().is_empty()
+                && work_role_href_ok(&option.href)
+                && work_role_admin_href_ok(&option.href)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn work_role_pick_valid(
+    choices: &WorkRoleChoices,
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    revision == choices.revision
+        && work_role_visible(choices, company_id).iter().any(|option| {
+            option.assignment_id == assignment_id
+                && option.assignment_version == assignment_version
+        })
+}
+
+fn work_role_select_ok(
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    work_role_id_ok(company_id)
+        && work_role_id_ok(assignment_id)
+        && (1..=9_007_199_254_740_991).contains(&assignment_version)
+        && (0..9_007_199_254_740_991).contains(&revision)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TechnologyOrganizationPerson {
     pub person_id: String,
     pub user_id: Option<String>,
@@ -600,6 +1044,214 @@ pub struct TechnologyOrganizationWorkspace {
     pub levels: Vec<TechnologyOrganizationLevel>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompanySection {
+    Policies,
+    Directory,
+    Delivery,
+}
+
+impl CompanySection {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "policies" => Some(Self::Policies),
+            "directory" => Some(Self::Directory),
+            "delivery" => Some(Self::Delivery),
+            _ => None,
+        }
+    }
+
+    pub fn route(section: Option<&str>) -> Option<Self> {
+        match section {
+            None => Some(Self::Policies),
+            Some(value) => Self::parse(value),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Policies => "policies",
+            Self::Directory => "directory",
+            Self::Delivery => "delivery",
+        }
+    }
+
+    pub fn screen_section(self) -> &'static str {
+        match self {
+            Self::Policies => "policies",
+            Self::Directory => "directory",
+            Self::Delivery => "operations",
+        }
+    }
+
+    pub fn permitted(self, access: &Access) -> bool {
+        self != Self::Directory || access.iam_read
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompanyRecord {
+    pub id: String,
+    pub company_id: String,
+    pub slug: String,
+    pub display_name: String,
+    pub status: String,
+    pub hierarchy_revision: i64,
+    pub section: CompanySection,
+}
+
+pub fn company_record(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    company_id: &str,
+    section: Option<&str>,
+) -> Result<CompanyRecord, AdminError> {
+    let section = CompanySection::route(section).ok_or(AdminError::NotFound)?;
+    if company_id.is_empty() || company_id != workspace.company_id {
+        return Err(AdminError::NotFound);
+    }
+    if !section.permitted(access) {
+        return Err(AdminError::Forbidden);
+    }
+    let node = workspace
+        .nodes
+        .iter()
+        .find(|row| row.id == company_id && row.kind == "company")
+        .ok_or(AdminError::NotFound)?;
+    Ok(CompanyRecord {
+        id: node.id.clone(),
+        company_id: workspace.company_id.clone(),
+        slug: node.slug.clone(),
+        display_name: node.display_name.clone(),
+        status: node.status.clone(),
+        hierarchy_revision: node.hierarchy_revision,
+        section,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchRecord {
+    pub id: String,
+    pub company_id: String,
+    pub slug: String,
+    pub display_name: String,
+    pub status: String,
+    pub hierarchy_revision: i64,
+    pub section: CompanySection,
+}
+
+pub fn branch_record(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    branch_id: &str,
+    section: Option<&str>,
+) -> Result<BranchRecord, AdminError> {
+    let section = CompanySection::route(section).ok_or(AdminError::NotFound)?;
+    if branch_id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    if !section.permitted(access) {
+        return Err(AdminError::Forbidden);
+    }
+    let node = workspace
+        .nodes
+        .iter()
+        .find(|row| row.id == branch_id && row.kind == "branch")
+        .ok_or(AdminError::NotFound)?;
+    Ok(BranchRecord {
+        id: node.id.clone(),
+        company_id: workspace.company_id.clone(),
+        slug: node.slug.clone(),
+        display_name: node.display_name.clone(),
+        status: node.status.clone(),
+        hierarchy_revision: node.hierarchy_revision,
+        section,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnassignedRecord {
+    pub person: TechnologyOrganizationPerson,
+    pub section: CompanySection,
+}
+
+pub fn unassigned_record(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    person_id: &str,
+    section: Option<&str>,
+) -> Result<UnassignedRecord, AdminError> {
+    let section = CompanySection::route(section).ok_or(AdminError::NotFound)?;
+    if person_id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    let mut rows = workspace
+        .people
+        .iter()
+        .filter(|row| row.person_id == person_id && row.status != "ended")
+        .filter(|row| {
+            row.position_id.as_deref().is_none()
+                || !workspace
+                    .positions
+                    .iter()
+                    .any(|position| position.active && Some(position.id.as_str()) == row.position_id.as_deref())
+        });
+    let first = rows.next().ok_or(AdminError::NotFound)?;
+    if first.company_id != workspace.company_id {
+        return Err(AdminError::NotFound);
+    }
+    if !section.permitted(access) {
+        return Err(AdminError::Forbidden);
+    }
+    if rows.next().is_some() {
+        return Err(AdminError::Unavailable(
+            "multiple engagements for person".into(),
+        ));
+    }
+    Ok(UnassignedRecord {
+        person: first.clone(),
+        section,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonRecord {
+    pub person: TechnologyOrganizationPerson,
+    pub section: CompanySection,
+}
+
+pub fn person_record(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    person_id: &str,
+    section: Option<&str>,
+) -> Result<PersonRecord, AdminError> {
+    let section = CompanySection::route(section).ok_or(AdminError::NotFound)?;
+    if person_id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    let mut rows = workspace
+        .people
+        .iter()
+        .filter(|row| row.person_id == person_id);
+    let first = rows.next().ok_or(AdminError::NotFound)?;
+    if first.company_id != workspace.company_id {
+        return Err(AdminError::NotFound);
+    }
+    if !section.permitted(access) {
+        return Err(AdminError::Forbidden);
+    }
+    if rows.next().is_some() {
+        return Err(AdminError::Unavailable(
+            "multiple engagements for person".into(),
+        ));
+    }
+    Ok(PersonRecord {
+        person: first.clone(),
+        section,
+    })
+}
+
 fn can_read_directory(iam_read: bool, scope_kind: &str) -> bool {
     iam_read && !matches!(scope_kind, "branch" | "department")
 }
@@ -656,6 +1308,169 @@ pub fn organization_index_record(
         position_ids: workspace.positions.iter().map(|row| row.id.clone()).collect(),
         node_ids: workspace.nodes.iter().map(|row| row.id.clone()).collect(),
         level_ids: workspace.levels.iter().map(|row| row.id.clone()).collect(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectorySection {
+    Connections,
+    Mappings,
+    Objects,
+    Work,
+}
+
+impl DirectorySection {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "connections" => Some(Self::Connections),
+            "mappings" => Some(Self::Mappings),
+            "objects" => Some(Self::Objects),
+            "work" => Some(Self::Work),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connections => "connections",
+            Self::Mappings => "mappings",
+            Self::Objects => "objects",
+            Self::Work => "work",
+        }
+    }
+
+    pub fn all() -> [Self; 4] {
+        [Self::Connections, Self::Mappings, Self::Objects, Self::Work]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryIndexRecord {
+    pub company_id: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+    pub sections: Vec<DirectorySection>,
+    pub assignment_ids: Vec<String>,
+    pub role_ids: Vec<String>,
+}
+
+pub fn directory_index_record(
+    workspace: &IamWorkspace,
+    access: &Access,
+) -> Result<DirectoryIndexRecord, AdminError> {
+    company_check(
+        None,
+        workspace.assignments.iter().map(|row| row.company_id.as_str()),
+        "company mismatch in iam assignment workspace",
+    )?;
+    if !can_read_directory(access.iam_read, &workspace.scope_kind) {
+        return Err(AdminError::Forbidden);
+    }
+    let company_id = workspace
+        .assignments
+        .first()
+        .map(|row| row.company_id.clone())
+        .filter(|company_id| !company_id.is_empty())
+        .ok_or_else(|| {
+            AdminError::Unavailable("company mismatch in iam assignment workspace".into())
+        })?;
+    Ok(DirectoryIndexRecord {
+        company_id,
+        scope_kind: workspace.scope_kind.clone(),
+        scope_node_id: workspace.scope_node_id.clone(),
+        sections: DirectorySection::all().to_vec(),
+        assignment_ids: workspace
+            .assignments
+            .iter()
+            .map(|row| row.id.clone())
+            .collect(),
+        role_ids: workspace.roles.iter().map(|row| row.id.clone()).collect(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourcesSection {
+    Accounts,
+    Groups,
+    Packages,
+    Policies,
+    Tasks,
+}
+
+impl ResourcesSection {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "accounts" => Some(Self::Accounts),
+            "groups" => Some(Self::Groups),
+            "packages" => Some(Self::Packages),
+            "policies" => Some(Self::Policies),
+            "tasks" => Some(Self::Tasks),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accounts => "accounts",
+            Self::Groups => "groups",
+            Self::Packages => "packages",
+            Self::Policies => "policies",
+            Self::Tasks => "tasks",
+        }
+    }
+
+    pub fn all() -> [Self; 5] {
+        [
+            Self::Accounts,
+            Self::Groups,
+            Self::Packages,
+            Self::Policies,
+            Self::Tasks,
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourcesIndexRecord {
+    pub company_id: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+    pub sections: Vec<ResourcesSection>,
+    pub assignment_ids: Vec<String>,
+    pub role_ids: Vec<String>,
+}
+
+pub fn resources_index_record(
+    workspace: &IamWorkspace,
+    access: &Access,
+) -> Result<ResourcesIndexRecord, AdminError> {
+    company_check(
+        None,
+        workspace.assignments.iter().map(|row| row.company_id.as_str()),
+        "company mismatch in iam assignment workspace",
+    )?;
+    if !access.iam_read {
+        return Err(AdminError::Forbidden);
+    }
+    let company_id = workspace
+        .assignments
+        .first()
+        .map(|row| row.company_id.clone())
+        .filter(|company_id| !company_id.is_empty())
+        .ok_or_else(|| {
+            AdminError::Unavailable("company mismatch in iam assignment workspace".into())
+        })?;
+    Ok(ResourcesIndexRecord {
+        company_id,
+        scope_kind: workspace.scope_kind.clone(),
+        scope_node_id: workspace.scope_node_id.clone(),
+        sections: ResourcesSection::all().to_vec(),
+        assignment_ids: workspace
+            .assignments
+            .iter()
+            .map(|row| row.id.clone())
+            .collect(),
+        role_ids: workspace.roles.iter().map(|row| row.id.clone()).collect(),
     })
 }
 
@@ -894,6 +1709,152 @@ impl BrandWorkspace {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrandRoute {
+    Identity,
+    History,
+    Media,
+}
+
+impl BrandRoute {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "identity" => Some(Self::Identity),
+            "history" => Some(Self::History),
+            "media" => Some(Self::Media),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::History => "history",
+            Self::Media => "media",
+        }
+    }
+
+    pub fn permitted(self, access: &Access, can_manage: bool) -> bool {
+        if !(access.ai_read && access.modules.iter().any(|module| module == "brand")) {
+            return false;
+        }
+        self != Self::Media || can_manage || access.is_holding_owner()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandRecord {
+    pub section: BrandRoute,
+    pub company_id: String,
+    pub actor_id: String,
+    pub can_manage: bool,
+    pub can_lock: bool,
+    pub draft_ids: Vec<String>,
+    pub version_ids: Vec<String>,
+    pub history_ids: Vec<String>,
+    pub media_ids: Vec<String>,
+    pub active_id: Option<String>,
+}
+
+pub fn brand_record(
+    workspace: &BrandWorkspace,
+    access: &Access,
+    company_id: &str,
+    section: &str,
+) -> Result<BrandRecord, AdminError> {
+    let section = BrandRoute::parse(section).ok_or(AdminError::NotFound)?;
+    if !section.permitted(access, workspace.can_manage) {
+        return Err(AdminError::Forbidden);
+    }
+    if company_id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    company_check(
+        None,
+        workspace
+            .drafts
+            .iter()
+            .map(|row| row.company_id.as_str())
+            .chain(
+                workspace
+                    .versions
+                    .iter()
+                    .map(|row| row.company_id.as_str()),
+            )
+            .chain(workspace.locks.iter().map(|row| row.company_id.as_str()))
+            .chain(workspace.history.iter().map(|row| row.company_id.as_str()))
+            .chain(workspace.active.iter().map(|row| row.company_id.as_str())),
+        "company mismatch in brand identity workspace",
+    )?;
+    let tenant = workspace
+        .active
+        .as_ref()
+        .map(|row| row.company_id.as_str())
+        .or_else(|| {
+            workspace
+                .drafts
+                .first()
+                .map(|row| row.company_id.as_str())
+        })
+        .or_else(|| {
+            workspace
+                .versions
+                .first()
+                .map(|row| row.company_id.as_str())
+        })
+        .or_else(|| {
+            workspace
+                .locks
+                .first()
+                .map(|row| row.company_id.as_str())
+        })
+        .or_else(|| {
+            workspace
+                .history
+                .first()
+                .map(|row| row.company_id.as_str())
+        })
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AdminError::Unavailable("company mismatch in brand identity workspace".into())
+        })?;
+    if company_id != tenant {
+        return Err(AdminError::NotFound);
+    }
+    Ok(BrandRecord {
+        section,
+        company_id: tenant.to_owned(),
+        actor_id: workspace.actor_id.clone(),
+        can_manage: workspace.can_manage,
+        can_lock: workspace.can_lock,
+        draft_ids: if section == BrandRoute::Identity {
+            workspace.drafts.iter().map(|row| row.id.clone()).collect()
+        } else {
+            Vec::new()
+        },
+        version_ids: if section == BrandRoute::Identity {
+            workspace.versions.iter().map(|row| row.id.clone()).collect()
+        } else {
+            Vec::new()
+        },
+        history_ids: if section == BrandRoute::History {
+            workspace.history.iter().map(|row| row.id.clone()).collect()
+        } else {
+            Vec::new()
+        },
+        media_ids: if section == BrandRoute::Media {
+            workspace.media.iter().map(|row| row.id.clone()).collect()
+        } else {
+            Vec::new()
+        },
+        active_id: if section == BrandRoute::Identity {
+            workspace.active.as_ref().map(|row| row.id.clone())
+        } else {
+            None
+        },
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrandChange {
     pub id: String,
@@ -1000,6 +1961,35 @@ pub struct BillingInvoice {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingLine {
+    pub id: String,
+    pub invoice_id: String,
+    pub description: String,
+    pub amount_satang: i64,
+    pub service_start: i64,
+    pub service_end: i64,
+    pub cost_id: Option<String>,
+    pub simulated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingSource {
+    pub id: String,
+    pub kind: Option<String>,
+    pub description: Option<String>,
+    pub provider: Option<String>,
+    pub funding_source: Option<String>,
+    pub request_status: Option<String>,
+    pub gateway_status: Option<String>,
+    pub measured_quantity: Option<String>,
+    pub amount_satang: Option<i64>,
+    pub verified_provider_cost_satang: Option<i64>,
+    pub reconciliation_status: Option<String>,
+    pub statement_id: Option<String>,
+    pub evidence_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BillingAudit {
     pub id: String,
     pub actor: String,
@@ -1040,6 +2030,205 @@ impl BillingWorkspace {
     pub fn account_version(&self) -> Option<i64> {
         self.account.as_ref().map(|row| row.version)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingRecord {
+    pub holding_id: String,
+    pub can_manage: bool,
+    pub account_version: Option<i64>,
+    pub plan_ids: Vec<String>,
+    pub period_ids: Vec<String>,
+    pub cost_ids: Vec<String>,
+    pub invoice_ids: Vec<String>,
+}
+
+pub fn billing_record(
+    workspace: &BillingWorkspace,
+    access: &Access,
+    holding_id: &str,
+) -> Result<BillingRecord, AdminError> {
+    if !(access.manage_erpx_access && access.can_usage_read()) {
+        return Err(AdminError::Forbidden);
+    }
+    if holding_id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    if workspace
+        .account
+        .as_ref()
+        .is_some_and(|row| row.holding_id != holding_id)
+    {
+        return Err(AdminError::Unavailable(
+            "billing workspace holding mismatch".into(),
+        ));
+    }
+    Ok(BillingRecord {
+        holding_id: holding_id.to_owned(),
+        can_manage: workspace.can_manage,
+        account_version: workspace.account_version(),
+        plan_ids: workspace.plans.iter().map(|row| row.id.clone()).collect(),
+        period_ids: workspace.periods.iter().map(|row| row.id.clone()).collect(),
+        cost_ids: workspace.costs.iter().map(|row| row.id.clone()).collect(),
+        invoice_ids: workspace.invoices.iter().map(|row| row.id.clone()).collect(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingStatementRecord {
+    pub invoice: BillingInvoice,
+    pub holding_id: String,
+    pub can_manage: bool,
+}
+
+pub fn billing_statement_record(
+    workspace: &BillingWorkspace,
+    access: &Access,
+    holding_id: &str,
+    id: &str,
+    section: &str,
+) -> Result<BillingStatementRecord, AdminError> {
+    if section != "overview" {
+        return Err(AdminError::NotFound);
+    }
+    if !(access.manage_erpx_access && access.can_usage_read()) {
+        return Err(AdminError::Forbidden);
+    }
+    if holding_id.is_empty() || id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    if workspace
+        .account
+        .as_ref()
+        .is_some_and(|row| row.holding_id != holding_id)
+    {
+        return Err(AdminError::Unavailable(
+            "billing workspace holding mismatch".into(),
+        ));
+    }
+    let invoice = workspace
+        .invoices
+        .iter()
+        .find(|row| row.id == id)
+        .ok_or(AdminError::NotFound)?;
+    if !workspace
+        .periods
+        .iter()
+        .any(|row| row.id == invoice.period_id)
+    {
+        return Err(AdminError::Unavailable(
+            "malformed billing invoice row".into(),
+        ));
+    }
+    Ok(BillingStatementRecord {
+        invoice: invoice.clone(),
+        holding_id: holding_id.to_owned(),
+        can_manage: workspace.can_manage,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingCostRecord {
+    pub cost: BillingCost,
+    pub holding_id: String,
+    pub can_manage: bool,
+}
+
+pub fn billing_cost_record(
+    workspace: &BillingWorkspace,
+    access: &Access,
+    holding_id: &str,
+    id: &str,
+    section: &str,
+) -> Result<BillingCostRecord, AdminError> {
+    if section != "overview" {
+        return Err(AdminError::NotFound);
+    }
+    if !(access.manage_erpx_access && access.can_usage_read()) {
+        return Err(AdminError::Forbidden);
+    }
+    if holding_id.is_empty() || id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    if workspace
+        .account
+        .as_ref()
+        .is_some_and(|row| row.holding_id != holding_id)
+    {
+        return Err(AdminError::Unavailable(
+            "billing workspace holding mismatch".into(),
+        ));
+    }
+    let cost = workspace
+        .costs
+        .iter()
+        .find(|row| row.id == id)
+        .ok_or(AdminError::NotFound)?;
+    if !workspace
+        .periods
+        .iter()
+        .any(|row| row.id == cost.period_id)
+    {
+        return Err(AdminError::Unavailable(
+            "malformed billing cost row".into(),
+        ));
+    }
+    Ok(BillingCostRecord {
+        cost: cost.clone(),
+        holding_id: holding_id.to_owned(),
+        can_manage: workspace.can_manage,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingLineRecord {
+    pub line: BillingLine,
+    pub holding_id: String,
+    pub can_manage: bool,
+}
+
+pub fn billing_line_record(
+    workspace: &BillingWorkspace,
+    access: &Access,
+    holding_id: &str,
+    line: &BillingLine,
+    section: &str,
+) -> Result<BillingLineRecord, AdminError> {
+    if section != "overview" {
+        return Err(AdminError::NotFound);
+    }
+    if !(access.manage_erpx_access && access.can_usage_read()) {
+        return Err(AdminError::Forbidden);
+    }
+    if holding_id.is_empty() || line.id.is_empty() || line.invoice_id.is_empty() {
+        return Err(AdminError::NotFound);
+    }
+    if workspace
+        .account
+        .as_ref()
+        .is_some_and(|row| row.holding_id != holding_id)
+    {
+        return Err(AdminError::Unavailable(
+            "billing workspace holding mismatch".into(),
+        ));
+    }
+    if !line.id.starts_with(&format!("{}:", line.invoice_id)) {
+        return Err(AdminError::Unavailable(
+            "malformed billing line row".into(),
+        ));
+    }
+    if !workspace
+        .invoices
+        .iter()
+        .any(|row| row.id == line.invoice_id)
+    {
+        return Err(AdminError::NotFound);
+    }
+    Ok(BillingLineRecord {
+        line: line.clone(),
+        holding_id: holding_id.to_owned(),
+        can_manage: workspace.can_manage,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1116,6 +2305,57 @@ pub struct UsageGroup {
 struct UsageReport {
     items: Vec<UsageItem>,
     groups: Vec<UsageGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageRecord {
+    pub month: String,
+    pub holding_id: Option<String>,
+    pub item_ids: Vec<String>,
+    pub group_ids: Vec<String>,
+}
+
+pub fn usage_record(
+    report: &UsageReport,
+    access: &Access,
+    month: &str,
+    holding_id: Option<&str>,
+) -> Result<UsageRecord, AdminError> {
+    if !(access.manage_erpx_access && access.can_usage_read()) {
+        return Err(AdminError::Forbidden);
+    }
+    if !usage_month_ok(month) {
+        return Err(AdminError::Invalid(
+            "Use a UTC month as YYYY-MM.".into(),
+        ));
+    }
+    if report
+        .items
+        .iter()
+        .any(|row| row.period != month)
+        || report.groups.iter().any(|row| row.period != month)
+    {
+        return Err(AdminError::Unavailable(
+            "usage report month mismatch".into(),
+        ));
+    }
+    let holding_id = holding_id.filter(|value| !value.is_empty());
+    Ok(UsageRecord {
+        month: month.to_owned(),
+        holding_id: holding_id.map(str::to_owned),
+        item_ids: report
+            .items
+            .iter()
+            .filter(|row| holding_id.map_or(true, |want| row.holding_id == want))
+            .map(|row| row.id.clone())
+            .collect(),
+        group_ids: report
+            .groups
+            .iter()
+            .filter(|row| holding_id.map_or(true, |want| row.holding_id == want))
+            .map(|row| row.id.clone())
+            .collect(),
+    })
 }
 
 pub const READINESS_REASON_LIMIT: usize = 2_000;
@@ -1790,7 +3030,13 @@ impl RecordKind {
     }
 
     pub fn billing_kind(self) -> bool {
-        matches!(self, Self::BillingCost | Self::BillingStatement)
+        matches!(
+            self,
+            Self::BillingCost
+                | Self::BillingStatement
+                | Self::BillingLine
+                | Self::BillingSource
+        )
     }
 
     pub fn usage_kind(self) -> bool {
@@ -1837,12 +3083,17 @@ pub enum RecordDetail {
     Assignment(Assignment),
     Version(AgentVersion),
     IamAssignment(IamAssignment),
+    IamGroup(IamGroup),
     BrandDraft(BrandDraft),
     BrandVersion(BrandVersion),
     BillingCost(BillingCost),
     BillingStatement(BillingInvoice),
+    BillingLine(BillingLine),
+    BillingSource(BillingSource),
     UsageItem(UsageItem),
     UsageGroup(UsageGroup),
+    Person(TechnologyOrganizationPerson),
+    PlatformProvision(PlatformProvisionRow),
 }
 
 impl RecordDetail {
@@ -1854,12 +3105,17 @@ impl RecordDetail {
             Self::Assignment(row) => &row.id,
             Self::Version(row) => &row.id,
             Self::IamAssignment(row) => &row.id,
+            Self::IamGroup(row) => &row.id,
             Self::BrandDraft(row) => &row.id,
             Self::BrandVersion(row) => &row.id,
             Self::BillingCost(row) => &row.id,
             Self::BillingStatement(row) => &row.id,
+            Self::BillingLine(row) => &row.id,
+            Self::BillingSource(row) => &row.id,
             Self::UsageItem(row) => &row.id,
             Self::UsageGroup(row) => &row.id,
+            Self::Person(row) => &row.person_id,
+            Self::PlatformProvision(row) => &row.id,
         }
     }
 }
@@ -1898,7 +3154,12 @@ pub trait AdminPort: Send + Sync {
         Box::pin(async move {
             match self.get_record(RecordKind::AgentInvocation, id).await? {
                 None => Ok(None),
-                Some(RecordDetail::Invocation(row)) => Ok(Some(row)),
+                Some(RecordDetail::Invocation(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("invocation id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
                 Some(_) => Err(AdminError::Unavailable(
                     "record kind mismatch in Agent evidence response".into(),
                 )),
@@ -1908,9 +3169,17 @@ pub trait AdminPort: Send + Sync {
 
     fn get_session<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Session>> {
         Box::pin(async move {
+            if id.is_empty() {
+                return Err(AdminError::Invalid("record id is required".into()));
+            }
             match self.get_record(RecordKind::AgentSession, id).await? {
                 None => Ok(None),
-                Some(RecordDetail::Session(row)) => Ok(Some(row)),
+                Some(RecordDetail::Session(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("session id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
                 Some(_) => Err(AdminError::Unavailable(
                     "record kind mismatch in Agent evidence response".into(),
                 )),
@@ -1920,9 +3189,17 @@ pub trait AdminPort: Send + Sync {
 
     fn get_pool<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Pool>> {
         Box::pin(async move {
+            if id.is_empty() {
+                return Err(AdminError::Invalid("record id is required".into()));
+            }
             match self.get_record(RecordKind::AgentPool, id).await? {
                 None => Ok(None),
-                Some(RecordDetail::Pool(row)) => Ok(Some(row)),
+                Some(RecordDetail::Pool(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("pool id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
                 Some(_) => Err(AdminError::Unavailable(
                     "record kind mismatch in Agent governance response".into(),
                 )),
@@ -2087,11 +3364,41 @@ pub trait AdminPort: Send + Sync {
 
     fn get_iam_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IamAssignment>> {
         Box::pin(async move {
+            if id.is_empty() {
+                return Err(AdminError::Invalid("record id is required".into()));
+            }
             match self.get_record(RecordKind::IamAssignment, id).await? {
                 None => Ok(None),
-                Some(RecordDetail::IamAssignment(row)) => Ok(Some(row)),
+                Some(RecordDetail::IamAssignment(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable(
+                            "iam assignment id mismatch".into(),
+                        ));
+                    }
+                    Ok(Some(row))
+                }
                 Some(_) => Err(AdminError::Unavailable(
                     "record kind mismatch in IAM assignment response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_iam_group<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IamGroup>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AdminError::Invalid("record id is required".into()));
+            }
+            match self.get_record(RecordKind::IamGroup, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::IamGroup(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("iam group id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in IAM group response".into(),
                 )),
             }
         })
@@ -2350,7 +3657,12 @@ pub trait AdminPort: Send + Sync {
         Box::pin(async move {
             match self.get_record(RecordKind::BillingCost, id).await? {
                 None => Ok(None),
-                Some(RecordDetail::BillingCost(row)) => Ok(Some(row)),
+                Some(RecordDetail::BillingCost(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("billing cost id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
                 Some(_) => Err(AdminError::Unavailable(
                     "record kind mismatch in Billing response".into(),
                 )),
@@ -2360,9 +3672,51 @@ pub trait AdminPort: Send + Sync {
 
     fn get_billing_statement<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillingInvoice>> {
         Box::pin(async move {
+            if id.is_empty() {
+                return Err(AdminError::Invalid("record id is required".into()));
+            }
             match self.get_record(RecordKind::BillingStatement, id).await? {
                 None => Ok(None),
-                Some(RecordDetail::BillingStatement(row)) => Ok(Some(row)),
+                Some(RecordDetail::BillingStatement(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("billing statement id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Billing response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_billing_line<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillingLine>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::BillingLine, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::BillingLine(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("billing line id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Billing response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_billing_source<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillingSource>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::BillingSource, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::BillingSource(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable("billing source id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
                 Some(_) => Err(AdminError::Unavailable(
                     "record kind mismatch in Billing response".into(),
                 )),
@@ -2421,11 +3775,69 @@ pub trait AdminPort: Send + Sync {
         })
     }
 
+    fn get_directory_work<'a>(&'a self) -> Fut<'a, DirectoryWork> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "directory work read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn get_admin_entry_choices<'a>(&'a self) -> Fut<'a, Vec<AdminEntryChoice>> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "admin entry read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn work_role_choices<'a>(&'a self, _company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "work role read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn select_work_role<'a>(
+        &'a self,
+        _company_id: &'a str,
+        _assignment_id: &'a str,
+        _assignment_version: i64,
+        _revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "work role selection is not available in this workspace.".into(),
+            ))
+        })
+    }
+
     fn get_technology_organization<'a>(&'a self) -> Fut<'a, TechnologyOrganizationWorkspace> {
         Box::pin(async move {
             Err(AdminError::Unavailable(
                 "technology organization read is not available in this workspace.".into(),
             ))
+        })
+    }
+
+    fn get_person<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<TechnologyOrganizationPerson>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::Person, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::Person(row)) => {
+                    if row.person_id != id {
+                        return Err(AdminError::Unavailable("person id mismatch".into()));
+                    }
+                    Ok(Some(row))
+                }
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in technology organization response".into(),
+                )),
+            }
         })
     }
 
@@ -2592,6 +4004,31 @@ pub trait AdminPort: Send + Sync {
         })
     }
 
+    fn get_platform_provision<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<PlatformProvisionRow>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AdminError::Invalid("record id is required".into()));
+            }
+            match self.get_record(RecordKind::PlatformProvision, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::PlatformProvision(row)) => {
+                    if row.id != id {
+                        return Err(AdminError::Unavailable(
+                            "platform provision id mismatch".into(),
+                        ));
+                    }
+                    Ok(Some(row))
+                }
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Platform operations response".into(),
+                )),
+            }
+        })
+    }
+
     fn provision_holding<'a>(
         &'a self,
         _draft: &'a ProvisionHoldingDraft,
@@ -2670,7 +4107,7 @@ pub struct HttpAdminPort<T: Transport> {
     context_user: Option<String>,
     transport: T,
     seen: Mutex<Option<Access>>,
-    sent: Mutex<std::collections::BTreeMap<String, (String, Value)>>,
+    sent: Mutex<std::collections::BTreeMap<(String, String), (String, Value)>>,
 }
 
 impl<T: Transport> HttpAdminPort<T> {
@@ -2795,6 +4232,15 @@ impl<T: Transport> HttpAdminPort<T> {
         )
     }
 
+    fn directory_operations_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/iam/directory-operations{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn people_access_url(&self) -> String {
         format!(
             "{}/api/v1/holdings/{}/people/access",
@@ -2814,6 +4260,10 @@ impl<T: Transport> HttpAdminPort<T> {
 
     fn platform_url(&self, suffix: &str) -> String {
         format!("{}/api/v1/platform{}", self.base, suffix)
+    }
+
+    fn account_switcher_url(&self) -> String {
+        format!("{}/api/v1/account/switcher-context", self.base)
     }
 
     fn iam_user_url(&self, user_id: &str, suffix: &str) -> String {
@@ -2856,7 +4306,6 @@ impl<T: Transport> HttpAdminPort<T> {
             .get(url, &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
-            self.capture_access(url, &reply.body);
             return Ok(reply);
         }
         let status = reply.status;
@@ -2899,10 +4348,20 @@ impl<T: Transport> HttpAdminPort<T> {
         {
             return;
         }
+        self.capture_body(body);
+    }
+
+    fn capture_body(&self, body: &str) {
         if let Some(access) = access_of_body(body) {
             if let Ok(mut slot) = self.seen.lock() {
                 *slot = Some(access);
             }
+        }
+    }
+
+    fn clear_access(&self) {
+        if let Ok(mut slot) = self.seen.lock() {
+            *slot = None;
         }
     }
 
@@ -2929,7 +4388,16 @@ impl<T: Transport> HttpAdminPort<T> {
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        governance_of(&data, self.expected_company())
+        match governance_of(&data, self.expected_company()) {
+            Ok(workspace) => {
+                self.capture_body(&reply.body);
+                Ok(workspace)
+            }
+            Err(error) => {
+                self.clear_access();
+                Err(error)
+            }
+        }
     }
 
     fn iam_workspace(&self) -> Result<IamWorkspace, AdminError> {
@@ -2941,7 +4409,42 @@ impl<T: Transport> HttpAdminPort<T> {
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        iam_workspace_of(&data, self.expected_company())
+        match iam_workspace_of(
+            &data,
+            self.expected_company(),
+            self.context.as_ref().map(|context| context.assignment()),
+            self.context_user.as_deref(),
+        ) {
+            Ok(workspace) => {
+                self.capture_body(&reply.body);
+                Ok(workspace)
+            }
+            Err(error) => {
+                self.clear_access();
+                Err(error)
+            }
+        }
+    }
+
+    fn iam_group(&self, id: &str) -> Result<Option<IamGroup>, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        let reply = match self.send_url(&self.iam_url("")) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        match iam_group_in(&data, self.expected_company(), id) {
+            Ok(group) => {
+                self.capture_body(&reply.body);
+                Ok(group)
+            }
+            Err(error) => {
+                self.clear_access();
+                Err(error)
+            }
+        }
     }
 
     fn technology_workspace(&self) -> Result<TechnologyWorkspace, AdminError> {
@@ -2962,7 +4465,149 @@ impl<T: Transport> HttpAdminPort<T> {
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        technology_workspace_of(&data, &company)
+        match technology_workspace_of(&data, &company) {
+            Ok(workspace) => {
+                self.capture_body(&reply.body);
+                Ok(workspace)
+            }
+            Err(error) => {
+                self.clear_access();
+                Err(error)
+            }
+        }
+    }
+
+    fn directory_work(&self) -> Result<DirectoryWork, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        self.expected_company()
+            .filter(|value| text(value, 200))
+            .ok_or_else(|| {
+                AdminError::Invalid("Company context is required for directory work.".into())
+            })?;
+        let reply = match self.send_url(&self.directory_operations_url("")) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        directory_work_of(&data)
+    }
+
+    fn admin_entry_choices(&self) -> Result<Vec<AdminEntryChoice>, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        if self
+            .context_user
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            return Err(AdminError::Invalid(
+                "Authenticated user context is required for admin entry choices.".into(),
+            ));
+        }
+        let reply = match self.send_url(&self.account_switcher_url()) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        admin_entry_choices_of(&data, self.context_user.as_deref())
+    }
+
+    fn roles_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/assignments/active",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn role_headers(&self, company_id: &str, mutation: bool) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| {
+                !name.to_ascii_lowercase().starts_with("x-erpx-context-")
+                    && !name.to_ascii_lowercase().starts_with("x-erpx-workspace-")
+                    && !name.eq_ignore_ascii_case("x-erpx-requested-company")
+                    && !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("origin")
+            })
+            .collect();
+        out.push(("x-erpx-context-company".to_owned(), company_id.to_owned()));
+        out.push((
+            "x-erpx-requested-company".to_owned(),
+            company_id.to_owned(),
+        ));
+        if mutation {
+            out.push(("content-type".to_owned(), "application/json".to_owned()));
+            if let Some(origin) = self.role_origin() {
+                out.push(("origin".to_owned(), origin));
+            }
+        }
+        out
+    }
+
+    fn role_origin(&self) -> Option<String> {
+        let (scheme, rest) = self.base.split_once("://")?;
+        if scheme.is_empty() {
+            return None;
+        }
+        let authority = rest.split('/').next()?;
+        if authority.is_empty() {
+            None
+        } else {
+            Some(format!("{scheme}://{authority}"))
+        }
+    }
+
+    fn check_role_company(&self, company_id: &str) -> Result<(), AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        if !work_role_id_ok(company_id) {
+            return Err(AdminError::Invalid("company id is required".into()));
+        }
+        Ok(())
+    }
+
+    fn role_reply(
+        &self,
+        reply: Result<TransportResponse, String>,
+    ) -> Result<TransportResponse, AdminError> {
+        let reply = reply.map_err(|message| FetchError::Transport(message).into_error())?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn get_work_roles(&self, company_id: &str) -> Result<TransportResponse, AdminError> {
+        self.check_role_company(company_id)?;
+        let reply = self
+            .transport
+            .get(&self.roles_url(), &self.role_headers(company_id, false));
+        self.role_reply(reply)
+    }
+
+    fn post_work_role(
+        &self,
+        company_id: &str,
+        body: &str,
+    ) -> Result<TransportResponse, AdminError> {
+        self.check_role_company(company_id)?;
+        let reply = self
+            .transport
+            .post(&self.roles_url(), &self.role_headers(company_id, true), body);
+        self.role_reply(reply)
     }
 
     fn technology_organization(&self) -> Result<TechnologyOrganizationWorkspace, AdminError> {
@@ -2978,13 +4623,17 @@ impl<T: Transport> HttpAdminPort<T> {
                 )
             })?
             .to_owned();
-        let actor = self.context_user.clone();
+        let actor = self.context_user.clone().ok_or_else(|| {
+            AdminError::Invalid(
+                "Authenticated user context is required for technology organization.".into(),
+            )
+        })?;
         let reply = match self.send_url(&self.people_access_url()) {
             Ok(reply) => reply,
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        technology_organization_of(&data, &company, actor.as_deref())
+        technology_organization_of(&data, &company, Some(actor.as_str()))
     }
 
     fn brand_workspace(&self) -> Result<BrandWorkspace, AdminError> {
@@ -2999,7 +4648,7 @@ impl<T: Transport> HttpAdminPort<T> {
         brand_workspace_of(&data, self.expected_company())
     }
 
-    fn billing_workspace(&self) -> Result<BillingWorkspace, AdminError> {
+    fn billing_data(&self) -> Result<(Value, bool, String), AdminError> {
         if self.slug.is_empty() {
             return Err(AdminError::Invalid("holding slug is required".into()));
         }
@@ -3013,10 +4662,15 @@ impl<T: Transport> HttpAdminPort<T> {
             .get("data")
             .cloned()
             .ok_or_else(|| AdminError::Unavailable("missing data envelope".into()))?;
-        let can_manage = billing_context_manage(&root).ok_or_else(|| {
+        let (can_manage, holding_id) = billing_context(&root).ok_or_else(|| {
             AdminError::Unavailable("malformed billing workspace context".into())
         })?;
-        billing_workspace_of(&data, can_manage)
+        Ok((data, can_manage, holding_id))
+    }
+
+    fn billing_workspace(&self) -> Result<BillingWorkspace, AdminError> {
+        let (data, can_manage, holding_id) = self.billing_data()?;
+        billing_workspace_of(&data, can_manage, &holding_id)
     }
 
     fn executive_usage(&self, month: &str) -> Result<ExecutiveUsage, AdminError> {
@@ -3349,10 +5003,12 @@ impl<T: Transport> HttpAdminPort<T> {
         if !valid_command_key(key) {
             return Err(AdminError::Invalid("valid command key is required".into()));
         }
+        let scope =
+            ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref());
         let mut sent = self.sent.lock().map_err(|_| {
             AdminError::Unavailable("command key ledger unavailable".into())
         })?;
-        match sent.entry(key.to_owned()) {
+        match sent.entry((scope, key.to_owned())) {
             std::collections::btree_map::Entry::Occupied(entry) => {
                 let (seen_url, seen_body) = entry.get();
                 if seen_url.as_str() == url && seen_body == body {
@@ -3367,6 +5023,14 @@ impl<T: Transport> HttpAdminPort<T> {
                 entry.insert((url.to_owned(), body.clone()));
                 Ok(())
             }
+        }
+    }
+
+    fn release_key(&self, key: &str) {
+        let scope =
+            ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref());
+        if let Ok(mut sent) = self.sent.lock() {
+            sent.remove(&(scope, key.to_owned()));
         }
     }
 
@@ -3397,6 +5061,9 @@ impl<T: Transport> HttpAdminPort<T> {
             .map_err(|error| error.into_error())?;
         if !(200..300).contains(&reply.status) {
             let status = reply.status;
+            if (400..500).contains(&status) {
+                self.release_key(key);
+            }
             return Err(FetchError::Http {
                 status,
                 code: error_code(&reply.body),
@@ -3441,6 +5108,10 @@ impl FetchError {
 impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
     fn get_record<'a>(&'a self, kind: RecordKind, id: &'a str) -> Fut<'a, Option<RecordDetail>> {
         Box::pin(async move {
+            if kind == RecordKind::IamGroup {
+                self.check_record(id, "record id is required")?;
+                return Ok(self.iam_group(id)?.map(RecordDetail::IamGroup));
+            }
             if kind == RecordKind::IamAssignment {
                 self.check_record(id, "record id is required")?;
                 let workspace = self.iam_workspace()?;
@@ -3499,6 +5170,34 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             }
             if kind.billing_kind() {
                 self.check_record(id, "record id is required")?;
+                if kind == RecordKind::BillingSource {
+                    let workspace = self.billing_workspace()?;
+                    let holding_id = workspace
+                        .account
+                        .as_ref()
+                        .map(|account| account.holding_id.as_str())
+                        .ok_or_else(|| {
+                            AdminError::Unavailable(
+                                "billing source holding context is required".into(),
+                            )
+                        })?;
+                    let url = self.platform_url(&format!(
+                        "/billing/target?holdingId={}",
+                        escape(holding_id)
+                    ));
+                    let reply = match self.send_url(&url) {
+                        Ok(reply) => reply,
+                        Err(error) => return Err(error.into_error()),
+                    };
+                    let data = data_of(&reply.body)?;
+                    return Ok(billing_source_in(&data, id, holding_id)?
+                        .map(RecordDetail::BillingSource));
+                }
+                if kind == RecordKind::BillingLine {
+                    let (data, can_manage, holding_id) = self.billing_data()?;
+                    billing_workspace_of(&data, can_manage, &holding_id)?;
+                    return Ok(billing_line_in(&data, id)?.map(RecordDetail::BillingLine));
+                }
                 let workspace = self.billing_workspace()?;
                 return Ok(match kind {
                     RecordKind::BillingCost => workspace
@@ -3517,6 +5216,30 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         ));
                     }
                 });
+            }
+            if kind == RecordKind::PlatformProvision {
+                self.check_record(id, "record id is required")?;
+                let workspace = self.operations_workspace()?;
+                return Ok(workspace
+                    .provision_rows
+                    .into_iter()
+                    .find(|row| row.id == id)
+                    .map(RecordDetail::PlatformProvision));
+            }
+            if kind == RecordKind::Person {
+                self.check_record(id, "record id is required")?;
+                let workspace = self.technology_organization()?;
+                let mut rows = workspace
+                    .people
+                    .into_iter()
+                    .filter(|row| row.person_id == id);
+                let first = rows.next();
+                if rows.next().is_some() {
+                    return Err(AdminError::Unavailable(
+                        "multiple engagements for person".into(),
+                    ));
+                }
+                return Ok(first.map(RecordDetail::Person));
             }
             let Some(evidence) = kind.evidence_kind() else {
                 return Err(AdminError::Unavailable(format!(
@@ -3551,6 +5274,7 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         std::iter::once(parsed.company_id.as_str()),
                         "company mismatch in Agent evidence response",
                     )?;
+                    self.capture_body(&reply.body);
                     Ok(Some(RecordDetail::Invocation(parsed)))
                 }
                 RecordKind::AgentSession => {
@@ -3564,6 +5288,7 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         std::iter::once(parsed.company_id.as_str()),
                         "company mismatch in Agent evidence response",
                     )?;
+                    self.capture_body(&reply.body);
                     Ok(Some(RecordDetail::Session(parsed)))
                 }
                 _ => Err(AdminError::Unavailable(format!(
@@ -3588,7 +5313,16 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                 Err(error) => return Err(error.into_error()),
             };
             let data = data_of(&reply.body)?;
-            workspace_of(&data, self.expected_company())
+            match workspace_of(&data, self.expected_company()) {
+                Ok(workspace) => {
+                    self.capture_body(&reply.body);
+                    Ok(workspace)
+                }
+                Err(error) => {
+                    self.clear_access();
+                    Err(error)
+                }
+            }
         })
     }
 
@@ -4019,7 +5753,7 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                 body["id"] = serde_json::json!(id);
             }
             let data = self.post_to(&self.iam_roles_url(""), &body, key, true)?;
-            iam_role_save_receipt_of(&data, &draft)
+            iam_role_save_receipt_of(&data, &draft, key)
         })
     }
 
@@ -4604,7 +6338,7 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                 key,
                 true,
             )?;
-            commercial_packages_preview_of(&data, &checked)
+            commercial_packages_preview_of(&data, &checked, key)
         })
     }
 
@@ -4718,6 +6452,49 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
 
     fn get_technology_workspace<'a>(&'a self) -> Fut<'a, TechnologyWorkspace> {
         Box::pin(async move { self.technology_workspace() })
+    }
+
+    fn get_directory_work<'a>(&'a self) -> Fut<'a, DirectoryWork> {
+        Box::pin(async move { self.directory_work() })
+    }
+
+    fn get_admin_entry_choices<'a>(&'a self) -> Fut<'a, Vec<AdminEntryChoice>> {
+        Box::pin(async move { self.admin_entry_choices() })
+    }
+
+    fn work_role_choices<'a>(&'a self, company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            let reply = self.get_work_roles(company_id)?;
+            let data = data_of(&reply.body)?;
+            work_role_choices_of(&data, company_id).ok_or_else(|| {
+                AdminError::Unavailable("malformed work role choices".into())
+            })
+        })
+    }
+
+    fn select_work_role<'a>(
+        &'a self,
+        company_id: &'a str,
+        assignment_id: &'a str,
+        assignment_version: i64,
+        revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async move {
+            if !work_role_select_ok(company_id, assignment_id, assignment_version, revision) {
+                return Err(AdminError::Invalid("invalid work role selection".into()));
+            }
+            let body = serde_json::json!({
+                "assignmentId": assignment_id,
+                "assignmentVersion": assignment_version,
+                "revision": revision,
+            })
+            .to_string();
+            let reply = self.post_work_role(company_id, &body)?;
+            let data = data_of(&reply.body)?;
+            work_role_selected_of(&data, company_id, assignment_id).ok_or_else(|| {
+                AdminError::Unavailable("malformed work role selection".into())
+            })
+        })
     }
 
     fn get_technology_organization<'a>(&'a self) -> Fut<'a, TechnologyOrganizationWorkspace> {
@@ -4856,6 +6633,8 @@ fn access_of_body(body: &str) -> Option<Access> {
         directory_manage: has("iam.directory.manage"),
         iam_roles_manage: has("iam.roles.manage"),
         iam_review: has("iam.review"),
+        iam_self: has("iam.self"),
+        manage_erpx_access: has("manage_erpx.access"),
         automation_cross_company_manage: has(AUTOMATION_CROSS_COMPANY_MANAGE),
         modules,
         scope_kind,
@@ -4864,11 +6643,12 @@ fn access_of_body(body: &str) -> Option<Access> {
     })
 }
 
-fn billing_context_manage(root: &Value) -> Option<bool> {
+fn billing_context(root: &Value) -> Option<(bool, String)> {
     let context = root.get("context")?;
     let platform = context.get("platform")?.as_bool()?;
     let role = req_text(context, "role", 200).filter(|value| !value.is_empty())?;
-    Some(platform && role == "platform_admin")
+    let holding_id = req_text(context, "holdingId", 200)?;
+    Some((platform && role == "platform_admin", holding_id))
 }
 
 fn readiness_context_flags(root: &Value) -> Option<(bool, Vec<String>, Option<String>)> {
@@ -6007,6 +7787,8 @@ fn iam_role_of(row: &Value) -> Option<(IamRole, String)> {
 fn iam_workspace_of(
     data: &Value,
     expected: Option<&str>,
+    expected_assignment: Option<&str>,
+    expected_user: Option<&str>,
 ) -> Result<IamWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed iam assignment workspace".into());
     let evaluated_at = data
@@ -6026,7 +7808,7 @@ fn iam_workspace_of(
         .get("roles")
         .and_then(Value::as_array)
         .ok_or_else(malformed)?;
-    if raw_assignments.len() > IAM_LIMIT || raw_roles.len() > IAM_LIMIT {
+    if raw_assignments.len() > IAM_LIMIT + 1 || raw_roles.len() > IAM_LIMIT + 1 {
         return Err(malformed());
     }
     let mut assignments = Vec::with_capacity(raw_assignments.len());
@@ -6054,22 +7836,149 @@ fn iam_workspace_of(
     }
     company_check(
         expected,
-        assignments
-            .iter()
-            .map(|row| row.company_id.as_str())
-            .chain(role_companies.iter().map(|company| company.as_str())),
+        assignments.iter().map(|row| row.company_id.as_str()),
         "company mismatch in iam assignment workspace",
     )?;
+    let role_company = expected
+        .or_else(|| assignments.first().map(|row| row.company_id.as_str()))
+        .or_else(|| {
+            role_companies
+                .iter()
+                .find(|company| company.as_str() != "*")
+                .map(|company| company.as_str())
+        });
+    if role_companies
+        .iter()
+        .any(|company| company != "*" && Some(company.as_str()) != role_company)
+    {
+        return Err(AdminError::Unavailable(
+            "company mismatch in iam assignment workspace".into(),
+        ));
+    }
+    let current_assignment_id = req_text(data, "currentAssignmentId", 200)
+        .ok_or_else(malformed)?;
+    let current_user_id =
+        req_text(data, "currentUserId", 200).ok_or_else(malformed)?;
+    if (expected_assignment.is_some() && expected_user.is_none())
+        || expected_assignment.is_some_and(|want| want != current_assignment_id)
+        || expected_user.is_some_and(|want| want != current_user_id)
+    {
+        return Err(AdminError::Unavailable(
+            "iam assignment actor mismatch".into(),
+        ));
+    }
+    let groups = iam_groups_of(data, expected, role_company)?;
     Ok(IamWorkspace {
         assignments,
         roles,
+        groups,
         evaluated_at,
-        current_assignment_id: req_text(data, "currentAssignmentId", 200)
-            .ok_or_else(malformed)?,
-        current_user_id: req_text(data, "currentUserId", 200).ok_or_else(malformed)?,
+        current_assignment_id,
+        current_user_id,
         scope_kind,
         scope_node_id: opt_text(data, "scopeNodeId", 200).ok_or_else(malformed)?,
     })
+}
+
+fn iam_groups_of(
+    data: &Value,
+    expected: Option<&str>,
+    derived: Option<&str>,
+) -> Result<Vec<IamGroup>, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed iam group workspace".into());
+    let Some(value) = data.get("groups") else {
+        return Ok(Vec::new());
+    };
+    let raw_groups = value.as_array().ok_or_else(malformed)?;
+    let company_id = match data.get("companyId") {
+        None | Some(Value::Null) => derived
+            .or(expected)
+            .filter(|company_id| !company_id.is_empty() && *company_id != "*")
+            .map(str::to_owned),
+        Some(_) => match req_text(data, "companyId", 200) {
+            Some(company_id)
+                if expected.is_none_or(|want| want == company_id)
+                    && derived.is_none_or(|want| want == company_id) =>
+            {
+                Some(company_id)
+            }
+            Some(_) => {
+                return Err(AdminError::Unavailable(
+                    "company mismatch in iam group workspace".into(),
+                ));
+            }
+            None => return Err(malformed()),
+        },
+    };
+    if raw_groups.len() > IAM_GROUP_LIMIT {
+        return Err(malformed());
+    }
+    if raw_groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(company_id) = company_id else {
+        return Err(malformed());
+    };
+    let mut groups = Vec::with_capacity(raw_groups.len());
+    let mut seen = std::collections::HashSet::new();
+    for row in raw_groups {
+        let Some(group) = iam_group_of(row, &company_id) else {
+            continue;
+        };
+        if !seen.insert(group.id.clone()) {
+            return Err(malformed());
+        }
+        groups.push(group);
+    }
+    Ok(groups)
+}
+
+fn iam_group_of(row: &Value, company_id: &str) -> Option<IamGroup> {
+    let connection_id = req_text(row, "connection_id", 200)?;
+    let external_id = req_text(row, "external_id", 200)?;
+    let name = opt_text(row, "name", 300).flatten().unwrap_or_default();
+    Some(IamGroup {
+        id: format!("{connection_id}:{external_id}"),
+        connection_id,
+        external_id,
+        name,
+        company_id: company_id.to_owned(),
+    })
+}
+
+fn iam_group_in(
+    data: &Value,
+    expected: Option<&str>,
+    id: &str,
+) -> Result<Option<IamGroup>, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed iam group workspace".into());
+    let company_id = req_text(data, "companyId", 200).ok_or_else(malformed)?;
+    if expected.is_some_and(|want| want != company_id) {
+        return Err(AdminError::Unavailable(
+            "company mismatch in iam group workspace".into(),
+        ));
+    }
+    let raw_groups = data
+        .get("groups")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut found = None;
+    for row in raw_groups.iter().take(IAM_GROUP_LIMIT) {
+        let Some(group) = iam_group_of(row, &company_id) else {
+            continue;
+        };
+        if group.id != id {
+            continue;
+        }
+        if found.is_some() {
+            return Err(malformed());
+        }
+        found = Some(group);
+    }
+    if found.is_none() && raw_groups.len() > IAM_GROUP_LIMIT {
+        return Err(malformed());
+    }
+    Ok(found)
 }
 
 fn iam_user_id_of(user_id: &str) -> Result<&str, AdminError> {
@@ -6412,9 +8321,15 @@ fn iam_role_draft_checked(draft: &IamRoleDraft) -> Result<IamRoleDraft, AdminErr
 fn iam_role_save_receipt_of(
     data: &Value,
     draft: &IamRoleDraft,
+    key: &str,
 ) -> Result<IamRoleSaveReceipt, AdminError> {
     let malformed = || AdminError::Unavailable("malformed iam role save receipt".into());
     let review_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if review_id != format!("iam-review-{key}") {
+        return Err(AdminError::Unavailable(
+            "iam role save review mismatch".into(),
+        ));
+    }
     let status = req_text(data, "status", 16).ok_or_else(malformed)?;
     if status != "pending" {
         return Err(AdminError::Unavailable(
@@ -6446,8 +8361,9 @@ fn iam_role_save_receipt_of(
         return Err(malformed());
     }
     let affected = data.get("affected").and_then(Value::as_array).ok_or_else(malformed)?;
-    if affected.len() > IAM_ROLE_PERMISSION_LIMIT
-        || affected.iter().any(|row| !matches!(row.as_str(), Some(value) if text(value, 200)))
+    if affected
+        .iter()
+        .any(|row| !matches!(row.as_str(), Some(value) if text(value, 200)))
     {
         return Err(malformed());
     }
@@ -6614,6 +8530,502 @@ fn technology_workspace_of(
     })
 }
 
+fn directory_work_job_of(row: &Value) -> Option<DirectoryWorkJob> {
+    let status = req_text(row, "status", 16)?;
+    if !matches!(
+        status.as_str(),
+        "pending_review"
+            | "queued"
+            | "running"
+            | "retry"
+            | "completed"
+            | "blocked"
+            | "rejected"
+            | "cancelled"
+    ) {
+        return None;
+    }
+    let definition = row.get("definition")?;
+    let action_kind = req_text(
+        definition.get("action")?,
+        "kind",
+        TECH_FIELD_NAME_LIMIT,
+    )?;
+    if !matches!(
+        action_kind.as_str(),
+        "account.create"
+            | "account.update"
+            | "account.disable"
+            | "account.enable"
+            | "group.create"
+            | "group.members"
+            | "ou.create"
+            | "ou.update"
+            | "object.move"
+            | "gpo.publish"
+            | "gpo.link"
+            | "gpo.order"
+            | "gpo.inheritance"
+            | "gpo.filter"
+    ) {
+        return None;
+    }
+    let reason = match definition.get("reason") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) if message_text(value) => value.clone(),
+        Some(_) => return None,
+    };
+    let approval_mode = opt_text(row, "approval_mode", 16)?;
+    if approval_mode
+        .as_deref()
+        .is_some_and(|mode| !matches!(mode, "direct" | "reviewed"))
+    {
+        return None;
+    }
+    let version = req_int(row, "version", 1)?;
+    if version > TECH_VERSION_LIMIT {
+        return None;
+    }
+    let mut steps = Vec::new();
+    if let Some(raw_steps) = row.get("steps") {
+        if !raw_steps.is_null() {
+            let raw_steps = raw_steps.as_array()?;
+            if raw_steps.len() > 1000 {
+                return None;
+            }
+            for step in raw_steps {
+                steps.push(DirectoryWorkStep {
+                    index: req_int(step, "index", 0)?,
+                    status: req_text(step, "status", 16)?,
+                });
+            }
+        }
+    }
+    Some(DirectoryWorkJob {
+        id: req_text(row, "id", 200)?,
+        connection_id: req_text(row, "connection_id", 200)?,
+        status,
+        version,
+        action_kind,
+        reason,
+        last_error: opt_text(row, "last_error", 200)?,
+        review_id: opt_text(row, "review_id", 200)?,
+        approval_mode,
+        created_at: req_int(row, "created_at", 0)?,
+        steps,
+    })
+}
+
+fn directory_work_of(data: &Value) -> Result<DirectoryWork, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed directory work".into());
+    let object = data.as_object().ok_or_else(malformed)?;
+    if object.len() != 6
+        || !["cases", "connections", "jobs", "canApply", "canManage", "canReview"]
+            .iter()
+            .all(|key| object.contains_key(*key))
+    {
+        return Err(malformed());
+    }
+    let raw_jobs = data
+        .get("jobs")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_jobs.len() > TECH_OPERATION_LIMIT {
+        return Err(malformed());
+    }
+    let mut jobs = Vec::with_capacity(raw_jobs.len());
+    for row in raw_jobs {
+        jobs.push(directory_work_job_of(row).ok_or_else(|| {
+            AdminError::Unavailable("malformed directory work job".into())
+        })?);
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !jobs.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    Ok(DirectoryWork {
+        jobs,
+        can_apply: data
+            .get("canApply")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?,
+        can_manage: data
+            .get("canManage")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?,
+        can_review: data
+            .get("canReview")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?,
+    })
+}
+
+fn entry_opt_slug(scope: &Value, key: &str) -> Option<Option<String>> {
+    match scope.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(value)) if text(value, 200) => Some(Some(value.clone())),
+        _ => None,
+    }
+}
+
+fn entry_component_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
+            | b'\'' | b'(' | b')' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn entry_form_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                let high = (*bytes.get(index + 1)? as char).to_digit(16)?;
+                let low = (*bytes.get(index + 2)? as char).to_digit(16)?;
+                decoded.push((high * 16 + low) as u8);
+                index += 3;
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn entry_query_pairs(query: &str) -> Option<Vec<(String, String)>> {
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    query
+        .split('&')
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((entry_form_decode(name)?, entry_form_decode(value)?))
+        })
+        .collect()
+}
+
+fn entry_target_safe(target: &str) -> bool {
+    if target.chars().any(|ch| ch <= ' ') {
+        return false;
+    }
+    let pathname = target.split(['?', '#']).next().unwrap_or_default();
+    if pathname.contains('\\') {
+        return false;
+    }
+    let bytes = pathname.as_bytes();
+    !bytes.windows(3).any(|window| {
+        window[0] == b'%'
+            && window[1].is_ascii_hexdigit()
+            && window[2].is_ascii_hexdigit()
+            && (window[1] == b'0'
+                || window[1] == b'1'
+                || (window[1] == b'2' && window[2].to_ascii_lowercase() == b'f')
+                || (window[1] == b'5' && window[2].to_ascii_lowercase() == b'c'))
+    })
+}
+
+fn admin_entry_key_bound(key: &str, company_id: &str, target: &str) -> bool {
+    let launch = if let Some(rest) = key.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty() || authority.contains('@') {
+            return false;
+        }
+        let Some(query) = rest
+            .get(authority.len()..)
+            .unwrap_or_default()
+            .strip_prefix("/sso/start?")
+        else {
+            return false;
+        };
+        let Some(pairs) = entry_query_pairs(query) else {
+            return false;
+        };
+        if pairs.len() != 1 || pairs[0].0 != "next" {
+            return false;
+        }
+        pairs.into_iter().next().map(|(_, value)| value)
+    } else if key.starts_with('/') && !key.starts_with("//") {
+        Some(key.to_owned())
+    } else {
+        None
+    };
+    let Some(launch) = launch else {
+        return false;
+    };
+    let Some(query) = launch.strip_prefix("/admin/launch?") else {
+        return false;
+    };
+    let Some(pairs) = entry_query_pairs(query) else {
+        return false;
+    };
+    pairs.len() == 2
+        && pairs[0].0 == "companyId"
+        && pairs[0].1 == company_id
+        && pairs[1].0 == "next"
+        && pairs[1].1 == target
+}
+
+fn admin_entry_choice_of(row: &Value) -> Option<AdminEntryChoice> {
+    let key = req_text(row, "key", 4096)?;
+    if key.starts_with("//")
+        || key.contains('#')
+        || !(key.starts_with("https://") || key.starts_with('/'))
+        || key
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '\\' || ch.is_control() || ch == '\u{7f}')
+    {
+        return None;
+    }
+    let scope = row.get("scope")?;
+    let holding_slug = req_text(scope, "holdingSlug", 200)?;
+    let scope_kind = req_text(scope, "kind", 16)?;
+    let branch_slug = entry_opt_slug(scope, "branchSlug")?;
+    let department_slug = entry_opt_slug(scope, "departmentSlug")?;
+    let holding = entry_component_encode(&holding_slug);
+    let base = match scope_kind.as_str() {
+        "holding" => {
+            if branch_slug.is_some() || department_slug.is_some() {
+                return None;
+            }
+            format!("/holdings/{holding}")
+        }
+        "branch" => {
+            let branch = branch_slug.as_ref()?;
+            if department_slug.is_some() {
+                return None;
+            }
+            format!(
+                "/holdings/{holding}/branches/{}",
+                entry_component_encode(branch)
+            )
+        }
+        "department" => {
+            let department = department_slug.as_ref()?;
+            let department = entry_component_encode(department);
+            match &branch_slug {
+                Some(branch) => format!(
+                    "/holdings/{holding}/branches/{}/departments/{department}",
+                    entry_component_encode(branch)
+                ),
+                None => format!("/holdings/{holding}/departments/{department}"),
+            }
+        }
+        _ => return None,
+    };
+    let management = row.get("management")?.as_bool()?;
+    if management && !(scope_kind == "holding" && holding_slug == "erpx") {
+        return None;
+    }
+    let target = req_text(row, "target", 2000)?;
+    if !entry_target_safe(&target) {
+        return None;
+    }
+    let destination = if management {
+        "erpx-management"
+    } else {
+        "administration"
+    };
+    let expected = format!("{base}/{destination}");
+    if target != expected
+        && !target
+            .strip_prefix(expected.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return None;
+    }
+    let company_id = req_text(row, "companyId", 128)?;
+    if !admin_entry_key_bound(&key, &company_id, &target) {
+        return None;
+    }
+    Some(AdminEntryChoice {
+        key,
+        label: req_text(row, "label", 500)?,
+        holding: req_text(row, "holding", 200)?,
+        company: req_text(row, "company", 200)?,
+        workspace: req_text(row, "workspace", 200)?,
+        holding_slug,
+        branch_slug,
+        department_slug,
+        company_id,
+        management,
+        target,
+    })
+}
+
+fn admin_entry_choices_of(
+    data: &Value,
+    user_id: Option<&str>,
+) -> Result<Vec<AdminEntryChoice>, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed admin entry choices".into());
+    let expected = user_id
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AdminError::Unavailable("admin entry user mismatch".into()))?;
+    if data
+        .get("user")
+        .and_then(|user| user.get("id"))
+        .and_then(Value::as_str)
+        != Some(expected)
+    {
+        return Err(AdminError::Unavailable(
+            "admin entry user mismatch".into(),
+        ));
+    }
+    let rows = data
+        .get("workspaces")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > ADMIN_ENTRY_LIMIT {
+        return Err(malformed());
+    }
+    let mut choices = Vec::new();
+    for row in rows {
+        let product_id = req_text(row, "productId", 100).ok_or_else(malformed)?;
+        if product_id != "admin" {
+            continue;
+        }
+        if req_text(row, "kind", 16).ok_or_else(malformed)? != "admin" {
+            continue;
+        }
+        choices.push(admin_entry_choice_of(row).ok_or_else(malformed)?);
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !choices.iter().all(|choice| seen.insert(choice.key.as_str())) {
+        return Err(malformed());
+    }
+    Ok(choices)
+}
+
+fn work_role_option_of(row: &Value) -> Option<WorkRoleOption> {
+    Some(WorkRoleOption {
+        assignment_id: req_text(row, "id", 128)?,
+        assignment_version: req_int(row, "version", 1)
+            .filter(|version| *version <= 9_007_199_254_740_991)?,
+        label: req_text(row, "label", 500)?,
+        role: req_text(row, "role", 100)?,
+        href: req_text(row, "href", 2000)?,
+    })
+}
+
+fn work_role_choices_of(data: &Value, company_id: &str) -> Option<WorkRoleChoices> {
+    if data.get("companyId")?.as_str()? != company_id {
+        return None;
+    }
+    let revision = data.get("revision")?.as_i64()?;
+    if !(0..=9_007_199_254_740_991).contains(&revision) {
+        return None;
+    }
+    let valid = data.get("valid")?.as_bool()?;
+    let rows = data.get("options")?.as_array()?;
+    let mut options = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for row in rows {
+        match row.get("companyId").and_then(Value::as_str) {
+            Some(seen) if seen == company_id => {}
+            Some(_) => continue,
+            None => return None,
+        }
+        let option = work_role_option_of(row)?;
+        if !seen_ids.insert(option.assignment_id.clone()) {
+            return None;
+        }
+        options.push(option);
+    }
+    let (selected_id, selected_version) = if valid {
+        let selected_id = req_text(data, "assignmentId", 128)?;
+        let selected_version = data.get("assignmentVersion")?.as_i64()?;
+        if !work_role_id_ok(&selected_id)
+            || !(1..=9_007_199_254_740_991).contains(&selected_version)
+            || !options.iter().any(|option| {
+                option.assignment_id == selected_id
+                    && option.assignment_version == selected_version
+            })
+        {
+            return None;
+        }
+        (Some(selected_id), Some(selected_version))
+    } else {
+        if data
+            .get("assignmentId")
+            .is_some_and(|value| !value.is_null())
+            || data
+                .get("assignmentVersion")
+                .is_some_and(|value| !value.is_null())
+        {
+            return None;
+        }
+        (None, None)
+    };
+    let options: Vec<WorkRoleOption> = options
+        .into_iter()
+        .filter(|option| work_role_admin_href_ok(&option.href))
+        .collect();
+    let valid = match (&selected_id, selected_version) {
+        (Some(id), Some(version)) => options
+            .iter()
+            .any(|option| &option.assignment_id == id && option.assignment_version == version),
+        _ => false,
+    };
+    let (selected_id, selected_version) = if valid {
+        (selected_id, selected_version)
+    } else {
+        (None, None)
+    };
+    Some(WorkRoleChoices {
+        company_id: company_id.to_owned(),
+        revision,
+        selected_id,
+        selected_version,
+        valid,
+        options,
+    })
+}
+
+fn work_role_selected_of(
+    data: &Value,
+    company_id: &str,
+    requested_id: &str,
+) -> Option<WorkRoleSelected> {
+    if data.get("companyId")?.as_str()? != company_id {
+        return None;
+    }
+    let assignment_id = req_text(data, "assignmentId", 128)?;
+    if assignment_id.as_str() != requested_id {
+        return None;
+    }
+    if data.get("appliesToWorkspace") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let revision = data.get("revision")?.as_i64()?;
+    let href = req_text(data, "href", 2000)?;
+    if !work_role_id_ok(&assignment_id)
+        || !(0..=9_007_199_254_740_991).contains(&revision)
+        || !work_role_href_ok(&href)
+        || !work_role_admin_href_ok(&href)
+    {
+        return None;
+    }
+    Some(WorkRoleSelected {
+        assignment_id,
+        revision,
+        href,
+        company_id: company_id.to_owned(),
+    })
+}
+
 fn org_bounded_text(row: &Value, key: &str, max: usize) -> Option<String> {
     let value = row.get(key)?.as_str()?;
     (value.chars().count() <= max
@@ -6742,7 +9154,7 @@ fn technology_organization_of(
         return Err(malformed());
     }
     let actor_id = req_text(data, "actorId", 200).ok_or_else(malformed)?;
-    if actor.is_some_and(|want| want != actor_id) {
+    if actor != Some(actor_id.as_str()) {
         return Err(AdminError::Unavailable(
             "technology organization actor mismatch".into(),
         ));
@@ -7746,6 +10158,11 @@ fn billing_multiline_text(value: &str, max: usize) -> bool {
         })
 }
 
+fn req_multiline_text(row: &Value, key: &str, max: usize) -> Option<String> {
+    let value = row.get(key)?.as_str()?;
+    billing_multiline_text(value, max).then(|| value.to_owned())
+}
+
 fn billing_reason_checked(reason: &str) -> Result<String, AdminError> {
     let reason = reason.trim();
     if !(3..=BILLING_REASON_LIMIT).contains(&reason.chars().count())
@@ -7981,10 +10398,7 @@ fn billing_cost_of(row: &Value) -> Option<BillingCost> {
     {
         return None;
     }
-    let note = req_text(row, "note", 2000)?;
-    if !billing_multiline_text(&note, 2000) {
-        return None;
-    }
+    let note = req_multiline_text(row, "note", 2000)?;
     let service_start = req_int(row, "service_start", 0)?;
     let service_end = req_int(row, "service_end", 0)?;
     if service_end <= service_start {
@@ -8035,11 +10449,162 @@ fn billing_invoice_of(row: &Value) -> Option<BillingInvoice> {
     })
 }
 
-fn billing_audit_of(row: &Value) -> Option<BillingAudit> {
-    let reason = req_text(row, "reason", BILLING_REASON_LIMIT)?;
-    if !billing_multiline_text(&reason, BILLING_REASON_LIMIT) {
+fn billing_line_of(row: &Value, invoice_id: &str, index: usize) -> Option<BillingLine> {
+    let amount = row.get("amount")?.as_i64()?;
+    if !(-100_000_000..=100_000_000).contains(&amount) {
         return None;
     }
+    let service_start = req_int(row, "start", 0)?;
+    let service_end = req_int(row, "end", 0)?;
+    if service_end <= service_start {
+        return None;
+    }
+    let cost_id = match row.get("costId") {
+        None => None,
+        _ => opt_text(row, "costId", 200)?,
+    };
+    let simulated = match row.get("simulated") {
+        None => false,
+        Some(value) => value.as_bool()?,
+    };
+    let description = req_multiline_text(row, "description", 2048)?;
+    Some(BillingLine {
+        id: format!("{invoice_id}:{index}"),
+        invoice_id: invoice_id.to_owned(),
+        description,
+        amount_satang: amount,
+        service_start,
+        service_end,
+        cost_id,
+        simulated,
+    })
+}
+
+fn billing_line_in(data: &Value, id: &str) -> Result<Option<BillingLine>, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed billing line row".into());
+    let raw_invoices = data
+        .get("invoices")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    for row in raw_invoices {
+        let invoice_id = req_text(row, "id", 200).ok_or_else(malformed)?;
+        if !id.starts_with(invoice_id.as_str()) {
+            continue;
+        }
+        let lines_raw = req_text(row, "lines_json", 4096 * 1024).ok_or_else(malformed)?;
+        let lines: Value = serde_json::from_str(&lines_raw).map_err(|_| malformed())?;
+        let lines = lines.as_array().ok_or_else(malformed)?;
+        if lines.len() > 4096 {
+            return Err(malformed());
+        }
+        for (index, line) in lines.iter().enumerate() {
+            let parsed =
+                billing_line_of(line, &invoice_id, index).ok_or_else(malformed)?;
+            if parsed.id == id {
+                return Ok(Some(parsed));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn opt_sat(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Number(value)) => value
+            .as_i64()
+            .filter(|amount| (-100_000_000..=100_000_000).contains(amount))
+            .map(Some),
+        Some(_) => None,
+    }
+}
+
+fn billing_ai_source_of(row: &Value) -> Option<BillingSource> {
+    Some(BillingSource {
+        id: req_text(row, "sourceKey", 500)?,
+        kind: None,
+        description: None,
+        provider: opt_text(row, "provider", 200)?,
+        funding_source: Some(req_text(row, "fundingSource", 80)?),
+        request_status: opt_text(row, "requestStatus", 200)?,
+        gateway_status: opt_text(row, "gatewayStatus", 200)?,
+        measured_quantity: None,
+        amount_satang: None,
+        verified_provider_cost_satang: opt_sat(row, "verifiedProviderCostSatang")?,
+        reconciliation_status: None,
+        statement_id: None,
+        evidence_id: None,
+    })
+}
+
+fn billing_source_of(row: &Value) -> Option<BillingSource> {
+    let kind = req_text(row, "kind", 16)?;
+    if !matches!(kind.as_str(), "base" | "storage" | "ai" | "seat" | "extra") {
+        return None;
+    }
+    let status = req_text(row, "reconciliationStatus", 16)?;
+    if !matches!(status.as_str(), "verified" | "missing" | "not_required") {
+        return None;
+    }
+    Some(BillingSource {
+        id: req_text(row, "sourceKey", 500)?,
+        kind: Some(kind),
+        description: Some(req_multiline_text(row, "description", 2048)?),
+        provider: opt_text(row, "provider", 200)?,
+        funding_source: opt_text(row, "fundingSource", 80)?,
+        request_status: opt_text(row, "requestStatus", 200)?,
+        gateway_status: None,
+        measured_quantity: opt_text(row, "measuredQuantity", 200)?,
+        amount_satang: opt_sat(row, "amountSatang")?,
+        verified_provider_cost_satang: opt_sat(row, "verifiedProviderCostSatang")?,
+        reconciliation_status: Some(status),
+        statement_id: opt_text(row, "statementId", 200)?,
+        evidence_id: opt_text(row, "evidenceId", 200)?,
+    })
+}
+
+fn billing_source_in(data: &Value, id: &str, holding_id: &str) -> Result<Option<BillingSource>, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed billing source row".into());
+    let holding = req_text(data, "holdingId", 200).ok_or_else(malformed)?;
+    if holding != holding_id {
+        return Err(AdminError::Unavailable(
+            "billing source holding mismatch".into(),
+        ));
+    }
+    if let Some(sources) = data
+        .get("measuredEvidence")
+        .and_then(|evidence| evidence.get("ai"))
+        .and_then(|ai| ai.get("sources"))
+    {
+        let sources = sources.as_array().ok_or_else(malformed)?;
+        if sources.len() > 4096 {
+            return Err(malformed());
+        }
+        for row in sources {
+            let parsed = billing_ai_source_of(row).ok_or_else(malformed)?;
+            if parsed.id == id {
+                return Ok(Some(parsed));
+            }
+        }
+    }
+    let sources = data
+        .get("sources")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if sources.len() > 4096 {
+        return Err(malformed());
+    }
+    for row in sources {
+        let parsed = billing_source_of(row).ok_or_else(malformed)?;
+        if parsed.id == id {
+            return Ok(Some(parsed));
+        }
+    }
+    Ok(None)
+}
+
+fn billing_audit_of(row: &Value) -> Option<BillingAudit> {
+    let reason = req_multiline_text(row, "reason", BILLING_REASON_LIMIT)?;
     Some(BillingAudit {
         id: req_text(row, "id", 200)?,
         actor: req_text(row, "actor", 200)?,
@@ -8064,7 +10629,11 @@ fn billing_legacy_of(row: &Value) -> Option<BillingLegacy> {
     })
 }
 
-fn billing_workspace_of(data: &Value, can_manage: bool) -> Result<BillingWorkspace, AdminError> {
+fn billing_workspace_of(
+    data: &Value,
+    can_manage: bool,
+    holding_id: &str,
+) -> Result<BillingWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed billing workspace".into());
     if data.get("sandbox").and_then(Value::as_bool) != Some(true) {
         return Err(malformed());
@@ -8109,6 +10678,14 @@ fn billing_workspace_of(data: &Value, can_manage: bool) -> Result<BillingWorkspa
                 .ok_or_else(|| AdminError::Unavailable("malformed billing account row".into()))?,
         ),
     };
+    if account
+        .as_ref()
+        .is_some_and(|row| row.holding_id != holding_id)
+    {
+        return Err(AdminError::Unavailable(
+            "billing workspace holding mismatch".into(),
+        ));
+    }
     let enrollment = match data.get("enrollment").ok_or_else(malformed)? {
         Value::Null => None,
         row => Some(
@@ -8857,19 +11434,76 @@ fn commercial_packages_overview_of(
     })
 }
 
+fn commercial_changes_of(row: &Value, company_id: &str) -> Option<Vec<CommercialPackageChange>> {
+    let raw = row.as_array()?;
+    if raw.is_empty() || raw.len() > COMMERCIAL_CHANGE_LIMIT {
+        return None;
+    }
+    let mut changes = Vec::with_capacity(raw.len());
+    let mut seen = std::collections::HashSet::new();
+    for item in raw {
+        let mut grant = commercial_grant_of(item.get("grant")?, company_id)?;
+        grant.reason = grant.reason.trim().to_owned();
+        grant.evidence = grant.evidence.trim().to_owned();
+        let change = CommercialPackageChange {
+            expected_version: req_int(item, "expectedVersion", 0)?,
+            grant,
+        };
+        if !seen.insert(change.grant.package_id.clone()) {
+            return None;
+        }
+        changes.push(change);
+    }
+    Some(changes)
+}
+
+fn commercial_changes_eq(
+    got: &[CommercialPackageChange],
+    want: &[CommercialPackageChange],
+) -> bool {
+    let mut got = got.to_vec();
+    let mut want = want.to_vec();
+    got.sort_by(|a, b| a.grant.package_id.cmp(&b.grant.package_id));
+    want.sort_by(|a, b| a.grant.package_id.cmp(&b.grant.package_id));
+    got == want
+}
+
 fn commercial_packages_preview_of(
     data: &Value,
     checked: &CommercialPackageBatchDraft,
+    key: &str,
 ) -> Result<CommercialPackagesPreview, AdminError> {
     let malformed = || AdminError::Unavailable("malformed commercial packages preview".into());
+    let mismatch = || AdminError::Unavailable("commercial packages preview scope mismatch".into());
+    let request = data.get("request").ok_or_else(malformed)?;
+    let request_changes = commercial_changes_of(
+        request.get("changes").ok_or_else(malformed)?,
+        &checked.company_id,
+    )
+    .ok_or_else(malformed)?;
+    if req_text(request, "companyId", COMMERCIAL_ID_LIMIT).ok_or_else(malformed)?
+        != checked.company_id
+        || digest(request, "expectedRevision").ok_or_else(malformed)?
+            != checked.expected_revision
+        || req_text(request, "idempotencyKey", 128).ok_or_else(malformed)? != key
+        || !commercial_changes_eq(&request_changes, &checked.changes)
+    {
+        return Err(mismatch());
+    }
     let comparison = data.get("comparison").ok_or_else(malformed)?;
     let got_company =
         req_text(comparison, "companyId", COMMERCIAL_ID_LIMIT).ok_or_else(malformed)?;
     let got_revision = digest(comparison, "expectedRevision").ok_or_else(malformed)?;
     if got_company != checked.company_id || got_revision != checked.expected_revision {
-        return Err(AdminError::Unavailable(
-            "commercial packages preview scope mismatch".into(),
-        ));
+        return Err(mismatch());
+    }
+    let comparison_changes = commercial_changes_of(
+        comparison.get("changes").ok_or_else(malformed)?,
+        &checked.company_id,
+    )
+    .ok_or_else(malformed)?;
+    if !commercial_changes_eq(&comparison_changes, &checked.changes) {
+        return Err(mismatch());
     }
     let raw_before = comparison
         .get("before")
@@ -8895,6 +11529,28 @@ fn commercial_packages_preview_of(
             commercial_grant_of(row, &checked.company_id)
                 .ok_or_else(|| AdminError::Unavailable("malformed commercial package grant".into()))?,
         );
+    }
+    let mut expected = std::collections::BTreeMap::new();
+    for grant in &before {
+        if expected
+            .insert(grant.package_id.clone(), grant.clone())
+            .is_some()
+        {
+            return Err(malformed());
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for grant in &after {
+        if !seen.insert(grant.package_id.as_str()) {
+            return Err(malformed());
+        }
+    }
+    for change in &comparison_changes {
+        expected.insert(change.grant.package_id.clone(), change.grant.clone());
+    }
+    after.sort_by(|a, b| a.package_id.cmp(&b.package_id));
+    if expected.into_values().collect::<Vec<_>>() != after {
+        return Err(mismatch());
     }
     let review = data.get("review").ok_or_else(malformed)?;
     let token = req_text(review, "token", 8192).ok_or_else(malformed)?;
@@ -9242,6 +11898,123 @@ mod tests {
         ))
         .is_err());
         assert_eq!(down.calls().len(), 2);
+    }
+
+    #[test]
+    fn session_key_ledger_is_scoped_by_context() {
+        let rec = Rec::posting(
+            200,
+            r#"{"data":{"id":"s-1","version":4,"action":"hold"}}"#,
+        );
+        let first = Context::new("co1", "asg1", 7, 3, None, None).expect("context");
+        let second = Context::new("co2", "asg2", 7, 3, None, None).expect("context");
+        let port = http(rec.clone())
+            .with_context(first.clone())
+            .with_context_user("u-1");
+        run(port.change_session(
+            "s-1",
+            SessionAction::Hold,
+            3,
+            "legal review",
+            "session-key-9",
+        ))
+        .expect("first scope session change");
+        let port = port.with_context(second);
+        run(port.change_session(
+            "s-1",
+            SessionAction::Hold,
+            3,
+            "changed reason",
+            "session-key-9",
+        ))
+        .expect("second scope reuses key with its own payload");
+        assert_eq!(rec.calls().len(), 2);
+        let port = port.with_context(first);
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "changed reason",
+                "session-key-9",
+            ))
+            .expect_err("first scope keeps its own payload binding"),
+            AdminError::Conflict("This command key belongs to a different request.".into())
+        );
+        assert_eq!(rec.calls().len(), 2);
+    }
+
+    #[test]
+    fn session_key_released_after_definitive_rejection() {
+        let rec = Rec::posting(
+            400,
+            r#"{"error":{"code":"VALIDATION_FAILED","message":"bad session change"}}"#,
+        );
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "legal review",
+                "session-key-7",
+            ))
+            .expect_err("definitive rejection must fail"),
+            AdminError::Invalid("bad session change".into())
+        );
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "changed reason",
+                "session-key-7",
+            ))
+            .expect_err("corrected retry must reach the server"),
+            AdminError::Invalid("bad session change".into())
+        );
+        assert_eq!(rec.calls().len(), 2);
+    }
+
+    #[test]
+    fn session_key_retained_after_ack_with_unreadable_receipt() {
+        let rec = Rec::posting(200, r#"{"context":{}}"#);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "legal review",
+                "session-key-8",
+            ))
+            .expect_err("acknowledged write with unreadable receipt must fail"),
+            AdminError::Unavailable("missing data envelope".into())
+        );
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "changed reason",
+                "session-key-8",
+            ))
+            .expect_err("different payload under the same key must stay blocked"),
+            AdminError::Conflict("This command key belongs to a different request.".into())
+        );
+        assert_eq!(rec.calls().len(), 1);
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "legal review",
+                "session-key-8",
+            ))
+            .expect_err("same payload retry must fail the same way"),
+            AdminError::Unavailable("missing data envelope".into())
+        );
+        assert_eq!(rec.calls().len(), 2);
     }
 
     #[derive(Clone)]
@@ -9780,6 +12553,101 @@ mod tests {
     }
 
     #[test]
+    fn platform_provision_read_matches_exact_id() {
+        let rec = GetRec::new(200, OPS_BODY);
+        let port = http_get(rec.clone());
+        let got = run(port.get_platform_provision("prov-1")).expect("platform provision");
+        let got = got.expect("prov-1 must exist");
+        assert_eq!(got.holding_id, "h004");
+        assert_eq!(got.slug, "northstar");
+        assert_eq!(got.status, "active");
+        assert_eq!(got.version, 2);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/platform/operations"
+        );
+        let port = http_get(GetRec::new(200, OPS_BODY));
+        assert_eq!(
+            run(port.get_record(RecordKind::PlatformProvision, "prov-1"))
+                .expect("platform provision detail"),
+            Some(RecordDetail::PlatformProvision(PlatformProvisionRow {
+                id: "prov-1".into(),
+                holding_id: "h004".into(),
+                slug: "northstar".into(),
+                display_name: "Northstar".into(),
+                status: "active".into(),
+                version: 2,
+                error: None,
+            }))
+        );
+        let port = http_get(GetRec::new(200, OPS_BODY));
+        assert_eq!(
+            run(port.get_platform_provision("missing")).expect("missing provision"),
+            None
+        );
+        let port = http_get(GetRec::new(200, OPS_BODY));
+        assert_eq!(
+            run(port.get_platform_provision("prov-1 ")).expect("inexact provision id"),
+            None
+        );
+    }
+
+    #[test]
+    fn platform_provision_read_denied_is_forbidden() {
+        let denied = GetRec::new(
+            403,
+            r#"{"error":{"code":"PLATFORM_OPERATIONS_FORBIDDEN","message":"A current Platform assignment is required."}}"#,
+        );
+        let port = http_get(denied);
+        assert_eq!(
+            run(port.get_platform_provision("prov-1")).expect_err("forbidden"),
+            AdminError::Forbidden
+        );
+    }
+
+    struct WrongPlatformProvision;
+
+    impl AdminPort for WrongPlatformProvision {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(RecordDetail::PlatformProvision(
+                    PlatformProvisionRow {
+                        id: "prov-2".into(),
+                        holding_id: "h004".into(),
+                        slug: "northstar".into(),
+                        display_name: "Northstar".into(),
+                        status: "active".into(),
+                        version: 2,
+                        error: None,
+                    },
+                )))
+            })
+        }
+    }
+
+    #[test]
+    fn platform_provision_read_rejects_mismatched_id() {
+        let port = WrongPlatformProvision;
+        assert_eq!(
+            run(port.get_platform_provision("prov-2"))
+                .expect("matching platform provision id")
+                .map(|row| row.id),
+            Some("prov-2".to_owned())
+        );
+        assert_eq!(
+            run(port.get_platform_provision("prov-1"))
+                .expect_err("mismatched platform provision id must fail"),
+            AdminError::Unavailable("platform provision id mismatch".into())
+        );
+    }
+
+    #[test]
     fn provision_holding_posts_private_form_and_parses_result() {
         let body = r#"{"data":{"id":"prov-1","holdingId":"h004","slug":"northstar","displayName":"Northstar","status":"active","version":2,"activatedAt":9}}"#;
         let rec = Rec::posting(200, body);
@@ -9898,11 +12766,19 @@ mod tests {
 
     #[test]
     fn commercial_preview_posts_scoped_and_parses_compare() {
-        let before = commercial_grant_json("draining");
-        let after = commercial_grant_json("active");
-        let body = format!(
-            "{{\"data\":{{\"comparison\":{{\"companyId\":\"company-1\",\"expectedRevision\":\"{TOKEN}\",\"changes\":[],\"before\":[{before}],\"after\":[{after}]}},\"review\":{{\"token\":\"review-token-1\",\"expiresAt\":900}}}}}}"
-        );
+        let before: Value =
+            serde_json::from_str(&commercial_grant_json("draining")).expect("before grant");
+        let after: Value =
+            serde_json::from_str(&commercial_grant_json("active")).expect("after grant");
+        let changes = serde_json::json!([{"expectedVersion": 2, "grant": after}]);
+        let body = serde_json::json!({
+            "data": {
+                "comparison": {"companyId": "company-1", "expectedRevision": TOKEN, "changes": changes, "before": [before], "after": [after]},
+                "request": {"companyId": "company-1", "expectedRevision": TOKEN, "idempotencyKey": "commercial-preview-1", "changes": changes},
+                "review": {"token": "review-token-1", "expiresAt": 900}
+            }
+        })
+        .to_string();
         let rec = Rec::posting(200, &body);
         let port = http(rec.clone());
         let got = run(port.preview_commercial_packages(
@@ -9930,6 +12806,58 @@ mod tests {
             calls[0].0
         );
         assert!(!calls[0].0.contains("/apply"), "{}", calls[0].0);
+    }
+
+    #[test]
+    fn commercial_preview_rejects_mismatched_echo_and_after() {
+        let before: Value =
+            serde_json::from_str(&commercial_grant_json("draining")).expect("before grant");
+        let after: Value =
+            serde_json::from_str(&commercial_grant_json("active")).expect("after grant");
+        let changes = serde_json::json!([{"expectedVersion": 2, "grant": after}]);
+        let body = |key: &str, after: &Value| {
+            serde_json::json!({
+                "data": {
+                    "comparison": {"companyId": "company-1", "expectedRevision": TOKEN, "changes": changes, "before": [before], "after": [after]},
+                    "request": {"companyId": "company-1", "expectedRevision": TOKEN, "idempotencyKey": key, "changes": changes},
+                    "review": {"token": "review-token-1", "expiresAt": 900}
+                }
+            })
+            .to_string()
+        };
+        let mismatch =
+            AdminError::Unavailable("commercial packages preview scope mismatch".into());
+        let port = http(Rec::posting(200, &body("commercial-preview-1", &after)));
+        assert!(
+            run(port.preview_commercial_packages(
+                "h001",
+                &commercial_draft(),
+                "commercial-preview-1",
+            ))
+            .is_ok()
+        );
+        let port = http(Rec::posting(200, &body("commercial-preview-x", &after)));
+        assert_eq!(
+            run(port.preview_commercial_packages(
+                "h001",
+                &commercial_draft(),
+                "commercial-preview-1",
+            ))
+            .expect_err("foreign idempotency echo"),
+            mismatch
+        );
+        let mut stale = after.clone();
+        stale["version"] = serde_json::json!(4);
+        let port = http(Rec::posting(200, &body("commercial-preview-1", &stale)));
+        assert_eq!(
+            run(port.preview_commercial_packages(
+                "h001",
+                &commercial_draft(),
+                "commercial-preview-1",
+            ))
+            .expect_err("stale after"),
+            mismatch
+        );
     }
 
     #[test]
@@ -10153,6 +13081,128 @@ mod tests {
             .is_some());
     }
 
+    struct FixedEvidenceRecord;
+
+    impl AdminPort for FixedEvidenceRecord {
+        fn get_record<'a>(
+            &'a self,
+            kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(match kind {
+                    RecordKind::AgentSession => RecordDetail::Session(Session {
+                        id: "s-1".into(),
+                        company_id: "co1".into(),
+                        user_id: "u1".into(),
+                        assignment_id: "asg1".into(),
+                        conversation_key: "conv-1".into(),
+                        generation: 2,
+                        created_at: 1730000000000,
+                        status: "active".into(),
+                        expires_at: 1730003600000,
+                        legal_hold: false,
+                        hold_reason: None,
+                        version: 3,
+                        last_used_at: 1730001000000,
+                        updated_at: 1730001000000,
+                        effective_status: "active".into(),
+                    }),
+                    _ => RecordDetail::Invocation(Invocation {
+                        id: "ai-1".into(),
+                        session_id: "s-1".into(),
+                        turn_id: "t-1".into(),
+                        company_id: "co1".into(),
+                        user_id: "u1".into(),
+                        agent_version_id: Some("v1".into()),
+                        question_digest: TOKEN.into(),
+                        sources_digest: TOKEN.into(),
+                        outcome: "succeeded".into(),
+                        input_tokens: Some(120),
+                        output_tokens: Some(45),
+                        error: None,
+                        created_at: 1730000000000,
+                    }),
+                }))
+            })
+        }
+    }
+
+    #[test]
+    fn evidence_typed_reads_reject_mismatched_id() {
+        let port = FixedEvidenceRecord;
+        assert_eq!(
+            run(port.get_invocation("ai-1"))
+                .expect("matching invocation id")
+                .map(|row| row.id),
+            Some("ai-1".to_owned())
+        );
+        assert_eq!(
+            run(port.get_invocation("ai-2"))
+                .expect_err("mismatched invocation id must fail"),
+            AdminError::Unavailable("invocation id mismatch".into())
+        );
+        assert_eq!(
+            run(port.get_session("s-1"))
+                .expect("matching session id")
+                .map(|row| row.id),
+            Some("s-1".to_owned())
+        );
+        assert_eq!(
+            run(port.get_session("s-2")).expect_err("mismatched session id must fail"),
+            AdminError::Unavailable("session id mismatch".into())
+        );
+        assert_eq!(
+            run(port.get_session("")).expect_err("empty session id must fail"),
+            AdminError::Invalid("record id is required".into())
+        );
+    }
+
+    struct FixedPoolRecord;
+
+    impl AdminPort for FixedPoolRecord {
+        fn get_record<'a>(
+            &'a self,
+            kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(match kind {
+                    RecordKind::AgentPool => Some(RecordDetail::Pool(Pool {
+                        id: "pool-1".into(),
+                        company_id: "co1".into(),
+                        name: "Pool".into(),
+                        status: "active".into(),
+                        created_by: "u1".into(),
+                        version: 1,
+                        created_at: 1,
+                        updated_at: 1,
+                    })),
+                    _ => None,
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn pool_typed_read_rejects_mismatched_id() {
+        let port = FixedPoolRecord;
+        assert_eq!(
+            run(port.get_pool("pool-1"))
+                .expect("matching pool id")
+                .map(|row| row.id),
+            Some("pool-1".to_owned())
+        );
+        assert_eq!(
+            run(port.get_pool("pool-2")).expect_err("mismatched pool id must fail"),
+            AdminError::Unavailable("pool id mismatch".into())
+        );
+        assert_eq!(
+            run(port.get_pool("")).expect_err("empty pool id must fail"),
+            AdminError::Invalid("record id is required".into())
+        );
+    }
+
     struct OrgRec {
         calls: std::sync::Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
         body: String,
@@ -10260,46 +13310,262 @@ mod tests {
     }
 
     #[test]
-    fn technology_organization_rejects_cross_company_and_stale_actor() {
-        let mismatch =
-            AdminError::Unavailable("company mismatch in technology organization".into());
-        let (port, _) = org_port(org_body("co2", "co1", "u-1"));
+    fn company_record_binds_tenant_section_and_directory_permission() {
+        let (port, _) = org_port(org_body("co1", "co1", "u-1"));
+        let mut workspace =
+            run(port.get_technology_organization()).expect("technology organization");
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let got = company_record(&workspace, &read, "co1", None).expect("default section");
+        assert_eq!(got.id, "co1");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.display_name, "Acme Co");
+        assert_eq!(got.section, CompanySection::Policies);
+        let got = company_record(&workspace, &read, "co1", Some("delivery"))
+            .expect("delivery section");
+        assert_eq!(got.section.screen_section(), "operations");
+        assert!(company_record(&workspace, &read, "co1", Some("directory")).is_ok());
+        workspace.nodes[0].display_name = "Changed".into();
+        assert_eq!(got.display_name, "Acme Co");
         assert_eq!(
-            run(port.get_technology_organization())
-                .expect_err("foreign person company must fail"),
-            mismatch
+            company_record(&workspace, &Access::none(), "co1", Some("directory"))
+                .expect_err("directory without iam.read must fail"),
+            AdminError::Forbidden
         );
-        let (port, _) = org_port(org_body("co1", "co2", "u-1"));
         assert_eq!(
-            run(port.get_technology_organization())
-                .expect_err("foreign position company must fail"),
-            mismatch
+            company_record(&workspace, &read, "co2", None)
+                .expect_err("foreign company must fail"),
+            AdminError::NotFound
         );
-        let (port, _) = org_port(org_body("co1", "co1", "u-2"));
         assert_eq!(
-            run(port.get_technology_organization())
-                .expect_err("stale actor must fail"),
-            AdminError::Unavailable("technology organization actor mismatch".into())
+            company_record(&workspace, &Access::none(), "co2", Some("directory"))
+                .expect_err("foreign company must fail before directory permission"),
+            AdminError::NotFound
         );
-        let rec = OrgRec::new(&org_body("co1", "co1", "u-1"));
-        let port = HttpAdminPort::new(
-            "http://127.0.0.1:4100",
-            "acme",
-            Vec::new(),
-            OrgRec {
-                calls: rec.calls.clone(),
-                body: org_body("co1", "co1", "u-1"),
-            },
-        )
-        .with_context_user("u-1");
         assert_eq!(
-            run(port.get_technology_organization())
-                .expect_err("missing company context must fail"),
-            AdminError::Invalid(
-                "Company context is required for technology organization.".into()
-            )
+            company_record(&workspace, &read, "co1", Some("unknown"))
+                .expect_err("unknown section must fail"),
+            AdminError::NotFound
         );
-        assert!(rec.calls().is_empty());
+        workspace.nodes[0].kind = "branch".into();
+        assert_eq!(
+            company_record(&workspace, &read, "co1", None)
+                .expect_err("non-company node must fail"),
+            AdminError::NotFound
+        );
+    }
+
+    #[test]
+    fn branch_record_binds_tenant_section_and_directory_permission() {
+        let (port, _) = org_port(org_body("co1", "co1", "u-1"));
+        let mut workspace =
+            run(port.get_technology_organization()).expect("technology organization");
+        workspace.nodes.push(TechnologyOrganizationNode {
+            id: "br1".into(),
+            kind: "branch".into(),
+            slug: "bangkok".into(),
+            display_name: "Bangkok".into(),
+            branch_id: None,
+            status: "active".into(),
+            hierarchy_revision: 2,
+        });
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let got = branch_record(&workspace, &read, "br1", None).expect("default section");
+        assert_eq!(got.id, "br1");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.slug, "bangkok");
+        assert_eq!(got.display_name, "Bangkok");
+        assert_eq!(got.status, "active");
+        assert_eq!(got.hierarchy_revision, 2);
+        assert_eq!(got.section, CompanySection::Policies);
+        let got = branch_record(&workspace, &read, "br1", Some("delivery")).expect("delivery section");
+        assert_eq!(got.section.screen_section(), "operations");
+        assert!(branch_record(&workspace, &read, "br1", Some("directory")).is_ok());
+        workspace.nodes[1].display_name = "Changed".into();
+        assert_eq!(got.display_name, "Bangkok");
+        assert_eq!(
+            branch_record(&workspace, &Access::none(), "br1", Some("directory"))
+                .expect_err("directory without iam.read must fail"),
+            AdminError::Forbidden
+        );
+        assert_eq!(
+            branch_record(&workspace, &read, "missing", None)
+                .expect_err("unknown branch must fail"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            branch_record(&workspace, &read, "", None)
+                .expect_err("empty branch id must fail"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            branch_record(&workspace, &read, "co1", None)
+                .expect_err("company node must fail as branch"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            branch_record(&workspace, &read, "br1", Some("unknown"))
+                .expect_err("unknown section must fail"),
+            AdminError::NotFound
+        );
+        workspace.nodes[1].kind = "department".into();
+        assert_eq!(
+            branch_record(&workspace, &read, "br1", None)
+                .expect_err("non-branch node must fail"),
+            AdminError::NotFound
+        );
+    }
+
+    #[test]
+    fn unassigned_record_binds_tenant_section_and_unassigned_person() {
+        let unassigned_body = || {
+            org_body("co1", "co1", "u-1").replacen("\"position_id\":\"pos-1\"", "\"position_id\":null", 1)
+        };
+        let load = |body: String| {
+            let (port, _) = org_port(body);
+            run(port.get_technology_organization()).expect("technology organization")
+        };
+        let mut workspace = load(unassigned_body());
+        let got = unassigned_record(&workspace, &Access::none(), "person-1", None)
+            .expect("default section");
+        assert_eq!(got.person.person_id, "person-1");
+        assert_eq!(got.person.company_id, "co1");
+        assert_eq!(got.person.engagement_id, "eng-1");
+        assert_eq!(got.section, CompanySection::Policies);
+        workspace.people[0].legal_name = "Changed".into();
+        assert_eq!(got.person.legal_name, "Ada Lovelace");
+        let got = unassigned_record(&workspace, &Access::none(), "person-1", Some("delivery"))
+            .expect("delivery section");
+        assert_eq!(got.section.screen_section(), "operations");
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert!(unassigned_record(&workspace, &read, "person-1", Some("directory")).is_ok());
+        assert_eq!(
+            unassigned_record(&workspace, &Access::none(), "person-1", Some("directory"))
+                .expect_err("directory without iam.read must fail"),
+            AdminError::Forbidden
+        );
+        assert_eq!(
+            unassigned_record(&workspace, &read, "person-1", Some("unknown"))
+                .expect_err("unknown section must fail"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            unassigned_record(&workspace, &read, "missing", None)
+                .expect_err("missing person must fail"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            unassigned_record(&workspace, &read, "", None)
+                .expect_err("empty person id must fail"),
+            AdminError::NotFound
+        );
+        workspace.people[0].company_id = "co2".into();
+        assert_eq!(
+            unassigned_record(&workspace, &Access::none(), "person-1", Some("directory"))
+                .expect_err("foreign company must fail before directory permission"),
+            AdminError::NotFound
+        );
+        let assigned = load(org_body("co1", "co1", "u-1"));
+        assert_eq!(
+            unassigned_record(&assigned, &read, "person-1", None)
+                .expect_err("person with active position must fail"),
+            AdminError::NotFound
+        );
+        let inactive = load(
+            unassigned_body()
+                .replacen("\"position_id\":null", "\"position_id\":\"pos-1\"", 1)
+                .replacen("\"active\":1", "\"active\":0", 1),
+        );
+        assert!(unassigned_record(&inactive, &read, "person-1", None).is_ok());
+        let ended = load(
+            unassigned_body().replacen("\"status\":\"active\"", "\"status\":\"ended\"", 1),
+        );
+        assert_eq!(
+            unassigned_record(&ended, &read, "person-1", None)
+                .expect_err("ended person must fail"),
+            AdminError::NotFound
+        );
+        let second_person = "{\"person_id\":\"person-1\",\"user_id\":\"u-1\",\"legal_name\":\"Ada Lovelace\",\"email\":null,\"engagement_id\":\"eng-2\",\"engagement_version\":1,\"person_version\":2,\"company_id\":\"co1\",\"branch_id\":null,\"department_id\":null,\"position_id\":null,\"manager_person_id\":null,\"level_id\":\"lvl-6\",\"level_number\":6,\"level_name\":\"Staff\",\"status\":\"active\",\"person_status\":\"active\",\"start_date\":\"2026-01-05\",\"end_date\":null,\"job_title\":\"Clerk\",\"issues\":[]}";
+        let two_engagements = load(
+            unassigned_body().replacen(
+                "],\"nodes\"",
+                &format!(",{}],\"nodes\"", second_person),
+                1,
+            ),
+        );
+        assert_eq!(
+            unassigned_record(&two_engagements, &read, "person-1", None)
+                .expect_err("multiple unassigned engagements must fail"),
+            AdminError::Unavailable("multiple engagements for person".into())
+        );
+    }
+
+    #[test]
+    fn person_record_binds_tenant_section_and_person() {
+        let load = |body: String| {
+            let (port, _) = org_port(body);
+            run(port.get_technology_organization()).expect("technology organization")
+        };
+        let mut workspace = load(org_body("co1", "co1", "u-1"));
+        let got = person_record(&workspace, &Access::none(), "person-1", None)
+            .expect("default section");
+        assert_eq!(got.person.person_id, "person-1");
+        assert_eq!(got.person.company_id, "co1");
+        assert_eq!(got.person.engagement_id, "eng-1");
+        assert_eq!(got.section, CompanySection::Policies);
+        workspace.people[0].legal_name = "Changed".into();
+        assert_eq!(got.person.legal_name, "Ada Lovelace");
+        let got = person_record(&workspace, &Access::none(), "person-1", Some("delivery"))
+            .expect("delivery section");
+        assert_eq!(got.section.screen_section(), "operations");
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert!(person_record(&workspace, &read, "person-1", Some("directory")).is_ok());
+        assert_eq!(
+            person_record(&workspace, &Access::none(), "person-1", Some("directory"))
+                .expect_err("directory without iam.read must fail"),
+            AdminError::Forbidden
+        );
+        assert_eq!(
+            person_record(&workspace, &read, "person-1", Some("unknown"))
+                .expect_err("unknown section must fail"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            person_record(&workspace, &read, "missing", None)
+                .expect_err("missing person must fail"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            person_record(&workspace, &read, "", None)
+                .expect_err("empty person id must fail"),
+            AdminError::NotFound
+        );
+        workspace.people[0].company_id = "co2".into();
+        assert_eq!(
+            person_record(&workspace, &Access::none(), "person-1", Some("directory"))
+                .expect_err("foreign company must fail before directory permission"),
+            AdminError::NotFound
+        );
+        let mut two_engagements = load(org_body("co1", "co1", "u-1"));
+        let mut second = two_engagements.people[0].clone();
+        second.engagement_id = "eng-2".into();
+        two_engagements.people.push(second);
+        assert_eq!(
+            person_record(&two_engagements, &read, "person-1", None)
+                .expect_err("multiple engagements must fail"),
+            AdminError::Unavailable("multiple engagements for person".into())
+        );
     }
 
     #[test]
@@ -10343,6 +13609,177 @@ mod tests {
         );
     }
 
+    fn index_iam_workspace(scope_kind: &str) -> IamWorkspace {
+        let assignment = |id: &str, company_id: &str| IamAssignment {
+            id: id.into(),
+            user_id: "u1".into(),
+            role: "employee".into(),
+            company_id: company_id.into(),
+            branch_id: None,
+            valid_from: 0,
+            valid_until: 1,
+            revoked_at: None,
+            version: 1,
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+            source: "manual".into(),
+            active: true,
+        };
+        IamWorkspace {
+            assignments: vec![assignment("a1", "co1"), assignment("a2", "co1")],
+            roles: vec![IamRole {
+                id: "employee".into(),
+                name: "Employee".into(),
+                status: "active".into(),
+                revision: 1,
+            }],
+            groups: Vec::new(),
+            evaluated_at: 0,
+            current_assignment_id: "a1".into(),
+            current_user_id: "u1".into(),
+            scope_kind: scope_kind.into(),
+            scope_node_id: None,
+        }
+    }
+
+    #[test]
+    fn directory_index_record_binds_tenant_and_directory_permission() {
+        let mut workspace = index_iam_workspace("holding");
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let got = directory_index_record(&workspace, &read).expect("directory index");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.scope_kind, "holding");
+        assert_eq!(got.sections, DirectorySection::all().to_vec());
+        assert_eq!(got.assignment_ids, vec!["a1".to_owned(), "a2".to_owned()]);
+        assert_eq!(got.role_ids, vec!["employee".to_owned()]);
+        workspace.assignments[0].id = "changed".into();
+        assert_eq!(got.assignment_ids, vec!["a1".to_owned(), "a2".to_owned()]);
+        let mut branched = index_iam_workspace("holding");
+        assert_eq!(
+            directory_index_record(&branched, &Access::none()).expect_err("no iam.read"),
+            AdminError::Forbidden
+        );
+        branched.scope_kind = "branch".into();
+        assert_eq!(
+            directory_index_record(&branched, &read).expect_err("branch scope"),
+            AdminError::Forbidden
+        );
+        let mut mixed = index_iam_workspace("holding");
+        mixed.assignments[1].company_id = "co2".into();
+        assert_eq!(
+            directory_index_record(&mixed, &Access::none()).expect_err("mixed tenant"),
+            AdminError::Unavailable("company mismatch in iam assignment workspace".into())
+        );
+        let mut empty = index_iam_workspace("holding");
+        empty.assignments.clear();
+        assert_eq!(
+            directory_index_record(&empty, &read).expect_err("empty workspace"),
+            AdminError::Unavailable("company mismatch in iam assignment workspace".into())
+        );
+        for section in DirectorySection::all() {
+            assert_eq!(DirectorySection::parse(section.as_str()), Some(section));
+        }
+        assert_eq!(DirectorySection::parse("unknown"), None);
+    }
+
+    #[test]
+    fn resources_index_record_binds_tenant_and_read_permission() {
+        let mut workspace = index_iam_workspace("holding");
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let got = resources_index_record(&workspace, &read).expect("resources index");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.scope_kind, "holding");
+        assert_eq!(got.sections, ResourcesSection::all().to_vec());
+        assert_eq!(got.assignment_ids, vec!["a1".to_owned(), "a2".to_owned()]);
+        assert_eq!(got.role_ids, vec!["employee".to_owned()]);
+        workspace.assignments[0].id = "changed".into();
+        assert_eq!(got.assignment_ids, vec!["a1".to_owned(), "a2".to_owned()]);
+        assert_eq!(
+            resources_index_record(&workspace, &Access::none()).expect_err("no iam.read"),
+            AdminError::Forbidden
+        );
+        let branched = index_iam_workspace("branch");
+        assert!(resources_index_record(&branched, &read).is_ok());
+        let mut mixed = index_iam_workspace("holding");
+        mixed.assignments[1].company_id = "co2".into();
+        assert_eq!(
+            resources_index_record(&mixed, &Access::none()).expect_err("mixed tenant"),
+            AdminError::Unavailable("company mismatch in iam assignment workspace".into())
+        );
+        for section in ResourcesSection::all() {
+            assert_eq!(ResourcesSection::parse(section.as_str()), Some(section));
+        }
+        assert_eq!(ResourcesSection::parse("unknown"), None);
+    }
+
+    #[test]
+    fn technology_organization_rejects_cross_company_and_stale_actor() {
+        let mismatch =
+            AdminError::Unavailable("company mismatch in technology organization".into());
+        let (port, _) = org_port(org_body("co2", "co1", "u-1"));
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("foreign person company must fail"),
+            mismatch
+        );
+        let (port, _) = org_port(org_body("co1", "co2", "u-1"));
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("foreign position company must fail"),
+            mismatch
+        );
+        let (port, _) = org_port(org_body("co1", "co1", "u-2"));
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("stale actor must fail"),
+            AdminError::Unavailable("technology organization actor mismatch".into())
+        );
+        let rec = OrgRec::new(&org_body("co1", "co1", "u-1"));
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            OrgRec {
+                calls: rec.calls.clone(),
+                body: org_body("co1", "co1", "u-1"),
+            },
+        )
+        .with_context_user("u-1");
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("missing company context must fail"),
+            AdminError::Invalid(
+                "Company context is required for technology organization.".into()
+            )
+        );
+        assert!(rec.calls().is_empty());
+        let rec = OrgRec::new(&org_body("co1", "co1", "u-1"));
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            OrgRec {
+                calls: rec.calls.clone(),
+                body: org_body("co1", "co1", "u-1"),
+            },
+        )
+        .with_context(record_ctx());
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("missing actor context must fail"),
+            AdminError::Invalid(
+                "Authenticated user context is required for technology organization.".into()
+            )
+        );
+        assert!(rec.calls().is_empty());
+    }
+
     #[test]
     fn technology_organization_allows_multiple_engagements_per_person() {
         let second_person = |engagement_id: &str| {
@@ -10373,6 +13810,141 @@ mod tests {
             run(port.get_technology_organization())
                 .expect_err("duplicate engagement must fail"),
             AdminError::Unavailable("malformed technology organization".into())
+        );
+    }
+
+    #[test]
+    fn technology_organization_person_read_matches_exact_person_id() {
+        let (port, rec) = org_port(org_body("co1", "co1", "u-1"));
+        let got = run(port.get_person("person-1")).expect("person record");
+        let got = got.expect("person-1 must exist");
+        assert_eq!(got.person_id, "person-1");
+        assert_eq!(got.engagement_id, "eng-1");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.legal_name, "Ada Lovelace");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/people/access"
+        );
+        let (port, _) = org_port(org_body("co1", "co1", "u-1"));
+        assert_eq!(
+            run(port.get_person("missing")).expect("missing person"),
+            None
+        );
+        let (port, _) = org_port(org_body("co1", "co1", "u-1"));
+        assert_eq!(
+            run(port.get_person("person-1 ")).expect("inexact person id"),
+            None
+        );
+        let (port, _) = org_port(org_body("co1", "co1", "u-1"));
+        assert_eq!(
+            run(port.get_record(RecordKind::Person, "person-1")).expect("person detail"),
+            Some(RecordDetail::Person(TechnologyOrganizationPerson {
+                person_id: "person-1".into(),
+                user_id: Some("u-1".into()),
+                legal_name: "Ada Lovelace".into(),
+                email: None,
+                engagement_id: "eng-1".into(),
+                engagement_version: 1,
+                person_version: 2,
+                company_id: "co1".into(),
+                branch_id: None,
+                department_id: None,
+                position_id: Some("pos-1".into()),
+                manager_person_id: None,
+                level_id: Some("lvl-6".into()),
+                level_number: Some(6),
+                level_name: Some("Staff".into()),
+                status: "active".into(),
+                person_status: "active".into(),
+                start_date: "2026-01-05".into(),
+                end_date: None,
+                job_title: "Clerk".into(),
+                issues: Vec::new(),
+            }))
+        );
+    }
+
+    #[test]
+    fn technology_organization_person_read_rejects_multiple_engagements() {
+        let second_person = "{\"person_id\":\"person-1\",\"user_id\":\"u-1\",\"legal_name\":\"Ada Lovelace\",\"email\":null,\"engagement_id\":\"eng-2\",\"engagement_version\":1,\"person_version\":2,\"company_id\":\"co1\",\"branch_id\":null,\"department_id\":null,\"position_id\":\"pos-1\",\"manager_person_id\":null,\"level_id\":\"lvl-6\",\"level_number\":6,\"level_name\":\"Staff\",\"status\":\"ended\",\"person_status\":\"active\",\"start_date\":\"2025-01-05\",\"end_date\":\"2025-12-31\",\"job_title\":\"Clerk\",\"issues\":[]}";
+        let two_engagements = org_body("co1", "co1", "u-1").replacen(
+            "],\"nodes\"",
+            &format!(",{}],\"nodes\"", second_person),
+            1,
+        );
+        let (port, _) = org_port(two_engagements);
+        assert_eq!(
+            run(port.get_person("person-1"))
+                .expect_err("multiple engagements for person must fail"),
+            AdminError::Unavailable("multiple engagements for person".into())
+        );
+        let (port, _) = org_port(org_body("co1", "co1", "u-1").replacen(
+            "],\"nodes\"",
+            &format!(",{}],\"nodes\"", second_person),
+            1,
+        ));
+        assert_eq!(
+            run(port.get_record(RecordKind::Person, "person-1"))
+                .expect_err("multiple engagements for person must fail"),
+            AdminError::Unavailable("multiple engagements for person".into())
+        );
+    }
+
+    #[test]
+    fn technology_organization_person_read_rejects_foreign_company() {
+        let (port, _) = org_port(org_body("co2", "co1", "u-1"));
+        assert_eq!(
+            run(port.get_person("person-1"))
+                .expect_err("foreign person company must fail"),
+            AdminError::Unavailable("company mismatch in technology organization".into())
+        );
+    }
+
+    struct WrongPerson;
+
+    impl AdminPort for WrongPerson {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(RecordDetail::Person(TechnologyOrganizationPerson {
+                    person_id: "person-2".into(),
+                    user_id: Some("u-1".into()),
+                    legal_name: "Ada Lovelace".into(),
+                    email: None,
+                    engagement_id: "eng-1".into(),
+                    engagement_version: 1,
+                    person_version: 2,
+                    company_id: "co1".into(),
+                    branch_id: None,
+                    department_id: None,
+                    position_id: Some("pos-1".into()),
+                    manager_person_id: None,
+                    level_id: Some("lvl-6".into()),
+                    level_number: Some(6),
+                    level_name: Some("Staff".into()),
+                    status: "active".into(),
+                    person_status: "active".into(),
+                    start_date: "2026-01-05".into(),
+                    end_date: None,
+                    job_title: "Clerk".into(),
+                    issues: Vec::new(),
+                })))
+            })
+        }
+    }
+
+    #[test]
+    fn person_read_rejects_mismatched_id() {
+        let port = WrongPerson;
+        assert_eq!(
+            run(port.get_person("person-1")).expect_err("mismatched person id must fail"),
+            AdminError::Unavailable("person id mismatch".into())
         );
     }
 
@@ -10434,6 +14006,2706 @@ mod tests {
             run(extra.get_technology_workspace())
                 .expect_err("extra top-level key must fail"),
             AdminError::Unavailable("malformed technology workspace".into())
+        );
+    }
+
+    fn dir_work_body(status: &str, job_id: &str) -> String {
+        format!(
+            "{{\"data\":{{\"cases\":[],\"connections\":[{{\"id\":\"conn-1\"}}],\"jobs\":[{{\"id\":\"{job_id}\",\"connection_id\":\"conn-1\",\"status\":\"{status}\",\"version\":2,\"definition\":{{\"action\":{{\"kind\":\"account.create\"}},\"reason\":\"needs access\"}},\"last_error\":\"FRESH_MFA_REQUIRED\",\"result\":null,\"review_id\":null,\"created_at\":950,\"approval_mode\":\"direct\",\"steps\":[{{\"index\":0,\"status\":\"completed\"}}]}}],\"canApply\":true,\"canManage\":true,\"canReview\":false}},\"context\":{{}}}}"
+        )
+    }
+
+    #[test]
+    fn directory_work_read_validates_jobs_and_flags() {
+        let rec = GetRec::new(200, &dir_work_body("blocked", "op-1"));
+        let port = http_get(rec.clone()).with_context(usage_ctx());
+        let got = run(port.get_directory_work()).expect("directory work");
+        assert_eq!(got.jobs.len(), 1);
+        assert_eq!(got.jobs[0].id, "op-1");
+        assert_eq!(got.jobs[0].connection_id, "conn-1");
+        assert_eq!(got.jobs[0].action_kind, "account.create");
+        assert_eq!(got.jobs[0].reason, "needs access");
+        assert_eq!(got.jobs[0].steps.len(), 1);
+        assert_eq!(got.jobs[0].steps[0].index, 0);
+        assert!(got.jobs[0].resumable(got.can_apply));
+        assert!(got.jobs[0].cancellable(got.can_manage));
+        assert!(got.can_apply && got.can_manage && !got.can_review);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/iam/directory-operations"
+        );
+        let bare = http_get(GetRec::new(200, &dir_work_body("blocked", "op-1")));
+        assert_eq!(
+            run(bare.get_directory_work())
+                .expect_err("missing company context must fail"),
+            AdminError::Invalid("Company context is required for directory work.".into())
+        );
+        let bad_status = http_get(GetRec::new(200, &dir_work_body("weird", "op-1")))
+            .with_context(usage_ctx());
+        assert_eq!(
+            run(bad_status.get_directory_work())
+                .expect_err("unknown job status must fail"),
+            AdminError::Unavailable("malformed directory work job".into())
+        );
+        let dup_job = format!(
+            "{{\"data\":{{\"cases\":[],\"connections\":[],\"jobs\":[{{\"id\":\"op-1\",\"connection_id\":\"conn-1\",\"status\":\"queued\",\"version\":1,\"definition\":{{\"action\":{{\"kind\":\"ou.create\"}},\"reason\":\"\"}},\"last_error\":null,\"result\":null,\"review_id\":null,\"created_at\":1,\"approval_mode\":\"direct\",\"steps\":[]}},{{\"id\":\"op-1\",\"connection_id\":\"conn-1\",\"status\":\"queued\",\"version\":1,\"definition\":{{\"action\":{{\"kind\":\"ou.create\"}},\"reason\":\"\"}},\"last_error\":null,\"result\":null,\"review_id\":null,\"created_at\":1,\"approval_mode\":\"direct\",\"steps\":[]}}],\"canApply\":false,\"canManage\":false,\"canReview\":false}},\"context\":{{}}}}"
+        );
+        let dup = http_get(GetRec::new(200, &dup_job)).with_context(usage_ctx());
+        assert_eq!(
+            run(dup.get_directory_work())
+                .expect_err("duplicate job id must fail"),
+            AdminError::Unavailable("malformed directory work".into())
+        );
+    }
+
+    #[test]
+    fn iam_assignment_record_reads_workspace_at_native_limit() {
+        fn row(id: String) -> Value {
+            serde_json::json!({
+                "id": id,
+                "user_id": "u1",
+                "role": "employee",
+                "company_id": "co1",
+                "modules_json": "[]",
+                "branch_id": null,
+                "valid_from": 0,
+                "valid_until": 1,
+                "revoked_at": null,
+                "version": 1,
+                "scope_kind": "holding",
+                "scope_node_id": null,
+                "source": "manual",
+                "active": true,
+                "parent_id": null,
+                "source_id": null,
+                "identity_status": null,
+                "login_policy": null,
+                "person_id": null,
+                "connection_id": null,
+                "mapping_connection_id": null,
+                "group_name": null,
+                "identity_version": null,
+                "observed_at": null,
+                "directory_enabled": null
+            })
+        }
+        let data = |rows: Vec<Value>| {
+            serde_json::json!({
+                "assignments": rows,
+                "roles": [],
+                "evaluatedAt": 0,
+                "currentAssignmentId": "a0",
+                "currentUserId": "u1",
+                "scopeKind": "holding",
+                "scopeNodeId": null
+            })
+        };
+        let mut rows: Vec<Value> = (0..=IAM_LIMIT).map(|n| row(format!("a{n}"))).collect();
+        assert_eq!(
+            iam_workspace_of(&data(rows.clone()), Some("co1"), None, None)
+                .map(|workspace| workspace.assignments.len()),
+            Ok(IAM_LIMIT + 1)
+        );
+        rows.push(row("extra".to_owned()));
+        assert!(iam_workspace_of(&data(rows), Some("co1"), None, None).is_err());
+    }
+
+    #[test]
+    fn iam_record_binds_tenant_section_and_permission() {
+        fn assignment(id: &str, user_id: &str, company_id: &str) -> IamAssignment {
+            IamAssignment {
+                id: id.into(),
+                user_id: user_id.into(),
+                role: "employee".into(),
+                company_id: company_id.into(),
+                branch_id: None,
+                valid_from: 0,
+                valid_until: 1,
+                revoked_at: None,
+                version: 1,
+                scope_kind: "holding".into(),
+                scope_node_id: None,
+                source: "manual".into(),
+                active: true,
+            }
+        }
+        let workspace = IamWorkspace {
+            assignments: vec![
+                assignment("a1", "u1", "co1"),
+                assignment("a2", "u2", "co1"),
+            ],
+            roles: vec![IamRole {
+                id: "employee".into(),
+                name: "Employee".into(),
+                status: "active".into(),
+                revision: 1,
+            }],
+            groups: vec![IamGroup {
+                id: "conn-1:ext-9".into(),
+                connection_id: "conn-1".into(),
+                external_id: "ext-9".into(),
+                name: "Ops".into(),
+                company_id: "co1".into(),
+            }],
+            evaluated_at: 0,
+            current_assignment_id: "a1".into(),
+            current_user_id: "u1".into(),
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+        };
+        let read = Access {
+            iam_read: true,
+            manage_erpx_access: true,
+            ..Access::none()
+        };
+        let got = iam_record(&workspace, &read, None).expect("default section");
+        assert_eq!(got.section, IamRoute::Overview);
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.assignment_ids, vec!["a1".to_owned(), "a2".to_owned()]);
+        assert_eq!(got.group_ids, vec!["conn-1:ext-9".to_owned()]);
+        assert_eq!(
+            iam_record(&workspace, &Access::none(), Some("users")),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            iam_record(&workspace, &read, Some("my-access")),
+            Err(AdminError::Forbidden)
+        );
+        let me = Access {
+            iam_self: true,
+            manage_erpx_access: true,
+            ..Access::none()
+        };
+        let got = iam_record(&workspace, &me, Some("my-access")).expect("my access");
+        assert_eq!(got.section, IamRoute::MyAccess);
+        assert_eq!(got.assignment_ids, vec!["a1".to_owned()]);
+        assert_eq!(
+            iam_record(&workspace, &me, Some("matrix")),
+            Err(AdminError::Forbidden)
+        );
+        for (section, route) in [
+            ("roles", IamRoute::Roles),
+            ("groups", IamRoute::Groups),
+            ("connections", IamRoute::Connections),
+        ] {
+            let got = iam_record(&workspace, &read, Some(section)).expect("iam section");
+            assert_eq!(got.section, route);
+            assert_eq!(got.company_id, "co1");
+            assert_eq!(route.as_str(), section);
+            assert_eq!(
+                iam_record(&workspace, &me, Some(section)),
+                Err(AdminError::Forbidden)
+            );
+            assert_eq!(
+                iam_record(
+                    &workspace,
+                    &Access {
+                        iam_read: true,
+                        ..Access::none()
+                    },
+                    Some(section),
+                ),
+                Err(AdminError::Forbidden)
+            );
+        }
+        assert_eq!(
+            iam_record(&workspace, &read, Some("unknown")),
+            Err(AdminError::NotFound)
+        );
+        let mut mixed = workspace.clone();
+        mixed.assignments.push(assignment("a3", "u3", "co2"));
+        assert_eq!(
+            iam_record(&mixed, &read, Some("overview")),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam assignment workspace".into()
+            ))
+        );
+        let mut empty = workspace.clone();
+        empty.assignments.clear();
+        assert_eq!(
+            iam_record(&empty, &read, Some("overview")),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam assignment workspace".into()
+            ))
+        );
+        let mut blank = workspace.clone();
+        blank.assignments = vec![assignment("a9", "u9", "")];
+        assert_eq!(
+            iam_record(&blank, &read, Some("roles")),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam assignment workspace".into()
+            ))
+        );
+        let mut group_mixed = workspace.clone();
+        group_mixed.groups[0].company_id = "co2".into();
+        assert_eq!(
+            iam_record(&group_mixed, &read, Some("overview")),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam group workspace".into()
+            ))
+        );
+        let mut group_blank = workspace.clone();
+        group_blank.groups[0].id.clear();
+        assert_eq!(
+            iam_record(&group_blank, &read, Some("overview")),
+            Err(AdminError::Unavailable(
+                "malformed iam group workspace".into()
+            ))
+        );
+        let mut group_dup = workspace.clone();
+        group_dup.groups.push(group_dup.groups[0].clone());
+        assert_eq!(
+            iam_record(&group_dup, &read, Some("overview")),
+            Err(AdminError::Unavailable(
+                "malformed iam group workspace".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn billing_record_binds_tenant_and_permission() {
+        let workspace = BillingWorkspace {
+            now: 0,
+            account: Some(BillingAccount {
+                holding_id: "h1".into(),
+                version: 3,
+                customer_id: None,
+                payment_mode: "card".into(),
+                consent_at: None,
+                setup_state: None,
+                card_present: false,
+            }),
+            enrollment: None,
+            plans: vec![BillingPlan {
+                id: "standard".into(),
+                revision: 1,
+                name: "Standard".into(),
+                support_satang: 0,
+                effective_month: "2026-06".into(),
+            }],
+            periods: vec![BillingPeriod {
+                id: "p1".into(),
+                month: "2026-06".into(),
+                start_at: 0,
+                end_at: 1,
+                plan_id: "standard".into(),
+                plan_revision: 1,
+                support_satang: 0,
+                costs_complete: false,
+                closed_at: None,
+            }],
+            costs: vec![BillingCost {
+                id: "c1".into(),
+                period_id: "p1".into(),
+                category: "hosting".into(),
+                amount_satang: 100,
+                service_start: 0,
+                service_end: 1,
+                note: "".into(),
+                simulated: false,
+                evidence_id: None,
+                invoice_id: None,
+                original_invoice_id: None,
+            }],
+            invoices: vec![BillingInvoice {
+                id: "i1".into(),
+                period_id: "p1".into(),
+                kind: "invoice".into(),
+                status: "open".into(),
+                total_satang: 100,
+                line_count: 1,
+                stripe_id: None,
+                has_hosted_url: false,
+                has_pdf_url: false,
+                due_at: None,
+                payment_state: None,
+                created_at: 0,
+                original_invoice_id: None,
+            }],
+            audit: Vec::new(),
+            jobs: Vec::new(),
+            legacy: None,
+            can_manage: false,
+        };
+        let auditor = Access {
+            manage_erpx_access: true,
+            role: Some("platform_auditor".into()),
+            ..Access::none()
+        };
+        let got = billing_record(&workspace, &auditor, "h1").expect("billing record");
+        assert_eq!(got.holding_id, "h1");
+        assert!(!got.can_manage);
+        assert_eq!(got.account_version, Some(3));
+        assert_eq!(got.plan_ids, vec!["standard".to_owned()]);
+        assert_eq!(got.period_ids, vec!["p1".to_owned()]);
+        assert_eq!(got.cost_ids, vec!["c1".to_owned()]);
+        assert_eq!(got.invoice_ids, vec!["i1".to_owned()]);
+        assert_eq!(
+            billing_record(&workspace, &Access::none(), "h1"),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_record(
+                &workspace,
+                &Access {
+                    manage_erpx_access: true,
+                    ..Access::none()
+                },
+                "h1",
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_record(
+                &workspace,
+                &Access {
+                    role: Some("platform_admin".into()),
+                    ..Access::none()
+                },
+                "h1",
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_record(&workspace, &auditor, ""),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_record(&workspace, &auditor, "h2"),
+            Err(AdminError::Unavailable(
+                "billing workspace holding mismatch".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn billing_line_record_binds_tenant_and_permission() {
+        let workspace = BillingWorkspace {
+            now: 0,
+            account: Some(BillingAccount {
+                holding_id: "h1".into(),
+                version: 3,
+                customer_id: None,
+                payment_mode: "card".into(),
+                consent_at: None,
+                setup_state: None,
+                card_present: false,
+            }),
+            enrollment: None,
+            plans: Vec::new(),
+            periods: Vec::new(),
+            costs: Vec::new(),
+            invoices: vec![BillingInvoice {
+                id: "i1".into(),
+                period_id: "p1".into(),
+                kind: "invoice".into(),
+                status: "open".into(),
+                total_satang: 100,
+                line_count: 1,
+                stripe_id: None,
+                has_hosted_url: false,
+                has_pdf_url: false,
+                due_at: None,
+                payment_state: None,
+                created_at: 0,
+                original_invoice_id: None,
+            }],
+            audit: Vec::new(),
+            jobs: Vec::new(),
+            legacy: None,
+            can_manage: false,
+        };
+        let line = BillingLine {
+            id: "i1:0".into(),
+            invoice_id: "i1".into(),
+            description: "November hosting".into(),
+            amount_satang: 100,
+            service_start: 0,
+            service_end: 1,
+            cost_id: None,
+            simulated: false,
+        };
+        let auditor = Access {
+            manage_erpx_access: true,
+            role: Some("platform_auditor".into()),
+            ..Access::none()
+        };
+        let got = billing_line_record(&workspace, &auditor, "h1", &line, "overview")
+            .expect("billing line record");
+        assert_eq!(got.line, line);
+        assert_eq!(got.holding_id, "h1");
+        assert!(!got.can_manage);
+        assert_eq!(
+            billing_line_record(&workspace, &auditor, "h1", &line, "detail"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_line_record(&workspace, &Access::none(), "h1", &line, "overview"),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_line_record(&workspace, &auditor, "h2", &line, "overview"),
+            Err(AdminError::Unavailable(
+                "billing workspace holding mismatch".into()
+            ))
+        );
+        let foreign = BillingLine {
+            id: "i9:0".into(),
+            invoice_id: "i9".into(),
+            ..line.clone()
+        };
+        assert_eq!(
+            billing_line_record(&workspace, &auditor, "h1", &foreign, "overview"),
+            Err(AdminError::NotFound)
+        );
+        let malformed = BillingLine {
+            id: "other:0".into(),
+            ..line.clone()
+        };
+        assert_eq!(
+            billing_line_record(&workspace, &auditor, "h1", &malformed, "overview"),
+            Err(AdminError::Unavailable(
+                "malformed billing line row".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn usage_record_binds_month_and_permission() {
+        fn item(id: &str, holding_id: &str, period: &str) -> UsageItem {
+            UsageItem {
+                id: id.into(),
+                holding_id: holding_id.into(),
+                company_id: "co1".into(),
+                company_name: "Company".into(),
+                branch_id: None,
+                branch_name: None,
+                kind: "ai".into(),
+                quantity: 1,
+                unit: "unit".into(),
+                period: period.into(),
+                source: "metered".into(),
+                pricing_status: "priced".into(),
+                funding_source: "platform".into(),
+                input_tokens: 0,
+                output_tokens: 0,
+                average_daily_bytes: 0,
+                request_status: None,
+                gateway_status: None,
+                provider: None,
+                cost_status: "pending".into(),
+                verified_cost_satang: None,
+                cost_evidence_key: None,
+                cost_reconciled_at: None,
+            }
+        }
+        fn group(id: &str, holding_id: &str, period: &str) -> UsageGroup {
+            UsageGroup {
+                id: id.into(),
+                name: id.into(),
+                period: period.into(),
+                holding_id: holding_id.into(),
+                company_id: None,
+                branch_id: None,
+                unassigned: false,
+            }
+        }
+        let report = UsageReport {
+            items: vec![
+                item("i1", "h1", "2026-06"),
+                item("i2", "h2", "2026-06"),
+            ],
+            groups: vec![group("h1", "h1", "2026-06"), group("h2", "h2", "2026-06")],
+        };
+        let auditor = Access {
+            manage_erpx_access: true,
+            role: Some("platform_auditor".into()),
+            ..Access::none()
+        };
+        let got = usage_record(&report, &auditor, "2026-06", None).expect("usage record");
+        assert_eq!(got.month, "2026-06");
+        assert_eq!(got.holding_id, None);
+        assert_eq!(got.item_ids, vec!["i1".to_owned(), "i2".to_owned()]);
+        assert_eq!(got.group_ids, vec!["h1".to_owned(), "h2".to_owned()]);
+        let got = usage_record(&report, &auditor, "2026-06", Some("h1")).expect("holding filter");
+        assert_eq!(got.holding_id, Some("h1".to_owned()));
+        assert_eq!(got.item_ids, vec!["i1".to_owned()]);
+        assert_eq!(got.group_ids, vec!["h1".to_owned()]);
+        assert_eq!(
+            usage_record(&report, &Access::none(), "2026-06", None),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            usage_record(
+                &report,
+                &Access {
+                    manage_erpx_access: true,
+                    ..Access::none()
+                },
+                "2026-06",
+                None,
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            usage_record(
+                &report,
+                &Access {
+                    role: Some("platform_admin".into()),
+                    ..Access::none()
+                },
+                "2026-06",
+                None,
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            usage_record(&report, &auditor, "2026-13", None),
+            Err(AdminError::Invalid(
+                "Use a UTC month as YYYY-MM.".into()
+            ))
+        );
+        let mut mixed = UsageReport {
+            items: vec![item("i1", "h1", "2026-05")],
+            groups: Vec::new(),
+        };
+        assert_eq!(
+            usage_record(&mixed, &auditor, "2026-06", None),
+            Err(AdminError::Unavailable(
+                "usage report month mismatch".into()
+            ))
+        );
+        mixed.items.clear();
+        mixed.groups = vec![group("h1", "h1", "2026-05")];
+        assert_eq!(
+            usage_record(&mixed, &auditor, "2026-06", None),
+            Err(AdminError::Unavailable(
+                "usage report month mismatch".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn iam_assignment_record_binds_tenant_section_and_permission() {
+        fn assignment(id: &str, company_id: &str) -> IamAssignment {
+            IamAssignment {
+                id: id.into(),
+                user_id: "u1".into(),
+                role: "employee".into(),
+                company_id: company_id.into(),
+                branch_id: None,
+                valid_from: 0,
+                valid_until: 1,
+                revoked_at: None,
+                version: 1,
+                scope_kind: "holding".into(),
+                scope_node_id: None,
+                source: "manual".into(),
+                active: true,
+            }
+        }
+        let workspace = IamWorkspace {
+            assignments: vec![assignment("a1", "co1"), assignment("a2", "co1")],
+            roles: Vec::new(),
+            groups: Vec::new(),
+            evaluated_at: 0,
+            current_assignment_id: "a1".into(),
+            current_user_id: "u1".into(),
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+        };
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let got = iam_assignment_record(&workspace, &read, "a1", "overview")
+            .expect("permitted overview record");
+        assert_eq!(got.assignment.id, "a1");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(
+            iam_assignment_record(&workspace, &Access::none(), "a1", "overview"),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            iam_assignment_record(
+                &workspace,
+                &Access {
+                    manage_erpx_access: true,
+                    ..Access::none()
+                },
+                "a1",
+                "overview",
+            ),
+            Err(AdminError::Forbidden)
+        );
+        for section in ["history", "", "Overview"] {
+            assert_eq!(
+                iam_assignment_record(&workspace, &read, "a1", section),
+                Err(AdminError::NotFound)
+            );
+        }
+        assert_eq!(
+            iam_assignment_record(&workspace, &read, "gone", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            iam_assignment_record(&workspace, &read, "", "overview"),
+            Err(AdminError::NotFound)
+        );
+        let mut mixed = workspace.clone();
+        mixed.assignments.push(assignment("a3", "co2"));
+        assert_eq!(
+            iam_assignment_record(&mixed, &read, "a1", "overview"),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam assignment workspace".into()
+            ))
+        );
+        let mut blank = workspace.clone();
+        blank.assignments = vec![assignment("a9", "")];
+        assert_eq!(
+            iam_assignment_record(&blank, &read, "a9", "overview"),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam assignment workspace".into()
+            ))
+        );
+        assert_eq!(
+            run(FixedIamAssignment.get_iam_assignment("")),
+            Err(AdminError::Invalid("record id is required".into()))
+        );
+    }
+
+    #[test]
+    fn iam_group_record_binds_tenant_section_and_permission() {
+        fn group(id: &str, company_id: &str) -> IamGroup {
+            let (connection_id, external_id) = id.split_once(':').unwrap();
+            IamGroup {
+                id: id.into(),
+                connection_id: connection_id.into(),
+                external_id: external_id.into(),
+                name: "Ops".into(),
+                company_id: company_id.into(),
+            }
+        }
+        let groups = vec![group("conn-1:ext-9", "co1"), group("conn-1:ext-2", "co1")];
+        let manage = Access {
+            iam_manage: true,
+            ..Access::none()
+        };
+        let got = iam_group_record(&groups, &manage, "holding", None, "conn-1:ext-9", "overview")
+            .expect("permitted overview record");
+        assert_eq!(got.group.id, "conn-1:ext-9");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(
+            iam_group_record(&groups, &Access::none(), "holding", None, "conn-1:ext-9", "overview"),
+            Err(AdminError::Forbidden)
+        );
+        let directory = Access {
+            directory_manage: true,
+            ..Access::none()
+        };
+        assert!(
+            iam_group_record(&groups, &directory, "holding", None, "conn-1:ext-9", "overview")
+                .is_ok()
+        );
+        assert_eq!(
+            iam_group_record(&groups, &directory, "branch", None, "conn-1:ext-9", "overview"),
+            Err(AdminError::Forbidden)
+        );
+        for section in ["history", "", "Overview"] {
+            assert_eq!(
+                iam_group_record(&groups, &manage, "holding", None, "conn-1:ext-9", section),
+                Err(AdminError::NotFound)
+            );
+        }
+        assert_eq!(
+            iam_group_record(&groups, &manage, "holding", None, "gone", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            iam_group_record(&groups, &manage, "holding", None, "", "overview"),
+            Err(AdminError::NotFound)
+        );
+        let mut mixed = groups.clone();
+        mixed.push(group("conn-2:ext-1", "co2"));
+        assert_eq!(
+            iam_group_record(&mixed, &manage, "holding", None, "conn-1:ext-9", "overview"),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam group workspace".into()
+            ))
+        );
+        let blank = vec![group("conn-1:ext-9", "")];
+        assert_eq!(
+            iam_group_record(&blank, &manage, "holding", None, "conn-1:ext-9", "overview"),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam group workspace".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn iam_group_read_binds_tenant_and_rejects_mismatch() {
+        const BODY: &str = r#"{"data":{"companyId":"co1","groups":[{"connection_id":"conn-1","external_id":"ext-9","name":"Ops"}]},"context":{}}"#;
+        let port = http_get(GetRec::new(200, BODY)).with_context(usage_ctx());
+        let got = run(port.get_iam_group("conn-1:ext-9")).expect("permitted group read");
+        assert_eq!(got.map(|row| (row.id, row.company_id)), Some(("conn-1:ext-9".to_owned(), "co1".to_owned())));
+        assert_eq!(run(port.get_iam_group("conn-1:gone")), Ok(None));
+        assert_eq!(
+            run(port.get_iam_group("")),
+            Err(AdminError::Invalid("record id is required".into()))
+        );
+        let foreign = BODY.replace("\"companyId\":\"co1\"", "\"companyId\":\"co2\"");
+        assert_ne!(foreign, BODY);
+        let port = http_get(GetRec::new(200, &foreign)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_iam_group("conn-1:ext-9")),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam group workspace".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn iam_group_read_tolerates_blank_names_and_large_workspace() {
+        const BODY: &str = r#"{"data":{"companyId":"co1","groups":[{"connection_id":"conn-1","external_id":"bad","name":""},{"connection_id":"conn-1","external_id":"null-name","name":null},{"name":"NoId"},{"connection_id":"conn-1","external_id":"ext-9","name":null}]},"context":{}}"#;
+        let port = http_get(GetRec::new(200, BODY)).with_context(usage_ctx());
+        let got = run(port.get_iam_group("conn-1:ext-9"))
+            .expect("unrelated blank names must not fail detail read");
+        assert_eq!(
+            got.map(|row| (row.id, row.name, row.company_id)),
+            Some((
+                "conn-1:ext-9".to_owned(),
+                String::new(),
+                "co1".to_owned()
+            ))
+        );
+        const BLANK: &str = r#"{"data":{"companyId":"co1","groups":[{"connection_id":"conn-1","external_id":"ext-9","name":""}]},"context":{}}"#;
+        let port = http_get(GetRec::new(200, BLANK)).with_context(usage_ctx());
+        let got = run(port.get_iam_group("conn-1:ext-9")).expect("blank target name read");
+        assert_eq!(got.map(|row| row.name), Some(String::new()));
+        let mut rows = vec![r#"{"connection_id":"conn-1","external_id":"bad","name":""}"#.to_owned()];
+        rows.extend((0..IAM_LIMIT).map(|n| {
+            format!(r#"{{"connection_id":"conn-1","external_id":"ext-{n}","name":"Ops"}}"#)
+        }));
+        rows.push(r#"{"connection_id":"conn-1","external_id":"ext-target","name":"Ops"}"#.to_owned());
+        let body = format!(
+            r#"{{"data":{{"companyId":"co1","groups":[{}]}},"context":{{}}}}"#,
+            rows.join(",")
+        );
+        let port = http_get(GetRec::new(200, &body)).with_context(usage_ctx());
+        let got = run(port.get_iam_group("conn-1:ext-target"))
+            .expect("group beyond the former list cap must read");
+        assert_eq!(
+            got.map(|row| row.id),
+            Some("conn-1:ext-target".to_owned())
+        );
+        const DUPE: &str = r#"{"data":{"companyId":"co1","groups":[{"connection_id":"conn-1","external_id":"ext-9","name":"Ops"},{"connection_id":"conn-1","external_id":"ext-9","name":"Ops"}]},"context":{}}"#;
+        let port = http_get(GetRec::new(200, DUPE)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_iam_group("conn-1:ext-9")),
+            Err(AdminError::Unavailable(
+                "malformed iam group workspace".into()
+            ))
+        );
+        let rows: Vec<String> = (0..=IAM_GROUP_LIMIT)
+            .map(|n| {
+                format!(r#"{{"connection_id":"conn-1","external_id":"ext-{n}","name":"Ops"}}"#)
+            })
+            .collect();
+        let body = format!(
+            r#"{{"data":{{"companyId":"co1","groups":[{}]}},"context":{{}}}}"#,
+            rows.join(",")
+        );
+        let port = http_get(GetRec::new(200, &body)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_iam_group("conn-1:gone")),
+            Err(AdminError::Unavailable(
+                "malformed iam group workspace".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn iam_workspace_accepts_shared_builtin_roles() {
+        fn role(id: &str, company_id: &str) -> Value {
+            serde_json::json!({
+                "id": id,
+                "name": id,
+                "companyId": company_id,
+                "revision": 1,
+                "builtIn": company_id == "*",
+                "permissions": ["iam.read"],
+                "grantablePermissions": [],
+                "scopes": ["holding"],
+                "status": "active"
+            })
+        }
+        let assignment = serde_json::json!({
+            "id": "a1",
+            "user_id": "u1",
+            "role": "employee",
+            "company_id": "co1",
+            "modules_json": "[]",
+            "branch_id": null,
+            "valid_from": 0,
+            "valid_until": 1,
+            "revoked_at": null,
+            "version": 1,
+            "scope_kind": "holding",
+            "scope_node_id": null,
+            "source": "manual",
+            "active": true,
+            "parent_id": null,
+            "source_id": null,
+            "identity_status": null,
+            "login_policy": null,
+            "person_id": null,
+            "connection_id": null,
+            "mapping_connection_id": null,
+            "group_name": null,
+            "identity_version": null,
+            "observed_at": null,
+            "directory_enabled": null
+        });
+        let data = |roles: Vec<Value>| {
+            serde_json::json!({
+                "assignments": [assignment.clone()],
+                "roles": roles,
+                "evaluatedAt": 0,
+                "currentAssignmentId": "a1",
+                "currentUserId": "u1",
+                "scopeKind": "holding",
+                "scopeNodeId": null
+            })
+        };
+        let shared = vec![role("employee", "*"), role("custom_clerk", "co1")];
+        assert_eq!(
+            iam_workspace_of(&data(shared.clone()), Some("co1"), None, None).map(|workspace| workspace
+                .roles
+                .iter()
+                .map(|role| role.id.as_str())
+                .collect::<Vec<_>>()),
+            Ok(vec!["employee", "custom_clerk"])
+        );
+        assert!(iam_workspace_of(&data(shared), None, None, None).is_ok());
+        assert!(iam_workspace_of(
+            &data(vec![role("employee", "*"), role("custom_clerk", "co2")]),
+            Some("co1"), None, None
+        )
+        .is_err());
+        assert!(iam_workspace_of(&data(vec![role("employee", "co2")]), Some("co1"), None, None).is_err());
+        assert!(iam_workspace_of(&data(vec![role("employee", "*")]), Some("co2"), None, None).is_err());
+    }
+
+    #[test]
+    fn iam_workspace_integrates_authorized_groups_list() {
+        let assignment = serde_json::json!({
+            "id": "a1",
+            "user_id": "u1",
+            "role": "employee",
+            "company_id": "co1",
+            "modules_json": "[]",
+            "branch_id": null,
+            "valid_from": 0,
+            "valid_until": 1,
+            "revoked_at": null,
+            "version": 1,
+            "scope_kind": "holding",
+            "scope_node_id": null,
+            "source": "manual",
+            "active": true,
+            "parent_id": null,
+            "source_id": null,
+            "identity_status": null,
+            "login_policy": null,
+            "person_id": null,
+            "connection_id": null,
+            "mapping_connection_id": null,
+            "group_name": null,
+            "identity_version": null,
+            "observed_at": null,
+            "directory_enabled": null
+        });
+        let data = |company_id: Option<&str>, groups: Option<Value>| {
+            let mut value = serde_json::json!({
+                "assignments": [assignment.clone()],
+                "roles": [],
+                "evaluatedAt": 0,
+                "currentAssignmentId": "a1",
+                "currentUserId": "u1",
+                "scopeKind": "holding",
+                "scopeNodeId": null
+            });
+            if let Some(company_id) = company_id {
+                value["companyId"] = serde_json::json!(company_id);
+            }
+            if let Some(groups) = groups {
+                value["groups"] = groups;
+            }
+            value
+        };
+        let group = |external_id: &str, name: Value| {
+            serde_json::json!({
+                "connection_id": "conn-1",
+                "external_id": external_id,
+                "name": name
+            })
+        };
+        let listed = data(
+            Some("co1"),
+            Some(serde_json::json!([
+                group("ext-9", serde_json::json!("Ops")),
+                serde_json::json!({"name": "NoId"}),
+                group("ext-2", Value::Null)
+            ])),
+        );
+        assert_eq!(
+            iam_workspace_of(&listed, Some("co1"), None, None).map(|workspace| workspace
+                .groups
+                .iter()
+                .map(|row| (row.id.as_str(), row.company_id.as_str(), row.name.as_str()))
+                .collect::<Vec<_>>()),
+            Ok(vec![
+                ("conn-1:ext-9", "co1", "Ops"),
+                ("conn-1:ext-2", "co1", "")
+            ])
+        );
+        assert_eq!(
+            iam_workspace_of(&data(None, None), Some("co1"), None, None)
+                .map(|workspace| workspace.groups.len()),
+            Ok(0)
+        );
+        assert_eq!(
+            iam_workspace_of(
+                &data(Some("co2"), Some(serde_json::json!([group("ext-9", serde_json::json!("Ops"))]))),
+                Some("co1"),
+                None,
+                None
+            ),
+            Err(AdminError::Unavailable(
+                "company mismatch in iam group workspace".into()
+            ))
+        );
+        assert!(iam_workspace_of(
+            &data(
+                Some("co1"),
+                Some(serde_json::json!([
+                    group("ext-9", serde_json::json!("Ops")),
+                    group("ext-9", serde_json::json!("Ops"))
+                ]))
+            ),
+            Some("co1"),
+            None,
+            None
+        )
+        .is_err());
+        assert!(iam_workspace_of(
+            &data(Some("co1"), Some(serde_json::json!({"connection_id": "conn-1"}))),
+            Some("co1"),
+            None,
+            None
+        )
+        .is_err());
+        assert!(iam_workspace_of(
+            &data(
+                Some("co1"),
+                Some(Value::Array(
+                    vec![serde_json::json!({}); IAM_GROUP_LIMIT + 1]
+                ))
+            ),
+            Some("co1"),
+            None,
+            None
+        )
+        .is_err());
+        let unbound = serde_json::json!({
+            "assignments": [],
+            "roles": [],
+            "groups": [group("ext-9", serde_json::json!("Ops"))],
+            "evaluatedAt": 0,
+            "currentAssignmentId": "a1",
+            "currentUserId": "u1",
+            "scopeKind": "holding",
+            "scopeNodeId": null
+        });
+        assert!(iam_workspace_of(&unbound, None, None, None).is_err());
+    }
+
+    fn billing_line_data(lines_json: &str) -> Value {
+        serde_json::json!({
+            "invoices": [{
+                "id": "inv-1",
+                "lines_json": lines_json
+            }]
+        })
+    }
+
+    #[test]
+    fn billing_line_lookup_reads_invoice_lines_and_rejects_mismatched_ids() {
+        let data = billing_line_data(
+            r#"[{"description":"November hosting","amount":12500,"start":1730000000000,"end":1731000000000,"costId":"bc-1"},{"description":"Support","amount":9900,"start":1730000000000,"end":1733000000000,"simulated":true}]"#,
+        );
+        assert_eq!(
+            billing_line_in(&data, "inv-1:0").expect("first billing line"),
+            Some(BillingLine {
+                id: "inv-1:0".into(),
+                invoice_id: "inv-1".into(),
+                description: "November hosting".into(),
+                amount_satang: 12500,
+                service_start: 1730000000000,
+                service_end: 1731000000000,
+                cost_id: Some("bc-1".into()),
+                simulated: false,
+            })
+        );
+        assert_eq!(
+            billing_line_in(&data, "inv-1:1")
+                .expect("second billing line")
+                .map(|row| (row.description, row.simulated, row.cost_id)),
+            Some(("Support".into(), true, None))
+        );
+        for id in ["inv-1", "inv-1:2", "inv-1:0:extra", "inv-2:0", "gone"] {
+            assert_eq!(
+                billing_line_in(&data, id).expect("mismatched billing line id"),
+                None,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn billing_line_lookup_rejects_malformed_line_row() {
+        let data = billing_line_data(r#"[{"description":"November hosting"}]"#);
+        assert_eq!(
+            billing_line_in(&data, "inv-1:0").expect_err("malformed billing line must fail"),
+            AdminError::Unavailable("malformed billing line row".into())
+        );
+    }
+
+    #[test]
+    fn billing_line_lookup_accepts_owner_multiline_description() {
+        let simulated = format!("[Simulated] provider_ai: {}", "x".repeat(2000));
+        assert_eq!(simulated.chars().count(), 2025);
+        let lines_json = serde_json::to_string(&serde_json::json!([
+            {"description": "November\nhosting\r\n\tUSD", "amount": 1, "start": 0, "end": 1},
+            {"description": simulated, "amount": 2, "start": 0, "end": 1},
+        ]))
+        .expect("lines json");
+        let data = billing_line_data(&lines_json);
+        assert_eq!(
+            billing_line_in(&data, "inv-1:0")
+                .expect("multiline billing line")
+                .map(|row| row.description),
+            Some("November\nhosting\r\n\tUSD".into())
+        );
+        assert_eq!(
+            billing_line_in(&data, "inv-1:1")
+                .expect("2025 char billing line")
+                .map(|row| row.description.chars().count()),
+            Some(2025)
+        );
+        for description in ["x".repeat(2049), "bad\u{0001}line".into(), String::new()] {
+            let row = serde_json::json!({
+                "description": description, "amount": 1, "start": 0, "end": 1
+            });
+            assert_eq!(billing_line_of(&row, "inv-1", 0), None, "{description:?}");
+        }
+        let cost = serde_json::json!({
+            "id": "bc-1", "period_id": "bp-1", "category": "hosting",
+            "amount_satang": 1, "service_start": 0, "service_end": 1,
+            "note": "first\nsecond", "simulated": true,
+            "evidence_id": null, "invoice_id": null, "original_invoice_id": null
+        });
+        assert_eq!(
+            billing_cost_of(&cost).map(|row| row.note),
+            Some("first\nsecond".into())
+        );
+        let audit = serde_json::json!({
+            "id": "ba-1", "actor": "u1", "action": "record-cost",
+            "reason": "first\nsecond", "created_at": 1
+        });
+        assert_eq!(
+            billing_audit_of(&audit).map(|row| row.reason),
+            Some("first\nsecond".into())
+        );
+    }
+
+    fn billing_source_data() -> Value {
+        serde_json::json!({
+            "holdingId": "h001",
+            "measuredEvidence": {"ai": {"sources": [{
+                "sourceKey": "ai-1",
+                "companyId": "co1",
+                "branchId": null,
+                "provider": "provider-x",
+                "fundingSource": "erpx",
+                "requestStatus": "succeeded",
+                "gatewayStatus": "ok",
+                "providerUnits": null,
+                "costStatus": "verified",
+                "verifiedProviderCostSatang": 4200,
+                "costEvidenceKey": null,
+                "billableStatus": "billable"
+            }]}},
+            "sources": [{
+                "kind": "seat",
+                "description": "Seat source\npro-rated",
+                "amountSatang": 9900,
+                "sourceKey": "seat-1",
+                "measuredQuantity": "31",
+                "verifiedProviderCostSatang": null,
+                "evidenceId": "ev-1",
+                "statementId": null,
+                "reconciliationStatus": "not_required",
+                "provider": null,
+                "fundingSource": null,
+                "requestStatus": null,
+                "providerUnits": null
+            }, {
+                "kind": "extra",
+                "description": "Approved adjustment: Manual charge",
+                "amountSatang": 5555,
+                "sourceKey": "extra-1",
+                "measuredQuantity": null,
+                "verifiedProviderCostSatang": null,
+                "evidenceId": "ev-extra-1",
+                "statementId": null,
+                "reconciliationStatus": "not_required",
+                "provider": null,
+                "fundingSource": null,
+                "requestStatus": null,
+                "providerUnits": null
+            }]
+        })
+    }
+
+    #[test]
+    fn billing_source_lookup_reads_ai_and_rated_sources() {
+        let data = billing_source_data();
+        assert_eq!(
+            billing_source_in(&data, "ai-1", "h001").expect("ai billing source"),
+            Some(BillingSource {
+                id: "ai-1".into(),
+                kind: None,
+                description: None,
+                provider: Some("provider-x".into()),
+                funding_source: Some("erpx".into()),
+                request_status: Some("succeeded".into()),
+                gateway_status: Some("ok".into()),
+                measured_quantity: None,
+                amount_satang: None,
+                verified_provider_cost_satang: Some(4200),
+                reconciliation_status: None,
+                statement_id: None,
+                evidence_id: None,
+            })
+        );
+        assert_eq!(
+            billing_source_in(&data, "seat-1", "h001").expect("rated billing source"),
+            Some(BillingSource {
+                id: "seat-1".into(),
+                kind: Some("seat".into()),
+                description: Some("Seat source\npro-rated".into()),
+                provider: None,
+                funding_source: None,
+                request_status: None,
+                gateway_status: None,
+                measured_quantity: Some("31".into()),
+                amount_satang: Some(9900),
+                verified_provider_cost_satang: None,
+                reconciliation_status: Some("not_required".into()),
+                statement_id: None,
+                evidence_id: Some("ev-1".into()),
+            })
+        );
+        assert_eq!(
+            billing_source_in(&data, "extra-1", "h001").expect("extra billing source"),
+            Some(BillingSource {
+                id: "extra-1".into(),
+                kind: Some("extra".into()),
+                description: Some("Approved adjustment: Manual charge".into()),
+                provider: None,
+                funding_source: None,
+                request_status: None,
+                gateway_status: None,
+                measured_quantity: None,
+                amount_satang: Some(5555),
+                verified_provider_cost_satang: None,
+                reconciliation_status: Some("not_required".into()),
+                statement_id: None,
+                evidence_id: Some("ev-extra-1".into()),
+            })
+        );
+        for id in ["ai-2", "seat-2", "extra-2", "gone"] {
+            assert_eq!(
+                billing_source_in(&data, id, "h001").expect("mismatched billing source id"),
+                None,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn billing_source_lookup_rejects_mismatched_holding_and_malformed_rows() {
+        let data = billing_source_data();
+        assert_eq!(
+            billing_source_in(&data, "ai-1", "h002").expect_err("foreign holding must fail"),
+            AdminError::Unavailable("billing source holding mismatch".into())
+        );
+        let mut no_holding = billing_source_data();
+        no_holding.as_object_mut().expect("object").remove("holdingId");
+        assert_eq!(
+            billing_source_in(&no_holding, "ai-1", "h001")
+                .expect_err("missing holding context must fail"),
+            AdminError::Unavailable("malformed billing source row".into())
+        );
+        let mut bad_ai = billing_source_data();
+        bad_ai["measuredEvidence"]["ai"]["sources"][0]
+            .as_object_mut()
+            .expect("object")
+            .remove("sourceKey");
+        assert_eq!(
+            billing_source_in(&bad_ai, "ai-1", "h001").expect_err("malformed ai source must fail"),
+            AdminError::Unavailable("malformed billing source row".into())
+        );
+        let mut bad_amount = billing_source_data();
+        bad_amount["sources"][0]["amountSatang"] = serde_json::json!(100_000_001);
+        assert_eq!(
+            billing_source_in(&bad_amount, "seat-1", "h001")
+                .expect_err("out-of-range amount must fail"),
+            AdminError::Unavailable("malformed billing source row".into())
+        );
+    }
+
+    struct WrongBillingSource;
+
+    impl AdminPort for WrongBillingSource {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(RecordDetail::BillingSource(BillingSource {
+                    id: "ai-2".into(),
+                    kind: None,
+                    description: None,
+                    provider: None,
+                    funding_source: Some("erpx".into()),
+                    request_status: None,
+                    gateway_status: None,
+                    measured_quantity: None,
+                    amount_satang: None,
+                    verified_provider_cost_satang: None,
+                    reconciliation_status: None,
+                    statement_id: None,
+                    evidence_id: None,
+                })))
+            })
+        }
+    }
+
+    #[test]
+    fn billing_source_read_rejects_mismatched_id() {
+        let port = WrongBillingSource;
+        assert_eq!(
+            run(port.get_billing_source("ai-2"))
+                .expect("matching billing source id")
+                .map(|row| row.id),
+            Some("ai-2".to_owned())
+        );
+        let err = run(port.get_billing_source("ai-1"))
+            .expect_err("mismatched billing source id must fail");
+        assert_eq!(
+            err,
+            AdminError::Unavailable("billing source id mismatch".into())
+        );
+    }
+
+    struct WrongBillingLine;
+
+    impl AdminPort for WrongBillingLine {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(RecordDetail::BillingLine(BillingLine {
+                    id: "inv-1:9".into(),
+                    invoice_id: "inv-1".into(),
+                    description: "November hosting".into(),
+                    amount_satang: 12500,
+                    service_start: 1730000000000,
+                    service_end: 1731000000000,
+                    cost_id: None,
+                    simulated: false,
+                })))
+            })
+        }
+    }
+
+    #[test]
+    fn billing_line_read_rejects_mismatched_id() {
+        let port = WrongBillingLine;
+        let err = run(port.get_billing_line("inv-1:0"))
+            .expect_err("mismatched billing line id must fail");
+        assert_eq!(
+            err,
+            AdminError::Unavailable("billing line id mismatch".into())
+        );
+    }
+
+    struct WrongBillingCost;
+
+    impl AdminPort for WrongBillingCost {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(RecordDetail::BillingCost(BillingCost {
+                    id: "bc-2".into(),
+                    period_id: "per-1".into(),
+                    category: "hosting".into(),
+                    amount_satang: 12500,
+                    service_start: 1730000000000,
+                    service_end: 1731000000000,
+                    note: "November hosting".into(),
+                    simulated: false,
+                    evidence_id: Some("ev-1".into()),
+                    invoice_id: None,
+                    original_invoice_id: None,
+                })))
+            })
+        }
+    }
+
+    #[test]
+    fn billing_cost_read_rejects_mismatched_id() {
+        let port = WrongBillingCost;
+        assert_eq!(
+            run(port.get_billing_cost("bc-2"))
+                .expect("matching billing cost id")
+                .map(|row| row.id),
+            Some("bc-2".to_owned())
+        );
+        let err = run(port.get_billing_cost("bc-1"))
+            .expect_err("mismatched billing cost id must fail");
+        assert_eq!(
+            err,
+            AdminError::Unavailable("billing cost id mismatch".into())
+        );
+    }
+
+    #[test]
+    fn billing_workspace_rejects_mismatched_context_holding() {
+        let data = serde_json::json!({
+            "sandbox": true,
+            "now": 1733000000000,
+            "account": {
+                "holding_id": "h001",
+                "version": 7,
+                "customer_id": null,
+                "payment_mode": "manual",
+                "consent_at": null,
+                "setup_state": null,
+                "card_json": null
+            },
+            "enrollment": null,
+            "plans": [],
+            "periods": [{
+                "id": "per-1",
+                "month": "2026-11",
+                "start_at": 1730000000000,
+                "end_at": 1733000000000,
+                "plan_id": "standard",
+                "plan_revision": 2,
+                "support_satang": 9900,
+                "costs_complete": false,
+                "closed_at": null
+            }],
+            "costs": [{
+                "id": "bc-1",
+                "period_id": "per-1",
+                "category": "hosting",
+                "amount_satang": 12500,
+                "service_start": 1730000000000,
+                "service_end": 1731000000000,
+                "note": "November hosting",
+                "simulated": false,
+                "evidence_id": "ev-1",
+                "invoice_id": null,
+                "original_invoice_id": null
+            }],
+            "invoices": [],
+            "audit": [],
+            "jobs": [],
+            "legacy": null
+        });
+        let page = billing_workspace_of(&data, true, "h001").expect("matching billing holding");
+        assert_eq!(page.costs.len(), 1);
+        assert_eq!(page.costs[0].id, "bc-1");
+        assert_eq!(
+            billing_workspace_of(&data, true, "h999")
+                .expect_err("mismatched billing holding must fail"),
+            AdminError::Unavailable("billing workspace holding mismatch".into())
+        );
+        let root = serde_json::json!({
+            "context": {"platform": true, "role": "platform_admin", "holdingId": "h001"}
+        });
+        assert_eq!(billing_context(&root), Some((true, "h001".to_owned())));
+        let root = serde_json::json!({
+            "context": {"platform": true, "role": "platform_admin"}
+        });
+        assert_eq!(billing_context(&root), None);
+    }
+
+    struct WrongBillingStatement;
+
+    impl AdminPort for WrongBillingStatement {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(RecordDetail::BillingStatement(BillingInvoice {
+                    id: "inv-2".into(),
+                    period_id: "per-1".into(),
+                    kind: "main".into(),
+                    status: "open".into(),
+                    total_satang: 22400,
+                    line_count: 2,
+                    stripe_id: None,
+                    has_hosted_url: false,
+                    has_pdf_url: false,
+                    due_at: None,
+                    payment_state: Some("unpaid".into()),
+                    created_at: 1730000000000,
+                    original_invoice_id: None,
+                })))
+            })
+        }
+    }
+
+    #[test]
+    fn billing_statement_read_rejects_mismatched_id() {
+        let port = WrongBillingStatement;
+        assert_eq!(
+            run(port.get_billing_statement("inv-2"))
+                .expect("matching billing statement id")
+                .map(|row| row.id),
+            Some("inv-2".to_owned())
+        );
+        let err = run(port.get_billing_statement("inv-1"))
+            .expect_err("mismatched billing statement id must fail");
+        assert_eq!(
+            err,
+            AdminError::Unavailable("billing statement id mismatch".into())
+        );
+        assert_eq!(
+            run(port.get_billing_statement(""))
+                .expect_err("empty billing statement id must fail"),
+            AdminError::Invalid("record id is required".into())
+        );
+    }
+
+    #[test]
+    fn billing_statement_record_binds_holding_and_permission() {
+        fn workspace(period_id: &str) -> BillingWorkspace {
+            BillingWorkspace {
+                now: 0,
+                account: Some(BillingAccount {
+                    holding_id: "h1".into(),
+                    version: 3,
+                    customer_id: None,
+                    payment_mode: "card".into(),
+                    consent_at: None,
+                    setup_state: None,
+                    card_present: false,
+                }),
+                enrollment: None,
+                plans: Vec::new(),
+                periods: vec![BillingPeriod {
+                    id: "p1".into(),
+                    month: "2026-06".into(),
+                    start_at: 0,
+                    end_at: 1,
+                    plan_id: "standard".into(),
+                    plan_revision: 1,
+                    support_satang: 0,
+                    costs_complete: false,
+                    closed_at: None,
+                }],
+                costs: Vec::new(),
+                invoices: vec![BillingInvoice {
+                    id: "i1".into(),
+                    period_id: period_id.into(),
+                    kind: "main".into(),
+                    status: "open".into(),
+                    total_satang: 100,
+                    line_count: 1,
+                    stripe_id: None,
+                    has_hosted_url: false,
+                    has_pdf_url: false,
+                    due_at: None,
+                    payment_state: None,
+                    created_at: 0,
+                    original_invoice_id: None,
+                }],
+                audit: Vec::new(),
+                jobs: Vec::new(),
+                legacy: None,
+                can_manage: false,
+            }
+        }
+        let auditor = Access {
+            manage_erpx_access: true,
+            role: Some("platform_auditor".into()),
+            ..Access::none()
+        };
+        let page = workspace("p1");
+        let got = billing_statement_record(&page, &auditor, "h1", "i1", "overview")
+            .expect("matching billing statement holding");
+        assert_eq!(got.invoice.id, "i1");
+        assert_eq!(got.holding_id, "h1");
+        assert!(!got.can_manage);
+        assert_eq!(
+            billing_statement_record(&page, &Access::none(), "h1", "i1", "overview"),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_statement_record(
+                &page,
+                &Access {
+                    manage_erpx_access: true,
+                    ..Access::none()
+                },
+                "h1",
+                "i1",
+                "overview",
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_statement_record(
+                &page,
+                &Access {
+                    role: Some("platform_admin".into()),
+                    ..Access::none()
+                },
+                "h1",
+                "i1",
+                "overview",
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_statement_record(&page, &auditor, "h1", "i1", "history"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_statement_record(&page, &auditor, "", "i1", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_statement_record(&page, &auditor, "h1", "", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_statement_record(&page, &auditor, "h2", "i1", "overview"),
+            Err(AdminError::Unavailable(
+                "billing workspace holding mismatch".into()
+            ))
+        );
+        assert_eq!(
+            billing_statement_record(&page, &auditor, "h1", "i9", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_statement_record(&workspace("p9"), &auditor, "h1", "i1", "overview"),
+            Err(AdminError::Unavailable(
+                "malformed billing invoice row".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn billing_cost_record_binds_holding_and_permission() {
+        fn workspace(period_id: &str) -> BillingWorkspace {
+            BillingWorkspace {
+                now: 0,
+                account: Some(BillingAccount {
+                    holding_id: "h1".into(),
+                    version: 3,
+                    customer_id: None,
+                    payment_mode: "card".into(),
+                    consent_at: None,
+                    setup_state: None,
+                    card_present: false,
+                }),
+                enrollment: None,
+                plans: Vec::new(),
+                periods: vec![BillingPeriod {
+                    id: "p1".into(),
+                    month: "2026-06".into(),
+                    start_at: 0,
+                    end_at: 1,
+                    plan_id: "standard".into(),
+                    plan_revision: 1,
+                    support_satang: 0,
+                    costs_complete: false,
+                    closed_at: None,
+                }],
+                costs: vec![BillingCost {
+                    id: "c1".into(),
+                    period_id: period_id.into(),
+                    category: "hosting".into(),
+                    amount_satang: 100,
+                    service_start: 0,
+                    service_end: 1,
+                    note: String::new(),
+                    simulated: false,
+                    evidence_id: None,
+                    invoice_id: None,
+                    original_invoice_id: None,
+                }],
+                invoices: Vec::new(),
+                audit: Vec::new(),
+                jobs: Vec::new(),
+                legacy: None,
+                can_manage: false,
+            }
+        }
+        let auditor = Access {
+            manage_erpx_access: true,
+            role: Some("platform_auditor".into()),
+            ..Access::none()
+        };
+        let page = workspace("p1");
+        let got = billing_cost_record(&page, &auditor, "h1", "c1", "overview")
+            .expect("matching billing cost holding");
+        assert_eq!(got.cost.id, "c1");
+        assert_eq!(got.holding_id, "h1");
+        assert!(!got.can_manage);
+        assert_eq!(
+            billing_cost_record(&page, &Access::none(), "h1", "c1", "overview"),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_cost_record(
+                &page,
+                &Access {
+                    manage_erpx_access: true,
+                    ..Access::none()
+                },
+                "h1",
+                "c1",
+                "overview",
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_cost_record(
+                &page,
+                &Access {
+                    role: Some("platform_admin".into()),
+                    ..Access::none()
+                },
+                "h1",
+                "c1",
+                "overview",
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            billing_cost_record(&page, &auditor, "h1", "c1", "history"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_cost_record(&page, &auditor, "", "c1", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_cost_record(&page, &auditor, "h1", "", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_cost_record(&page, &auditor, "h2", "c1", "overview"),
+            Err(AdminError::Unavailable(
+                "billing workspace holding mismatch".into()
+            ))
+        );
+        assert_eq!(
+            billing_cost_record(&page, &auditor, "h1", "c9", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            billing_cost_record(&workspace("p9"), &auditor, "h1", "c1", "overview"),
+            Err(AdminError::Unavailable(
+                "malformed billing cost row".into()
+            ))
+        );
+    }
+
+    struct FixedIamAssignment;
+
+    impl AdminPort for FixedIamAssignment {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordDetail>> {
+            Box::pin(async move {
+                Ok(Some(RecordDetail::IamAssignment(IamAssignment {
+                    id: "iam-asg-1".into(),
+                    user_id: "u-target".into(),
+                    role: "employee".into(),
+                    company_id: "co1".into(),
+                    branch_id: None,
+                    valid_from: 1730000000000,
+                    valid_until: 1730003600000,
+                    revoked_at: None,
+                    version: 1,
+                    scope_kind: "holding".into(),
+                    scope_node_id: None,
+                    source: "manual".into(),
+                    active: true,
+                })))
+            })
+        }
+    }
+
+    #[test]
+    fn iam_assignment_read_rejects_mismatched_id() {
+        let port = FixedIamAssignment;
+        assert_eq!(
+            run(port.get_iam_assignment("iam-asg-1"))
+                .expect("matching iam assignment id")
+                .map(|row| row.id),
+            Some("iam-asg-1".to_owned())
+        );
+        let err = run(port.get_iam_assignment("iam-asg-2"))
+            .expect_err("mismatched iam assignment id must fail");
+        assert_eq!(
+            err,
+            AdminError::Unavailable("iam assignment id mismatch".into())
+        );
+    }
+
+    const IAM_ACTOR_BODY: &str = r#"{"data":{"assignments":[{"id":"a1","user_id":"u1","role":"employee","company_id":"co1","modules_json":"[]","branch_id":null,"valid_from":0,"valid_until":1,"revoked_at":null,"version":1,"scope_kind":"holding","scope_node_id":null,"source":"manual","active":true,"parent_id":null,"source_id":null,"identity_status":null,"login_policy":null,"person_id":null,"connection_id":null,"mapping_connection_id":null,"group_name":null,"identity_version":null,"observed_at":null,"directory_enabled":null}],"roles":[],"evaluatedAt":0,"currentAssignmentId":"asg1","currentUserId":"u1","scopeKind":"holding","scopeNodeId":null},"context":{}}"#;
+
+    #[test]
+    fn iam_workspace_read_rejects_mismatched_actor_context() {
+        let mismatch =
+            AdminError::Unavailable("iam assignment actor mismatch".into());
+        let allowed = http_get(GetRec::new(200, IAM_ACTOR_BODY))
+            .with_context(usage_ctx())
+            .with_context_user("u1");
+        assert_eq!(
+            run(allowed.get_iam_assignment("a1"))
+                .expect("matching actor context")
+                .map(|row| row.id),
+            Some("a1".to_owned())
+        );
+        let wrong_assignment = http_get(GetRec::new(200, IAM_ACTOR_BODY))
+            .with_context(
+                Context::new("co1", "asg-other", 7, 3, None, None).expect("context"),
+            )
+            .with_context_user("u1");
+        assert_eq!(
+            run(wrong_assignment.get_iam_assignment("a1"))
+                .expect_err("foreign assignment context must fail"),
+            mismatch
+        );
+        let wrong_user = http_get(GetRec::new(200, IAM_ACTOR_BODY))
+            .with_context(usage_ctx())
+            .with_context_user("u-other");
+        assert_eq!(
+            run(wrong_user.get_record(RecordKind::IamAssignment, "a1"))
+                .expect_err("foreign user context must fail"),
+            mismatch
+        );
+        let malformed = IAM_ACTOR_BODY.replace(r#""currentUserId":"u1","#, "");
+        assert_ne!(malformed, IAM_ACTOR_BODY);
+        let broken = http_get(GetRec::new(200, &malformed))
+            .with_context(usage_ctx())
+            .with_context_user("u1");
+        assert_eq!(
+            run(broken.get_iam_assignment("a1"))
+                .expect_err("missing actor context must fail"),
+            AdminError::Unavailable("malformed iam assignment workspace".into())
+        );
+        let no_user = http_get(GetRec::new(200, IAM_ACTOR_BODY)).with_context(usage_ctx());
+        assert_eq!(
+            run(no_user.get_iam_assignment("a1"))
+                .expect_err("assignment context without user must fail closed"),
+            mismatch
+        );
+        let permissive = IAM_ACTOR_BODY.replace(
+            r#""context":{}"#,
+            r#""context":{"permissions":["iam.read"],"role":"it_admin"}"#,
+        );
+        assert_ne!(permissive, IAM_ACTOR_BODY);
+        let granted = http_get(GetRec::new(200, &permissive))
+            .with_context(usage_ctx())
+            .with_context_user("u1");
+        run(granted.get_iam_workspace()).expect("matching actor workspace");
+        assert!(run(granted.access()).expect("access").iam_read);
+        let foreign = http_get(GetRec::new(200, &permissive))
+            .with_context(usage_ctx())
+            .with_context_user("u-other");
+        assert_eq!(
+            run(foreign.get_iam_workspace()).expect_err("foreign actor workspace must fail"),
+            mismatch
+        );
+        assert_eq!(run(foreign.access()).expect("access"), Access::none());
+        let unpinned = http_get(GetRec::new(200, &permissive)).with_context(usage_ctx());
+        assert_eq!(
+            run(unpinned.get_iam_workspace())
+                .expect_err("userless actor workspace must fail closed"),
+            mismatch
+        );
+        assert_eq!(run(unpinned.access()).expect("access"), Access::none());
+    }
+
+    fn admin_entry_key(company_id: &str, target: &str) -> String {
+        format!(
+            "https://admin.example.test/sso/start?next=%2Fadmin%2Flaunch%3FcompanyId%3D{}%26next%3D{}",
+            company_id,
+            target.replace('/', "%252F")
+        )
+    }
+
+    fn admin_entry_scoped_row(
+        scope: Value,
+        company_id: &str,
+        management: bool,
+        target: &str,
+        key: &str,
+    ) -> Value {
+        serde_json::json!({
+            "key": key,
+            "label": "Acme Group · Acme Co · Acme Co · Administration",
+            "kind": "admin",
+            "holding": "Acme Group",
+            "company": "Acme Co",
+            "workspace": "Acme Co",
+            "branch": null,
+            "scope": scope,
+            "purchasePurpose": null,
+            "sourceRecord": false,
+            "management": management,
+            "productId": "admin",
+            "companyId": company_id,
+            "target": target
+        })
+    }
+
+    fn admin_entry_row(
+        holding_slug: &str,
+        company_id: &str,
+        management: bool,
+        target: &str,
+        key: &str,
+    ) -> Value {
+        admin_entry_scoped_row(
+            serde_json::json!({"kind": "holding", "holdingSlug": holding_slug}),
+            company_id,
+            management,
+            target,
+            key,
+        )
+    }
+
+    fn admin_entry_body(rows: Vec<Value>) -> String {
+        serde_json::json!({
+            "data": {
+                "user": {"id": "u-1", "name": "N", "email": "n@example.test"},
+                "workspaces": rows,
+                "workspace": null,
+                "roles": [],
+                "revision": 0,
+                "provider": null
+            },
+            "context": {}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn admin_entry_choices_reads_switcher_context_admin_workspaces() {
+        let rows = vec![
+            admin_entry_row(
+                "acme",
+                "co1",
+                false,
+                "/holdings/acme/administration",
+                &admin_entry_key("co1", "/holdings/acme/administration"),
+            ),
+            admin_entry_row(
+                "erpx",
+                "co1",
+                true,
+                "/holdings/erpx/erpx-management",
+                &admin_entry_key("co1", "/holdings/erpx/erpx-management"),
+            ),
+            admin_entry_scoped_row(
+                serde_json::json!({"kind": "branch", "holdingSlug": "acme", "branchSlug": "hq"}),
+                "co1",
+                false,
+                "/holdings/acme/branches/hq/administration",
+                &admin_entry_key("co1", "/holdings/acme/branches/hq/administration"),
+            ),
+            admin_entry_scoped_row(
+                serde_json::json!({"kind": "department", "holdingSlug": "acme", "branchSlug": "hq", "departmentSlug": "counter-1"}),
+                "co1",
+                false,
+                "/holdings/acme/branches/hq/departments/counter-1/administration",
+                &admin_entry_key(
+                    "co1",
+                    "/holdings/acme/branches/hq/departments/counter-1/administration",
+                ),
+            ),
+            admin_entry_scoped_row(
+                serde_json::json!({"kind": "department", "holdingSlug": "acme", "departmentSlug": "counter-1"}),
+                "co1",
+                false,
+                "/holdings/acme/departments/counter-1/administration",
+                &admin_entry_key("co1", "/holdings/acme/departments/counter-1/administration"),
+            ),
+            serde_json::json!({
+                "key": "/holdings/acme/sales",
+                "kind": "work",
+                "scope": {"kind": "holding", "holdingSlug": "acme"},
+                "management": false,
+                "productId": "sales",
+                "companyId": "co1",
+                "target": "/holdings/acme/sales"
+            }),
+        ];
+        let rec = GetRec::new(200, &admin_entry_body(rows));
+        let port = http_get(rec.clone()).with_context_user("u-1");
+        let got = run(port.get_admin_entry_choices()).expect("admin entry choices");
+        assert_eq!(
+            got,
+            vec![
+                AdminEntryChoice {
+                    key: admin_entry_key("co1", "/holdings/acme/administration"),
+                    label: "Acme Group · Acme Co · Acme Co · Administration".into(),
+                    holding: "Acme Group".into(),
+                    company: "Acme Co".into(),
+                    workspace: "Acme Co".into(),
+                    holding_slug: "acme".into(),
+                    branch_slug: None,
+                    department_slug: None,
+                    company_id: "co1".into(),
+                    management: false,
+                    target: "/holdings/acme/administration".into(),
+                },
+                AdminEntryChoice {
+                    key: admin_entry_key("co1", "/holdings/erpx/erpx-management"),
+                    label: "Acme Group · Acme Co · Acme Co · Administration".into(),
+                    holding: "Acme Group".into(),
+                    company: "Acme Co".into(),
+                    workspace: "Acme Co".into(),
+                    holding_slug: "erpx".into(),
+                    branch_slug: None,
+                    department_slug: None,
+                    company_id: "co1".into(),
+                    management: true,
+                    target: "/holdings/erpx/erpx-management".into(),
+                },
+                AdminEntryChoice {
+                    key: admin_entry_key("co1", "/holdings/acme/branches/hq/administration"),
+                    label: "Acme Group · Acme Co · Acme Co · Administration".into(),
+                    holding: "Acme Group".into(),
+                    company: "Acme Co".into(),
+                    workspace: "Acme Co".into(),
+                    holding_slug: "acme".into(),
+                    branch_slug: Some("hq".into()),
+                    department_slug: None,
+                    company_id: "co1".into(),
+                    management: false,
+                    target: "/holdings/acme/branches/hq/administration".into(),
+                },
+                AdminEntryChoice {
+                    key: admin_entry_key(
+                        "co1",
+                        "/holdings/acme/branches/hq/departments/counter-1/administration"
+                    ),
+                    label: "Acme Group · Acme Co · Acme Co · Administration".into(),
+                    holding: "Acme Group".into(),
+                    company: "Acme Co".into(),
+                    workspace: "Acme Co".into(),
+                    holding_slug: "acme".into(),
+                    branch_slug: Some("hq".into()),
+                    department_slug: Some("counter-1".into()),
+                    company_id: "co1".into(),
+                    management: false,
+                    target: "/holdings/acme/branches/hq/departments/counter-1/administration"
+                        .into(),
+                },
+                AdminEntryChoice {
+                    key: admin_entry_key(
+                        "co1",
+                        "/holdings/acme/departments/counter-1/administration"
+                    ),
+                    label: "Acme Group · Acme Co · Acme Co · Administration".into(),
+                    holding: "Acme Group".into(),
+                    company: "Acme Co".into(),
+                    workspace: "Acme Co".into(),
+                    holding_slug: "acme".into(),
+                    branch_slug: None,
+                    department_slug: Some("counter-1".into()),
+                    company_id: "co1".into(),
+                    management: false,
+                    target: "/holdings/acme/departments/counter-1/administration".into(),
+                },
+            ]
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/account/switcher-context"
+        );
+    }
+
+    #[test]
+    fn admin_entry_choices_maps_anonymous_mismatch_and_malformed_rows() {
+        let malformed = AdminError::Unavailable("malformed admin entry choices".into());
+        let signed_out = http_get(GetRec::new(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+        ))
+        .with_context_user("u-1");
+        assert_eq!(
+            run(signed_out.get_admin_entry_choices()),
+            Err(AdminError::Unauthorized)
+        );
+        let body = admin_entry_body(vec![admin_entry_row(
+            "acme",
+            "co1",
+            false,
+            "/holdings/acme/administration",
+            "/admin/launch?companyId=co1&next=%2Fholdings%2Facme%2Fadministration",
+        )]);
+        let anonymous = http_get(GetRec::new(200, &body));
+        assert_eq!(
+            run(anonymous.get_admin_entry_choices()),
+            Err(AdminError::Invalid(
+                "Authenticated user context is required for admin entry choices.".into()
+            ))
+        );
+        let mismatched = http_get(GetRec::new(200, &body)).with_context_user("u-2");
+        assert_eq!(
+            run(mismatched.get_admin_entry_choices()),
+            Err(AdminError::Unavailable(
+                "admin entry user mismatch".into()
+            ))
+        );
+        let crossed = admin_entry_body(vec![admin_entry_row(
+            "acme",
+            "co1",
+            true,
+            "/holdings/acme/administration",
+            "/admin/launch?companyId=co1&next=%2Fholdings%2Facme%2Fadministration",
+        )]);
+        let crossed_port = http_get(GetRec::new(200, &crossed)).with_context_user("u-1");
+        assert_eq!(
+            run(crossed_port.get_admin_entry_choices()),
+            Err(malformed.clone())
+        );
+        let crossed_slug = admin_entry_body(vec![admin_entry_row(
+            "acme",
+            "co1",
+            true,
+            "/holdings/acme/erpx-management",
+            &admin_entry_key("co1", "/holdings/acme/erpx-management"),
+        )]);
+        let crossed_slug_port =
+            http_get(GetRec::new(200, &crossed_slug)).with_context_user("u-1");
+        assert_eq!(
+            run(crossed_slug_port.get_admin_entry_choices()),
+            Err(malformed.clone())
+        );
+        let branch_management = admin_entry_body(vec![admin_entry_scoped_row(
+            serde_json::json!({"kind": "branch", "holdingSlug": "erpx", "branchSlug": "hq"}),
+            "co1",
+            true,
+            "/holdings/erpx/branches/hq/erpx-management",
+            &admin_entry_key("co1", "/holdings/erpx/branches/hq/erpx-management"),
+        )]);
+        let branch_management_port =
+            http_get(GetRec::new(200, &branch_management)).with_context_user("u-1");
+        assert_eq!(
+            run(branch_management_port.get_admin_entry_choices()),
+            Err(malformed.clone())
+        );
+        let key_company = admin_entry_body(vec![admin_entry_row(
+            "acme",
+            "co1",
+            false,
+            "/holdings/acme/administration",
+            &admin_entry_key("co2", "/holdings/acme/administration"),
+        )]);
+        let key_company_port =
+            http_get(GetRec::new(200, &key_company)).with_context_user("u-1");
+        assert_eq!(
+            run(key_company_port.get_admin_entry_choices()),
+            Err(malformed.clone())
+        );
+        let key_next = admin_entry_body(vec![admin_entry_row(
+            "acme",
+            "co1",
+            false,
+            "/holdings/acme/administration",
+            &admin_entry_key("co1", "/holdings/acme/administration/users"),
+        )]);
+        let key_next_port = http_get(GetRec::new(200, &key_next)).with_context_user("u-1");
+        assert_eq!(
+            run(key_next_port.get_admin_entry_choices()),
+            Err(malformed.clone())
+        );
+        let userinfo_key = admin_entry_key("co1", "/holdings/acme/administration").replacen(
+            "https://admin.example.test",
+            "https://admin.example.test@evil.example.test",
+            1,
+        );
+        let userinfo = admin_entry_body(vec![admin_entry_row(
+            "acme",
+            "co1",
+            false,
+            "/holdings/acme/administration",
+            &userinfo_key,
+        )]);
+        let userinfo_port = http_get(GetRec::new(200, &userinfo)).with_context_user("u-1");
+        assert_eq!(
+            run(userinfo_port.get_admin_entry_choices()),
+            Err(malformed.clone())
+        );
+        let unsafe_targets = [
+            (
+                "/holdings/acme/administration/us ers",
+                "https://admin.example.test/sso/start?next=%2Fadmin%2Flaunch%3FcompanyId%3Dco1%26next%3D%2Fholdings%2Facme%2Fadministration%2Fus%20ers",
+            ),
+            (
+                "/holdings/acme/administration/\\users",
+                "https://admin.example.test/sso/start?next=%2Fadmin%2Flaunch%3FcompanyId%3Dco1%26next%3D%2Fholdings%2Facme%2Fadministration%2F%5Cusers",
+            ),
+            (
+                "/holdings/acme/administration/a%2fb",
+                "https://admin.example.test/sso/start?next=%2Fadmin%2Flaunch%3FcompanyId%3Dco1%26next%3D%2Fholdings%2Facme%2Fadministration%2Fa%252fb",
+            ),
+        ];
+        for (target, key) in unsafe_targets {
+            let body = admin_entry_body(vec![admin_entry_row("acme", "co1", false, target, key)]);
+            let port = http_get(GetRec::new(200, &body)).with_context_user("u-1");
+            assert_eq!(
+                run(port.get_admin_entry_choices()),
+                Err(malformed.clone()),
+                "unsafe admin entry target {target} must fail"
+            );
+        }
+        let long_company = "c".repeat(129);
+        let long_body = admin_entry_body(vec![admin_entry_row(
+            "acme",
+            &long_company,
+            false,
+            "/holdings/acme/administration",
+            &admin_entry_key(&long_company, "/holdings/acme/administration"),
+        )]);
+        let long_port = http_get(GetRec::new(200, &long_body)).with_context_user("u-1");
+        assert_eq!(
+            run(long_port.get_admin_entry_choices()),
+            Err(malformed.clone())
+        );
+        let dup_row = admin_entry_row(
+            "acme",
+            "co1",
+            false,
+            "/holdings/acme/administration",
+            &admin_entry_key("co1", "/holdings/acme/administration"),
+        );
+        let dup = admin_entry_body(vec![dup_row.clone(), dup_row]);
+        let dup_port = http_get(GetRec::new(200, &dup)).with_context_user("u-1");
+        assert_eq!(
+            run(dup_port.get_admin_entry_choices()),
+            Err(malformed)
+        );
+        let empty = http_get(GetRec::new(200, &admin_entry_body(vec![]))).with_context_user("u-1");
+        assert_eq!(
+            run(empty.get_admin_entry_choices()),
+            Ok(Vec::<AdminEntryChoice>::new())
+        );
+    }
+
+    fn role_header_values(headers: &[(String, String)], name: &str) -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+
+    #[test]
+    fn work_role_choices_reads_active_assignments_for_requested_company() {
+        let body = r#"{"data":{"valid":true,"revision":7,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","userId":"u1","options":[{"id":"a1","version":2,"role":"it_admin","companyId":"co1","branchId":null,"modules":["identity_access"],"scopeKind":"holding","scopeNodeId":null,"label":"IT Admin","validUntil":9999999999999,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/administration"},{"id":"a9","version":1,"role":"purchaser","companyId":"co2","branchId":null,"modules":[],"scopeKind":"holding","scopeNodeId":null,"label":"Foreign role","validUntil":9999999999999,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/administration"},{"id":"a2","version":1,"role":"clerk","companyId":"co1","branchId":null,"modules":[],"scopeKind":"branch","scopeNodeId":null,"label":" ","validUntil":9999999999999,"branchSlug":"main","departmentSlug":null,"href":"https://evil.example/home"}]}}"#;
+        let rec = GetRec::new(200, body);
+        let port = http_get(rec.clone()).with_context(
+            Context::new("co-old", "as-old", 1, 1, None, None).expect("stale context"),
+        );
+        let choices = run(port.work_role_choices("co1")).expect("work role choices");
+        assert_eq!(choices.company_id, "co1");
+        assert_eq!(choices.revision, 7);
+        assert_eq!(choices.selected_id.as_deref(), Some("a1"));
+        assert_eq!(choices.selected_version, Some(2));
+        assert!(choices.valid);
+        let good = WorkRoleOption {
+            assignment_id: "a1".to_owned(),
+            assignment_version: 2,
+            label: "IT Admin".to_owned(),
+            role: "it_admin".to_owned(),
+            href: "/holdings/acme/administration".to_owned(),
+        };
+        assert_eq!(work_role_visible(&choices, "co1"), vec![good]);
+        assert!(work_role_visible(&choices, "co-old").is_empty());
+        assert!(work_role_visible(&choices, "co2").is_empty());
+        assert!(work_role_pick_valid(&choices, "co1", "a1", 2, 7));
+        assert!(!work_role_pick_valid(&choices, "co1", "a1", 1, 7));
+        assert!(!work_role_pick_valid(&choices, "co1", "a1", 2, 6));
+        assert!(!work_role_pick_valid(&choices, "co1", "a9", 1, 7));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/assignments/active"
+        );
+        assert_eq!(
+            role_header_values(&calls[0].2, "x-erpx-context-company"),
+            vec!["co1"]
+        );
+        assert_eq!(
+            role_header_values(&calls[0].2, "x-erpx-requested-company"),
+            vec!["co1"]
+        );
+        assert!(role_header_values(&calls[0].2, "x-erpx-context-assignment").is_empty());
+        assert!(role_header_values(&calls[0].2, "x-erpx-context-revision").is_empty());
+    }
+
+    #[test]
+    fn work_role_choices_maps_errors_and_rejects_incoherent_payloads() {
+        let malformed = AdminError::Unavailable("malformed work role choices".into());
+        let signed_out = http_get(GetRec::new(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+        ));
+        assert_eq!(
+            run(signed_out.work_role_choices("co1")),
+            Err(AdminError::Unauthorized)
+        );
+        let denied = http_get(GetRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no role"}}"#,
+        ));
+        assert_eq!(
+            run(denied.work_role_choices("co1")),
+            Err(AdminError::Forbidden)
+        );
+        let missing = http_get(GetRec::new(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"missing"}}"#,
+        ));
+        assert_eq!(
+            run(missing.work_role_choices("co1")),
+            Err(AdminError::NotFound)
+        );
+        for body in [
+            r#"{"data":{"valid":true,"revision":1,"assignmentVersion":null,"assignmentId":null,"companyId":"co2","userId":"u1","options":[]}}"#,
+            r#"{"data":{"valid":true,"revision":1,"assignmentVersion":null,"assignmentId":null,"companyId":"co1","userId":"u1","options":[{"id":"a1","version":1,"role":"clerk","label":"Clerk"}]}}"#,
+            r#"{"data":{"valid":true,"revision":7,"assignmentVersion":1,"assignmentId":"a9","companyId":"co1","options":[{"id":"a1","version":2,"role":"clerk","companyId":"co1","label":"Clerk","href":"/holdings/acme/administration"}]}}"#,
+            r#"{"data":{"valid":true,"revision":7,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","options":[{"id":"a1","version":2,"role":"clerk","companyId":"co1","label":"Clerk","href":"/holdings/acme/administration"},{"id":"a1","version":2,"role":"clerk","companyId":"co1","label":"Clerk","href":"/holdings/acme/administration"}]}}"#,
+            r#"{"data":{"valid":false,"revision":7,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","options":[{"id":"a1","version":2,"role":"clerk","companyId":"co1","label":"Clerk","href":"/holdings/acme/administration"}]}}"#,
+            r#"{"data":{"valid":true,"revision":-1,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","options":[{"id":"a1","version":2,"role":"clerk","companyId":"co1","label":"Clerk","href":"/holdings/acme/administration"}]}}"#,
+        ] {
+            let port = http_get(GetRec::new(200, body));
+            assert_eq!(
+                run(port.work_role_choices("co1")),
+                Err(malformed.clone()),
+                "incoherent choices must fail: {body}"
+            );
+        }
+        let blank_rec = GetRec::new(200, "{}");
+        let blank = http_get(blank_rec.clone());
+        assert_eq!(
+            run(blank.work_role_choices("")),
+            Err(AdminError::Invalid("company id is required".into()))
+        );
+        assert!(blank_rec.calls().is_empty());
+        let unselected = http_get(GetRec::new(
+            200,
+            r#"{"data":{"valid":false,"revision":7,"assignmentVersion":null,"assignmentId":null,"companyId":"co1","options":[{"id":"a1","version":2,"role":"clerk","companyId":"co1","label":"Clerk","href":"/holdings/acme/administration"}]}}"#,
+        ));
+        let choices = run(unselected.work_role_choices("co1")).expect("unselected choices");
+        assert_eq!(choices.selected_id, None);
+        assert_eq!(choices.selected_version, None);
+    }
+
+    #[test]
+    fn work_role_choices_never_offer_product_or_denied_admin_hrefs() {
+        let opt = |id: &str, href: &str| {
+            format!(
+                "{{\"id\":\"{id}\",\"version\":1,\"role\":\"clerk\",\"companyId\":\"co1\",\"label\":\"{id}\",\"href\":\"{href}\"}}"
+            )
+        };
+        let body = format!(
+            "{{\"data\":{{\"valid\":true,\"revision\":7,\"assignmentVersion\":1,\"assignmentId\":\"a_prod\",\"companyId\":\"co1\",\"options\":[{}]}}}}",
+            [
+                opt("a_prod", "/holdings/acme/home"),
+                opt("a_admin", "/holdings/acme/administration/technology"),
+                opt("a_branch", "/holdings/acme/branches/main/administration"),
+                opt("a_dept", "/holdings/acme/departments/ops/administration"),
+                opt("a_mgmt", "/holdings/erpx/erpx-management"),
+                opt("a_mgmt_branch", "/holdings/erpx/branches/main/erpx-management"),
+                opt("a_mgmt_other", "/holdings/acme/erpx-management"),
+                opt("a_branch_home", "/holdings/acme/branches/main/home"),
+            ]
+            .join(",")
+        );
+        let port = http_get(GetRec::new(200, &body));
+        let choices = run(port.work_role_choices("co1")).expect("filtered choices");
+        assert!(!choices.valid);
+        assert_eq!(choices.selected_id, None);
+        assert_eq!(choices.selected_version, None);
+        let ids: Vec<&str> = work_role_visible(&choices, "co1")
+            .iter()
+            .map(|option| option.assignment_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["a_admin", "a_branch", "a_dept", "a_mgmt"]);
+        assert!(!work_role_pick_valid(&choices, "co1", "a_prod", 1, 7));
+        assert!(!work_role_pick_valid(&choices, "co1", "a_mgmt_branch", 1, 7));
+        assert!(work_role_pick_valid(&choices, "co1", "a_admin", 1, 7));
+        let malformed = AdminError::Unavailable("malformed work role selection".into());
+        for body in [
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/administration","companyId":"co1","appliesToWorkspace":false}}"#,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/administration","companyId":"co1"}}"#,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co1","appliesToWorkspace":true}}"#,
+        ] {
+            let port = http(Rec::posting(200, body));
+            assert_eq!(
+                run(port.select_work_role("co1", "a1", 2, 7)),
+                Err(malformed.clone()),
+                "denied selection must fail: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_work_role_posts_cas_pick_and_maps_stale_conflict() {
+        let rec = Rec::posting(
+            200,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/administration","companyId":"co1","userId":"u1","appliesToWorkspace":true}}"#,
+        );
+        let port = http(rec.clone()).with_context(
+            Context::new("co-old", "as-old", 1, 1, None, None).expect("stale context"),
+        );
+        let selected = run(port.select_work_role("co1", "a1", 2, 7)).expect("selected work role");
+        assert_eq!(
+            selected,
+            WorkRoleSelected {
+                assignment_id: "a1".to_owned(),
+                revision: 8,
+                href: "/holdings/acme/administration".to_owned(),
+                company_id: "co1".to_owned(),
+            }
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/assignments/active"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&calls[0].0).expect("request body"),
+            serde_json::json!({"assignmentId":"a1","assignmentVersion":2,"revision":7})
+        );
+        assert_eq!(
+            role_header_values(&calls[0].2, "content-type"),
+            vec!["application/json"]
+        );
+        assert_eq!(
+            role_header_values(&calls[0].2, "origin"),
+            vec!["http://127.0.0.1:4100"]
+        );
+        assert_eq!(
+            role_header_values(&calls[0].2, "x-erpx-context-company"),
+            vec!["co1"]
+        );
+        assert_eq!(
+            role_header_values(&calls[0].2, "x-erpx-requested-company"),
+            vec!["co1"]
+        );
+        assert!(role_header_values(&calls[0].2, "x-erpx-context-assignment").is_empty());
+        assert!(role_header_values(&calls[0].2, "idempotency-key").is_empty());
+        drop(calls);
+        let stale = http(Rec::posting(
+            409,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#,
+        ));
+        assert!(matches!(
+            run(stale.select_work_role("co1", "a1", 2, 7)).expect_err("stale pick"),
+            AdminError::Conflict(_)
+        ));
+        let foreign = http(Rec::posting(
+            200,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/administration","companyId":"co2","userId":"u1","appliesToWorkspace":true}}"#,
+        ));
+        assert_eq!(
+            run(foreign.select_work_role("co1", "a1", 2, 7)).expect_err("foreign select"),
+            AdminError::Unavailable("malformed work role selection".into())
+        );
+        let invalid_rec = Rec::posting(200, "{}");
+        for (company, assignment, version, revision) in [
+            ("", "a1", 2, 7),
+            ("co1", "", 2, 7),
+            ("co1", "a1", 0, 7),
+            ("co1", "a1", 2, -1),
+        ] {
+            let invalid = http(invalid_rec.clone());
+            assert_eq!(
+                run(invalid.select_work_role(company, assignment, version, revision))
+                    .expect_err("invalid pick"),
+                AdminError::Invalid("invalid work role selection".into())
+            );
+        }
+        assert!(invalid_rec.calls().is_empty());
+    }
+
+    #[test]
+    fn iam_role_save_rejects_wrong_review_id() {
+        let draft = IamRoleDraft {
+            id: None,
+            name: "Field coordinators".into(),
+            expected_version: 0,
+            permissions: vec!["people.read".into()],
+            grantable_permissions: vec![],
+            scopes: vec!["holding".into()],
+            reason: "Field coordinators need people reads".into(),
+        };
+        let wrong = r#"{"data":{"id":"iam-review-other","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":[]}}"#;
+        let port = http(Rec::posting(200, wrong));
+        assert_eq!(
+            run(port.save_iam_role(&draft, "role-save-key-1"))
+                .expect_err("wrong review id must fail"),
+            AdminError::Unavailable("iam role save review mismatch".into())
+        );
+        let right = r#"{"data":{"id":"iam-review-role-save-key-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":[]}}"#;
+        let port = http(Rec::posting(200, right));
+        assert_eq!(
+            run(port.save_iam_role(&draft, "role-save-key-1")).expect("role save"),
+            IamRoleSaveReceipt {
+                review_id: "iam-review-role-save-key-1".into(),
+                role_id: "custom_fields".into(),
+                revision: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn iam_role_save_accepts_wide_affected_set() {
+        let draft = IamRoleDraft {
+            id: None,
+            name: "Field coordinators".into(),
+            expected_version: 0,
+            permissions: vec!["people.read".into()],
+            grantable_permissions: vec![],
+            scopes: vec!["holding".into()],
+            reason: "Field coordinators need people reads".into(),
+        };
+        let affected = (0..=IAM_ROLE_PERMISSION_LIMIT)
+            .map(|n| format!("u{n}"))
+            .collect::<Vec<_>>();
+        let body = serde_json::json!({
+            "data": {
+                "id": "iam-review-role-save-key-1",
+                "status": "pending",
+                "message": "Submitted for independent review.",
+                "roleId": "custom_fields",
+                "revision": 1,
+                "affected": affected,
+            }
+        })
+        .to_string();
+        let port = http(Rec::posting(200, &body));
+        assert_eq!(
+            run(port.save_iam_role(&draft, "role-save-key-1")).expect("wide affected save"),
+            IamRoleSaveReceipt {
+                review_id: "iam-review-role-save-key-1".into(),
+                role_id: "custom_fields".into(),
+                revision: 1,
+            }
+        );
+        let bad = serde_json::json!({
+            "data": {
+                "id": "iam-review-role-save-key-1",
+                "status": "pending",
+                "message": "Submitted for independent review.",
+                "roleId": "custom_fields",
+                "revision": 1,
+                "affected": ["u1", 7],
+            }
+        })
+        .to_string();
+        let port = http(Rec::posting(200, &bad));
+        assert_eq!(
+            run(port.save_iam_role(&draft, "role-save-key-1"))
+                .expect_err("non-string affected must fail"),
+            AdminError::Unavailable("malformed iam role save receipt".into())
+        );
+    }
+
+    #[test]
+    fn brand_record_binds_tenant_section_and_permission() {
+        fn identity() -> BrandIdentity {
+            BrandIdentity {
+                short_name: "Acme".into(),
+                tagline: "Tag".into(),
+                accent_color: "#ffffff".into(),
+                logo_publication_id: None,
+            }
+        }
+        fn workspace(company_id: &str, can_manage: bool) -> BrandWorkspace {
+            BrandWorkspace {
+                drafts: vec![BrandDraft {
+                    id: "d1".into(),
+                    company_id: company_id.into(),
+                    based_revision: 0,
+                    identity: identity(),
+                    status: "draft".into(),
+                    version: 1,
+                    created_by: "u1".into(),
+                    updated_by: "u1".into(),
+                    created_at: 1,
+                    updated_at: 1,
+                }],
+                versions: vec![BrandVersion {
+                    id: "v1".into(),
+                    company_id: company_id.into(),
+                    revision: 1,
+                    identity: identity(),
+                    draft_id: "d1".into(),
+                    draft_version: 1,
+                    created_by: "u1".into(),
+                    published_by: "u1".into(),
+                    published_at: 2,
+                }],
+                locks: Vec::new(),
+                history: vec![BrandEvent {
+                    id: "e1".into(),
+                    company_id: company_id.into(),
+                    record_id: "d1".into(),
+                    action: "created".into(),
+                    version: 1,
+                    actor_id: "u1".into(),
+                    reason: "seed".into(),
+                    created_at: 3,
+                }],
+                active: None,
+                initial: identity(),
+                media: vec![BrandMedia {
+                    id: "m1".into(),
+                    name: None,
+                }],
+                actor_id: "u1".into(),
+                can_manage,
+                can_lock: false,
+            }
+        }
+        let read = Access {
+            ai_read: true,
+            modules: vec!["brand".into()],
+            ..Access::none()
+        };
+        let space = workspace("co1", false);
+        let got = brand_record(&space, &read, "co1", "identity").expect("identity tab");
+        assert_eq!(got.section, BrandRoute::Identity);
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.draft_ids, vec!["d1".to_owned()]);
+        assert_eq!(got.version_ids, vec!["v1".to_owned()]);
+        assert!(got.history_ids.is_empty());
+        assert!(got.media_ids.is_empty());
+        let got = brand_record(&space, &read, "co1", "history").expect("history tab");
+        assert_eq!(got.section, BrandRoute::History);
+        assert_eq!(got.history_ids, vec!["e1".to_owned()]);
+        assert!(got.draft_ids.is_empty());
+        assert_eq!(
+            brand_record(&space, &Access::none(), "co1", "identity"),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            brand_record(
+                &space,
+                &Access {
+                    ai_read: true,
+                    ..Access::none()
+                },
+                "co1",
+                "identity"
+            ),
+            Err(AdminError::Forbidden)
+        );
+        assert_eq!(
+            brand_record(&space, &read, "co2", "identity"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            brand_record(&space, &read, "co1", "overview"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            brand_record(&space, &read, "co1", "media"),
+            Err(AdminError::Forbidden)
+        );
+        let managed = workspace("co1", true);
+        let got = brand_record(&managed, &read, "co1", "media").expect("media tab");
+        assert_eq!(got.media_ids, vec!["m1".to_owned()]);
+        let owner = Access {
+            ai_read: true,
+            modules: vec!["brand".into()],
+            role: Some("holding_owner".into()),
+            ..Access::none()
+        };
+        assert!(brand_record(&space, &owner, "co1", "media").is_ok());
+        let mut mixed = workspace("co1", false);
+        mixed.drafts[0].company_id = "co2".into();
+        assert_eq!(
+            brand_record(&mixed, &read, "co1", "identity"),
+            Err(AdminError::Unavailable(
+                "company mismatch in brand identity workspace".into()
+            ))
+        );
+        let empty = BrandWorkspace {
+            drafts: Vec::new(),
+            versions: Vec::new(),
+            locks: Vec::new(),
+            history: Vec::new(),
+            active: None,
+            initial: identity(),
+            media: Vec::new(),
+            actor_id: "u1".into(),
+            can_manage: false,
+            can_lock: false,
+        };
+        assert_eq!(
+            brand_record(&empty, &read, "co1", "identity"),
+            Err(AdminError::Unavailable(
+                "company mismatch in brand identity workspace".into()
+            ))
         );
     }
 }
