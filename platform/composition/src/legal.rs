@@ -13,10 +13,12 @@ use erpx_legal_server::public::LegalTrustActor;
 use erpx_legal_server::public::LegalTrustReceipt;
 use erpx_legal_server::public::RustTrustMaterialInspector;
 use erpx_legal_server::public::auxiliary::{
-    LegalAuxiliaryActor, LegalAuxiliaryHttpBackend, LegalAuxiliaryHttpFuture,
-    LegalAuxiliaryHttpRequest, LegalAuxiliaryRead, PgLegalAuxiliaryReads,
-    read_auxiliary,
+    AiHistoryPurchaseMode, LegalAuxiliaryActor, LegalAuxiliaryHttpBackend,
+    LegalAuxiliaryHttpFuture, LegalAuxiliaryHttpRequest, LegalAuxiliaryRead,
+    PgLegalAuxiliaryReads, read_auxiliary, resolve_ai_history_purchase_mode, visibility_for,
 };
+use erpx_legal_server::public::legal_read_plan::plan_legal_read;
+use erpx_legal_server::public::record_policy::legal_kind_capability;
 use erpx_legal_server::public::auxiliary::{LegalPurchaseControlsPort, PgLegalPurchaseControls};
 use erpx_legal_server::public::auxiliary::{
     LegalRetentionActorFuture, LegalRetentionHttpBackend, LegalRetentionHttpCommandRequest,
@@ -65,8 +67,8 @@ use erpx_legal_server::public::legal_references_http::{
 };
 use erpx_legal_server::public::legal_signing_http::{
     LegalSigningActorFuture, LegalSigningHttpBackend, LegalSigningHttpCommandRequest,
-    LegalSigningHttpFuture, LegalSigningHttpSessionRequest, execute_signing,
-    legal_signing_business_error,
+    LegalSigningHttpFuture, LegalSigningHttpSessionRequest,
+    execute_signing_with_purchase_controls, legal_signing_business_error,
 };
 use erpx_legal_server::public::legal_uploads_http::{
     DocumentInspect, LegalUploadHttpCommand, LegalUploadStagingPorts,
@@ -99,7 +101,7 @@ use erpx_workflow_server::public::commands::{
     WorkflowRequest,
 };
 use serde_json::{Value, json};
-use sqlx::{Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -1445,6 +1447,13 @@ async fn resolve_legal_auxiliary_actor(
         .map_err(business)
 }
 
+fn signing_scheduled_predicate() -> String {
+    erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+        "i.company_id",
+        "legal",
+    )
+}
+
 /// One backend struct serves every bind-ready command family; only the
 /// trait `command` delegation differs (template LegalRetentionBackend).
 pub struct LegalFamilyBackend<C> {
@@ -1452,6 +1461,7 @@ pub struct LegalFamilyBackend<C> {
     scopes: Arc<dyn BusinessScopeSlugs>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: LegalConfiguration,
+    purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
     marker: PhantomData<C>,
 }
 
@@ -1468,8 +1478,17 @@ impl<C: Clock + Send + Sync + 'static> LegalFamilyBackend<C> {
             scopes,
             authorizer,
             configuration,
+            purchase_controls: None,
             marker: PhantomData,
         }
+    }
+
+    pub fn with_purchase_controls(
+        mut self,
+        controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
+    ) -> Self {
+        self.purchase_controls = controls;
+        self
     }
 
     async fn resolve(
@@ -1583,13 +1602,15 @@ impl<C: Clock + Send + Sync + 'static> LegalSigningHttpBackend for LegalFamilyBa
         request: LegalSigningHttpCommandRequest<'a>,
     ) -> LegalSigningHttpFuture<'a> {
         Box::pin(async move {
-            execute_signing(
+            execute_signing_with_purchase_controls(
                 request.pool,
                 request.actor,
                 request.key,
                 request.request_hash,
                 request.raw,
                 request.now,
+                self.purchase_controls.clone(),
+                Some(signing_scheduled_predicate()),
             )
             .await
             .map_err(legal_signing_business_error)
@@ -1705,10 +1726,87 @@ impl<C: Clock + Send + Sync + 'static> LegalOperationsHttpBackend for LegalFamil
     }
 }
 
-/// References target reader: company-scoped existence projections for
-/// commerce orders and employee requests. Person/expense targets return
-/// `None` (fail-closed per kind) until their deep owner visibility reads
-/// are replicated — waiver W-REFERENCES at family close.
+fn purchase_history_allowed(controls: &Value, capability: &str) -> bool {
+    controls
+        .get(capability)
+        .and_then(|value| value.get("history"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+fn package_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PACKAGE_REQUIRED",
+        "This Legal source requires its purchased capability or retained history.",
+    )
+}
+
+fn feature_coming_soon() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FEATURE_COMING_SOON",
+        "Legal is unavailable for this Company.",
+    )
+}
+
+fn numbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0_usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn holding_manager(actor: &LegalAuxiliaryActor) -> bool {
+    actor.branch_id.is_none()
+        && actor.department_id.is_none()
+        && actor.can("legal.manage")
+}
+
+async fn legal_item_released(
+    connection: &mut PgConnection,
+    actor: &LegalAuxiliaryActor,
+    item_id: &str,
+) -> Result<bool, BusinessError> {
+    let kind = if holding_manager(actor) {
+        "legal_rd_purchase_released_item_holding_manager"
+    } else {
+        "legal_rd_purchase_released_item"
+    };
+    let values = vec![
+        Value::String(item_id.to_owned()),
+        Value::String(actor.company_id.as_str().to_owned()),
+        Value::String(signing_scheduled_predicate()),
+    ];
+    let planned = plan_legal_read(kind, &values).map_err(|_| unavailable())?;
+    let sql = numbered(&planned.sql);
+    let mut query = sqlx::query_scalar::<_, i32>(AssertSqlSafe(sql.as_str()));
+    for value in &planned.values {
+        query = match value {
+            Value::String(text_value) => query.bind(text_value.as_str()),
+            Value::Null => query.bind(None::<&str>),
+            _ => return Err(unavailable()),
+        };
+    }
+    Ok(query
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?
+        .is_some())
+}
+
+/// References target reader: commerce orders require `commerce.read` and
+/// the actor branch/department scope. Person, expense and employee-request
+/// targets return `None` (fail-closed per kind) until their deep owner
+/// visibility reads are replicated — waiver W-REFERENCES at family close.
 pub struct LegalReferenceTargetReaderImpl;
 
 impl LegalReferenceTargetReader for LegalReferenceTargetReaderImpl {
@@ -1726,11 +1824,16 @@ impl LegalReferenceTargetReader for LegalReferenceTargetReaderImpl {
             use sqlx::Row;
             match kind {
                 erpx_legal_server::public::legal_references_http::LegalReferenceKind::CommerceOrder => {
+                    if !actor.can("commerce.read") {
+                        return Ok(None);
+                    }
                     let row = sqlx::query(
-                        "SELECT number::text AS order_number, version FROM commerce_orders WHERE id::text=$1 AND company_id=$2",
+                        "SELECT number::text AS order_number, version FROM commerce_orders WHERE id::text=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)",
                     )
                     .bind(id)
                     .bind(actor.company_id.as_str())
+                    .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+                    .bind(actor.department_id.as_ref().map(|value| value.as_str()))
                     .fetch_optional(&mut *connection)
                     .await
                     ?;
@@ -1743,25 +1846,8 @@ impl LegalReferenceTargetReader for LegalReferenceTargetReaderImpl {
                         }
                     }))
                 }
-                erpx_legal_server::public::legal_references_http::LegalReferenceKind::EmployeeRequest => {
-                    let row = sqlx::query(
-                        "SELECT version FROM employee_requests WHERE id::text=$1 AND company_id=$2",
-                    )
-                    .bind(id)
-                    .bind(actor.company_id.as_str())
-                    .fetch_optional(&mut *connection)
-                    .await
-                    ?;
-                    Ok(row.map(|row| {
-                        erpx_legal_server::public::legal_references_http::ReferenceTargetRow {
-                            title: None,
-                            legal_name: None,
-                            order_number: None,
-                            version: row.try_get("version").ok(),
-                        }
-                    }))
-                }
-                erpx_legal_server::public::legal_references_http::LegalReferenceKind::Person
+                erpx_legal_server::public::legal_references_http::LegalReferenceKind::EmployeeRequest
+                | erpx_legal_server::public::legal_references_http::LegalReferenceKind::Person
                 | erpx_legal_server::public::legal_references_http::LegalReferenceKind::Expense => Ok(None),
             }
         })
@@ -1781,6 +1867,62 @@ impl<C: Clock + Send + Sync + 'static> LegalReferencesHttpBackend for LegalFamil
         request: LegalReferencesHttpCommandRequest<'a>,
     ) -> LegalReferencesHttpFuture<'a> {
         Box::pin(async move {
+            let mode = resolve_ai_history_purchase_mode(
+                std::env::var("ERPX_LEGAL_PACKAGE_ENFORCEMENT")
+                    .ok()
+                    .as_deref(),
+                std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+            )
+            .map_err(|_| unavailable())?;
+            if mode != AiHistoryPurchaseMode::Disabled {
+                let controls = self.purchase_controls.clone().ok_or_else(unavailable)?;
+                let mut connection = request
+                    .pool
+                    .raw()
+                    .acquire()
+                    .await
+                    .map_err(|_| unavailable())?;
+                let sql = format!(
+                    "SELECT i.kind::text FROM legal_items i WHERE i.id=$5 AND {}",
+                    visibility_for(request.actor, "i")
+                );
+                let kind = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql.as_str()))
+                    .bind(request.actor.company_id.as_str())
+                    .bind(request.actor.branch_id.as_ref().map(|value| value.as_str()))
+                    .bind(
+                        request
+                            .actor
+                            .department_id
+                            .as_ref()
+                            .map(|value| value.as_str()),
+                    )
+                    .bind(request.actor.user_id.as_str())
+                    .bind(request.input.id.as_str())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                if let Some(kind) = kind {
+                    let capability =
+                        legal_kind_capability(&kind).map_err(|_| unavailable())?;
+                    let values = controls
+                        .controls(&mut *connection, request.actor)
+                        .await
+                        .map_err(business)?;
+                    if !purchase_history_allowed(&values, capability) {
+                        return Err(package_required());
+                    }
+                    if mode == AiHistoryPurchaseMode::Enforced
+                        && !legal_item_released(
+                            &mut *connection,
+                            request.actor,
+                            request.input.id.as_str(),
+                        )
+                        .await?
+                    {
+                        return Err(feature_coming_soon());
+                    }
+                }
+            }
             execute_references(
                 request.pool,
                 request.actor,
@@ -2321,5 +2463,79 @@ mod tests {
         );
         let (branch, department) = slugs();
         changed(&download_selection(&partial, branch, department, company).unwrap_err());
+    }
+
+    #[test]
+    fn signing_scheduled_predicate_plans_released_item_kinds() {
+        let predicate = signing_scheduled_predicate();
+        for kind in [
+            "legal_rd_purchase_released_item",
+            "legal_rd_purchase_released_item_holding_manager",
+        ] {
+            let planned = erpx_legal_server::public::legal_read_plan::plan_legal_read(
+                kind,
+                &[
+                    Value::String("item-1".to_owned()),
+                    Value::String("company-1".to_owned()),
+                    Value::String(predicate.clone()),
+                ],
+            )
+            .unwrap();
+            assert_eq!(planned.values.len(), 2, "{kind}");
+            assert!(!planned.sql.contains("__SCHED__"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn purchase_history_requires_exact_capability_history() {
+        let controls = json!({
+            "legal.matters": {"history": true},
+            "legal.contracts": {"history": false},
+        });
+        assert!(purchase_history_allowed(&controls, "legal.matters"));
+        assert!(!purchase_history_allowed(&controls, "legal.contracts"));
+        assert!(!purchase_history_allowed(&controls, "legal.access"));
+        assert!(!purchase_history_allowed(&json!({}), "legal.matters"));
+        assert!(!purchase_history_allowed(
+            &json!({"legal.matters": {"history": "yes"}}),
+            "legal.matters"
+        ));
+    }
+
+    #[test]
+    fn purchase_gate_denial_is_package_required() {
+        let error = package_required();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
+    }
+
+    #[test]
+    fn feature_gate_denial_is_feature_coming_soon() {
+        let error = feature_coming_soon();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FEATURE_COMING_SOON");
+    }
+
+    #[test]
+    fn numbered_renumbers_every_placeholder() {
+        assert_eq!(numbered("a=? AND b=?"), "a=$1 AND b=$2");
+        assert_eq!(numbered("no binds"), "no binds");
+    }
+
+    #[test]
+    fn reference_purchase_capability_follows_item_kind() {
+        assert_eq!(
+            legal_kind_capability("matter").unwrap(),
+            "legal.matters"
+        );
+        assert_eq!(
+            legal_kind_capability("contract").unwrap(),
+            "legal.contracts"
+        );
+        assert_eq!(
+            legal_kind_capability("obligation").unwrap(),
+            "legal.obligations"
+        );
+        assert!(legal_kind_capability("unknown").is_err());
     }
 }

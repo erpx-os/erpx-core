@@ -51,6 +51,20 @@ fn unavailable() -> Error {
     .into()
 }
 
+fn scoped(configured: &str, company: &str) -> Result<(), Error> {
+    if configured != company {
+        return Err(scope_error().into());
+    }
+    Ok(())
+}
+
+fn drained(count: usize) -> Result<(), &'static str> {
+    if count == 0 {
+        return Err("LEGAL_OWNER_SCOPE_CHANGED");
+    }
+    Ok(())
+}
+
 pub struct ConcreteLegalDestructionBridge {
     configuration: LegalOwnerConfiguration,
     now: i64,
@@ -65,6 +79,7 @@ impl PgLegalDestructionBridge for ConcreteLegalDestructionBridge {
         company: &str,
         _destruction: &str,
     ) -> Result<(), Error> {
+        scoped(self.configuration.company_id.as_str(), company)?;
         self.configuration.lock_sources(c).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))")
             .execute(&mut *c)
@@ -310,9 +325,7 @@ impl PgLegalDestructionManifestBridge for ConcreteLegalDestructionBridge {
         company: &str,
         _item: &str,
     ) -> Result<(), Error> {
-        if company != self.configuration.company_id.as_str() {
-            return Err(scope_error().into());
-        }
+        scoped(self.configuration.company_id.as_str(), company)?;
         self.configuration.lock_sources(c).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))")
             .execute(&mut *c)
@@ -736,6 +749,7 @@ pub async fn run_once_file(
             Err(error) => return Err(error_code(error)),
         }
     }
+    drained(results.len())?;
     Ok(serde_json::json!({
         "acceptance": false,
         "mode": "runtime-destruction",
@@ -882,12 +896,27 @@ pub async fn dispatch_once_file(
             Err(error) => return Err(error_code(error)),
         }
     }
-    if results.is_empty() {
-        return Err("LEGAL_OWNER_SCOPE_CHANGED");
-    }
+    drained(results.len())?;
     Ok(serde_json::json!({
         "acceptance": false,
         "mode": "runtime-destruction-dispatch",
         "holdings": results,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_rejects_other_company() {
+        assert!(scoped("co1", "co1").is_ok());
+        assert!(scoped("co1", "co2").is_err());
+    }
+
+    #[test]
+    fn drained_rejects_empty_selection() {
+        assert_eq!(drained(0), Err("LEGAL_OWNER_SCOPE_CHANGED"));
+        assert!(drained(1).is_ok());
+    }
 }

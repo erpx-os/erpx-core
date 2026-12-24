@@ -43,6 +43,17 @@ pub const MIN_INTERVAL_MS: i64 = 1_000;
 pub const MAX_INTERVAL_MS: i64 = 300_000;
 pub const MAX_BACKOFF_MS: i64 = 300_000;
 const MAX_BACKOFF_SHIFT: u32 = 4;
+const PENDING_WORK_SQL: &str = "SELECT EXISTS(SELECT 1 FROM legal_processing_jobs WHERE company_id=$1 AND ((attempts<3 AND state='queued') OR (state='running' AND lease_until<$2)))";
+const SCHEMA_PRESENT_SQL: &str = "SELECT to_regclass('public.legal_processing_jobs') IS NOT NULL \
+     AND to_regclass('public.legal_documents') IS NOT NULL \
+     AND to_regclass('public.legal_document_inspections') IS NOT NULL \
+     AND to_regclass('public.legal_access_events') IS NOT NULL \
+     AND to_regclass('public.legal_items') IS NOT NULL \
+     AND to_regclass('public.legal_settings') IS NOT NULL \
+     AND to_regclass('public.company_package_grants') IS NOT NULL \
+     AND to_regclass('public.attachments') IS NOT NULL \
+     AND to_regclass('public.attachment_sets') IS NOT NULL \
+     AND to_regclass('public.attachment_links') IS NOT NULL";
 
 /// Durable worker cadence. A restart runs immediately, successful ticks keep
 /// the configured interval, and transient failures back off exponentially up to
@@ -390,53 +401,104 @@ fn owner_configuration(
     })
 }
 
+fn holding_selected(holding_id: &str, only: Option<&str>) -> bool {
+    only.is_none_or(|id| id == holding_id)
+}
+
+fn scope_known<'a>(ids: impl IntoIterator<Item = &'a str>, only: Option<&str>) -> bool {
+    only.is_none_or(|id| ids.into_iter().any(|configured| configured == id))
+}
+
+fn note_failure(slot: &mut Option<&'static str>, code: &'static str) {
+    if slot.is_none() {
+        *slot = Some(code);
+    }
+}
+
 /// The installed jobs/app roles intentionally cannot read `erpx_migrations`.
 /// Runtime schema verification therefore checks the exact Legal/Files relations
 /// the worker will touch; the installer retains the migration-set gate.
-async fn verify_startup(
-    control: &DatabasePool,
-    config: &RuntimeLegalWorkerConfiguration,
-) -> Result<(), &'static str> {
-    for holding in &config.entries {
-        let pool = connect_pool(&holding.database, PoolLimits::default())
-            .await
-            .map_err(|_| "LEGAL_RUNTIME_DATABASE_UNAVAILABLE")?;
-        let present: bool = sqlx::query_scalar(
-            "SELECT to_regclass('public.legal_processing_jobs') IS NOT NULL \
-             AND to_regclass('public.legal_documents') IS NOT NULL \
-             AND to_regclass('public.legal_document_inspections') IS NOT NULL \
-             AND to_regclass('public.legal_access_events') IS NOT NULL \
-             AND to_regclass('public.legal_items') IS NOT NULL \
-             AND to_regclass('public.legal_settings') IS NOT NULL \
-             AND to_regclass('public.company_package_grants') IS NOT NULL \
-             AND to_regclass('public.attachments') IS NOT NULL \
-             AND to_regclass('public.attachment_sets') IS NOT NULL \
-             AND to_regclass('public.attachment_links') IS NOT NULL",
-        )
+async fn verify_holding_schema(pool: &DatabasePool) -> Result<(), &'static str> {
+    let present: bool = sqlx::query_scalar(SCHEMA_PRESENT_SQL)
         .fetch_one(pool.raw())
         .await
         .map_err(|_| "LEGAL_RUNTIME_SCHEMA_UNAVAILABLE")?;
-        pool.close().await;
-        if !present {
-            return Err("LEGAL_RUNTIME_SCHEMA_UNAVAILABLE");
+    if present {
+        Ok(())
+    } else {
+        Err("LEGAL_RUNTIME_SCHEMA_UNAVAILABLE")
+    }
+}
+
+async fn verify_bindings(
+    control: &DatabasePool,
+    config: &RuntimeLegalWorkerConfiguration,
+    only: Option<&str>,
+) -> Result<(), &'static str> {
+    let registry = config.holdings.clone();
+    match only {
+        None => PgRequestLease::new(control.clone())
+            .run(move |connection| {
+                Box::pin(async move {
+                    lock_holding_binding_sources(connection).await?;
+                    registry.verify_startup(connection).await
+                })
+            })
+            .await
+            .map_err(|_| "LEGAL_RUNTIME_HOLDING_BINDINGS_UNAVAILABLE"),
+        Some(id) => {
+            let holding_id = config
+                .entries
+                .iter()
+                .find(|holding| holding.registration.holding_id.as_str() == id)
+                .map(|holding| holding.registration.holding_id.clone())
+                .ok_or("LEGAL_RUNTIME_HOLDING_NOT_CONFIGURED")?;
+            let audience = registry
+                .audience_for_holding(&holding_id)
+                .map_err(|_| "LEGAL_RUNTIME_HOLDING_BINDINGS_UNAVAILABLE")?;
+            PgRequestLease::new(control.clone())
+                .run(move |connection| {
+                    Box::pin(async move {
+                        lock_holding_binding_sources(connection).await?;
+                        registry.read_current(connection, &audience).await?;
+                        Ok(())
+                    })
+                })
+                .await
+                .map_err(|_| "LEGAL_RUNTIME_HOLDING_BINDINGS_UNAVAILABLE")
         }
     }
-    let registry = config.holdings.clone();
-    PgRequestLease::new(control.clone())
-        .run(move |connection| {
-            Box::pin(async move {
-                lock_holding_binding_sources(connection).await?;
-                registry.verify_startup(connection).await
-            })
-        })
-        .await
-        .map_err(|_| "LEGAL_RUNTIME_HOLDING_BINDINGS_UNAVAILABLE")
+}
+
+fn failed_outcome(holding: &RuntimeHolding, code: &'static str) -> serde_json::Value {
+    serde_json::json!({
+        "holdingId": holding.registration.holding_id.as_str(),
+        "companyId": holding.company_id.as_str(),
+        "outcome": {"acceptance": false, "claimed": false, "error": code},
+    })
+}
+
+fn cycle_report(results: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "acceptance": false,
+        "mode": "runtime",
+        "holdings": results,
+    })
 }
 
 async fn run_cycle(
     config: &RuntimeLegalWorkerConfiguration,
     only: Option<&str>,
 ) -> Result<serde_json::Value, &'static str> {
+    if !scope_known(
+        config
+            .entries
+            .iter()
+            .map(|holding| holding.registration.holding_id.as_str()),
+        only,
+    ) {
+        return Err("LEGAL_RUNTIME_HOLDING_NOT_CONFIGURED");
+    }
     let limits = PoolLimits {
         max_connections: 2,
         acquire_timeout: Duration::from_secs(5),
@@ -444,7 +506,7 @@ async fn run_cycle(
     let control = connect_pool(&config.control, limits)
         .await
         .map_err(|_| "LEGAL_RUNTIME_DATABASE_UNAVAILABLE")?;
-    let startup = verify_startup(&control, config).await;
+    let startup = verify_bindings(&control, config, only).await;
     if let Err(error) = startup {
         control.close().await;
         return Err(error);
@@ -478,26 +540,27 @@ async fn run_cycle(
         },
     };
     let mut results = Vec::new();
+    let mut failure: Option<&'static str> = None;
     for holding in &config.entries {
-        if only.is_some_and(|id| id != holding.registration.holding_id.as_str()) {
+        if !holding_selected(holding.registration.holding_id.as_str(), only) {
             continue;
         }
         let pool = match connect_pool(&holding.database, limits).await {
             Ok(pool) => pool,
             Err(_) => {
-                #[cfg(feature = "legal-pdf-worker")]
-                if let Some(verifier) = verifier {
-                    verifier.shutdown_and_drain().await;
-                }
-                extractor.shutdown_and_drain().await;
-                control.close().await;
-                return Err("LEGAL_RUNTIME_DATABASE_UNAVAILABLE");
+                note_failure(&mut failure, "LEGAL_RUNTIME_DATABASE_UNAVAILABLE");
+                results.push(failed_outcome(holding, "LEGAL_RUNTIME_DATABASE_UNAVAILABLE"));
+                continue;
             }
         };
+        if let Err(code) = verify_holding_schema(&pool).await {
+            pool.close().await;
+            note_failure(&mut failure, code);
+            results.push(failed_outcome(holding, code));
+            continue;
+        }
         let now = SystemClock.now().get();
-        let pending: bool = match sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM legal_processing_jobs WHERE company_id=$1 AND attempts<3 AND (state='queued' OR (state='running' AND lease_until<$2)))",
-        )
+        let pending: bool = match sqlx::query_scalar(PENDING_WORK_SQL)
         .bind(holding.company_id.as_str())
         .bind(now)
         .fetch_one(pool.raw())
@@ -506,13 +569,9 @@ async fn run_cycle(
             Ok(pending) => pending,
             Err(_) => {
                 pool.close().await;
-                #[cfg(feature = "legal-pdf-worker")]
-                if let Some(verifier) = verifier {
-                    verifier.shutdown_and_drain().await;
-                }
-                extractor.shutdown_and_drain().await;
-                control.close().await;
-                return Err("LEGAL_RUNTIME_QUEUE_UNAVAILABLE");
+                note_failure(&mut failure, "LEGAL_RUNTIME_QUEUE_UNAVAILABLE");
+                results.push(failed_outcome(holding, "LEGAL_RUNTIME_QUEUE_UNAVAILABLE"));
+                continue;
             }
         };
         if !pending {
@@ -524,7 +583,15 @@ async fn run_cycle(
             }));
             continue;
         }
-        let owner = owner_configuration(holding, &config.environment)?;
+        let owner = match owner_configuration(holding, &config.environment) {
+            Ok(owner) => owner,
+            Err(code) => {
+                pool.close().await;
+                note_failure(&mut failure, code);
+                results.push(failed_outcome(holding, code));
+                continue;
+            }
+        };
         let outcome = run_once(
             &control,
             config.holdings.clone(),
@@ -544,13 +611,8 @@ async fn run_cycle(
                 "outcome": report,
             }),
             Err(code) => {
-                #[cfg(feature = "legal-pdf-worker")]
-                if let Some(verifier) = verifier {
-                    verifier.shutdown_and_drain().await;
-                }
-                extractor.shutdown_and_drain().await;
-                control.close().await;
-                return Err(code);
+                note_failure(&mut failure, code);
+                failed_outcome(holding, code)
             }
         });
     }
@@ -560,11 +622,13 @@ async fn run_cycle(
     }
     extractor.shutdown_and_drain().await;
     control.close().await;
-    Ok(serde_json::json!({
-        "acceptance": false,
-        "mode": "runtime",
-        "holdings": results,
-    }))
+    match failure {
+        Some(code) => {
+            eprintln!("native Legal worker tick holdings: {}", cycle_report(results));
+            Err(code)
+        }
+        None => Ok(cycle_report(results)),
+    }
 }
 
 /// One bounded native cycle over every configured Holding (or one exact
@@ -600,6 +664,105 @@ pub async fn run_loop_file(
                 eprintln!("native Legal worker tick failed: {code}; retrying");
                 schedule.failed(SystemClock.now().get());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PENDING_WORK_SQL, SCHEMA_PRESENT_SQL, RuntimeHolding, cycle_report, failed_outcome,
+        holding_selected, note_failure, runtime_database, scope_known,
+    };
+    use erpx_identity_access_server::public::account_holding_bindings::ConfiguredAccountHolding;
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    use std::path::PathBuf;
+
+    fn test_holding(id: &str) -> RuntimeHolding {
+        RuntimeHolding {
+            registration: ConfiguredAccountHolding {
+                holding_id: HoldingId::new(id).unwrap(),
+                slug: "acme".into(),
+                write_binding: "H001_WRITE".into(),
+                read_binding: "H001_READ".into(),
+                files_binding: "H001_FILES".into(),
+            },
+            host: "acme.example.test".into(),
+            company_id: CompanyId::new("c001").unwrap(),
+            database: runtime_database("postgresql://u:p@127.0.0.1:5432/erpx_test").unwrap(),
+            files_root: PathBuf::from("/tmp"),
+        }
+    }
+
+    #[test]
+    fn unconfigured_holding_scope_is_rejected() {
+        let ids = ["h001", "h002"];
+        assert!(scope_known(ids.iter().copied(), None));
+        assert!(scope_known(ids.iter().copied(), Some("h002")));
+        assert!(!scope_known(ids.iter().copied(), Some("h003")));
+        assert!(!scope_known(ids.iter().copied(), Some("")));
+        assert!(holding_selected("h001", None));
+        assert!(holding_selected("h001", Some("h001")));
+        assert!(!holding_selected("h001", Some("h002")));
+    }
+
+    #[test]
+    fn first_holding_failure_wins_and_cycle_stays_failed() {
+        let mut failure: Option<&'static str> = None;
+        note_failure(&mut failure, "LEGAL_RUNTIME_DATABASE_UNAVAILABLE");
+        note_failure(&mut failure, "LEGAL_RUNTIME_QUEUE_UNAVAILABLE");
+        assert_eq!(failure, Some("LEGAL_RUNTIME_DATABASE_UNAVAILABLE"));
+        let mut failure: Option<&'static str> = None;
+        assert_eq!(failure, None);
+        note_failure(&mut failure, "LEGAL_RUNTIME_QUEUE_UNAVAILABLE");
+        assert_eq!(failure, Some("LEGAL_RUNTIME_QUEUE_UNAVAILABLE"));
+    }
+
+    #[test]
+    fn expired_running_recovery_is_not_gated_by_attempts() {
+        assert!(PENDING_WORK_SQL.contains("(attempts<3 AND state='queued')"));
+        assert!(PENDING_WORK_SQL.contains("(state='running' AND lease_until<$2)"));
+        assert!(!PENDING_WORK_SQL.contains("attempts<3 AND (state='queued' OR (state='running'"));
+    }
+
+    #[test]
+    fn mixed_tick_report_keeps_failed_and_completed_holdings() {
+        let report = cycle_report(vec![
+            failed_outcome(&test_holding("h001"), "LEGAL_RUNTIME_SCHEMA_UNAVAILABLE"),
+            serde_json::json!({
+                "holdingId": "h002",
+                "companyId": "c002",
+                "outcome": {"acceptance": false, "claimed": true},
+            }),
+        ]);
+        assert_eq!(report["acceptance"], false);
+        assert_eq!(report["mode"], "runtime");
+        let holdings = report["holdings"].as_array().unwrap();
+        assert_eq!(holdings.len(), 2);
+        assert_eq!(holdings[0]["holdingId"], "h001");
+        assert_eq!(
+            holdings[0]["outcome"]["error"],
+            "LEGAL_RUNTIME_SCHEMA_UNAVAILABLE"
+        );
+        assert_eq!(holdings[1]["holdingId"], "h002");
+        assert_eq!(holdings[1]["outcome"]["claimed"], true);
+    }
+
+    #[test]
+    fn schema_gate_covers_every_runtime_relation() {
+        for relation in [
+            "legal_processing_jobs",
+            "legal_documents",
+            "legal_document_inspections",
+            "legal_access_events",
+            "legal_items",
+            "legal_settings",
+            "company_package_grants",
+            "attachments",
+            "attachment_sets",
+            "attachment_links",
+        ] {
+            assert!(SCHEMA_PRESENT_SQL.contains(&format!("to_regclass('public.{relation}')")));
         }
     }
 }

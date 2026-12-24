@@ -367,6 +367,10 @@ pub async fn run_once_file(path: &Path) -> Result<serde_json::Value, &'static st
     pool.close().await;
     result
 }
+const RECOVERY_BATCH: u64 = 100;
+fn recovery_batch_complete(batch: u64) -> bool {
+    batch < RECOVERY_BATCH
+}
 pub(crate) async fn run_once(
     control: &erpx_platform_runtime_server::public::postgres::DatabasePool,
     holdings: Arc<ConfiguredHoldingRegistry>,
@@ -404,10 +408,18 @@ pub(crate) async fn run_once(
     let store = Arc::new(
         LocalOriginalStore::open(files_root, 1).map_err(|_| "LEGAL_FILES_ROOT_UNAVAILABLE")?,
     );
-    let recovered = worker
-        .recover_expired()
-        .await
-        .map_err(|_| "LEGAL_RECOVERY_FAILED")?;
+    let recovery_started = std::time::Instant::now();
+    let mut recovered = 0_u64;
+    loop {
+        let batch = worker
+            .recover_expired()
+            .await
+            .map_err(|_| "LEGAL_RECOVERY_FAILED")?;
+        recovered += batch;
+        if recovery_batch_complete(batch) || recovery_started.elapsed() > Duration::from_secs(20) {
+            break;
+        }
+    }
     let started = std::time::Instant::now();
     let mut cursor = None;
     let claim = loop {
@@ -596,6 +608,12 @@ mod tests {
             parse(&equal).err(),
             Some("DISTINCT_CONTROL_AND_HOLDING_DATABASES_REQUIRED")
         );
+    }
+    #[test]
+    fn recovery_repeats_until_a_partial_batch() {
+        assert!(recovery_batch_complete(0));
+        assert!(recovery_batch_complete(99));
+        assert!(!recovery_batch_complete(100));
     }
     #[test]
     fn unslotable_holding_has_no_plain_fallback() {
