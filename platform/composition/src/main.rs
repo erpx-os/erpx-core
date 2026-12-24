@@ -624,7 +624,7 @@ fn cli_usage() -> String {
     }
     if cfg!(feature = "existing-business") {
         usage.push_str(
-            " | erpx-server product-api --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --listen 127.0.0.1:<disposable-port> | erpx-server product-install --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --database-manifest /absolute/databases.json --holding <slot> --company <company> --registry /absolute/registry.json --command-id <command-id> [--host-major <n>]",
+            " | erpx-server product-api --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --listen 127.0.0.1:<disposable-port> [--database-manifest /absolute/databases.json --holding <slot> --company <company>] | erpx-server product-install --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --database-manifest /absolute/databases.json --holding <slot> --company <company> --registry /absolute/registry.json --command-id <command-id> [--host-major <n>]",
         );
     }
     usage
@@ -1164,6 +1164,13 @@ mod tests {
     #[test]
     fn usage_lists_local_first_admin() {
         assert!(cli_usage().contains("first-admin --local-config"));
+    }
+
+    #[test]
+    fn usage_lists_optional_product_api_database_trio() {
+        assert!(cli_usage().contains(
+            "product-api --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --listen 127.0.0.1:<disposable-port> [--database-manifest /absolute/databases.json --holding <slot> --company <company>]"
+        ));
     }
 
     #[test]

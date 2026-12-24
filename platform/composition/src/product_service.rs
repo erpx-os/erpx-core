@@ -6,7 +6,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabaseBinding, DatabaseConfig, DatabaseManifest, PgTransactionError, PoolLimits,
     connect_pool,
 };
-use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
 use erpx_workflow_server::public::default_workflow::{Outcome, Selection};
 use serde::{Deserialize, Serialize};
 use sqlx::Connection;
@@ -24,6 +24,9 @@ pub struct Args {
     pub package: PathBuf,
     pub trust: PathBuf,
     pub listen: SocketAddr,
+    pub database_manifest: Option<PathBuf>,
+    pub holding: Option<String>,
+    pub company: Option<CompanyId>,
 }
 
 fn value(value: &str) -> bool {
@@ -31,7 +34,16 @@ fn value(value: &str) -> bool {
 }
 
 pub fn parse(arguments: &[String]) -> Result<Args, String> {
-    let (product, manifest, package, trust, listen) = match arguments {
+    let (
+        product,
+        manifest,
+        package,
+        trust,
+        listen,
+        database_manifest,
+        holding,
+        company,
+    ) = match arguments {
         [
             command,
             product_flag,
@@ -62,13 +74,80 @@ pub fn parse(arguments: &[String]) -> Result<Args, String> {
                 PathBuf::from(package),
                 PathBuf::from(trust),
                 listen.clone(),
+                None,
+                None,
+                None,
+            )
+        }
+        [
+            command,
+            product_flag,
+            product,
+            manifest_flag,
+            manifest,
+            package_flag,
+            package,
+            trust_flag,
+            trust,
+            listen_flag,
+            listen,
+            database_flag,
+            database_manifest,
+            holding_flag,
+            holding,
+            company_flag,
+            company,
+        ] if command == "product-api"
+            && product_flag == "--product"
+            && manifest_flag == "--manifest"
+            && package_flag == "--package"
+            && trust_flag == "--trust"
+            && listen_flag == "--listen"
+            && database_flag == "--database-manifest"
+            && holding_flag == "--holding"
+            && company_flag == "--company"
+            && value(product)
+            && value(manifest)
+            && value(package)
+            && value(trust)
+            && value(listen)
+            && value(database_manifest)
+            && value(holding)
+            && value(company) =>
+        {
+            (
+                product.clone(),
+                PathBuf::from(manifest),
+                PathBuf::from(package),
+                PathBuf::from(trust),
+                listen.clone(),
+                Some(PathBuf::from(database_manifest)),
+                Some(holding.clone()),
+                Some(company.clone()),
             )
         }
         _ => return Err(crate::cli_usage()),
     };
-    if !manifest.is_absolute() || !package.is_absolute() || !trust.is_absolute() {
+    if !manifest.is_absolute()
+        || !package.is_absolute()
+        || !trust.is_absolute()
+        || database_manifest
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+    {
         return Err("PRODUCT_PATH_NOT_ABSOLUTE".to_owned());
     }
+    if let Some(raw) = &holding {
+        if HoldingId::new(raw.clone()).is_err() {
+            return Err("PRODUCT_API_HOLDING_INVALID".to_owned());
+        }
+    }
+    let company = match company {
+        None => None,
+        Some(raw) => Some(
+            CompanyId::new(raw).map_err(|_| "PRODUCT_API_COMPANY_INVALID".to_owned())?,
+        ),
+    };
     let listen = erpx_platform_runtime_server::public::validate_foundation_address(&listen)?;
     Ok(Args {
         product,
@@ -76,6 +155,9 @@ pub fn parse(arguments: &[String]) -> Result<Args, String> {
         package,
         trust,
         listen,
+        database_manifest,
+        holding,
+        company,
     })
 }
 
@@ -140,23 +222,55 @@ fn resolve_verified(
     resolved.map_err(str::to_owned)
 }
 
-async fn standalone_admission_pool(
-    manifest: &Manifest,
-    trust: &dyn TrustPort,
-    company: Option<&CompanyId>,
-    database_manifest: Option<&Path>,
-    holding: Option<&str>,
+fn verify_with_pinned(
+    product: &str,
+    manifest: &Path,
+    package: &Path,
+    trust: &Path,
+    mismatch: &str,
 ) -> Result<
-    Option<(
-        erpx_platform_composition::workflow_install::MandatoryWorkflowAdmission,
-        erpx_platform_runtime_server::public::postgres::DatabasePool,
-    )>,
+    (
+        Manifest,
+        erpx_platform_composition::catalog_verify::TrustedPolicy,
+        Vec<String>,
+    ),
     String,
 > {
-    let (Some(company), Some(database_manifest), Some(holding)) =
-        (company, database_manifest, holding)
+    for _ in 0..3 {
+        let before = std::fs::read_to_string(trust).ok();
+        let (manifest, policy) =
+            erpx_platform_composition::catalog_verify::verify_product_files_with_policy(
+                product, manifest, package, trust,
+            )?;
+        let after = std::fs::read_to_string(trust).ok();
+        match (&before, &after) {
+            (Some(before), Some(after)) if before == after => {
+                let pinned =
+                    pinned_from_str(before).ok_or_else(|| mismatch.to_owned())?;
+                return Ok((manifest, policy, pinned));
+            }
+            _ => continue,
+        }
+    }
+    Err(mismatch.to_owned())
+}
+
+async fn verify_startup_database(
+    args: &Args,
+    manifest: &Manifest,
+    trust: &erpx_platform_composition::workflow_install::SignedManifestTrust,
+    pinned: &[String],
+) -> Result<
+    (
+        erpx_platform_composition::workflow_install::MandatoryWorkflowAdmission,
+        erpx_platform_runtime_server::public::postgres::DatabasePool,
+    ),
+    String,
+> {
+    let (Some(database_manifest), Some(holding), Some(company)) =
+        (&args.database_manifest, &args.holding, &args.company)
     else {
-        return Ok(None);
+        return Err(crate::cli_usage());
     };
     let admission =
         erpx_platform_composition::workflow_install::MandatoryWorkflowAdmission::from_verified_manifest(
@@ -168,19 +282,29 @@ async fn standalone_admission_pool(
     let raw = tokio::fs::read_to_string(database_manifest)
         .await
         .map_err(|_| "PRODUCT_API_DATABASE_MANIFEST_INVALID".to_owned())?;
-    let document_manifest = DatabaseManifest::parse(&raw)
+    let database_manifest_doc = DatabaseManifest::parse(&raw)
         .map_err(|_| "PRODUCT_API_DATABASE_MANIFEST_INVALID".to_owned())?;
     let document: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|_| "PRODUCT_API_DATABASE_MANIFEST_INVALID".to_owned())?;
-    let configuration = product_database(
-        &document_manifest,
+    let configuration = startup_db(
+        &database_manifest_doc,
         &document,
         holding,
         company.as_str(),
         manifest.product_id.as_str(),
-        "PRODUCT_API_PRODUCT_DATABASE_MISMATCH",
-        "PRODUCT_API_HOLDING_DATABASE_UNAVAILABLE",
+        pinned,
     )?;
+    let expected_database = configuration
+        .database_name()
+        .ok_or_else(|| "PRODUCT_API_PRODUCT_DATABASE_MISMATCH".to_owned())?
+        .to_owned();
+    let expected_role = product_role(
+        &document,
+        holding,
+        company.as_str(),
+        manifest.product_id.as_str(),
+    )
+    .ok_or_else(|| "PRODUCT_API_PRODUCT_DATABASE_MISMATCH".to_owned())?;
     let pool = connect_pool(
         &configuration,
         PoolLimits {
@@ -190,23 +314,120 @@ async fn standalone_admission_pool(
     )
     .await
     .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
-    Ok(Some((admission, pool)))
+    let outcome: Result<(), String> = async {
+        use sqlx::Row as _;
+        let mut connection = pool
+            .raw()
+            .acquire()
+            .await
+            .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+        let identity = sqlx::query(SESSION_IDENTITY_QUERY)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+        let database: String = identity
+            .try_get("database")
+            .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+        let role: String = identity
+            .try_get("role")
+            .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+        let privileged: bool = identity
+            .try_get("privileged")
+            .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+        if !session_isolated(
+            &expected_database,
+            &expected_role,
+            &database,
+            &role,
+            privileged,
+        ) {
+            return Err("PRODUCT_API_DATABASE_IDENTITY_MISMATCH".to_owned());
+        }
+        let mut transaction = connection
+            .begin()
+            .await
+            .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+        let verified = admission
+            .run_authorized(
+                &mut transaction,
+                company,
+                move |connection, _selection| {
+                    Box::pin(async move {
+                        let unavailable = |code: &'static str, message: &'static str| {
+                            PgTransactionError::Business(BusinessError::new(
+                                FailureKind::Unavailable,
+                                code,
+                                message,
+                            ))
+                        };
+                        let schema_ready: bool = sqlx::query_scalar(
+                            "SELECT to_regclass('public.default_workflow_selections') IS NOT NULL",
+                        )
+                        .fetch_one(&mut *connection)
+                        .await
+                        .map_err(|_| {
+                            unavailable(
+                                "PRODUCT_API_SCHEMA_UNAVAILABLE",
+                                "The product database schema is unavailable.",
+                            )
+                        })?;
+                        if !schema_ready {
+                            return Err(unavailable(
+                                "PRODUCT_API_SCHEMA_UNAVAILABLE",
+                                "The product database schema is unavailable.",
+                            ));
+                        }
+                        Ok::<(), PgTransactionError<BusinessError>>(())
+                    })
+                },
+            )
+            .await;
+        match verified {
+            Ok(()) => transaction
+                .commit()
+                .await
+                .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned()),
+            Err(error) => {
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(|_| "PRODUCT_API_DATABASE_UNAVAILABLE".to_owned())?;
+                Err(match error {
+                    PgTransactionError::Business(error) => error.code.to_owned(),
+                    PgTransactionError::Persistence(_) => {
+                        "PRODUCT_API_WORKFLOW_ADMISSION_UNAVAILABLE".to_owned()
+                    }
+                })
+            }
+        }
+    }
+    .await;
+    match outcome {
+        Ok(()) => Ok((admission, pool)),
+        Err(error) => {
+            pool.close().await;
+            Err(error)
+        }
+    }
 }
 
 pub async fn run(arguments: &[String]) -> Result<(), String> {
     let args = parse(arguments)?;
-    let (manifest, policy) =
-        erpx_platform_composition::catalog_verify::verify_product_files_with_policy(
-            &args.product,
-            &args.manifest,
-            &args.package,
-            &args.trust,
-        )?;
+    let (manifest, policy, pinned) = verify_with_pinned(
+        &args.product,
+        &args.manifest,
+        &args.package,
+        &args.trust,
+        "PRODUCT_API_PRODUCT_DATABASE_MISMATCH",
+    )?;
     let binding = verified_binding(&manifest, &policy);
     require_exact_roots(&manifest, binding.as_ref())?;
-    let trust =
-        erpx_platform_composition::workflow_install::SignedManifestTrust::new(policy.into_trust());
-    let admission_pool = standalone_admission_pool(&manifest, &trust, None, None, None).await?;
+    let mut admission_pool = None;
+    if args.database_manifest.is_some() {
+        let trust =
+            erpx_platform_composition::workflow_install::SignedManifestTrust::new(policy.into_trust());
+        admission_pool = Some(verify_startup_database(&args, &manifest, &trust, &pinned).await?);
+    }
     let declared: Vec<&str> = manifest
         .depends_on
         .iter()
@@ -451,6 +672,7 @@ fn outcome_parts(outcome: &Outcome) -> (&'static str, &Selection) {
 async fn execute_install(
     pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
     expected_database: &str,
+    expected_role: &str,
     trust: &erpx_platform_composition::workflow_install::SignedManifestTrust,
     manifest: &erpx_catalog::Manifest,
     args: &InstallArgs,
@@ -462,11 +684,27 @@ async fn execute_install(
         .acquire()
         .await
         .map_err(|_| UNAVAILABLE.to_owned())?;
-    let actual: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&mut *connection)
-        .await
+    use sqlx::Row as _;
+    let identity = sqlx::query(SESSION_IDENTITY_QUERY)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| UNAVAILABLE.to_owned())?;
+    let database: String = identity
+        .try_get("database")
         .map_err(|_| UNAVAILABLE.to_owned())?;
-    if actual != expected_database {
+    let role: String = identity
+        .try_get("role")
+        .map_err(|_| UNAVAILABLE.to_owned())?;
+    let privileged: bool = identity
+        .try_get("privileged")
+        .map_err(|_| UNAVAILABLE.to_owned())?;
+    if !session_isolated(
+        expected_database,
+        expected_role,
+        &database,
+        &role,
+        privileged,
+    ) {
         return Err("PRODUCT_INSTALL_DATABASE_IDENTITY_MISMATCH".to_owned());
     }
     let schema_ready: bool =
@@ -871,7 +1109,22 @@ fn pending_retained(error: &str) -> bool {
     error == WORKFLOW_PERSISTENCE_FAILED
 }
 
+fn canonical_segment(value: &str, hyphen: bool) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || (hyphen && b == b'-'))
+}
+
 fn product_db_key(holding: &str, company: &str, product: &str) -> Option<String> {
+    if !canonical_segment(holding, false)
+        || !canonical_segment(company, true)
+        || !canonical_segment(product, true)
+    {
+        return None;
+    }
     let key = format!("{holding}_{company}_{product}_DB")
         .to_uppercase()
         .replace('-', "_");
@@ -883,27 +1136,149 @@ fn product_db_key(holding: &str, company: &str, product: &str) -> Option<String>
     valid.then_some(key)
 }
 
-fn product_database(
+fn owns_product_db_key(key: &str, holding: &str, company: &str, product: &str) -> bool {
+    let prefix = format!("{}_", holding.to_uppercase());
+    let suffix = format!("_{}_DB", product.to_uppercase().replace('-', "_"));
+    key.strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(&suffix))
+        .is_some_and(|middle| middle.to_lowercase().replace('_', "-") == company)
+}
+
+const SESSION_IDENTITY_QUERY: &str = "SELECT current_database()::text AS database,current_user::text AS role,(EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)) OR EXISTS(SELECT 1 FROM pg_database JOIN pg_roles ON pg_roles.oid=pg_database.datdba WHERE pg_database.datname=current_database() AND pg_roles.rolname=current_user)) AS privileged";
+
+fn session_isolated(
+    expected_db: &str,
+    expected_role: &str,
+    database: &str,
+    role: &str,
+    privileged: bool,
+) -> bool {
+    !privileged
+        && !expected_db.is_empty()
+        && !expected_role.is_empty()
+        && expected_db == database
+        && expected_role == role
+}
+
+fn url_role(url: &str) -> Option<String> {
+    if !url.starts_with("postgres://") && !url.starts_with("postgresql://") {
+        return None;
+    }
+    let authority = url.split("://").nth(1)?;
+    let authority = authority
+        .split(|ch| matches!(ch, '/' | '?' | '#'))
+        .next()?;
+    let userinfo = authority.rsplit_once('@')?.0;
+    let raw = userinfo.split(':').next()?;
+    if raw.is_empty() {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            decoded.push(u8::from_str_radix(raw.get(index + 1..index + 3)?, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let user = String::from_utf8(decoded).ok()?;
+    (!user.is_empty() && !user.chars().any(char::is_control)).then_some(user)
+}
+
+fn product_role(
+    document: &serde_json::Value,
+    holding: &str,
+    company: &str,
+    product: &str,
+) -> Option<String> {
+    let key = product_db_key(holding, company, product)?;
+    let url = document.get("databases")?.get(&key)?.as_str()?;
+    url_role(url)
+}
+
+fn pinned_from_str(raw: &str) -> Option<Vec<String>> {
+    let document: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let entries = document.get("entries")?.as_array()?;
+    let mut pinned = std::collections::BTreeSet::new();
+    for entry in entries {
+        let product = entry.get("product_id")?.as_str()?;
+        if ProductId::new(product).is_ok() && canonical_segment(product, true) {
+            pinned.insert(product.to_owned());
+        }
+    }
+    Some(pinned.into_iter().collect())
+}
+
+#[cfg(test)]
+fn pinned_products(trust: &Path) -> Option<Vec<String>> {
+    let raw = std::fs::read_to_string(trust).ok()?;
+    pinned_from_str(&raw)
+}
+
+fn key_ambiguous(
+    key: &str,
+    holding: &str,
+    company: &str,
+    product: &str,
+    pinned: &[String],
+) -> bool {
+    let prefix = format!("{}_", holding.to_uppercase());
+    let suffix = format!("_{}_DB", product.to_uppercase().replace('-', "_"));
+    if !key.ends_with(&suffix) {
+        return true;
+    }
+    let Some(middle) = key
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("_DB"))
+    else {
+        return true;
+    };
+    let segments: Vec<String> = middle.split('_').map(str::to_lowercase).collect();
+    let own = company.split('-').count();
+    (1..segments.len()).any(|split| {
+        if split == own {
+            return false;
+        }
+        let tail = segments[split..].join("-");
+        pinned.iter().any(|candidate| candidate == &tail)
+            || erpx_platform_composition::module_assembly::canonical_product_modules(&tail)
+                .is_some()
+    })
+}
+
+fn resolve_product_db(
     manifest: &DatabaseManifest,
     document: &serde_json::Value,
     holding: &str,
     company: &str,
     product: &str,
+    pinned: &[String],
     mismatch: &str,
-    unavailable: &str,
+    required: &str,
+    holding_unavailable: &str,
 ) -> Result<DatabaseConfig, String> {
-    let holding_database = manifest
+    let holding_config = manifest
         .database(DatabaseBinding::HoldingWrite(holding.to_owned()))
-        .map_err(|_| unavailable.to_owned())?;
+        .map_err(|_| holding_unavailable.to_owned())?;
     let Some(key) = product_db_key(holding, company, product) else {
-        return Ok(holding_database);
+        return Err(mismatch.to_owned());
     };
+    if !owns_product_db_key(&key, holding, company, product) {
+        return Err(mismatch.to_owned());
+    }
     let Some(entry) = document
         .get("databases")
         .and_then(|databases| databases.get(&key))
     else {
-        return Ok(holding_database);
+        return Err(required.to_owned());
     };
+    if key_ambiguous(&key, holding, company, product, pinned) {
+        return Err(mismatch.to_owned());
+    }
     let explicit = entry
         .as_str()
         .ok_or_else(|| mismatch.to_owned())
@@ -911,7 +1286,7 @@ fn product_database(
     let name = explicit
         .database_name()
         .ok_or_else(|| mismatch.to_owned())?;
-    if holding_database.database_name() == Some(name) {
+    if holding_config.database_name() == Some(name) {
         return Err(mismatch.to_owned());
     }
     for binding in [DatabaseBinding::ControlWrite, DatabaseBinding::ControlRead] {
@@ -930,27 +1305,51 @@ fn install_db(
     document: &serde_json::Value,
     args: &InstallArgs,
     product: &str,
+    pinned: &[String],
 ) -> Result<DatabaseConfig, String> {
-    product_database(
+    resolve_product_db(
         manifest,
         document,
         &args.holding,
         args.company.as_str(),
         product,
+        pinned,
         "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH",
+        "PRODUCT_INSTALL_PRODUCT_DATABASE_REQUIRED",
         "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE",
+    )
+}
+
+fn startup_db(
+    manifest: &DatabaseManifest,
+    document: &serde_json::Value,
+    holding: &str,
+    company: &str,
+    product: &str,
+    pinned: &[String],
+) -> Result<DatabaseConfig, String> {
+    resolve_product_db(
+        manifest,
+        document,
+        holding,
+        company,
+        product,
+        pinned,
+        "PRODUCT_API_PRODUCT_DATABASE_MISMATCH",
+        "PRODUCT_API_PRODUCT_DATABASE_REQUIRED",
+        "PRODUCT_API_HOLDING_DATABASE_UNAVAILABLE",
     )
 }
 
 pub async fn run_install(arguments: &[String]) -> Result<(), String> {
     let args = parse_install(arguments)?;
-    let (manifest, policy) =
-        erpx_platform_composition::catalog_verify::verify_product_files_with_policy(
-            &args.product,
-            &args.manifest,
-            &args.package,
-            &args.trust,
-        )?;
+    let (manifest, policy, pinned) = verify_with_pinned(
+        &args.product,
+        &args.manifest,
+        &args.package,
+        &args.trust,
+        "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH",
+    )?;
     erpx_platform_composition::workflow_install::require_signed_company(&manifest, &args.company)
         .map_err(|error| error.code.to_owned())?;
     let binding = verified_binding(&manifest, &policy);
@@ -961,11 +1360,6 @@ pub async fn run_install(arguments: &[String]) -> Result<(), String> {
     let snapshot = load_registry_snapshot(&store, args.host_major)?;
     let scope = read_scope(&scope_path(&args.registry))?;
     registry_preflight(&snapshot, &trust, &args.command_id, &manifest, &scope, &args)?;
-    let pending_path = pending_path(&args.registry, &args.command_id);
-    match read_pending(&pending_path)? {
-        Some(pending) => check_pending(&pending, &args, &manifest)?,
-        None => write_pending(&pending_path, &pending_record(&args, &manifest)?)?,
-    }
     let raw = tokio::fs::read_to_string(&args.database_manifest)
         .await
         .map_err(|_| "PRODUCT_INSTALL_DATABASE_MANIFEST_INVALID".to_owned())?;
@@ -978,11 +1372,19 @@ pub async fn run_install(arguments: &[String]) -> Result<(), String> {
         &document,
         &args,
         manifest.product_id.as_str(),
+        &pinned,
     )?;
     let expected_database = configuration
         .database_name()
         .ok_or_else(|| "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE".to_owned())?
         .to_owned();
+    let expected_role = product_role(
+        &document,
+        &args.holding,
+        args.company.as_str(),
+        manifest.product_id.as_str(),
+    )
+    .ok_or_else(|| "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH".to_owned())?;
     let pool = connect_pool(
         &configuration,
         PoolLimits {
@@ -992,7 +1394,17 @@ pub async fn run_install(arguments: &[String]) -> Result<(), String> {
     )
     .await
     .map_err(|_| "PRODUCT_INSTALL_DATABASE_UNAVAILABLE".to_owned())?;
-    let outcome = execute_install(&pool, &expected_database, &trust, &manifest, &args).await;
+    let pending_path = pending_path(&args.registry, &args.command_id);
+    {
+        let _lock =
+            registry_lock(&args.registry).map_err(|_| PENDING_UNAVAILABLE.to_owned())?;
+        match read_pending(&pending_path)? {
+            Some(pending) => check_pending(&pending, &args, &manifest)?,
+            None => write_pending(&pending_path, &pending_record(&args, &manifest)?)?,
+        }
+    }
+    let outcome =
+        execute_install(&pool, &expected_database, &expected_role, &trust, &manifest, &args).await;
     pool.close().await;
     let mut receipt = match outcome {
         Ok(receipt) => receipt,
@@ -1060,6 +1472,19 @@ mod tests {
         ])
     }
 
+    fn valid_bound() -> Vec<String> {
+        let mut invocation = valid();
+        invocation.extend(args(&[
+            "--database-manifest",
+            "/absolute/databases.json",
+            "--holding",
+            "h001",
+            "--company",
+            "company-1",
+        ]));
+        invocation
+    }
+
     #[test]
     fn parses_product_api() {
         let parsed = parse(&valid()).expect("product-api invocation");
@@ -1068,33 +1493,77 @@ mod tests {
         assert_eq!(parsed.package, PathBuf::from("/absolute/package.bin"));
         assert_eq!(parsed.trust, PathBuf::from("/absolute/trust.json"));
         assert_eq!(parsed.listen.to_string(), "127.0.0.1:43117");
+        assert_eq!(parsed.database_manifest, None);
+        assert_eq!(parsed.holding, None);
+        assert_eq!(parsed.company, None);
     }
 
-    #[tokio::test]
-    async fn admission_pool_absent_inputs_stay_none() {
-        let manifest = signed_manifest(Version::new(1, 0, 0));
-        let trust = PublisherTrust;
-        let pool = standalone_admission_pool(&manifest, &trust, None, None, None)
-            .await
-            .expect("absent admission inputs");
-        assert!(pool.is_none());
+    #[test]
+    fn parses_bound_product_api_with_database_trio() {
+        let parsed = parse(&valid_bound()).expect("bound product-api invocation");
+        assert_eq!(
+            parsed.database_manifest,
+            Some(PathBuf::from("/absolute/databases.json"))
+        );
+        assert_eq!(parsed.holding.as_deref(), Some("h001"));
+        assert_eq!(parsed.company.as_ref().map(CompanyId::as_str), Some("company-1"));
     }
 
-    #[tokio::test]
-    async fn admission_pool_missing_database_manifest_fails() {
-        let manifest = signed_manifest(Version::new(1, 0, 0));
-        let trust = PublisherTrust;
-        let company = CompanyId::new("company-1").expect("company");
-        let error = standalone_admission_pool(
-            &manifest,
-            &trust,
-            Some(&company),
-            Some(Path::new("/absolute/missing-databases.json")),
-            Some("h001"),
-        )
-        .await
-        .expect_err("missing database manifest");
-        assert_eq!(error, "PRODUCT_API_DATABASE_MANIFEST_INVALID");
+    #[test]
+    fn rejects_partial_startup_database_trio() {
+        let mut only_database = valid();
+        only_database.extend(args(&["--database-manifest", "/absolute/databases.json"]));
+        let mut without_company = valid();
+        without_company.extend(args(&[
+            "--database-manifest",
+            "/absolute/databases.json",
+            "--holding",
+            "h001",
+        ]));
+        let mut missing_company_value = valid_bound();
+        missing_company_value[16] = "--company".to_owned();
+        let mut swapped_flags = valid();
+        swapped_flags.extend(args(&[
+            "--holding",
+            "h001",
+            "--database-manifest",
+            "/absolute/databases.json",
+            "--company",
+            "company-1",
+        ]));
+        for case in [
+            only_database,
+            without_company,
+            missing_company_value,
+            swapped_flags,
+        ] {
+            assert_eq!(
+                parse(&case).expect_err("partial startup database trio"),
+                crate::cli_usage()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_bound_startup_values() {
+        let mut invocation = valid_bound();
+        invocation[12] = "relative/databases.json".to_owned();
+        assert_eq!(
+            parse(&invocation).expect_err("relative database manifest"),
+            "PRODUCT_PATH_NOT_ABSOLUTE"
+        );
+        let mut invocation = valid_bound();
+        invocation[14] = "h\u{1}001".to_owned();
+        assert_eq!(
+            parse(&invocation).expect_err("invalid holding"),
+            "PRODUCT_API_HOLDING_INVALID"
+        );
+        let mut invocation = valid_bound();
+        invocation[16] = "bad\u{1}company".to_owned();
+        assert_eq!(
+            parse(&invocation).expect_err("invalid company"),
+            "PRODUCT_API_COMPANY_INVALID"
+        );
     }
 
     #[test]
@@ -1805,9 +2274,49 @@ mod tests {
         assert_eq!(product_db_key("h.001", "company-1", "finance"), None);
         assert_eq!(product_db_key("", "company-1", "finance"), None);
         assert_eq!(
-            product_db_key(&"h".repeat(40), "company-1", "finance"),
+            product_db_key(&"h".repeat(41), "company-1", "finance"),
             None
         );
+    }
+
+    #[test]
+    fn product_db_key_rejects_case_hyphen_and_underscore_collisions() {
+        assert_eq!(product_db_key("h001", "Company-1", "finance"), None);
+        assert_eq!(product_db_key("h001", "COMPANY-1", "finance"), None);
+        assert_eq!(product_db_key("h001", "company_1", "finance"), None);
+        assert_eq!(product_db_key("h001", "company-1", "Finance"), None);
+        assert_eq!(product_db_key("h001", "company-1", "finance_core"), None);
+        assert_eq!(product_db_key("H001", "company-1", "finance"), None);
+        assert_eq!(product_db_key("h-001", "company-1", "finance"), None);
+        assert_eq!(product_db_key("h_001", "company-1", "finance"), None);
+        assert_eq!(
+            product_db_key("h001", "company-1", "legal-portal").as_deref(),
+            Some("H001_COMPANY_1_LEGAL_PORTAL_DB")
+        );
+        assert!(owns_product_db_key(
+            "H001_COMPANY_1_FINANCE_DB",
+            "h001",
+            "company-1",
+            "finance"
+        ));
+        assert!(!owns_product_db_key(
+            "H001_COMPANY_1_FINANCE_DB",
+            "h001",
+            "company_1",
+            "finance"
+        ));
+        assert!(!owns_product_db_key(
+            "H001_COMPANY_1_FINANCE_DB",
+            "h001",
+            "Company-1",
+            "finance"
+        ));
+        assert!(!owns_product_db_key(
+            "H001_COMPANY_1_FINANCE_DB",
+            "h001",
+            "company-1",
+            "people"
+        ));
     }
 
     #[test]
@@ -1815,7 +2324,7 @@ mod tests {
         let args = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
         let document = db_document(true);
         let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
-        let resolved = install_db(&manifest, &document, &args, "finance").unwrap();
+        let resolved = install_db(&manifest, &document, &args, "finance", &[]).unwrap();
         assert_eq!(resolved.database_name(), Some("company_finance_db"));
     }
 
@@ -1824,14 +2333,68 @@ mod tests {
         let args = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
         let document = db_document(false);
         let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
-        let resolved = install_db(&manifest, &document, &args, "finance").unwrap();
-        assert_eq!(resolved.database_name(), Some("holding_db"));
+        assert_eq!(
+            install_db(&manifest, &document, &args, "finance", &[])
+                .err()
+                .expect("install must not fall back to the holding database"),
+            "PRODUCT_INSTALL_PRODUCT_DATABASE_REQUIRED"
+        );
         let other_company = pending_args(PathBuf::from("/absolute/registry.json"), "company-9");
         let explicit_document = db_document(true);
         let manifest = DatabaseManifest::parse(&explicit_document.to_string()).unwrap();
-        let resolved =
-            install_db(&manifest, &explicit_document, &other_company, "finance").unwrap();
-        assert_eq!(resolved.database_name(), Some("holding_db"));
+        assert_eq!(
+            install_db(&manifest, &explicit_document, &other_company, "finance", &[])
+                .err()
+                .expect("other company has no explicit binding"),
+            "PRODUCT_INSTALL_PRODUCT_DATABASE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn install_and_startup_select_exact_same_product_database() {
+        let args = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        let document = db_document(true);
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        assert_eq!(
+            install_db(&manifest, &document, &args, "finance", &[])
+                .unwrap()
+                .database_name(),
+            startup_db(&manifest, &document, "h001", "company-1", "finance", &[])
+                .unwrap()
+                .database_name()
+        );
+        let shared = db_document(false);
+        let shared_manifest = DatabaseManifest::parse(&shared.to_string()).unwrap();
+        assert_eq!(
+            install_db(&shared_manifest, &shared, &args, "finance", &[]).err(),
+            Some("PRODUCT_INSTALL_PRODUCT_DATABASE_REQUIRED".to_owned())
+        );
+        assert_eq!(
+            startup_db(&shared_manifest, &shared, "h001", "company-1", "finance", &[]).err(),
+            Some("PRODUCT_API_PRODUCT_DATABASE_REQUIRED".to_owned())
+        );
+        let mut colliding = db_document(true);
+        colliding["databases"]["H001_COMPANY_1_FINANCE_DB"] =
+            serde_json::json!("postgres://u:p@localhost/holding_db");
+        assert_eq!(
+            install_db(&manifest, &colliding, &args, "finance", &[]).err(),
+            Some("PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH".to_owned())
+        );
+        assert_eq!(
+            startup_db(&manifest, &colliding, "h001", "company-1", "finance", &[]).err(),
+            Some("PRODUCT_API_PRODUCT_DATABASE_MISMATCH".to_owned())
+        );
+        let mut control = db_document(true);
+        control["databases"]["H001_COMPANY_1_FINANCE_DB"] =
+            serde_json::json!("postgres://u:p@localhost/control_db");
+        assert_eq!(
+            install_db(&manifest, &control, &args, "finance", &[]).err(),
+            Some("PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH".to_owned())
+        );
+        assert_eq!(
+            startup_db(&manifest, &control, "h001", "company-1", "finance", &[]).err(),
+            Some("PRODUCT_API_PRODUCT_DATABASE_MISMATCH".to_owned())
+        );
     }
 
     #[test]
@@ -1841,11 +2404,390 @@ mod tests {
         let document = db_document(true);
         let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
         assert_eq!(
-            install_db(&manifest, &document, &args, "finance")
+            install_db(&manifest, &document, &args, "finance", &[])
                 .err()
                 .expect("unknown holding"),
             "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn startup_db_requires_verified_explicit_product_database() {
+        let document = db_document(true);
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        let resolved =
+            startup_db(&manifest, &document, "h001", "company-1", "finance", &[]).unwrap();
+        assert_eq!(resolved.database_name(), Some("company_finance_db"));
+        let shared = db_document(false);
+        let shared_manifest = DatabaseManifest::parse(&shared.to_string()).unwrap();
+        assert_eq!(
+            startup_db(&shared_manifest, &shared, "h001", "company-1", "finance", &[])
+                .err()
+                .expect("holding fallback is not product ownership"),
+            "PRODUCT_API_PRODUCT_DATABASE_REQUIRED"
+        );
+        assert_eq!(
+            startup_db(&manifest, &document, "h001", "company-9", "finance", &[])
+                .err()
+                .expect("other company has no explicit binding"),
+            "PRODUCT_API_PRODUCT_DATABASE_REQUIRED"
+        );
+        let mut colliding = db_document(true);
+        colliding["databases"]["H001_COMPANY_1_FINANCE_DB"] =
+            serde_json::json!("postgres://u:p@localhost/holding_db");
+        assert_eq!(
+            startup_db(&manifest, &colliding, "h001", "company-1", "finance", &[])
+                .err()
+                .expect("explicit binding collides with holding database"),
+            "PRODUCT_API_PRODUCT_DATABASE_MISMATCH"
+        );
+        assert_eq!(
+            startup_db(&manifest, &document, "h002", "company-1", "finance", &[])
+                .err()
+                .expect("unknown holding"),
+            "PRODUCT_API_HOLDING_DATABASE_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn startup_db_never_borrows_another_products_database_when_own_key_missing() {
+        let mut document = db_document(false);
+        document["databases"]["H001_COMPANY_1_POS_DB"] =
+            serde_json::json!("postgres://u:p@localhost/company_pos_db");
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        assert_eq!(
+            startup_db(&manifest, &document, "h001", "company-1", "pos", &[])
+                .unwrap()
+                .database_name(),
+            Some("company_pos_db")
+        );
+        assert_eq!(
+            startup_db(&manifest, &document, "h001", "company-1", "finance", &[])
+                .err()
+                .expect("own key missing must not borrow another product database"),
+            "PRODUCT_API_PRODUCT_DATABASE_REQUIRED"
+        );
+        let args = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        assert_eq!(
+            install_db(&manifest, &document, &args, "finance", &[])
+                .err()
+                .expect("install must not borrow another product database"),
+            "PRODUCT_INSTALL_PRODUCT_DATABASE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn ambiguous_company_encodings_never_reuse_another_companys_database() {
+        let document = db_document(true);
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        for raw in ["company_1", "Company-1", "COMPANY-1"] {
+            let args = pending_args(PathBuf::from("/absolute/registry.json"), raw);
+            assert_eq!(
+                install_db(&manifest, &document, &args, "finance", &[])
+                    .err()
+                    .expect("ambiguous company must not fall back to the holding database"),
+                "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH",
+                "{raw}"
+            );
+            assert_eq!(
+                startup_db(&manifest, &document, "h001", raw, "finance", &[])
+                    .err()
+                    .expect("ambiguous company must not reuse the canonical binding"),
+                "PRODUCT_API_PRODUCT_DATABASE_MISMATCH",
+                "{raw}"
+            );
+        }
+        let canonical = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        assert_eq!(
+            install_db(&manifest, &document, &canonical, "finance", &[])
+                .unwrap()
+                .database_name(),
+            Some("company_finance_db")
+        );
+    }
+
+    #[test]
+    fn startup_session_requires_exact_database_role_and_unprivileged_principal() {
+        assert!(session_isolated("db1", "db1_app", "db1", "db1_app", false));
+        for (database, role, privileged) in [
+            ("db2", "db1_app", false),
+            ("db1", "postgres", false),
+            ("db1", "erpx_test_admin", false),
+            ("db1", "db1_migration", false),
+            ("db1", "db1_app", true),
+            ("", "db1_app", false),
+            ("db1", "", false),
+        ] {
+            assert!(
+                !session_isolated("db1", "db1_app", database, role, privileged),
+                "{database} {role} {privileged}"
+            );
+        }
+        assert!(!session_isolated("", "db1_app", "", "db1_app", false));
+        assert!(!session_isolated("db1", "", "db1", "", false));
+    }
+
+    #[test]
+    fn url_role_extracts_exact_username() {
+        assert_eq!(
+            url_role("postgres://db1_app:pw@localhost/db1").as_deref(),
+            Some("db1_app")
+        );
+        assert_eq!(
+            url_role("postgresql://db1_app:pw@localhost/db1").as_deref(),
+            Some("db1_app")
+        );
+        for (url, expected) in [
+            ("postgres://%64b1_app:pw@localhost/db1", "db1_app"),
+            ("postgres://db1_app%40evil:pw@localhost/db1", "db1_app@evil"),
+            ("postgres://db1_app:p%40w@localhost/db1", "db1_app"),
+            ("postgres://db1_app:p@w@localhost/db1", "db1_app"),
+        ] {
+            assert_eq!(url_role(url).as_deref(), Some(expected), "{url}");
+        }
+        for url in [
+            "postgres://:pw@localhost/db1",
+            "postgres://localhost/db1",
+            "postgres://db1_%zz_app:pw@localhost/db1",
+            "postgres://db1_%:pw@localhost/db1",
+            "postgres://db1%ff_app:pw@localhost/db1",
+            "mysql://db1_app:pw@localhost/db1",
+        ] {
+            assert_eq!(url_role(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn install_session_uses_exact_product_role_and_rejects_privileged_owner() {
+        let mut document = db_document(true);
+        document["databases"]["H001_COMPANY_1_FINANCE_DB"] =
+            serde_json::json!("postgres://finance_app:pw@localhost/company_finance_db");
+        assert_eq!(
+            product_role(&document, "h001", "company-1", "finance").as_deref(),
+            Some("finance_app")
+        );
+        for url in [
+            "postgres://%66inance_app:pw@localhost/company_finance_db",
+            "postgres://finance_app:p%40w@localhost/company_finance_db",
+            "postgres://finance_app:p@w@localhost/company_finance_db",
+        ] {
+            document["databases"]["H001_COMPANY_1_FINANCE_DB"] = serde_json::json!(url);
+            assert_eq!(
+                product_role(&document, "h001", "company-1", "finance").as_deref(),
+                Some("finance_app"),
+                "{url}"
+            );
+        }
+        for url in [
+            "postgres://company_finance_db",
+            "postgres://finance%zz_app:pw@localhost/company_finance_db",
+        ] {
+            document["databases"]["H001_COMPANY_1_FINANCE_DB"] = serde_json::json!(url);
+            assert_eq!(
+                product_role(&document, "h001", "company-1", "finance"),
+                None,
+                "{url}"
+            );
+        }
+        for predicate in ["rolsuper", "rolbypassrls", "datdba"] {
+            assert!(SESSION_IDENTITY_QUERY.contains(predicate), "{predicate}");
+        }
+        document["databases"]["H001_COMPANY_1_FINANCE_DB"] =
+            serde_json::json!("postgres://finance_app:pw@localhost/company_finance_db");
+        let expected_role =
+            product_role(&document, "h001", "company-1", "finance").expect("exact product role");
+        assert!(session_isolated(
+            "company_finance_db",
+            &expected_role,
+            "company_finance_db",
+            "finance_app",
+            false
+        ));
+        for (database, role, privileged) in [
+            ("holding_db", "finance_app", false),
+            ("company_finance_db", "postgres", false),
+            ("company_finance_db", "finance_migration", false),
+            ("company_finance_db", "finance_app", true),
+        ] {
+            assert!(
+                !session_isolated("company_finance_db", &expected_role, database, role, privileged),
+                "{database} {role} {privileged}"
+            );
+        }
+    }
+
+    #[test]
+    fn hyphen_boundary_cannot_reuse_canonical_product_database() {
+        let document = db_document(true);
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        assert_eq!(
+            startup_db(&manifest, &document, "h001", "company", "1-finance", &[])
+                .err()
+                .expect("shifted boundary must not reuse canonical binding"),
+            "PRODUCT_API_PRODUCT_DATABASE_MISMATCH"
+        );
+        let shifted = pending_args(PathBuf::from("/absolute/registry.json"), "company");
+        assert_eq!(
+            install_db(&manifest, &document, &shifted, "1-finance", &[])
+                .err()
+                .expect("install must not reuse canonical binding"),
+            "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH"
+        );
+        assert_eq!(
+            startup_db(&manifest, &document, "h001", "company-1", "finance", &[])
+                .unwrap()
+                .database_name(),
+            Some("company_finance_db")
+        );
+        let canonical = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        assert_eq!(
+            install_db(&manifest, &document, &canonical, "finance", &[])
+                .unwrap()
+                .database_name(),
+            Some("company_finance_db")
+        );
+        let mut acme = db_document(false);
+        acme["databases"]["H001_ACME_FINANCE_POS_DB"] =
+            serde_json::json!("postgres://u:p@localhost/acme_pos_db");
+        let acme_manifest = DatabaseManifest::parse(&acme.to_string()).unwrap();
+        assert_eq!(
+            startup_db(&acme_manifest, &acme, "h001", "acme-finance", "pos", &[])
+                .unwrap()
+                .database_name(),
+            Some("acme_pos_db")
+        );
+        let mut legal = db_document(false);
+        legal["databases"]["H001_COMPANY_1_LEGAL_PORTAL_DB"] =
+            serde_json::json!("postgres://u:p@localhost/legal_portal_db");
+        let legal_manifest = DatabaseManifest::parse(&legal.to_string()).unwrap();
+        let pinned = vec!["legal-portal".to_string()];
+        assert_eq!(
+            startup_db(
+                &legal_manifest,
+                &legal,
+                "h001",
+                "company",
+                "1-legal-portal",
+                &pinned
+            )
+            .err()
+            .expect("shifted boundary must not reuse pinned product binding"),
+            "PRODUCT_API_PRODUCT_DATABASE_MISMATCH"
+        );
+        let shifted_legal = pending_args(PathBuf::from("/absolute/registry.json"), "company");
+        assert_eq!(
+            install_db(&legal_manifest, &legal, &shifted_legal, "1-legal-portal", &pinned)
+                .err()
+                .expect("install must not reuse pinned product binding"),
+            "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH"
+        );
+        assert_eq!(
+            startup_db(
+                &legal_manifest,
+                &legal,
+                "h001",
+                "company-1",
+                "legal-portal",
+                &pinned
+            )
+            .unwrap()
+            .database_name(),
+            Some("legal_portal_db")
+        );
+        let legal_owner = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        assert_eq!(
+            install_db(&legal_manifest, &legal, &legal_owner, "legal-portal", &pinned)
+                .unwrap()
+                .database_name(),
+            Some("legal_portal_db")
+        );
+    }
+
+    #[test]
+    fn pinned_products_reads_trust_entries_that_can_own_a_key() {
+        let path = trust_file(
+            "pinned-products",
+            &[
+                trust_entry("p", "o", "legal-portal", None),
+                trust_entry("p", "o", "external.example.kitchen", Some(&[])),
+                trust_entry("p", "o", "finance", None),
+            ],
+            now_secs(),
+        );
+        assert_eq!(
+            pinned_products(&path),
+            Some(vec!["finance".to_string(), "legal-portal".to_string()])
+        );
+        assert_eq!(pinned_products(&path.with_extension("missing")), None);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pinned_captured_at_verification_survives_trust_file_swap() {
+        use erpx_catalog::SealPort as _;
+        let dir = temp_dir("pinned-snapshot-swap");
+        let key = erpx_catalog::RingSeal.generate().unwrap();
+        let hex = hex::encode(key.public_key());
+        let package = b"package";
+        let mut manifest = manifest_roots("finance", "ERPX", "finance-team", &["finance"]);
+        manifest.digest = erpx_catalog::package_digest(package);
+        manifest.signature = None;
+        manifest.signature = Some(erpx_catalog::sign(key.pkcs8(), &manifest).unwrap());
+        let manifest_path = dir.join("manifest.json");
+        std::fs::write(&manifest_path, manifest.to_json().unwrap()).unwrap();
+        let package_path = dir.join("package.bin");
+        std::fs::write(&package_path, package).unwrap();
+        let finance = serde_json::json!({
+            "publisher": "ERPX",
+            "owner": "finance-team",
+            "product_id": "finance",
+            "public_key_hex": hex,
+        })
+        .to_string();
+        let legal = trust_entry("p", "o", "legal-portal", None);
+        let trust_path = trust_file(
+            "pinned-snapshot-swap-trust",
+            &[finance.clone(), legal],
+            now_secs(),
+        );
+        let (_, _, pinned) = verify_with_pinned(
+            "finance",
+            &manifest_path,
+            &package_path,
+            &trust_path,
+            "PRODUCT_API_PRODUCT_DATABASE_MISMATCH",
+        )
+        .unwrap();
+        assert_eq!(
+            pinned,
+            vec!["finance".to_string(), "legal-portal".to_string()]
+        );
+        let swapped = trust_file("pinned-snapshot-swapped", &[finance], now_secs());
+        std::fs::copy(&swapped, &trust_path).unwrap();
+        assert_eq!(
+            pinned_products(&trust_path),
+            Some(vec!["finance".to_string()])
+        );
+        let mut document = db_document(false);
+        document["databases"]["H001_COMPANY_1_LEGAL_PORTAL_DB"] =
+            serde_json::json!("postgres://u:p@localhost/legal_portal_db");
+        let database_manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        assert_eq!(
+            startup_db(
+                &database_manifest,
+                &document,
+                "h001",
+                "company",
+                "1-legal-portal",
+                &pinned
+            )
+            .err()
+            .expect("shifted boundary must not reuse pinned product binding"),
+            "PRODUCT_API_PRODUCT_DATABASE_MISMATCH"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(trust_path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(swapped.parent().unwrap());
     }
 
     #[test]
@@ -2077,5 +3019,117 @@ mod tests {
         assert_eq!(fresh_binding.modules, vec!["finance".to_string()]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         let _ = std::fs::remove_dir_all(swapped.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn install_rejects_mismatched_database_owner_before_pending_write() {
+        use erpx_catalog::SealPort as _;
+        let dir = temp_dir("install-mismatch");
+        let key = erpx_catalog::RingSeal.generate().unwrap();
+        let hex = hex::encode(key.public_key());
+        let package = b"package";
+        let mut manifest = manifest_roots("finance", "ERPX", "finance-team", &["finance"]);
+        manifest.digest = erpx_catalog::package_digest(package);
+        manifest.signature = None;
+        manifest.signature = Some(erpx_catalog::sign(key.pkcs8(), &manifest).unwrap());
+        let manifest_path = dir.join("manifest.json");
+        std::fs::write(&manifest_path, manifest.to_json().unwrap()).unwrap();
+        let package_path = dir.join("package.bin");
+        std::fs::write(&package_path, package).unwrap();
+        let entry = serde_json::json!({
+            "publisher": "ERPX",
+            "owner": "finance-team",
+            "product_id": "finance",
+            "public_key_hex": hex,
+        })
+        .to_string();
+        let trust_path = trust_file("install-mismatch-trust", &[entry], now_secs());
+        let mut document = db_document(true);
+        document["databases"]["H001_COMPANY_1_FINANCE_DB"] =
+            serde_json::json!("postgres://u:p@localhost/holding_db");
+        let database_path = dir.join("databases.json");
+        std::fs::write(&database_path, document.to_string()).unwrap();
+        let registry = dir.join("registry.json");
+        let mut seeded = Registry::new(3);
+        seeded
+            .add_module("finance", Version::new(1, 0, 0))
+            .unwrap();
+        FileStore::new(&registry).save(&seeded).unwrap();
+        let invocation = args(&[
+            "product-install",
+            "--product",
+            "finance",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--package",
+            package_path.to_str().unwrap(),
+            "--trust",
+            trust_path.to_str().unwrap(),
+            "--database-manifest",
+            database_path.to_str().unwrap(),
+            "--holding",
+            "h001",
+            "--company",
+            "company-1",
+            "--registry",
+            registry.to_str().unwrap(),
+            "--command-id",
+            "install-1",
+        ]);
+        assert_eq!(
+            run_install(&invocation)
+                .await
+                .expect_err("mismatched database owner"),
+            "PRODUCT_INSTALL_DATABASE_MANIFEST_INVALID"
+        );
+        assert!(!pending_path(&registry, "install-1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(trust_path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn startup_database_missing_manifest_fails() {
+        use erpx_catalog::SealPort as _;
+        let dir = temp_dir("startup-missing-manifest");
+        let key = erpx_catalog::RingSeal.generate().unwrap();
+        let hex = hex::encode(key.public_key());
+        let package = b"package";
+        let mut manifest = manifest_roots("finance", "ERPX", "finance-team", &["finance"]);
+        manifest.digest = erpx_catalog::package_digest(package);
+        manifest.signature = None;
+        manifest.signature = Some(erpx_catalog::sign(key.pkcs8(), &manifest).unwrap());
+        let manifest_path = dir.join("manifest.json");
+        std::fs::write(&manifest_path, manifest.to_json().unwrap()).unwrap();
+        let package_path = dir.join("package.bin");
+        std::fs::write(&package_path, package).unwrap();
+        let entry = serde_json::json!({
+            "publisher": "ERPX",
+            "owner": "finance-team",
+            "product_id": "finance",
+            "public_key_hex": hex,
+        })
+        .to_string();
+        let trust_path = trust_file("startup-missing-manifest-trust", &[entry], now_secs());
+        let (manifest, policy, pinned) = verify_with_pinned(
+            "finance",
+            &manifest_path,
+            &package_path,
+            &trust_path,
+            "PRODUCT_API_PRODUCT_DATABASE_MISMATCH",
+        )
+        .unwrap();
+        let trust = erpx_platform_composition::workflow_install::SignedManifestTrust::new(
+            policy.into_trust(),
+        );
+        let mut bound = parse(&valid_bound()).unwrap();
+        bound.database_manifest = Some(dir.join("missing-databases.json"));
+        assert_eq!(
+            verify_startup_database(&bound, &manifest, &trust, &pinned)
+                .await
+                .expect_err("missing database manifest"),
+            "PRODUCT_API_DATABASE_MANIFEST_INVALID"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(trust_path.parent().unwrap());
     }
 }
