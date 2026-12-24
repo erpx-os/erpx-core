@@ -15268,6 +15268,7 @@ async fn assemble_checked(
             String,
             erpx_platform_runtime_server::public::postgres::DatabasePool,
         > = std::collections::BTreeMap::new();
+        let mut agent_quota_holding_ids: Vec<String> = Vec::new();
         let mut ecommerce_native_targets = Vec::new();
         let mut marketing_native_targets = Vec::new();
         let mut marketing_company_pools: std::collections::BTreeMap<
@@ -16743,6 +16744,7 @@ async fn assemble_checked(
                     },
                 );
                 procurement_native_targets.push(
+                agent_quota_holding_ids.push(holding.registration.holding_id.as_str().to_owned());
                     erpx_procurement_server::public::native_command_http::NativeCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
@@ -25832,7 +25834,8 @@ if !finance_payment_export_stub_targets.is_empty() {
             let menu_targets: Vec<(String, String, String)> = agent_quota_targets.clone();
             let targets = agent_quota_targets
                 .into_iter()
-                .map(|(host, holding_slug, origin)| {
+                .zip(agent_quota_holding_ids)
+                .map(|((host, holding_slug, origin), holding_id)| {
                     erpx_agent_server::public::quota_http::AgentQuotaHttpTarget {
                         host,
                         holding_slug,
@@ -25873,6 +25876,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                     config.supplementary_menu_approved(),
                 ),
             );
+                        holding_id,
             let menu_router =
                 crate::agent_supplementary_menu::supplementary_menu_router(
                     menu_backend,
